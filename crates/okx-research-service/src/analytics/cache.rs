@@ -142,8 +142,10 @@ mod tests {
 
     #[tokio::test]
     async fn source_queue_is_bounded_before_dispatch() {
-        let mut cache = SourceCache::default();
-        cache.waiting = Arc::new(Semaphore::new(0));
+        let cache = SourceCache {
+            waiting: Arc::new(Semaphore::new(0)),
+            ..Default::default()
+        };
         let err = cache
             .load(candle_key(), || async { panic!("must not dispatch") })
             .await
@@ -153,9 +155,11 @@ mod tests {
 
     #[tokio::test]
     async fn source_admission_timeout_does_not_dispatch() {
-        let mut cache = SourceCache::default();
-        cache.global = Arc::new(Semaphore::new(0));
-        cache.max_admission_wait = Duration::from_millis(10);
+        let cache = SourceCache {
+            global: Arc::new(Semaphore::new(0)),
+            max_admission_wait: Duration::from_millis(10),
+            ..Default::default()
+        };
         let err = cache
             .load(candle_key(), || async { panic!("must not dispatch") })
             .await
@@ -167,8 +171,10 @@ mod tests {
 
     #[tokio::test]
     async fn single_flight_wait_has_same_bounded_deadline() {
-        let mut cache = SourceCache::default();
-        cache.max_admission_wait = Duration::from_millis(20);
+        let cache = SourceCache {
+            max_admission_wait: Duration::from_millis(20),
+            ..Default::default()
+        };
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let first_cache = cache.clone();
@@ -197,9 +203,11 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_returns_source_permits_without_retry() {
-        let mut cache = SourceCache::default();
-        cache.global = Arc::new(Semaphore::new(1));
-        cache.waiting = Arc::new(Semaphore::new(1));
+        let cache = SourceCache {
+            global: Arc::new(Semaphore::new(1)),
+            waiting: Arc::new(Semaphore::new(1)),
+            ..Default::default()
+        };
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let first_cache = cache.clone();
         let first = tokio::spawn(async move {

@@ -95,13 +95,17 @@ pub(super) fn read_dataset_pages(
     store: &ResearchArtifactStore,
     manifest: &Value,
     expected_bars: usize,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
+    window: &PinnedExpected<'_>,
     funding_projection: Option<&[Option<f64>]>,
     collect: bool,
     strict_spot_ohlcv: bool,
 ) -> Result<DatasetPages, String> {
+    let PinnedExpected {
+        timeframe_ms,
+        start_ms,
+        end_ms,
+        ..
+    } = *window;
     if expected_bars == 0 || expected_bars > 1_000_000 || timeframe_ms == 0 || start_ms >= end_ms {
         return Err("DATASET_COUNT_OR_RANGE_INVALID".into());
     }
@@ -150,15 +154,14 @@ pub(super) fn read_dataset_pages(
             {
                 return Err("DATASET_TIME_GRID_MISMATCH".into());
             }
-            if let Some(rates) = funding_projection {
-                if bar.funding_rate
+            if let Some(rates) = funding_projection
+                && bar.funding_rate
                     != rates
                         .get(count)
                         .map(|rate| Some(rate.unwrap_or(0.0)))
                         .unwrap_or(None)
-                {
-                    return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-                }
+            {
+                return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
             }
             first.get_or_insert(bar.time);
             previous = Some(bar.time);
@@ -258,9 +261,7 @@ fn checked_dataset(
         store,
         &manifest,
         count,
-        expected.timeframe_ms,
-        expected.start_ms,
-        expected.end_ms,
+        expected,
         None,
         collect,
         true,

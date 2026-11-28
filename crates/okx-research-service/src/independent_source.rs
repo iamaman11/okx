@@ -660,7 +660,7 @@ mod tests {
             .unwrap();
         drop(funding);
         drop(candle_one);
-        admission
+        let _reacquired = admission
             .acquire(PUBLIC_CANDLES_PATH, deadline())
             .await
             .unwrap();
@@ -719,7 +719,7 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         assert_eq!(admission.waiting.available_permits(), 32);
         drop(hold_a);
-        admission
+        let _admitted = admission
             .acquire(
                 PUBLIC_CANDLES_PATH,
                 tokio::time::Instant::now() + Duration::from_secs(1),

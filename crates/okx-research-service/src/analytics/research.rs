@@ -886,10 +886,11 @@ impl AnalyticsService {
             graph,
             execution: execution.clone(),
         });
-        if let Some(dataset) = &pinned {
-            if dataset.metadata.bar_count != bars.len() {
-                return Err("PINNED_DATASET_INVALID".into());
-            }
+        if pinned
+            .as_ref()
+            .is_some_and(|dataset| dataset.metadata.bar_count != bars.len())
+        {
+            return Err("PINNED_DATASET_INVALID".into());
         }
         let pinned_dataset_hash = pinned
             .as_ref()
