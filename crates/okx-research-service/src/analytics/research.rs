@@ -95,6 +95,10 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::JointGraphStudy { .. } => (
+            "analytics/684.p1a2.two-native-graph-v1",
+            "analytics/semantic/684.p1a2.two-native-graph-v1",
+        ),
         ResearchRequest::JointAnalysis { .. } => (
             "analytics/684.p1a1.joint-pinned-v1",
             "analytics/semantic/684.p1a1.joint-pinned-v1",
@@ -138,6 +142,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::JointAnalysis {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::JointGraphStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             }
@@ -185,6 +192,50 @@ impl AnalyticsService {
                 }
             }
         }
+        // Both graphs are compiled against their OWN native closed grids.
+        // Their Boolean/Event outputs are the only values allowed to cross
+        // the explicit source-aware close join. No price-unit arithmetic,
+        // second replay engine or pre-close senior candle is introduced.
+        if let ResearchRequest::JointGraphStudy {
+            primary,
+            secondary,
+            primary_graph,
+            secondary_graph,
+            ..
+        } = &request
+        {
+            let ports = [(primary, primary_graph), (secondary, secondary_graph)];
+            let mut total_cells = 0u64;
+            for (index, (port, graph)) in ports.into_iter().enumerate() {
+                let range = okx_analysis::time_series::ClosedRange::strict(
+                    port.start_ms,
+                    port.end_ms,
+                    port.timeframe_ms,
+                )
+                .map_err(|_| "JOINT_GRAPH_RANGE_INVALID")?;
+                // One typed preflight compiles and proves the native stream,
+                // including warmup and projected candle sources. The checked
+                // cells estimate is the same bars × graph steps contract as
+                // the protocol, without compiling this graph a second time.
+                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+                    graph,
+                    range.expected_bars,
+                )?;
+                let cells = range
+                    .expected_bars
+                    .checked_mul(graph.graph.steps.len() as u64)
+                    .ok_or("JOINT_GRAPH_CELLS_LIMIT")?;
+                total_cells = total_cells
+                    .checked_add(cells)
+                    .ok_or("JOINT_GRAPH_CELLS_LIMIT")?;
+                for source in sources {
+                    source.bind(&port.instrument, range, index)?;
+                }
+            }
+            if total_cells > 8_000_000 {
+                return Err("JOINT_GRAPH_CELLS_LIMIT".into());
+            }
+        }
         // Estimate the complete batch before SQL admission or fetching candles.
         // Large requests are rejected before any allocation or source I/O.
         let memory_mib = budget::estimated_mib(&request)?;
@@ -192,6 +243,9 @@ impl AnalyticsService {
         // native units BEFORE durable SQL admission. No historical-publication
         // proof, price conversion, secondary trading leg or venue fallback.
         if let ResearchRequest::JointAnalysis {
+            primary, secondary, ..
+        }
+        | ResearchRequest::JointGraphStudy {
             primary, secondary, ..
         } = &request
         {
@@ -287,6 +341,9 @@ impl AnalyticsService {
             | ResearchRequest::JointAnalysis {
                 idempotency_key, ..
             }
+            | ResearchRequest::JointGraphStudy {
+                idempotency_key, ..
+            }
             | ResearchRequest::Benchmark { idempotency_key } => idempotency_key.clone(),
             _ => return Err("INVALID_JOB_REQUEST".into()),
         };
@@ -369,6 +426,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
                         return this.execute_joint_analysis(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
+                        return this.execute_joint_graph_study(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

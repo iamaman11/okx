@@ -23,6 +23,59 @@ fn joint_series_discovery_is_explicit_about_inputs_mathematics_and_missing_proof
 }
 
 #[test]
+fn joint_native_graph_study_capabilities_keep_both_streams_and_missingness_explicit() {
+    let joint = &research_capabilities()["joint_graph_study"];
+    assert_eq!(joint["action"], "joint_graph_study");
+    assert_eq!(
+        joint["version"],
+        okx_research_protocol::analytics::JOINT_GRAPH_STUDY_VERSION
+    );
+    assert_eq!(
+        joint["input"],
+        "two_immutable_sha256_spot_ohlcv_native_graph_ports"
+    );
+    assert_eq!(
+        joint["join_policies"],
+        json!(["exact_closed", "last_completed"])
+    );
+    assert_eq!(joint["gates"], json!(["and", "or"]));
+    assert_eq!(joint["max_graph_steps_each"], 32);
+    assert_eq!(joint["max_combined_graph_cells"], 8_000_000);
+    assert_eq!(joint["max_total_source_bars"], 1_000_000);
+    assert_eq!(joint["native_graph_missing_policy"], "hold_required");
+    assert_eq!(
+        joint["native_warmup"],
+        "each_independent_graph_on_own_closed_grid_before_join"
+    );
+    assert_eq!(
+        joint["summary_native_warmup_fields"],
+        json!([
+            "primary_graph_native_warmup_bars",
+            "secondary_graph_native_warmup_bars"
+        ])
+    );
+    assert_eq!(
+        joint["native_signal_unavailable"],
+        "null_during_native_warmup_or_missing_graph_value_never_converted_to_false"
+    );
+    assert_eq!(
+        joint["primary_and_secondary_signal_units"],
+        "boolean_or_event_only"
+    );
+    assert_eq!(
+        joint["available_result_views"],
+        json!(["summary", "export"])
+    );
+    assert_eq!(joint["data_mode"], "counterfactual");
+    assert_eq!(joint["historical_publication_verified"], false);
+    assert_eq!(joint["semantic_reexecution_verified"], false);
+    assert_eq!(joint["model_next_open_replay"], false);
+    assert_eq!(joint["position_ledger"], false);
+    assert_eq!(joint["trading_authority"], false);
+    assert_eq!(joint["fx_conversion"], false);
+}
+
+#[test]
 fn graph_backtest_capabilities_follow_the_same_typed_catalog_as_market_and_compiler() {
     let capabilities = research_capabilities();
     let contracts = okx_analysis::query_plan::series_operation_contracts();

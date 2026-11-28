@@ -8,6 +8,8 @@ mod cursor;
 mod decision;
 mod economic_scenario;
 pub mod jobs;
+mod joint_graph;
+mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
@@ -196,6 +198,8 @@ impl AnalyticsService {
             request.validate_graph_backtest()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
             request.validate_joint_analysis()?;
+        } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
+            request.validate_joint_graph_study()?;
         } else if !request.valid() {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
@@ -513,12 +517,17 @@ impl AnalyticsService {
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
-        if value["kind"] == "joint_series" {
+        if value["kind"] == "joint_series" || value["kind"] == "joint_graph" {
+            let missing_port_reason = if value["kind"] == "joint_graph" {
+                "JOINT_GRAPH_RESULT_MANIFEST_INVALID"
+            } else {
+                "JOINT_RESULT_MANIFEST_INVALID"
+            };
             for side in ["primary", "secondary"] {
                 let child = value
                     .pointer(&format!("/{side}/dataset_artifact"))
                     .and_then(Value::as_str)
-                    .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
+                    .ok_or(missing_port_reason)?;
                 self.artifact_graph(child, seen)?;
             }
         }
@@ -551,6 +560,10 @@ mod pinned_replay;
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]
 mod joint_analysis_tests;
+
+#[cfg(test)]
+#[path = "tests/joint_graph.rs"]
+mod joint_graph_tests;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {
@@ -723,6 +736,32 @@ fn research_capabilities() -> Value {
             "first_page_sample_rows_max":50,
             "historical_publication_verified":false,
             "data_mode":"counterfactual",
+            "position_ledger":false,"trading_authority":false,"fx_conversion":false,
+        },
+        "joint_graph_study":{
+            "action":"joint_graph_study",
+            "version":okx_research_protocol::analytics::JOINT_GRAPH_STUDY_VERSION,
+            "input":"two_immutable_sha256_spot_ohlcv_native_graph_ports",
+            "graph_spec":"okx.graph-signal/v1_each_native_timeframe",
+            "composition":"strict_null_boolean_and_or_after_causal_closed_join",
+            "max_graph_steps_each":32,
+            "max_combined_graph_cells":8000000,
+            "max_total_source_bars":1000000,
+            "join_policies":["exact_closed","last_completed"],
+            "gates":["and","or"],
+            "native_graph_missing_policy":"hold_required",
+            "native_warmup":"each_independent_graph_on_own_closed_grid_before_join",
+            "summary_native_warmup_fields":["primary_graph_native_warmup_bars","secondary_graph_native_warmup_bars"],
+            "native_signal_unavailable":"null_during_native_warmup_or_missing_graph_value_never_converted_to_false",
+            "joined_signal_unavailable":"null_when_any_gate_operand_unknown;secondary_join_gap_has_typed_reason",
+            "primary_and_secondary_signal_units":"boolean_or_event_only",
+            "available_result_views":["summary","export"],
+            "first_page_sample_rows_max":50,
+            "historical_publication_verified":false,
+            "data_mode":"counterfactual",
+            "native_grid_indicators_before_join":true,
+            "semantic_reexecution_verified":false,
+            "model_next_open_replay":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
         "strategy_compositions":{"ema_momentum_confirm_v1":{"version":1,"kernels":["ema_cross_v1","close_momentum"],"parameters":"ema_fast_slow","warmup":"slow_closed_bars","disagreement":"flat","execution":"next_open_counterfactual"}},

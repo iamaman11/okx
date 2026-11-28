@@ -422,6 +422,47 @@ for(const bad of [
 ])fail(!validTool('research',bad),'joint port rejects unsupported product, unit, availability or source');
 fail(validTool('research',{...joint,join:{kind:'last_completed',max_age_ms:60000}}),
  'bounded asof accepts explicit freshness');
+// P1-A2: two distinct native OHLCV grids each run the SAME typed graph
+// machinery, after which only an explicit Boolean/Event output may cross
+// the closed-time boundary. A target position is never accepted as a predicate.
+const jointStudyFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='joint_graph_study')!;
+const nativeSecondaryGraph={...graphSignal,graph:{version:'okx.market.composition/v1',steps:[
+ {id:'native_ema',op:'ema_series',input:'close',period:2},
+ {id:'native_trend',op:'greater_than_series',input:'close',other:'native_ema'},
+],result_steps:['native_trend']},signal_step:'native_trend'};
+const jointGraphStudy={...jointStudyFixture.positive,
+ primary:{...joint.primary,instrument:'ETH-USDT',timeframe_ms:300000,end_ms:10500000},
+ secondary:{...joint.secondary,instrument:'BTC-USDT',timeframe_ms:3600000,end_ms:10800000},
+ join:{kind:'last_completed',max_age_ms:600000},
+ primary_graph:graphSignal,secondary_graph:nativeSecondaryGraph,
+ gate:'and',data_mode:'counterfactual'};
+fail(validTool('research',jointGraphStudy),'P1-A2 strict native source graph pair accepted');
+fail(validTool('research',{...jointGraphStudy,gate:'or',join:{kind:'exact_closed'}}),
+ 'P1-A2 exact join and strictly typed OR accepted');
+fail(isExecutionMutation('research','joint_graph_study'),
+ 'durable P1-A2 graph study uses the existing Research job authority');
+const badJointGraph=[
+ {...jointGraphStudy,primary_graph:{...graphSignal,target_if_true:-1}},
+ {...jointGraphStudy,secondary_graph:{...nativeSecondaryGraph,target_if_false:-1}},
+ {...jointGraphStudy,secondary_graph:{...nativeSecondaryGraph,missing:'flat'}},
+ {...jointGraphStudy,primary_graph:{...graphSignal,signal_step:'missing'}},
+ {...jointGraphStudy,primary_graph:{...graphSignal,raw_rpc:'opaque'}},
+ {...jointGraphStudy,secondary_graph:{...nativeSecondaryGraph,graph:{...nativeSecondaryGraph.graph,
+  steps:[...nativeSecondaryGraph.graph.steps,{id:'future',op:'forward_return_label',input:'close',period:1,when:'native_trend'}]}}},
+ {...jointGraphStudy,secondary:{...jointGraphStudy.secondary,instrument:'BTC-USDC'}},
+ {...jointGraphStudy,secondary:{...jointGraphStudy.secondary,instrument:'BTC-USDT-SWAP'}},
+ {...jointGraphStudy,secondary:{...jointGraphStudy.secondary,end_ms:10800001}},
+ {...jointGraphStudy,primary:{...jointGraphStudy.primary,artifact_id:'sha256:'+'F'.repeat(64)}},
+ {...jointGraphStudy,join:{kind:'last_completed',max_age_ms:0}},
+ {...jointGraphStudy,gate:'multiply_prices'},
+ {...jointGraphStudy,data_mode:'historical_observed'},
+ {...jointGraphStudy,account:'forbidden'},
+];
+for(const [index,bad] of badJointGraph.entries())
+ fail(!validTool('research',bad),`P1-A2 rejects unverified, noncausal or untyped graph/source case ${index}`);
+jointStudyFixture.positive=jointGraphStudy;
+// The richer refusals run above; keep the golden fixture compact with its
+// three standard negative cases instead of serializing fourteen full graphs.
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -466,7 +507,7 @@ fail(!validTool('trade',{...trade,sizing:{contracts:'1',entry_budget_usd:'10'}})
 fail(!validTool('trade',{...trade,expires_in_ms:30001}),'deadline bounded');
 fail(!validTool('trade',{...trade,protection:undefined}),'increase needs protection');
 fail(!matches({type:'object',properties:{x:{type:'integer'}},required:['x'],additionalProperties:false},{x:1,y:2}),'strict nested');
-console.log(`strict_action_fixtures PASS ${payloadFixtures.length} actions`);
+console.log(`strict_action_fixtures PASS ${payloadFixtures.length} schema branches`);
 
 for(const action of ['backtest','grid']) {
  const fixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===action)!;
@@ -571,16 +612,30 @@ for(const tool of PUBLIC_TOOLS as any[]){
   if(tool.name==='research'){
    const pinned=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_backtest')!.properties.input;
    const joint=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_analysis')!.properties;
-   for(const port of ['primary','secondary'])
-    fail(joint[port].type==='object'&&joint[port].additionalProperties===false
-      &&joint[port].properties.instrument.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$'
-      &&joint[port].properties.artifact_id.pattern==='^sha256:[0-9a-f]{64}$',
+   for(const port of ['primary','secondary']){
+    const checked=Object.keys(joint[port]).length===0?expanded.properties[port]:joint[port];
+    fail(checked.type==='object'&&checked.additionalProperties===false
+      &&checked.properties.instrument.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$'
+      &&checked.properties.artifact_id.pattern==='^sha256:[0-9a-f]{64}$',
       'published joint port retains full SPOT and content-digest validation');
-   fail(joint.join.oneOf.length===2
-      &&joint.join.oneOf.every((s:any)=>s.additionalProperties===false),
+   }
+   const checkedJoin=Object.keys(joint.join).length===0?expanded.properties.join:joint.join;
+   fail(checkedJoin.oneOf.length===2
+      &&checkedJoin.oneOf.every((s:any)=>s.additionalProperties===false),
       'published join is strictly discriminated with closed object branches');
    fail(joint.data_mode.enum.length===1&&joint.data_mode.enum[0]==='counterfactual',
       'published joint mode cannot imply historical availability');
+   const rawJointGraph=tool.inputSchema.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
+   const jointGraph=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
+   const publishedPredicate=jointGraph.properties.primary_graph;
+   fail(rawJointGraph.properties.primary_graph.$ref==='#/$defs/G'&&
+      rawJointGraph.properties.secondary_graph.$ref==='#/$defs/G'&&
+      publishedPredicate.properties.target_if_true.const===1&&
+      publishedPredicate.properties.target_if_false.const===0&&
+      publishedPredicate.properties.missing.const==='hold'&&
+      !publishedPredicate.properties.graph.properties.steps.items.properties.op.enum.includes('forward_return_label')&&
+      JSON.stringify(jointGraph.properties.gate.enum)===JSON.stringify(['and','or']),
+      'P1-A2 public schema advertises only causal Boolean native graph predicates');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

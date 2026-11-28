@@ -461,6 +461,29 @@ pub(crate) fn scalar_value(
     }
 }
 
+/// Reuse the exact Boolean pointwise semantics of the compiled graph when
+/// composing two independently evaluated native-timeframe signals. Unknown
+/// remains unknown, including `false AND unknown`: the existing interpreter
+/// uses strict null propagation rather than a short-circuit truth table.
+/// Neither a price nor an arbitrary nonzero scalar is a Boolean observation.
+pub fn boolean_gate(
+    op: SeriesOp,
+    primary: Option<f64>,
+    secondary: Option<f64>,
+) -> Result<Option<f64>, &'static str> {
+    if !matches!(op, SeriesOp::And | SeriesOp::Or) {
+        return Err("JOINT_GRAPH_GATE_UNSUPPORTED");
+    }
+    if [primary, secondary]
+        .iter()
+        .flatten()
+        .any(|value| *value != 0.0 && *value != 1.0)
+    {
+        return Err("JOINT_GRAPH_BOOLEAN_INVALID");
+    }
+    Ok(scalar_value(op, primary, secondary, None, None))
+}
+
 #[derive(Debug)]
 pub(crate) struct RollingMean {
     period: usize,
@@ -575,6 +598,28 @@ mod tests {
     use super::*;
     use crate::query_plan::{COMPOSITION_VERSION, CompositionRequest};
     use serde_json::json;
+
+    #[test]
+    fn joint_boolean_gate_reuses_the_single_strict_graph_oracle() {
+        assert_eq!(
+            boolean_gate(SeriesOp::And, Some(1.0), Some(1.0)),
+            Ok(Some(1.0))
+        );
+        assert_eq!(
+            boolean_gate(SeriesOp::Or, Some(0.0), Some(1.0)),
+            Ok(Some(1.0))
+        );
+        assert_eq!(boolean_gate(SeriesOp::And, Some(0.0), None), Ok(None));
+        assert_eq!(boolean_gate(SeriesOp::Or, None, Some(1.0)), Ok(None));
+        assert_eq!(
+            boolean_gate(SeriesOp::And, Some(2.0), Some(1.0)),
+            Err("JOINT_GRAPH_BOOLEAN_INVALID")
+        );
+        assert_eq!(
+            boolean_gate(SeriesOp::AddSeries, Some(1.0), Some(1.0)),
+            Err("JOINT_GRAPH_GATE_UNSUPPORTED")
+        );
+    }
 
     #[test]
     fn strict_boolean_negation_and_conditional_do_not_impute_unknown() {
