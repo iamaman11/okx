@@ -345,7 +345,11 @@ fn paired_return_train_prefix_ols_inner(
         let target_variance = moments.m2_y / moments.n.max(1) as f64;
         let target_variance_floor = 1e-24_f64.max(1e-12 * moments.mean_y * moments.mean_y);
         let train_r_squared = (fitted.is_some() && target_variance > target_variance_floor)
-            .then(|| moments.coefficient().map(|coefficient| coefficient * coefficient))
+            .then(|| {
+                moments
+                    .coefficient()
+                    .map(|coefficient| coefficient * coefficient)
+            })
             .flatten();
         let holdout_status = if fitted.is_none() {
             TrainPrefixOlsApplicabilityStatus::ModelUnavailable
@@ -623,7 +627,10 @@ mod tests {
         assert!(evidence.holdout_baseline_rms.unwrap() > 1e-6);
         assert!(evidence.holdout_model_rms.unwrap() < 1e-11);
         assert!((evidence.holdout_r_squared_vs_train_mean.unwrap() - 1.0).abs() < 1e-8);
-        assert_eq!(result.holdout_stats.rms_residual, evidence.holdout_model_rms);
+        assert_eq!(
+            result.holdout_stats.rms_residual,
+            evidence.holdout_model_rms
+        );
     }
 
     #[test]
@@ -656,7 +663,10 @@ mod tests {
             .applicability
             .unwrap();
         assert_eq!(evidence.train_r_squared, future.train_r_squared);
-        assert_eq!(evidence.train_mean_primary_return, future.train_mean_primary_return);
+        assert_eq!(
+            evidence.train_mean_primary_return,
+            future.train_mean_primary_return
+        );
         assert_ne!(
             evidence.holdout_r_squared_vs_train_mean,
             future.holdout_r_squared_vs_train_mean
@@ -708,7 +718,10 @@ mod tests {
             .unwrap()
             .applicability
             .unwrap();
-        assert_eq!(none_scored.holdout_status.as_str(), "insufficient_holdout_pairs");
+        assert_eq!(
+            none_scored.holdout_status.as_str(),
+            "insufficient_holdout_pairs"
+        );
         assert_eq!(none_scored.holdout_scored_pairs, 0);
         assert!(none_scored.holdout_baseline_rms.is_none());
         assert!(none_scored.holdout_model_rms.is_none());
@@ -722,7 +735,10 @@ mod tests {
         let result = evaluate_applicability(&primary, &secondary, 7_000).unwrap();
         let diagnostics = result.applicability.unwrap();
         assert_eq!(diagnostics.holdout_scored_pairs, 28);
-        assert_eq!(diagnostics.holdout_status.as_str(), "insufficient_holdout_pairs");
+        assert_eq!(
+            diagnostics.holdout_status.as_str(),
+            "insufficient_holdout_pairs"
+        );
         assert!(diagnostics.holdout_r_squared_vs_train_mean.is_none());
         assert!(result.rows[95].unavailable.is_some());
         assert!(result.rows[96].unavailable.is_some());

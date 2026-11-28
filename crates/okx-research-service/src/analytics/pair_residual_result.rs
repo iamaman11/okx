@@ -63,9 +63,8 @@ fn checked_applicability(root: &Value) -> bool {
     if fields.len() != KEYS.len() || !KEYS.into_iter().all(|key| fields.contains_key(key)) {
         return false;
     }
-    let finite_or_null = |key: &str| {
-        a[key].is_null() || a[key].as_f64().is_some_and(f64::is_finite)
-    };
+    let finite_or_null =
+        |key: &str| a[key].is_null() || a[key].as_f64().is_some_and(f64::is_finite);
     if a["stationarity"] != "not_tested"
         || a["price_cointegration"] != "not_applicable_to_return_ols"
         || a["trading_profitability"] != "not_tested"
@@ -89,12 +88,15 @@ fn checked_applicability(root: &Value) -> bool {
     }
     let available_fit = root["summary"]["fit_issue"].is_null();
     if !available_fit
-        && (!a["train_mean_primary_return"].is_null()
-            || !a["train_r_squared"].is_null())
+        && (!a["train_mean_primary_return"].is_null() || !a["train_r_squared"].is_null())
     {
         return false;
     }
-    if available_fit != a["train_mean_primary_return"].as_f64().is_some_and(f64::is_finite) {
+    if available_fit
+        != a["train_mean_primary_return"]
+            .as_f64()
+            .is_some_and(f64::is_finite)
+    {
         return false;
     }
     if a["train_r_squared"]
@@ -261,8 +263,7 @@ fn bounded_sample(
     if refs.len() != 1 || !(1..=50).contains(&count) || root["total_rows"].as_u64() != Some(count) {
         return Err("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID".into());
     }
-    if version.is_train_prefix()
-        && root["holdout_rows"].as_u64().map(|n| n.min(50)) != Some(count)
+    if version.is_train_prefix() && root["holdout_rows"].as_u64().map(|n| n.min(50)) != Some(count)
     {
         return Err("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID".into());
     }

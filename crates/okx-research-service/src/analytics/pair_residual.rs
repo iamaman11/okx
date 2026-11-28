@@ -71,13 +71,17 @@ impl AnalyticsService {
                     .map(|bar| Some(bar.close))
                     .collect::<Vec<_>>();
                 if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
-                | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } = model
+                | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } =
+                    model
                 {
                     let source = ClosedSeries {
                         range: second_range,
                         values: &secondary_closes,
                     };
-                    let evaluated = if matches!(model, PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }) {
+                    let evaluated = if matches!(
+                        model,
+                        PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }
+                    ) {
                         paired_return_train_prefix_ols_with_applicability(
                             first_range,
                             &primary_closes,
@@ -313,10 +317,15 @@ fn publish_train_prefix_result(
     let fit_issue = evaluated.fit_issue.map(|issue| issue.reason_code());
     let train_fraction_bps = match model {
         PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
-        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } => train_fraction_bps,
+        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } => {
+            train_fraction_bps
+        }
         _ => return Err("PAIR_RESIDUAL_REQUEST_KIND_MISMATCH".into()),
     };
-    let extended = matches!(model, PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. });
+    let extended = matches!(
+        model,
+        PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }
+    );
     let first_unavailable_holdout_ms = holdout
         .iter()
         .find(|row| row.unavailable.is_some())
@@ -379,7 +388,8 @@ fn publish_train_prefix_result(
             "price_cointegration":"not_applicable_to_return_ols",
             "trading_profitability":"not_tested",
         });
-        summary["semantics"] = json!("descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades");
+        summary["semantics"] =
+            json!("descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades");
     }
     let schema = if extended {
         PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA

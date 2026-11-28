@@ -873,8 +873,14 @@ async fn train_prefix_applicability_uses_a_frozen_baseline_and_detects_oos_regim
     )
     .await;
     let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
-    assert_eq!(manifest["schema"], "okx.research.pair-return-residual-result/v3");
-    assert_eq!(manifest["model"]["kind"], "train_prefix_return_ols_diagnostics_v1");
+    assert_eq!(
+        manifest["schema"],
+        "okx.research.pair-return-residual-result/v3"
+    );
+    assert_eq!(
+        manifest["model"]["kind"],
+        "train_prefix_return_ols_diagnostics_v1"
+    );
     assert_eq!(manifest["semantic_reexecution_verified"], false);
     assert_eq!(manifest["publication_time_verified"], false);
     assert!(manifest["summary"]["strategy_signal"].is_null());
@@ -890,7 +896,10 @@ async fn train_prefix_applicability_uses_a_frozen_baseline_and_detects_oos_regim
     assert_eq!(diagnostic["holdout_status"], "available");
     assert_eq!(diagnostic["holdout_scored_pairs"], 60);
     assert_eq!(diagnostic["stationarity"], "not_tested");
-    assert_eq!(diagnostic["price_cointegration"], "not_applicable_to_return_ols");
+    assert_eq!(
+        diagnostic["price_cointegration"],
+        "not_applicable_to_return_ols"
+    );
     assert_eq!(diagnostic["trading_profitability"], "not_tested");
     assert_close(&diagnostic["train_r_squared"], 1.0);
     assert_close(&diagnostic["holdout_r_squared_vs_train_mean"], 1.0);
@@ -910,10 +919,9 @@ async fn train_prefix_applicability_uses_a_frozen_baseline_and_detects_oos_regim
     // becomes negative when the actual return slope reverses.
     let mut changed_primary_closes = primary_closes.clone();
     for index in 140..changed_primary_closes.len() {
-        let secondary_return =
-            secondary_closes[index] / secondary_closes[index - 1] - 1.0;
-        changed_primary_closes[index] = changed_primary_closes[index - 1]
-            * (1.0 + 0.002 - 1.75 * secondary_return);
+        let secondary_return = secondary_closes[index] / secondary_closes[index - 1] - 1.0;
+        changed_primary_closes[index] =
+            changed_primary_closes[index - 1] * (1.0 + 0.002 - 1.75 * secondary_return);
     }
     let (changed_primary, _) = publish(
         &service,
@@ -934,10 +942,19 @@ async fn train_prefix_applicability_uses_a_frozen_baseline_and_detects_oos_regim
     assert_ne!(artifact, changed_artifact);
     let changed = result(&service, &changed_id, ResearchResultView::Summary).await;
     let drift = &changed["summary"]["applicability"];
-    assert_eq!(changed["summary"]["fitted_alpha"], summary["summary"]["fitted_alpha"]);
-    assert_eq!(changed["summary"]["fitted_beta"], summary["summary"]["fitted_beta"]);
+    assert_eq!(
+        changed["summary"]["fitted_alpha"],
+        summary["summary"]["fitted_alpha"]
+    );
+    assert_eq!(
+        changed["summary"]["fitted_beta"],
+        summary["summary"]["fitted_beta"]
+    );
     assert_eq!(drift["train_r_squared"], diagnostic["train_r_squared"]);
-    assert_eq!(drift["train_mean_primary_return"], diagnostic["train_mean_primary_return"]);
+    assert_eq!(
+        drift["train_mean_primary_return"],
+        diagnostic["train_mean_primary_return"]
+    );
     assert_eq!(drift["holdout_status"], "available");
     assert!(drift["holdout_r_squared_vs_train_mean"].as_f64().unwrap() < 0.0);
     assert!(
@@ -947,12 +964,24 @@ async fn train_prefix_applicability_uses_a_frozen_baseline_and_detects_oos_regim
     assert!(transport.routes.lock().unwrap().is_empty());
 
     let export = result(&service, &id, ResearchResultView::Export).await;
-    assert_eq!(export["schema"], "okx.research.pair-return-residual-export/v3");
+    assert_eq!(
+        export["schema"],
+        "okx.research.pair-return-residual-export/v3"
+    );
     assert_eq!(export["summary"]["applicability"], *diagnostic);
     assert_eq!(export["integrity"]["sample_rows_checksum_verified"], true);
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], false);
-    assert_eq!(export["integrity"]["historical_publication_verified"], false);
-    assert_eq!(export["integrity"]["source_artifacts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
+    assert_eq!(
+        export["integrity"]["source_artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while service.begin_drain().await.unwrap().active_jobs != 0 {
@@ -1004,7 +1033,10 @@ async fn train_prefix_applicability_distinguishes_short_holdout_missing_source_a
     .await;
     let short = result(&service, &short_id, ResearchResultView::Summary).await;
     let short_diagnostic = &short["summary"]["applicability"];
-    assert_eq!(short_diagnostic["holdout_status"], "insufficient_holdout_pairs");
+    assert_eq!(
+        short_diagnostic["holdout_status"],
+        "insufficient_holdout_pairs"
+    );
     assert_eq!(short_diagnostic["holdout_scored_pairs"], 24);
     assert!(short_diagnostic["holdout_r_squared_vs_train_mean"].is_null());
     assert!(short_diagnostic["holdout_baseline_rms"].as_f64().unwrap() > 0.0);
@@ -1034,22 +1066,23 @@ async fn train_prefix_applicability_distinguishes_short_holdout_missing_source_a
     assert_eq!(missing["summary"]["train_valid_pairs"], 139);
     assert_eq!(missing["summary"]["holdout_paired_returns"], 0);
     assert_eq!(missing_diagnostic["holdout_scored_pairs"], 0);
-    assert_eq!(missing_diagnostic["holdout_status"], "insufficient_holdout_pairs");
+    assert_eq!(
+        missing_diagnostic["holdout_status"],
+        "insufficient_holdout_pairs"
+    );
     assert!(missing_diagnostic["holdout_baseline_rms"].is_null());
     assert!(missing_diagnostic["holdout_model_rms"].is_null());
     assert!(missing_diagnostic["holdout_r_squared_vs_train_mean"].is_null());
     let first_row = &missing["rows"].as_array().unwrap()[0];
     assert!(first_row["residual_return"].is_null());
-    assert_eq!(first_row["unavailable_reason"], "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE");
+    assert_eq!(
+        first_row["unavailable_reason"],
+        "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE"
+    );
 
     // All predictor prices are flat: lack of fit is an explicit earlier
     // blocking reason, even though 60 native holdout closes do exist.
-    let (flat_secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        TF,
-        &candles(&[200.0; 200], 0, TF),
-    );
+    let (flat_secondary, _) = publish(&service, "BTC-USDT", TF, &candles(&[200.0; 200], 0, TF));
     let (failed_id, _) = completed(
         &service,
         train_prefix_diagnostics_study(
@@ -1065,8 +1098,14 @@ async fn train_prefix_applicability_distinguishes_short_holdout_missing_source_a
         failed["summary"]["fit_issue"],
         "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
     );
-    assert_eq!(failed["summary"]["applicability"]["holdout_status"], "model_unavailable");
-    assert_eq!(failed["summary"]["applicability"]["holdout_scored_pairs"], 0);
+    assert_eq!(
+        failed["summary"]["applicability"]["holdout_status"],
+        "model_unavailable"
+    );
+    assert_eq!(
+        failed["summary"]["applicability"]["holdout_scored_pairs"],
+        0
+    );
     assert!(failed["summary"]["applicability"]["holdout_model_rms"].is_null());
     assert!(failed["summary"]["applicability"]["holdout_r_squared_vs_train_mean"].is_null());
 
