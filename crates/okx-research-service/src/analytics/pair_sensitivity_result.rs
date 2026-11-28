@@ -104,6 +104,33 @@ pub(super) fn project(
         )?;
         let summary = &inspected["summary"];
         let folds_evidence = &inspected["folds"];
+        // A default eight-by-four matrix must stay inside the MCP response
+        // budget. The child result has already been fully checked above;
+        // expose compact per-fold OOS evidence by default and retain every
+        // field in the selected-case projection.
+        let fold_evidence = if selected_case == Some(index) {
+            (*folds_evidence).clone()
+        } else {
+            Value::Array(
+                folds_evidence
+                    .as_array()
+                    .ok_or(INVALID)?
+                    .iter()
+                    .map(|fold| {
+                        json!({
+                            "fold_index":fold["fold_index"],
+                            "train_end_index":fold["train_end_index"],
+                            "holdout_start_index":fold["holdout_start_index"],
+                            "holdout_end_index":fold["holdout_end_index"],
+                            "holdout_status":fold["applicability"]["holdout_status"],
+                            "holdout_r_squared_vs_train_mean":fold["applicability"]["holdout_r_squared_vs_train_mean"],
+                            "holdout_paired_returns":fold["holdout_paired_returns"],
+                            "holdout_unavailable_returns":fold["holdout_unavailable_returns"],
+                        })
+                    })
+                    .collect(),
+            )
+        };
         let sample = if selected_case == Some(index) {
             let rows = inspected["rows"].as_array().ok_or(INVALID)?;
             let mut bounded = Vec::with_capacity(usize::from(config.folds) * 2);
@@ -123,7 +150,7 @@ pub(super) fn project(
             "folds":config.folds,
             "result_artifact":child_id,
             "summary":summary,
-            "fold_evidence":folds_evidence,
+            "fold_evidence":fold_evidence,
             "sample_first_last_per_fold":sample,
             "case_cursor":format!("case:{index}"),
             "sample_checksum_verified":true,

@@ -174,6 +174,10 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
         );
         assert_eq!(case["sample_checksum_verified"], true);
         assert!(case["sample_first_last_per_fold"].is_null());
+        assert!(case["fold_evidence"][0].get("fitted_alpha").is_none());
+        assert!(case["fold_evidence"][0]
+            .get("holdout_r_squared_vs_train_mean")
+            .is_some());
         assert_eq!(case["case_cursor"], format!("case:{index}"));
     }
     let selected = service
@@ -194,6 +198,9 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
         4
     );
     assert!(serde_json::to_vec(&selected).unwrap().len() <= 32_768);
+    assert!(selected["cases"][0]["fold_evidence"][0]
+        .get("fitted_alpha")
+        .is_some());
     let invalid_cursor = service
         .research(ResearchRequest::Result {
             job_id: job_id.clone(),

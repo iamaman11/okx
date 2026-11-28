@@ -360,7 +360,10 @@ mod strict_shape_tests {
         extra["account_id"] = json!("not_allowed");
         assert!(!exact_sample_keys(&extra));
         let mut missing = valid;
-        missing.as_object_mut().unwrap().remove("secondary_source_gap");
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("secondary_source_gap");
         assert!(!exact_sample_keys(&missing));
         assert!(!exact_sample_keys(&json!([1, 2, 3])));
     }
