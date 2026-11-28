@@ -268,7 +268,9 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     // each fold (first four + last four decisions), in native source order.
     let rows = projection["rows"].as_array().expect("bounded fold sample");
     assert_eq!(rows.len(), 24);
-    for (fold_index, group) in rows.chunks_exact(8).enumerate() {
+    let (fold_samples, remainder) = rows.as_chunks::<8>();
+    assert!(remainder.is_empty());
+    for (fold_index, group) in fold_samples.iter().enumerate() {
         let start = 180 + 40 * fold_index;
         let expected = [
             start,
