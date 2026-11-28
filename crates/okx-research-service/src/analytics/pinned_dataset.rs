@@ -257,16 +257,8 @@ fn checked_dataset(
     if typed.chunks.is_empty() {
         return Err("PINNED_DATASET_INVALID".into());
     }
-    let pages = read_dataset_pages(
-        store,
-        &manifest,
-        count,
-        expected,
-        None,
-        collect,
-        true,
-    )
-    .map_err(pinned_error)?;
+    let pages = read_dataset_pages(store, &manifest, count, expected, None, collect, true)
+        .map_err(pinned_error)?;
     if typed.dataset_hash != pages.dataset_hash || typed.chunks.len() != pages.pages {
         return Err("PINNED_DATASET_INVALID".into());
     }
