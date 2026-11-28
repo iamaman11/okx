@@ -496,6 +496,31 @@ fail(validTool('research',{...pairResidual,model:{kind:'fixed_return_beta',beta:
 fail(validTool('research',{...pairResidual,secondary:modified(pairResidual.secondary,{start_ms:300000})}),
  'P1-A3 allows shifted native overlap but refuses non-exact joins');
 pairFixture.positive=pairResidual;
+// P1-A3b is the same Research action with an explicitly versioned, causal
+// train-prefix model; the native service performs the numerical fit.
+const trainPrefixPair={...pairResidual,
+ primary:{...pairResidual.primary,end_ms:21_600_000},
+ secondary:{...pairResidual.secondary,end_ms:21_600_000},
+ model:{kind:'train_prefix_return_ols_v1',train_fraction_bps:7000}};
+for(const fraction of [5000,7000,9000])
+ fail(validTool('research',{...trainPrefixPair,model:{...trainPrefixPair.model,train_fraction_bps:fraction}}),
+  `P1-A3b admits explicit train-only fraction ${fraction}`);
+const badTrainPrefixPairs=[
+ {...trainPrefixPair,model:{...trainPrefixPair.model,train_fraction_bps:4999}},
+ {...trainPrefixPair,model:{...trainPrefixPair.model,train_fraction_bps:9001}},
+ {...trainPrefixPair,model:{...trainPrefixPair.model,train_fraction_bps:7000.5}},
+ {...trainPrefixPair,model:{...trainPrefixPair.model,train_fraction_bps:'7000'}},
+ {...trainPrefixPair,model:{...trainPrefixPair.model,beta:1}},
+ {...trainPrefixPair,model:{kind:'train_prefix_return_ols_v1'}},
+ {...trainPrefixPair,primary:{...trainPrefixPair.primary,end_ms:12_000_000},
+   secondary:{...trainPrefixPair.secondary,end_ms:12_000_000},
+   model:{...trainPrefixPair.model,train_fraction_bps:5000}},
+ {...trainPrefixPair,model:{kind:'price_spread_ols',train_fraction_bps:7000}},
+];
+for(const [index,bad] of badTrainPrefixPairs.entries())
+ fail(!validTool('research',bad),`P1-A3b refuses untyped, impossible or future-leaking fit ${index}`);
+payloadFixtures.push({tool:'research',action:'pair_residual_study_train_prefix_ols_v1',
+ positive:trainPrefixPair,negative:badTrainPrefixPairs.slice(0,3)});
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -671,11 +696,17 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
-   fail(!('join'in pair.properties)&&model.additionalProperties===false&&
-      model.properties.kind.const==='fixed_return_beta'&&
-      model.properties.beta.type==='number'&&model.properties.beta.minimum===-1000&&
-      model.properties.beta.maximum===1000&&pair.properties.data_mode.enum[0]==='counterfactual',
-      'P1-A3 public schema exposes only fixed dimensionless beta with exact-close implied');
+   const [fixed,train]=model.oneOf;
+   fail(!('join'in pair.properties)&&model.oneOf.length===2&&
+      fixed.additionalProperties===false&&fixed.properties.kind.const==='fixed_return_beta'&&
+      fixed.properties.beta.type==='number'&&fixed.properties.beta.minimum===-1000&&
+      fixed.properties.beta.maximum===1000&&train.additionalProperties===false&&
+      train.properties.kind.const==='train_prefix_return_ols_v1'&&
+      train.properties.train_fraction_bps.type==='integer'&&
+      train.properties.train_fraction_bps.minimum===5000&&
+      train.properties.train_fraction_bps.maximum===9000&&
+      pair.properties.data_mode.enum[0]==='counterfactual',
+      'P1-A3b public schema exposes versioned exact-close return beta or causal train-only OLS');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

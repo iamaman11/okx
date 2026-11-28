@@ -2904,6 +2904,104 @@
   },
   {
     "tool": "research",
+    "action": "pair_residual_study_train_prefix_ols_v1",
+    "positive": {
+      "action": "pair_residual_study",
+      "idempotency_key": "command_0001",
+      "primary": {
+        "instrument": "ETH-USDT",
+        "timeframe_ms": 300000,
+        "start_ms": 0,
+        "end_ms": 21600000,
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "secondary": {
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 300000,
+        "start_ms": 0,
+        "end_ms": 21600000,
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "model": {
+        "kind": "train_prefix_return_ols_v1",
+        "train_fraction_bps": 7000
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "pair_residual_study",
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "model": {
+          "kind": "train_prefix_return_ols_v1",
+          "train_fraction_bps": 4999
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "pair_residual_study",
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "model": {
+          "kind": "train_prefix_return_ols_v1",
+          "train_fraction_bps": 9001
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "pair_residual_study",
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 300000,
+          "start_ms": 0,
+          "end_ms": 21600000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "model": {
+          "kind": "train_prefix_return_ols_v1",
+          "train_fraction_bps": 7000.5
+        },
+        "data_mode": "counterfactual"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "backtest_batch",
     "positive": {
       "action": "backtest",

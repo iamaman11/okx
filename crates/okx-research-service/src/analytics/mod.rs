@@ -13,6 +13,7 @@ mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
+mod pair_sources;
 mod pair_residual;
 mod pair_residual_result;
 mod pinned_dataset;
@@ -21,6 +22,7 @@ mod research;
 mod resource_gate;
 mod resource_observation;
 mod result;
+mod result_integrity;
 mod result_reexecution;
 pub mod sources;
 mod strategy_signal;
@@ -780,8 +782,13 @@ fn research_capabilities() -> Value {
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,
             "input":"two_immutable_sha256_spot_ohlcv_same_native_timeframe_ports",
             "output":"dimensionless_adjacent_simple_return_residual",
-            "models":["fixed_return_beta"],
+            "models":["fixed_return_beta","train_prefix_return_ols_v1"],
             "beta":"explicit_finite_caller_assumption_abs_max_1000_not_hedge_ratio_fit",
+            "ols":"single_train_prefix_fit_frozen_holdout_no_future_leakage",
+            "train_fraction_bps":{"min":5000,"max":9000,"example":7000},
+            "train_min_valid_pairs":30,
+            "train_ols_has_intercept":true,
+            "train_ols_score":"holdout_only_with_frozen_coefficients",
             "beta_unit":"coefficient",
             "primary_return_unit":"ratio",
             "secondary_return_unit":"ratio",
@@ -791,10 +798,11 @@ fn research_capabilities() -> Value {
             "max_total_source_bars":1000000,
             "available_result_views":["summary","export"],
             "first_page_sample_rows_max":50,
+            "train_ols_sample_scope":"holdout_head_25_tail_25",
             "semantic_reexecution_verified":false,
             "historical_publication_verified":false,
             "data_mode":"counterfactual",
-            "ols_estimation":false,
+            "ols_estimation":"causal_frozen_train_prefix_single_predictor_only",
             "cointegration_claim":false,
             "price_spread":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
