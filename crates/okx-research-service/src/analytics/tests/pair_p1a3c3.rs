@@ -529,11 +529,7 @@ fn both_new_publishers_honor_cancellation_before_emitting_a_result_root() {
             range: verified.secondary_range,
             values: &x,
         },
-        6_000,
-        0,
-        1,
-        2,
-        1,
+        sensitivity_model,
     )
     .unwrap();
     assert_eq!(

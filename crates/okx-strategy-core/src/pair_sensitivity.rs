@@ -32,20 +32,9 @@ pub fn paired_return_sensitivity_ols(
     primary: ClosedRange,
     primary_closes: &[f64],
     secondary: ClosedSeries<'_>,
-    fraction_start_bps: u16,
-    fraction_step_bps: u16,
-    fraction_count: u8,
-    folds_start: u8,
-    folds_count: u8,
+    model: PairResidualModel,
 ) -> Result<SensitivityGrid, &'static str> {
-    let configs = PairResidualModel::SensitivityWalkForwardV1 {
-        fraction_start_bps,
-        fraction_step_bps,
-        fraction_count,
-        folds_start,
-        folds_count,
-    }
-    .sensitivity_configs()?;
+    let configs = model.sensitivity_configs()?;
     // Guard the original native grid, not a post-hoc count of eligible pairs.
     // The finite worst-case work ceiling is shared with protocol preflight.
     let work = configs.iter().try_fold(0_u64, |acc, config| {
@@ -104,11 +93,13 @@ mod tests {
                 range,
                 values: secondary,
             },
-            fractions.0,
-            fractions.1,
-            fractions.2,
-            folds.0,
-            folds.1,
+            PairResidualModel::SensitivityWalkForwardV1 {
+                fraction_start_bps: fractions.0,
+                fraction_step_bps: fractions.1,
+                fraction_count: fractions.2,
+                folds_start: folds.0,
+                folds_count: folds.1,
+            },
         )
     }
 

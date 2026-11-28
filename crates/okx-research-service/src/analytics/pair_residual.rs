@@ -73,14 +73,7 @@ impl AnalyticsService {
                     .iter()
                     .map(|bar| Some(bar.close))
                     .collect::<Vec<_>>();
-                if let PairResidualModel::SensitivityWalkForwardV1 {
-                    fraction_start_bps,
-                    fraction_step_bps,
-                    fraction_count,
-                    folds_start,
-                    folds_count,
-                } = model
-                {
+                if matches!(model, PairResidualModel::SensitivityWalkForwardV1 { .. }) {
                     let evaluated = paired_return_sensitivity_ols(
                         first_range,
                         &primary_closes,
@@ -88,11 +81,7 @@ impl AnalyticsService {
                             range: second_range,
                             values: &secondary_closes,
                         },
-                        fraction_start_bps,
-                        fraction_step_bps,
-                        fraction_count,
-                        folds_start,
-                        folds_count,
+                        model,
                     )
                     .map_err(str::to_owned)?;
                     return pair_sensitivity::publish(
