@@ -1,8 +1,9 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, jobs, joint_graph_result, joint_result, pair_residual_result,
-    pair_walk_forward_result, pinned_dataset, result_reexecution,
+    AnalyticsService, cursor, jobs, joint_graph_result, joint_result, pair_lagged_result,
+    pair_residual_result, pair_sensitivity_result, pair_walk_forward_result, pinned_dataset,
+    result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -507,6 +508,9 @@ impl AnalyticsService {
         // batch. Continuation always requires an authenticated page token.
         let selector = match cursor.as_deref() {
             Some(value) if value.starts_with("r1.") => None,
+            // Immutable case index, scoped by the already-authorized Research
+            // job and verified against the signed child artifact graph below.
+            Some(value) if value.starts_with("case:") => None,
             Some(value) if value.starts_with("instrument:") => {
                 let parts = value.split(':').collect::<Vec<_>>();
                 if parts.len() != 3 || parts[2] != "0" {
@@ -522,6 +526,11 @@ impl AnalyticsService {
         if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
             leaf_artifact = id.to_owned();
             value = read_verified_result(&self.artifacts, id)?;
+        }
+        if cursor.as_deref().is_some_and(|token| token.starts_with("case:"))
+            && value["kind"] != "pair_return_sensitivity"
+        {
+            return Err("INVALID_CURSOR".into());
         }
         if value["kind"] == "joint_series" {
             return joint_result::project(
@@ -558,6 +567,28 @@ impl AnalyticsService {
         }
         if value["kind"] == "pair_return_walk_forward" {
             return pair_walk_forward_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                cursor.as_deref(),
+                view,
+            );
+        }
+        if value["kind"] == "pair_return_sensitivity" {
+            return pair_sensitivity_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                cursor.as_deref(),
+                view,
+            );
+        }
+        if value["kind"] == "pair_return_lagged_ols" {
+            return pair_lagged_result::project(
                 &self.artifacts,
                 &job_id,
                 &leaf_artifact,

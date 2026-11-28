@@ -144,6 +144,14 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
         "PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID",
         "PAIR_WALK_FORWARD_RESULT_VIEW_UNSUPPORTED",
+        "PAIR_SENSITIVITY_REQUEST_KIND_MISMATCH",
+        "PAIR_SENSITIVITY_RESOURCE_LIMIT",
+        "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
+        "PAIR_SENSITIVITY_RESULT_VIEW_UNSUPPORTED",
+        "PAIR_LAGGED_REQUEST_KIND_MISMATCH",
+        "PAIR_LAGGED_RESULT_MANIFEST_INVALID",
+        "PAIR_LAGGED_RESULT_SAMPLE_INVALID",
+        "PAIR_LAGGED_RESULT_VIEW_UNSUPPORTED",
         "PAIR_RESIDUAL_TRAIN_FITTED_BETA_LIMIT",
         "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS",
         "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
@@ -252,6 +260,43 @@ fn walk_forward_diagnostics_preserve_safe_stage_codes_across_restart() {
     }
     assert_eq!(
         safe_reason("PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID:api_token=private"),
+        "UNCLASSIFIED_RESEARCH_ERROR"
+    );
+}
+
+#[test]
+fn p1a3c3_diagnostics_preserve_safe_codes_after_restart_without_echoing_secrets() {
+    let (jobs, path) = jobs("p1-a3c3-reasons");
+    let codes = [
+        "PAIR_SENSITIVITY_RESOURCE_LIMIT",
+        "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
+        "PAIR_SENSITIVITY_RESULT_VIEW_UNSUPPORTED",
+        "PAIR_LAGGED_RESULT_MANIFEST_INVALID",
+        "PAIR_LAGGED_RESULT_SAMPLE_INVALID",
+        "PAIR_LAGGED_RESULT_VIEW_UNSUPPORTED",
+    ];
+    for (index, code) in codes.iter().enumerate() {
+        let id = format!("{index:064x}");
+        jobs.enqueue(format!("private-p1a3c3-{index}"), id.clone())
+            .unwrap();
+        jobs.update(&id, JobState::Failed, None, Some((*code).into()))
+            .unwrap();
+        let evidence = jobs.diagnostic_readback(&id);
+        assert_eq!(safe_reason(code), *code);
+        assert_eq!(evidence["job"]["error_code"], *code);
+        assert_eq!(evidence["job"]["failure_class"], "contract");
+        assert!(!evidence.to_string().contains("private-p1a3c3"));
+    }
+    drop(jobs);
+    let reopened = Jobs::open(path).unwrap();
+    for (index, code) in codes.iter().enumerate() {
+        assert_eq!(
+            reopened.diagnostic_readback(&format!("{index:064x}"))["job"]["error_code"],
+            *code
+        );
+    }
+    assert_eq!(
+        safe_reason("PAIR_LAGGED_RESULT_SAMPLE_INVALID:api_token=private"),
         "UNCLASSIFIED_RESEARCH_ERROR"
     );
 }

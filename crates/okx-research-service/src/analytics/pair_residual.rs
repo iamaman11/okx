@@ -11,6 +11,8 @@ use okx_strategy_core::pair_models::{
     paired_return_train_prefix_ols_with_applicability,
 };
 use okx_strategy_core::pair_walk_forward::paired_return_walk_forward_ols;
+use okx_strategy_core::pair_lagged::paired_return_lagged_prefix_ols;
+use okx_strategy_core::pair_sensitivity::paired_return_sensitivity_ols;
 use std::sync::atomic::Ordering;
 
 pub(super) const PAIR_RESIDUAL_RESULT_SCHEMA: &str = "okx.research.pair-return-residual-result/v1";
@@ -71,6 +73,47 @@ impl AnalyticsService {
                     .iter()
                     .map(|bar| Some(bar.close))
                     .collect::<Vec<_>>();
+                if let PairResidualModel::SensitivityWalkForwardV1 {
+                    fraction_start_bps,
+                    fraction_step_bps,
+                    fraction_count,
+                    folds_start,
+                    folds_count,
+                } = model
+                {
+                    let evaluated = paired_return_sensitivity_ols(
+                        first_range,
+                        &primary_closes,
+                        ClosedSeries {
+                            range: second_range,
+                            values: &secondary_closes,
+                        },
+                        fraction_start_bps,
+                        fraction_step_bps,
+                        fraction_count,
+                        folds_start,
+                        folds_count,
+                    )
+                    .map_err(str::to_owned)?;
+                    return pair_sensitivity::publish(
+                        &store, &primary, &secondary, &verified, model, evaluated, cancelled,
+                    );
+                }
+                if let PairResidualModel::LaggedReturnOlsV1 { train_fraction_bps } = model {
+                    let evaluated = paired_return_lagged_prefix_ols(
+                        first_range,
+                        &primary_closes,
+                        ClosedSeries {
+                            range: second_range,
+                            values: &secondary_closes,
+                        },
+                        train_fraction_bps,
+                    )
+                    .map_err(str::to_owned)?;
+                    return pair_lagged::publish(
+                        &store, &primary, &secondary, &verified, model, evaluated, cancelled,
+                    );
+                }
                 if let PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
                     train_fraction_bps,
                     folds,

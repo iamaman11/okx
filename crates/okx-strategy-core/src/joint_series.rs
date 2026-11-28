@@ -189,7 +189,7 @@ pub const MIN_PAIRED_RETURNS_FOR_PEARSON: usize = 30;
 /// The one numerical oracle for adjacent simple returns used by paired
 /// descriptive statistics. Inputs are strictly positive native closes; no
 /// price from a different base asset is subtracted from another price.
-fn checked_simple_return(current: f64, previous: f64) -> Option<f64> {
+pub(crate) fn checked_simple_return(current: f64, previous: f64) -> Option<f64> {
     let value = current / previous - 1.0;
     value.is_finite().then_some(value)
 }

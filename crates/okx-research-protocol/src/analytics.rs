@@ -280,6 +280,30 @@ pub enum PairResidualModel {
         train_fraction_bps: u16,
         folds: u8,
     },
+    /// A bounded Cartesian sensitivity grid over expanding return-OLS folds.
+    /// Each combination is a separate descriptive OOS result: no holdout
+    /// selection, best-model promotion, or trading authority is implied.
+    SensitivityWalkForwardV1 {
+        fraction_start_bps: u16,
+        fraction_step_bps: u16,
+        fraction_count: u8,
+        folds_start: u8,
+        folds_count: u8,
+    },
+    /// Predict the primary return at close t using only the secondary return
+    /// from the preceding closed bar (t-1). This is a *closed-bar-order*
+    /// assumption, not proof of exchange publication latency or live signal
+    /// availability. The training prefix is frozen before holdout scoring.
+    LaggedReturnOlsV1 {
+        train_fraction_bps: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairSensitivityConfig {
+    pub train_fraction_bps: u16,
+    pub folds: u8,
 }
 
 impl PairResidualModel {
@@ -290,6 +314,70 @@ impl PairResidualModel {
     pub const MIN_WALK_FORWARD_FOLDS: u8 = 2;
     pub const MAX_WALK_FORWARD_FOLDS: u8 = 4;
     pub const MIN_WALK_FORWARD_HOLDOUT_BARS: u64 = 30;
+    pub const MAX_SENSITIVITY_CONFIGS: u8 = 8;
+    /// Each case traverses the native source grid once for each expanding
+    /// fold. This is a pre-I/O upper bound on total source-bar evaluations.
+    pub const MAX_TOTAL_FOLD_BAR_EVALUATIONS: u64 = 8_000_000;
+
+    /// Generate the only admissible sensitivity grid in deterministic
+    /// fraction-major, fold-minor order. This shared typed generator is used
+    /// by preflight and Strategy Core; neither owns a second grid policy.
+    pub fn sensitivity_configs(self) -> Result<Vec<PairSensitivityConfig>, &'static str> {
+        let Self::SensitivityWalkForwardV1 {
+            fraction_start_bps,
+            fraction_step_bps,
+            fraction_count,
+            folds_start,
+            folds_count,
+        } = self
+        else {
+            return Err("SENSITIVITY_MODEL_REQUIRED");
+        };
+        if fraction_count == 0 {
+            return Err("INVALID_FRACTION_COUNT");
+        }
+        if folds_count == 0 {
+            return Err("INVALID_FOLDS_COUNT");
+        }
+        if fraction_count
+            .checked_mul(folds_count)
+            .is_none_or(|count| count > Self::MAX_SENSITIVITY_CONFIGS)
+        {
+            return Err("SENSITIVITY_CONFIG_LIMIT");
+        }
+        if (fraction_count == 1 && fraction_step_bps != 0)
+            || (fraction_count > 1 && fraction_step_bps == 0)
+        {
+            return Err("INVALID_FRACTION_STEP_BPS");
+        }
+        let mut configs = Vec::with_capacity(usize::from(fraction_count * folds_count));
+        for fraction_index in 0..fraction_count {
+            let fraction = u32::from(fraction_start_bps)
+                .checked_add(u32::from(fraction_step_bps) * u32::from(fraction_index))
+                .ok_or("INVALID_TRAIN_FRACTION_BPS")?;
+            if !(u32::from(Self::MIN_TRAIN_FRACTION_BPS)
+                ..=u32::from(Self::MAX_TRAIN_FRACTION_BPS))
+                .contains(&fraction)
+            {
+                return Err("INVALID_TRAIN_FRACTION_BPS");
+            }
+            for fold_index in 0..folds_count {
+                let folds = folds_start
+                    .checked_add(fold_index)
+                    .ok_or("INVALID_FOLD_COUNT")?;
+                if !(Self::MIN_WALK_FORWARD_FOLDS..=Self::MAX_WALK_FORWARD_FOLDS)
+                    .contains(&folds)
+                {
+                    return Err("INVALID_FOLD_COUNT");
+                }
+                configs.push(PairSensitivityConfig {
+                    train_fraction_bps: fraction as u16,
+                    folds,
+                });
+            }
+        }
+        Ok(configs)
+    }
 
     pub fn validate(self) -> Result<(), &'static str> {
         match self {
@@ -301,13 +389,15 @@ impl PairResidualModel {
             Self::FixedReturnBeta { .. } => Err("INVALID_DIMENSIONLESS_BETA"),
             Self::TrainPrefixReturnOlsV1 { train_fraction_bps }
             | Self::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps }
+            | Self::LaggedReturnOlsV1 { train_fraction_bps }
                 if (Self::MIN_TRAIN_FRACTION_BPS..=Self::MAX_TRAIN_FRACTION_BPS)
                     .contains(&train_fraction_bps) =>
             {
                 Ok(())
             }
             Self::TrainPrefixReturnOlsV1 { .. }
-            | Self::TrainPrefixReturnOlsDiagnosticsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
+            | Self::TrainPrefixReturnOlsDiagnosticsV1 { .. }
+            | Self::LaggedReturnOlsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
             Self::ExpandingWalkForwardReturnOlsV1 {
                 train_fraction_bps,
                 folds,
@@ -323,6 +413,9 @@ impl PairResidualModel {
                 } else {
                     Ok(())
                 }
+            }
+            Self::SensitivityWalkForwardV1 { .. } => {
+                self.sensitivity_configs().map(|_| ())
             }
         }
     }
@@ -889,54 +982,123 @@ impl ResearchRequest {
         {
             return Err("research.pair_residual_study.quote_currency:MISMATCH".into());
         }
-        let model_field = match model {
-            PairResidualModel::FixedReturnBeta { .. } => "beta",
-            PairResidualModel::TrainPrefixReturnOlsV1 { .. }
-            | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. } => "train_fraction_bps",
-            PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
-                train_fraction_bps, ..
-            } if !(PairResidualModel::MIN_TRAIN_FRACTION_BPS
-                ..=PairResidualModel::MAX_TRAIN_FRACTION_BPS)
-                .contains(train_fraction_bps) =>
-            {
-                "train_fraction_bps"
-            }
-            PairResidualModel::ExpandingWalkForwardReturnOlsV1 { .. } => "folds",
-        };
         model.validate().map_err(|reason| {
+            let model_field = match model {
+                PairResidualModel::FixedReturnBeta { .. } => "beta",
+                PairResidualModel::TrainPrefixReturnOlsV1 { .. }
+                | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }
+                | PairResidualModel::LaggedReturnOlsV1 { .. } => "train_fraction_bps",
+                PairResidualModel::ExpandingWalkForwardReturnOlsV1 { .. }
+                    if reason == "INVALID_TRAIN_FRACTION_BPS" =>
+                {
+                    "train_fraction_bps"
+                }
+                PairResidualModel::ExpandingWalkForwardReturnOlsV1 { .. } => "folds",
+                PairResidualModel::SensitivityWalkForwardV1 { .. } => match reason {
+                    "INVALID_FRACTION_COUNT" => "fraction_count",
+                    "INVALID_FOLDS_COUNT" => "folds_count",
+                    "INVALID_FRACTION_STEP_BPS" => "fraction_step_bps",
+                    "INVALID_TRAIN_FRACTION_BPS" => "fraction_start_bps",
+                    "INVALID_FOLD_COUNT" => "folds_start",
+                    _ => "grid",
+                },
+            };
             format!("research.pair_residual_study.model.{model_field}:{reason}")
         })?;
-        if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
-        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps }
-        | PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
-            train_fraction_bps, ..
-        } = model
-        {
+        let (configs, is_sensitivity, is_lagged) = match model {
+            PairResidualModel::FixedReturnBeta { .. } => (Vec::new(), false, false),
+            PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
+            | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } => (
+                vec![(u64::from(*train_fraction_bps), None)],
+                false,
+                false,
+            ),
+            PairResidualModel::LaggedReturnOlsV1 { train_fraction_bps } => (
+                vec![(u64::from(*train_fraction_bps), None)],
+                false,
+                true,
+            ),
+            PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+                train_fraction_bps,
+                folds,
+            } => (
+                vec![(u64::from(*train_fraction_bps), Some(*folds))],
+                false,
+                false,
+            ),
+            PairResidualModel::SensitivityWalkForwardV1 { .. } => (
+                model
+                    .sensitivity_configs()
+                    .map_err(str::to_owned)?
+                    .into_iter()
+                    .map(|config| (u64::from(config.train_fraction_bps), Some(config.folds)))
+                    .collect(),
+                true,
+                false,
+            ),
+        };
+        if !configs.is_empty() {
+            let mut sensitivity_fold_bar_work = 0u64;
             // A train prefix with <= 30 native bars can yield at most 29
             // adjacent return pairs, even with completely available sources.
             // Actual complete pairs are verified by Strategy Core after the
             // SHA-pinned sources pass admission; this cheap impossible-case
             // refusal runs before a durable SQL job is created.
             let native_bars = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
-            let train_bars = native_bars * u64::from(*train_fraction_bps) / 10_000;
-            if train_bars <= PairResidualModel::MIN_TRAIN_PAIRS {
-                return Err(
-                    "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
-                        .into(),
-                );
-            }
-            if let PairResidualModel::ExpandingWalkForwardReturnOlsV1 { folds, .. } = model {
-                // Partition on the original native source grid, before any
-                // source availability can be observed; reject impossible
-                // folds without creating an SQL job or contacting the venue.
+            for (fraction_bps, folds) in configs {
+                let train_bars = native_bars
+                    .checked_mul(fraction_bps)
+                    .ok_or("research.pair_residual_study.model:RESOURCE_LIMIT")? / 10_000;
+                // The first eligible lagged target needs two earlier closes;
+                // native training must contain at least 33 bars before a fit
+                // is even possible, regardless of missing observations.
+                let required_train_bars =
+                    PairResidualModel::MIN_TRAIN_PAIRS + if is_lagged { 2 } else { 0 };
+                if train_bars <= required_train_bars {
+                    let field = if is_sensitivity {
+                        "grid"
+                    } else {
+                        "train_fraction_bps"
+                    };
+                    return Err(format!(
+                        "research.pair_residual_study.model.{field}:INSUFFICIENT_TRAIN_GRID"
+                    ));
+                }
                 let holdout_bars = native_bars - train_bars;
-                if holdout_bars
-                    < PairResidualModel::MIN_WALK_FORWARD_HOLDOUT_BARS * u64::from(*folds)
-                {
+                if is_lagged && holdout_bars < 30 {
                     return Err(
-                        "research.pair_residual_study.model.folds:INSUFFICIENT_HOLDOUT_FOLD_GRID"
+                        "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_HOLDOUT_GRID"
                             .into(),
                     );
+                }
+                if let Some(folds) = folds {
+                    // Partition on the original native source grid, before
+                    // source availability can be observed. This rejection
+                    // precedes creation of any SQL job or venue contact.
+                    if holdout_bars
+                        < PairResidualModel::MIN_WALK_FORWARD_HOLDOUT_BARS * u64::from(folds)
+                    {
+                        let field = if is_sensitivity { "grid" } else { "folds" };
+                        return Err(format!(
+                            "research.pair_residual_study.model.{field}:INSUFFICIENT_HOLDOUT_FOLD_GRID"
+                        ));
+                    }
+                    if is_sensitivity {
+                        let fold_work = native_bars
+                            .checked_mul(u64::from(folds))
+                            .ok_or("research.pair_residual_study.model.grid:RESOURCE_LIMIT")?;
+                        sensitivity_fold_bar_work = sensitivity_fold_bar_work
+                            .checked_add(fold_work)
+                            .ok_or("research.pair_residual_study.model.grid:RESOURCE_LIMIT")?;
+                        if sensitivity_fold_bar_work
+                            > PairResidualModel::MAX_TOTAL_FOLD_BAR_EVALUATIONS
+                        {
+                            return Err(
+                                "research.pair_residual_study.model.grid:SENSITIVITY_WORK_LIMIT"
+                                    .into(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -1743,6 +1905,140 @@ mod pair_residual_study_contract_tests {
                 format!("research.pair_residual_study.model.{field}:{issue}")
             );
         }
+    }
+
+    fn pair_native_bars(mut payload: Value, bars: u64) -> Value {
+        payload["primary"]["start_ms"] = json!(0);
+        payload["secondary"]["start_ms"] = json!(0);
+        payload["primary"]["end_ms"] = json!(bars * 300_000);
+        payload["secondary"]["end_ms"] = json!(bars * 300_000);
+        payload
+    }
+
+    #[test]
+    fn sensitivity_matrix_is_a_strict_bounded_deterministic_cartesian_contract() {
+        let mut valid = pair_native_bars(request(), 1_200);
+        valid["model"] = json!({
+            "kind":"sensitivity_walk_forward_v1",
+            "fraction_start_bps":6000,
+            "fraction_step_bps":1000,
+            "fraction_count":3,
+            "folds_start":2,
+            "folds_count":2,
+        });
+        let decoded: ResearchRequest = serde_json::from_value(valid.clone()).unwrap();
+        assert!(decoded.valid());
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), valid);
+        let ResearchRequest::PairResidualStudy { model, .. } = decoded else {
+            panic!("expected typed pair study")
+        };
+        let expected = [(6000, 2), (6000, 3), (7000, 2), (7000, 3), (8000, 2), (8000, 3)];
+        assert_eq!(
+            model.sensitivity_configs().unwrap(),
+            expected
+                .into_iter()
+                .map(|(train_fraction_bps, folds)| PairSensitivityConfig {
+                    train_fraction_bps,
+                    folds,
+                })
+                .collect::<Vec<_>>()
+        );
+
+        for (change, field, reason) in [
+            (json!({"fraction_count":0}), "fraction_count", "INVALID_FRACTION_COUNT"),
+            (json!({"folds_count":0}), "folds_count", "INVALID_FOLDS_COUNT"),
+            (json!({"fraction_count":5,"folds_count":2}), "grid", "SENSITIVITY_CONFIG_LIMIT"),
+            (json!({"fraction_count":2,"fraction_step_bps":0}), "fraction_step_bps", "INVALID_FRACTION_STEP_BPS"),
+            (json!({"fraction_count":1,"fraction_step_bps":10}), "fraction_step_bps", "INVALID_FRACTION_STEP_BPS"),
+            (json!({"fraction_start_bps":9000,"fraction_step_bps":100,"fraction_count":2}), "fraction_start_bps", "INVALID_TRAIN_FRACTION_BPS"),
+            (json!({"folds_start":4,"folds_count":2}), "folds_start", "INVALID_FOLD_COUNT"),
+        ] {
+            let mut payload = valid.clone();
+            for (key, value) in change.as_object().unwrap() {
+                payload["model"][key.as_str()] = value.clone();
+            }
+            assert_eq!(
+                invalid_reason(payload),
+                format!("research.pair_residual_study.model.{field}:{reason}")
+            );
+        }
+        for invalid in [
+            json!({"kind":"sensitivity_walk_forward_v1","fraction_start_bps":6000}),
+            json!({"kind":"sensitivity_walk_forward_v1","fraction_start_bps":6000,"fraction_step_bps":1000,"fraction_count":2,"folds_start":2,"folds_count":"2"}),
+            json!({"kind":"sensitivity_walk_forward_v1","fraction_start_bps":6000,"fraction_step_bps":1000,"fraction_count":2,"folds_start":2,"folds_count":2,"future_price":true}),
+        ] {
+            let mut payload = valid.clone();
+            payload["model"] = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(payload).is_err());
+        }
+    }
+
+    #[test]
+    fn sensitivity_preflight_rejects_every_impossible_grid_and_total_work_before_sql() {
+        let mut payload = pair_native_bars(request(), 120);
+        payload["model"] = json!({
+            "kind":"sensitivity_walk_forward_v1",
+            "fraction_start_bps":5000,"fraction_step_bps":0,"fraction_count":1,
+            "folds_start":2,"folds_count":2,
+        });
+        assert_eq!(
+            invalid_reason(payload.clone()),
+            "research.pair_residual_study.model.grid:INSUFFICIENT_HOLDOUT_FOLD_GRID"
+        );
+        payload["model"]["folds_count"] = json!(1);
+        payload = pair_native_bars(payload, 40);
+        assert_eq!(
+            invalid_reason(payload.clone()),
+            "research.pair_residual_study.model.grid:INSUFFICIENT_TRAIN_GRID"
+        );
+        payload = pair_native_bars(payload, 450_000);
+        payload["model"]["fraction_step_bps"] = json!(100);
+        payload["model"]["fraction_count"] = json!(2);
+        payload["model"]["folds_count"] = json!(3);
+        assert_eq!(
+            invalid_reason(payload),
+            "research.pair_residual_study.model.grid:SENSITIVITY_WORK_LIMIT"
+        );
+    }
+
+    #[test]
+    fn lagged_return_ols_has_strict_train_and_holdout_admission() {
+        let mut payload = pair_native_bars(request(), 300);
+        payload["model"] = json!({
+            "kind":"lagged_return_ols_v1","train_fraction_bps":7000,
+        });
+        let decoded: ResearchRequest = serde_json::from_value(payload.clone()).unwrap();
+        assert!(decoded.valid());
+        assert_eq!(serde_json::to_value(decoded).unwrap(), payload);
+        for (bars, reason) in [
+            (64_u64, "INSUFFICIENT_TRAIN_GRID"),
+            (90_u64, "INSUFFICIENT_HOLDOUT_GRID"),
+        ] {
+            let mut invalid = pair_native_bars(payload.clone(), bars);
+            if bars == 90 {
+                invalid["model"]["train_fraction_bps"] = json!(9000);
+            } else {
+                invalid["model"]["train_fraction_bps"] = json!(5000);
+            }
+            assert_eq!(
+                invalid_reason(invalid),
+                format!("research.pair_residual_study.model.train_fraction_bps:{reason}")
+            );
+        }
+        for invalid in [
+            json!({"kind":"lagged_return_ols_v1"}),
+            json!({"kind":"lagged_return_ols_v1","train_fraction_bps":"7000"}),
+            json!({"kind":"lagged_return_ols_v1","train_fraction_bps":7000,"lag_bars":0}),
+        ] {
+            let mut bad = payload.clone();
+            bad["model"] = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());
+        }
+        payload["model"]["train_fraction_bps"] = json!(9001);
+        assert_eq!(
+            invalid_reason(payload),
+            "research.pair_residual_study.model.train_fraction_bps:INVALID_TRAIN_FRACTION_BPS"
+        );
     }
 
     #[test]

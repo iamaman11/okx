@@ -123,6 +123,20 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1a3c2.expanding-return-ols-v1",
             "analytics/semantic/684.p1a3c2.causal-native-grid-walk-forward-v1",
         ),
+        ResearchRequest::PairResidualStudy {
+            model: PairResidualModel::SensitivityWalkForwardV1 { .. },
+            ..
+        } => (
+            "analytics/684.p1a3c3.sensitivity-grid-v1",
+            "analytics/semantic/684.p1a3c3.independent-unranked-walk-forward-v1",
+        ),
+        ResearchRequest::PairResidualStudy {
+            model: PairResidualModel::LaggedReturnOlsV1 { .. },
+            ..
+        } => (
+            "analytics/684.p1a3c3.lagged-return-ols-v1",
+            "analytics/semantic/684.p1a3c3.prior-closed-bar-frozen-train-ols-v1",
+        ),
         ResearchRequest::JointGraphStudy { .. } => (
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",
@@ -1366,5 +1380,48 @@ mod t09_currency_batch_tests {
             independent_replay_currency_totals(&forged).unwrap_err(),
             "REPLAY_ECONOMIC_AUDIT_FUNDING_SIGN_MISMATCH"
         );
+    }
+
+    #[test]
+    fn pair_a3c3_versions_are_distinct_from_legacy_and_each_other() {
+        let port = JointPinnedPort {
+            instrument: "ETH-USDT".into(),
+            timeframe_ms: 300_000,
+            start_ms: 0,
+            end_ms: 300_000 * 300,
+            artifact_id: "f".repeat(64),
+        };
+        let request = |model| ResearchRequest::PairResidualStudy {
+            idempotency_key: "version-identity".into(),
+            primary: port.clone(),
+            secondary: port.clone(),
+            model,
+            data_mode: ResearchDataMode::Counterfactual,
+        };
+        let legacy = research_job_versions(&request(
+            PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+                train_fraction_bps: 7_000,
+                folds: 2,
+            },
+        ));
+        let sensitivity = research_job_versions(&request(
+            PairResidualModel::SensitivityWalkForwardV1 {
+                fraction_start_bps: 6_000,
+                fraction_step_bps: 1_000,
+                fraction_count: 2,
+                folds_start: 2,
+                folds_count: 2,
+            },
+        ));
+        let lagged = research_job_versions(&request(
+            PairResidualModel::LaggedReturnOlsV1 { train_fraction_bps: 7_000 },
+        ));
+        assert_ne!(legacy, sensitivity);
+        assert_ne!(legacy, lagged);
+        assert_ne!(sensitivity, lagged);
+        assert_ne!(sensitivity.0, "analytics/448.1");
+        assert_ne!(lagged.0, "analytics/448.1");
+        assert!(sensitivity.1.contains("independent-unranked"));
+        assert!(lagged.1.contains("prior-closed-bar"));
     }
 }

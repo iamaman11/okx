@@ -578,6 +578,70 @@ for(const [index,bad] of badWalkForwardPairs.entries())
  fail(!validTool('research',bad),`P1-A3c2 refuses untyped, impossible or trading fold ${index}`);
 payloadFixtures.push({tool:'research',action:'pair_residual_study_expanding_walk_forward_v1',
  positive:walkForwardPair,negative:[badWalkForwardPairs[2],badWalkForwardPairs[7],badWalkForwardPairs[8]]});
+// P1-A3c3: strict fraction-major / fold-minor sensitivity matrix. Only the
+// immutable native Research owner evaluates the eight-or-fewer configurations.
+const sensitivityPair={...walkForwardPair,model:{kind:'sensitivity_walk_forward_v1',
+ fraction_start_bps:6000,fraction_step_bps:1000,fraction_count:2,folds_start:2,folds_count:2}};
+fail(validTool('research',sensitivityPair),'P1-A3c3 bounded 2x2 sensitivity grid accepted');
+for(const config of [
+ {fraction_start_bps:5000,fraction_step_bps:0,fraction_count:1,folds_start:2,folds_count:1},
+ {fraction_start_bps:6000,fraction_step_bps:500,fraction_count:3,folds_start:2,folds_count:2},
+ {fraction_start_bps:5000,fraction_step_bps:500,fraction_count:4,folds_start:2,folds_count:2},
+])fail(validTool('research',{...sensitivityPair,model:{kind:'sensitivity_walk_forward_v1',...config}}),
+ 'P1-A3c3 accepts deterministic typed grids with 1..8 configurations');
+const sensitivityNegatives=[
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_count:0}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_count:5}},
+ {...sensitivityPair,model:{...sensitivityPair.model,folds_count:0}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_count:3,folds_count:3}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_step_bps:0}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_count:1}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_start_bps:9000}},
+ {...sensitivityPair,model:{...sensitivityPair.model,folds_start:4}},
+ {...sensitivityPair,model:{...sensitivityPair.model,folds_count:'2'}},
+ {...sensitivityPair,model:{...sensitivityPair.model,fraction_start_bps:6000.5}},
+ {...sensitivityPair,model:{...sensitivityPair.model,trade:true}},
+ {...sensitivityPair,primary:{...sensitivityPair.primary,end_ms:24_000_000},
+  secondary:{...sensitivityPair.secondary,end_ms:24_000_000}},
+ {...sensitivityPair,primary:{...sensitivityPair.primary,timeframe_ms:60_000,end_ms:30_000_000_000},
+  secondary:{...sensitivityPair.secondary,timeframe_ms:60_000,end_ms:30_000_000_000},
+  model:{...sensitivityPair.model,fraction_start_bps:5000,fraction_step_bps:500,
+   fraction_count:4,folds_start:3,folds_count:2}},
+ {...sensitivityPair,data_mode:'historical_observed'},
+];
+for(const [index,bad] of sensitivityNegatives.entries())
+ fail(!validTool('research',bad),`P1-A3c3 rejects noncanonical/impossible/overbudget/untyped sensitivity ${index}`);
+payloadFixtures.push({tool:'research',action:'pair_residual_study_sensitivity_walk_forward_v1',
+ positive:sensitivityPair,negative:sensitivityNegatives});
+// Lag-one return features are known only after the *previous* close; native
+// train needs >=33 bars and holdout >=30. No current-close predictor is legal.
+const laggedPair={...walkForwardPair,model:{kind:'lagged_return_ols_v1',train_fraction_bps:7000}};
+fail(validTool('research',laggedPair),'P1-A3c3 causal lagged-return OLS accepted');
+const laggedNegatives=[
+ {...laggedPair,model:{kind:'lagged_return_ols_v1'}},
+ {...laggedPair,model:{...laggedPair.model,train_fraction_bps:4999}},
+ {...laggedPair,model:{...laggedPair.model,train_fraction_bps:9001}},
+ {...laggedPair,model:{...laggedPair.model,train_fraction_bps:'7000'}},
+ {...laggedPair,model:{...laggedPair.model,predictor_lag_bars:0}},
+ {...laggedPair,model:{...laggedPair.model,feature_available_at:'current_close'}},
+ {...laggedPair,model:{...laggedPair.model,trade:true}},
+ {...laggedPair,primary:{...laggedPair.primary,end_ms:19_200_000},
+  secondary:{...laggedPair.secondary,end_ms:19_200_000},
+  model:{...laggedPair.model,train_fraction_bps:5000}},
+ {...laggedPair,primary:{...laggedPair.primary,end_ms:30_000_000},
+  secondary:{...laggedPair.secondary,end_ms:30_000_000},
+  model:{...laggedPair.model,train_fraction_bps:9000}},
+ {...laggedPair,data_mode:'historical_observed'},
+];
+for(const [index,bad] of laggedNegatives.entries())
+ fail(!validTool('research',bad),`P1-A3c3 refuses invalid/pre-close-leaking lagged model ${index}`);
+const minimumLagged={...laggedPair,
+ primary:{...laggedPair.primary,end_ms:19_800_000},
+ secondary:{...laggedPair.secondary,end_ms:19_800_000},
+ model:{kind:'lagged_return_ols_v1',train_fraction_bps:5000}};
+fail(validTool('research',minimumLagged),'P1-A3c3 accepts minimum 33 train + 33 holdout native bars');
+payloadFixtures.push({tool:'research',action:'pair_residual_study_lagged_return_ols_v1',
+ positive:laggedPair,negative:laggedNegatives});
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -753,8 +817,8 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
-   const [fixed,train,diagnostic,walkForward]=model.oneOf;
-   fail(!('join'in pair.properties)&&model.oneOf.length===4&&
+   const [fixed,train,diagnostic,walkForward,sensitivity,lagged]=model.oneOf;
+   fail(!('join'in pair.properties)&&model.oneOf.length===6&&
       fixed.additionalProperties===false&&fixed.properties.kind.const==='fixed_return_beta'&&
       fixed.properties.beta.type==='number'&&fixed.properties.beta.minimum===-1000&&
       fixed.properties.beta.maximum===1000&&train.additionalProperties===false&&
@@ -775,8 +839,24 @@ for(const tool of PUBLIC_TOOLS as any[]){
       walkForward.properties.folds.type==='integer'&&
       walkForward.properties.folds.minimum===2&&
       walkForward.properties.folds.maximum===4&&
+      sensitivity.additionalProperties===false&&
+      sensitivity.properties.kind.const==='sensitivity_walk_forward_v1'&&
+      sensitivity.properties.fraction_start_bps.minimum===5000&&
+      sensitivity.properties.fraction_start_bps.maximum===9000&&
+      sensitivity.properties.fraction_step_bps.minimum===0&&
+      sensitivity.properties.fraction_step_bps.maximum===4000&&
+      sensitivity.properties.fraction_count.minimum===1&&
+      sensitivity.properties.fraction_count.maximum===8&&
+      sensitivity.properties.folds_start.minimum===2&&
+      sensitivity.properties.folds_start.maximum===4&&
+      sensitivity.properties.folds_count.minimum===1&&
+      sensitivity.properties.folds_count.maximum===3&&
+      lagged.additionalProperties===false&&
+      lagged.properties.kind.const==='lagged_return_ols_v1'&&
+      lagged.properties.train_fraction_bps.minimum===5000&&
+      lagged.properties.train_fraction_bps.maximum===9000&&
       pair.properties.data_mode.enum[0]==='counterfactual',
-      'P1-A3c2 public schema exposes bounded expanding fold OLS without trading authority');
+      'P1-A3c3 public schema exposes bounded sensitivity and lagged OLS without trading authority');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

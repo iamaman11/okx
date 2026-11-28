@@ -109,8 +109,17 @@ const trainPrefixReturnOlsDiagnosticsV1=object({kind:{const:'train_prefix_return
 // This is NOT a pre-close price forecast or a trading signal.
 const expandingWalkForwardReturnOlsV1=object({kind:{const:'expanding_walk_forward_return_ols_v1'},
  train_fraction_bps:integer(5000,9000),folds:integer(2,4)});
+// P1-A3c3: bounded deterministic fraction-major/fold-minor grid. Native
+// validation remains authoritative for resource, source and time admission.
+const sensitivityWalkForwardV1=object({kind:{const:'sensitivity_walk_forward_v1'},
+ fraction_start_bps:integer(5000,9000),fraction_step_bps:integer(0,4000),
+ fraction_count:integer(1,8),folds_start:integer(2,4),folds_count:integer(1,3)});
+// The secondary return predictor is from the previous *closed* bar, not the
+// concurrent target close. Publication-time proof and trading are unavailable.
+const laggedReturnOlsV1=object({kind:{const:'lagged_return_ols_v1'},
+ train_fraction_bps:integer(5000,9000)});
 const pairResidualStudy=action('pair_residual_study',{idempotency_key:token,
- primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1,trainPrefixReturnOlsDiagnosticsV1,expandingWalkForwardReturnOlsV1]},
+ primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1,trainPrefixReturnOlsDiagnosticsV1,expandingWalkForwardReturnOlsV1,sensitivityWalkForwardV1,laggedReturnOlsV1]},
  data_mode:choice('counterfactual')});
 const exactSigned={type:'string',pattern:'^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$',maxLength:29};
 const economicAmount=object({currency:text(16),amount:exactSigned});
@@ -383,14 +392,43 @@ function validJointPinnedPorts(args:Record<string,unknown>):boolean {
  const firstBars=(Number(primary.end_ms)-Number(primary.start_ms))/Number(primary.timeframe_ms);
  const secondBars=(Number(secondary.end_ms)-Number(secondary.start_ms))/Number(secondary.timeframe_ms);
  if(args.action==='pair_residual_study'&&isObject(args.model)&&
-    ['train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1','expanding_walk_forward_return_ols_v1'].includes(String(args.model.kind))&&
+    ['train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1','expanding_walk_forward_return_ols_v1','lagged_return_ols_v1'].includes(String(args.model.kind))&&
     Number.isInteger(args.model.train_fraction_bps)&&
-    Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<=30)return false;
+    Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<=
+      (args.model.kind==='lagged_return_ols_v1'?32:30))return false;
+ if(args.action==='pair_residual_study'&&isObject(args.model)&&
+    args.model.kind==='lagged_return_ols_v1'&&
+    Number.isInteger(args.model.train_fraction_bps)&&
+    firstBars-Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<30)return false;
  if(args.action==='pair_residual_study'&&isObject(args.model)&&
     args.model.kind==='expanding_walk_forward_return_ols_v1'&&
     Number.isInteger(args.model.train_fraction_bps)&&Number.isInteger(args.model.folds)&&
     firstBars-Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<
       30*Number(args.model.folds))return false;
+ if(args.action==='pair_residual_study'&&isObject(args.model)&&
+    args.model.kind==='sensitivity_walk_forward_v1'){
+  const model=args.model;
+  if(![model.fraction_start_bps,model.fraction_step_bps,model.fraction_count,
+        model.folds_start,model.folds_count].every(Number.isSafeInteger))return false;
+  const start=Number(model.fraction_start_bps),step=Number(model.fraction_step_bps);
+  const fractions=Number(model.fraction_count),foldStart=Number(model.folds_start);
+  const foldCount=Number(model.folds_count);
+  if(fractions<1||fractions>8||foldCount<1||foldCount>3||fractions*foldCount>8||
+     start<5000||start>9000||step<0||step>4000||
+     (fractions===1?step!==0:step===0)||
+     start+(fractions-1)*step>9000||foldStart<2||foldStart+foldCount-1>4)return false;
+  let work=0;
+  for(let i=0;i<fractions;i++){
+   const fraction=start+i*step;
+   const train=Math.floor(firstBars*fraction/10000);
+   for(let j=0;j<foldCount;j++){
+    const folds=foldStart+j;
+    if(train<=30||firstBars-train<30*folds)return false;
+    work+=firstBars*folds;
+    if(work>8_000_000)return false;
+   }
+  }
+ }
  return firstBars>0&&secondBars>0&&firstBars+secondBars<=1_000_000;
 }
 function validJointGraphStudy(args:Record<string,unknown>):boolean {
