@@ -47,19 +47,82 @@ pub(crate) trait PublicGet: Send + Sync {
     fn get(&self, path: &'static str, parameters: Vec<(&'static str, String)>) -> GetFuture<'_>;
 }
 
+/// Admission for the standalone Research public transport, NOT an OKX rate
+/// window. The installed host uses the existing per-endpoint RateBudget;
+/// this standalone source only bounds simultaneous in-flight HTTP bodies.
+struct TransportAdmission {
+    global: tokio::sync::Semaphore,
+    waiting: tokio::sync::Semaphore,
+    candles: tokio::sync::Semaphore,
+    trades: tokio::sync::Semaphore,
+    funding: tokio::sync::Semaphore,
+    reference: tokio::sync::Semaphore,
+    other: tokio::sync::Semaphore,
+}
+
+impl TransportAdmission {
+    fn new() -> Self {
+        Self {
+            global: tokio::sync::Semaphore::new(4),
+            waiting: tokio::sync::Semaphore::new(32),
+            candles: tokio::sync::Semaphore::new(2),
+            trades: tokio::sync::Semaphore::new(2),
+            funding: tokio::sync::Semaphore::new(1),
+            reference: tokio::sync::Semaphore::new(1),
+            other: tokio::sync::Semaphore::new(2),
+        }
+    }
+
+    fn group(&self, path: &str) -> &tokio::sync::Semaphore {
+        match path {
+            PUBLIC_CANDLES_PATH => &self.candles,
+            "/api/v5/market/trades" | "/api/v5/market/history-trades" => &self.trades,
+            "/api/v5/public/funding-rate-history" => &self.funding,
+            "/api/v5/public/instruments" => &self.reference,
+            _ => &self.other,
+        }
+    }
+
+    async fn acquire<'a>(
+        &'a self,
+        path: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<
+        (
+            tokio::sync::SemaphorePermit<'a>,
+            tokio::sync::SemaphorePermit<'a>,
+        ),
+        String,
+    > {
+        let _waiting = self
+            .waiting
+            .try_acquire()
+            .map_err(|_| "RESEARCH_PUBLIC_ADMISSION_QUEUE_FULL")?;
+        let group = tokio::time::timeout_at(deadline, self.group(path).acquire())
+            .await
+            .map_err(|_| "RESEARCH_PUBLIC_ADMISSION_TIMEOUT")?
+            .map_err(|_| "RESEARCH_PUBLIC_ADMISSION_CLOSED")?;
+        let global = tokio::time::timeout_at(deadline, self.global.acquire())
+            .await
+            .map_err(|_| "RESEARCH_PUBLIC_ADMISSION_TIMEOUT")?
+            .map_err(|_| "RESEARCH_PUBLIC_ADMISSION_CLOSED")?;
+        Ok((group, global))
+    }
+}
+
 struct BoundedHttpsGet {
     client: reqwest::Client,
-    permits: tokio::sync::Semaphore,
+    admission: TransportAdmission,
 }
 
 impl PublicGet for BoundedHttpsGet {
     fn get(&self, path: &'static str, parameters: Vec<(&'static str, String)>) -> GetFuture<'_> {
         Box::pin(async move {
             let max_body_bytes = public_body_limit(path, &parameters);
-            let _permit = tokio::time::timeout(Duration::from_secs(5), self.permits.acquire())
-                .await
-                .map_err(|_| "OKX rate/backpressure defer: standalone request capacity")?
-                .map_err(|_| "RESEARCH_PUBLIC_TRANSPORT_FAILED")?;
+            let _permit = self
+                .admission
+                .acquire(path, tokio::time::Instant::now() + Duration::from_secs(5))
+                .await?;
             let mut response = self
                 .client
                 .get(format!("{PUBLIC_ORIGIN}{path}"))
@@ -114,7 +177,7 @@ impl IndependentOkxPublicSource {
         Ok(Self {
             get: Arc::new(BoundedHttpsGet {
                 client,
-                permits: tokio::sync::Semaphore::new(4),
+                admission: TransportAdmission::new(),
             }),
             public_market_ws: Default::default(),
             #[cfg(test)]
@@ -565,6 +628,106 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{test_support::RecordedGet, *};
+
+    #[tokio::test]
+    async fn standalone_transport_admission_is_grouped_not_venue_rate_limiting() {
+        let admission = TransportAdmission::new();
+        let deadline = || tokio::time::Instant::now() + Duration::from_secs(1);
+        let candle_one = admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
+        let candle_two = admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
+        let blocked = admission
+            .acquire(
+                PUBLIC_CANDLES_PATH,
+                tokio::time::Instant::now() + Duration::from_millis(20),
+            )
+            .await
+            .err();
+        assert_eq!(
+            blocked.as_deref(),
+            Some("RESEARCH_PUBLIC_ADMISSION_TIMEOUT")
+        );
+        // Saturated history-candle readers do not consume the other endpoint
+        // group; this is a concurrency bound, not an OKX rate window.
+        let funding = admission
+            .acquire("/api/v5/public/funding-rate-history", deadline())
+            .await
+            .unwrap();
+        drop(funding);
+        drop(candle_one);
+        let _reacquired = admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
+        drop(candle_two);
+    }
+
+    #[tokio::test]
+    async fn standalone_transport_waiters_are_bounded_before_network() {
+        let mut admission = TransportAdmission::new();
+        admission.waiting = tokio::sync::Semaphore::new(0);
+        let err = admission
+            .acquire(
+                PUBLIC_CANDLES_PATH,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .err();
+        assert_eq!(err.as_deref(), Some("RESEARCH_PUBLIC_ADMISSION_QUEUE_FULL"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_standalone_waiter_releases_admission_slot() {
+        let admission = Arc::new(TransportAdmission::new());
+        let hold_a = admission
+            .acquire(
+                PUBLIC_CANDLES_PATH,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        let hold_b = admission
+            .acquire(
+                PUBLIC_CANDLES_PATH,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        let waiting = admission.clone();
+        let task = tokio::spawn(async move {
+            waiting
+                .acquire(
+                    PUBLIC_CANDLES_PATH,
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                )
+                .await
+                .map(|_| ())
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while admission.waiting.available_permits() != 31 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(admission.waiting.available_permits(), 32);
+        drop(hold_a);
+        let _admitted = admission
+            .acquire(
+                PUBLIC_CANDLES_PATH,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        drop(hold_b);
+    }
 
     #[test]
     fn full_reference_get_has_separate_bounded_budget() {

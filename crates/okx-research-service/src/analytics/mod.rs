@@ -9,6 +9,7 @@ mod decision;
 mod economic_scenario;
 pub mod jobs;
 mod market;
+mod pinned_dataset;
 pub mod planner;
 mod research;
 mod resource_gate;
@@ -526,6 +527,10 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/artifact_job_fixtures.rs"]
 mod artifact_job_fixtures;
+
+#[cfg(test)]
+#[path = "tests/pinned_replay.rs"]
+mod pinned_replay;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {
