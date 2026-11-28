@@ -15,8 +15,7 @@ use std::sync::Arc;
 pub(super) const DATASET_SCHEMA: &str = "okx.research.dataset/398.2";
 pub(super) const SOURCE_KIND: &str = "confirmed_closed_candles";
 pub(super) const SOURCE_VERSION: &str = "okx.public.candles/v1";
-pub(super) const SOURCE_AVAILABILITY: &str =
-    "closed_bar_confirmed_publication_time_unverified";
+pub(super) const SOURCE_AVAILABILITY: &str = "closed_bar_confirmed_publication_time_unverified";
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PinnedExpected<'a> {
@@ -103,11 +102,7 @@ pub(super) fn read_dataset_pages(
     collect: bool,
     strict_spot_ohlcv: bool,
 ) -> Result<DatasetPages, String> {
-    if expected_bars == 0
-        || expected_bars > 1_000_000
-        || timeframe_ms == 0
-        || start_ms >= end_ms
-    {
+    if expected_bars == 0 || expected_bars > 1_000_000 || timeframe_ms == 0 || start_ms >= end_ms {
         return Err("DATASET_COUNT_OR_RANGE_INVALID".into());
     }
     if funding_projection.is_some_and(|rates| rates.len() != expected_bars) {
@@ -127,10 +122,7 @@ pub(super) fn read_dataset_pages(
     for (index, reference) in refs.iter().enumerate() {
         let id = reference.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
         let bars: Vec<Bar> = read_artifact(store, id)?;
-        if bars.is_empty()
-            || bars.len() > 4096
-            || (index + 1 < refs.len() && bars.len() != 4096)
-        {
+        if bars.is_empty() || bars.len() > 4096 || (index + 1 < refs.len() && bars.len() != 4096) {
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }
         for bar in &bars {
@@ -235,8 +227,8 @@ fn checked_dataset(
     // Only physical, individually confirmed OKX spot OHLCV bars have a
     // sufficiently established product/unit basis in this first contract.
     // A SWAP requires its own immutable reference/multiplier evidence.
-    let pair = SpotPair::from_instrument(expected.instrument)
-        .map_err(|_| "PINNED_DATASET_UNVERIFIED")?;
+    let pair =
+        SpotPair::from_instrument(expected.instrument).map_err(|_| "PINNED_DATASET_UNVERIFIED")?;
     let source = &typed.source;
     let basis = &typed.economic_basis;
     if source.venue != "okx"

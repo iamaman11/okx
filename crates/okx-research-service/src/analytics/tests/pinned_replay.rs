@@ -36,7 +36,9 @@ fn graph_request(key: &str, threshold: f64, pinned: Option<&str>) -> ResearchReq
 
 async fn completed(service: &AnalyticsService, request: ResearchRequest) -> String {
     let id = service.research(request).await.unwrap()["id"]
-        .as_str().unwrap().to_owned();
+        .as_str()
+        .unwrap()
+        .to_owned();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let job = service.jobs.get(&id).unwrap();
@@ -48,7 +50,9 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> Stri
                 _ => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
-    }).await.unwrap()
+    })
+    .await
+    .unwrap()
 }
 
 fn dataset_of(service: &AnalyticsService, result_id: &str) -> String {
@@ -61,19 +65,35 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let key = cache::SourceKey {
-        source:"candles".into(),instrument:"BTC-USDT".into(),
-        timeframe_ms:MS,start_ms:START,end_ms:END,closed_only:true,schema:1,
+        source: "candles".into(),
+        instrument: "BTC-USDT".into(),
+        timeframe_ms: MS,
+        start_ms: START,
+        end_ms: END,
+        closed_only: true,
+        schema: 1,
     };
-    service.sources.cache.load(key, || async {
-        Ok((1..=20).map(|index| {
-            let price = 100.0 + index as f64;
-            replay::Bar {
-                time:index*MS, open:price, high:price+1.0,
-                low:price-1.0, close:price+0.5, volume:10.0,
-                funding_rate:None,
-            }
-        }).collect())
-    }).await.unwrap();
+    service
+        .sources
+        .cache
+        .load(key, || async {
+            Ok((1..=20)
+                .map(|index| {
+                    let price = 100.0 + index as f64;
+                    replay::Bar {
+                        time: index * MS,
+                        open: price,
+                        high: price + 1.0,
+                        low: price - 1.0,
+                        close: price + 0.5,
+                        volume: 10.0,
+                        funding_rate: None,
+                    }
+                })
+                .collect())
+        })
+        .await
+        .unwrap();
 
     let original = completed(&service, graph_request("pinned-seed-live", 0.0, None)).await;
     let id = dataset_of(&service, &original);
@@ -95,10 +115,16 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         while service.begin_drain().await.unwrap().active_jobs != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     drop(service);
     let reopened = AnalyticsService::new(root.clone(), transport.client()).unwrap();
-    let c = completed(&reopened, graph_request("pinned-after-restart", 0.03, Some(&id))).await;
+    let c = completed(
+        &reopened,
+        graph_request("pinned-after-restart", 0.03, Some(&id)),
+    )
+    .await;
     assert_eq!(dataset_of(&reopened, &c), id);
     assert!(transport.routes.lock().unwrap().is_empty());
 
@@ -108,7 +134,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     if let ResearchRequest::GraphBacktest { instruments, .. } = &mut mismatch {
         *instruments = vec!["ETH-USDT".into()];
     }
-    assert_eq!(reopened.research(mismatch).await.unwrap_err(), "PINNED_DATASET_MISMATCH");
+    assert_eq!(
+        reopened.research(mismatch).await.unwrap_err(),
+        "PINNED_DATASET_MISMATCH"
+    );
     assert_eq!(reopened.jobs.snapshot().len(), before);
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(reopened);

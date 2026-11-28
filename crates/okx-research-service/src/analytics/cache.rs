@@ -185,7 +185,9 @@ mod tests {
         });
         started_rx.await.unwrap();
         let err = cache
-            .load(key, || async { panic!("single-flight must not fetch twice") })
+            .load(key, || async {
+                panic!("single-flight must not fetch twice")
+            })
             .await
             .err();
         assert_eq!(err.as_deref(), Some("SOURCE_ADMISSION_TIMEOUT"));

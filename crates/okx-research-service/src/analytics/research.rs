@@ -891,8 +891,12 @@ impl AnalyticsService {
                 return Err("PINNED_DATASET_INVALID".into());
             }
         }
-        let pinned_dataset_hash = pinned.as_ref().map(|dataset| dataset.metadata.dataset_hash.clone());
-        let pinned_dataset_id = pinned.as_ref().map(|dataset| dataset.metadata.dataset_id.clone());
+        let pinned_dataset_hash = pinned
+            .as_ref()
+            .map(|dataset| dataset.metadata.dataset_hash.clone());
+        let pinned_dataset_id = pinned
+            .as_ref()
+            .map(|dataset| dataset.metadata.dataset_id.clone());
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
         let artifact=self.cpu.run(cancel.clone(),move|c|{

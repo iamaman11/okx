@@ -191,7 +191,8 @@ fn failure_class(code: &str) -> FailureClass {
         "RESULT_EXPIRED_BY_7_DAY_RETENTION"
         | "JOB_CANCELLED"
         | "CANCELLED"
-        | "RESEARCH_INTERRUPTED" | "PINNED_DATASET_EXPIRED" => FailureClass::Lifecycle,
+        | "RESEARCH_INTERRUPTED"
+        | "PINNED_DATASET_EXPIRED" => FailureClass::Lifecycle,
         _ => FailureClass::Unclassified,
     }
 }

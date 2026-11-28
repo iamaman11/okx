@@ -87,10 +87,13 @@ impl TransportAdmission {
         &'a self,
         path: &str,
         deadline: tokio::time::Instant,
-    ) -> Result<(
-        tokio::sync::SemaphorePermit<'a>,
-        tokio::sync::SemaphorePermit<'a>,
-    ), String> {
+    ) -> Result<
+        (
+            tokio::sync::SemaphorePermit<'a>,
+            tokio::sync::SemaphorePermit<'a>,
+        ),
+        String,
+    > {
         let _waiting = self
             .waiting
             .try_acquire()
@@ -630,8 +633,14 @@ mod tests {
     async fn standalone_transport_admission_is_grouped_not_venue_rate_limiting() {
         let admission = TransportAdmission::new();
         let deadline = || tokio::time::Instant::now() + Duration::from_secs(1);
-        let candle_one = admission.acquire(PUBLIC_CANDLES_PATH, deadline()).await.unwrap();
-        let candle_two = admission.acquire(PUBLIC_CANDLES_PATH, deadline()).await.unwrap();
+        let candle_one = admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
+        let candle_two = admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
         let blocked = admission
             .acquire(
                 PUBLIC_CANDLES_PATH,
@@ -639,7 +648,10 @@ mod tests {
             )
             .await
             .err();
-        assert_eq!(blocked.as_deref(), Some("RESEARCH_PUBLIC_ADMISSION_TIMEOUT"));
+        assert_eq!(
+            blocked.as_deref(),
+            Some("RESEARCH_PUBLIC_ADMISSION_TIMEOUT")
+        );
         // Saturated history-candle readers do not consume the other endpoint
         // group; this is a concurrency bound, not an OKX rate window.
         let funding = admission
@@ -648,7 +660,10 @@ mod tests {
             .unwrap();
         drop(funding);
         drop(candle_one);
-        admission.acquire(PUBLIC_CANDLES_PATH, deadline()).await.unwrap();
+        admission
+            .acquire(PUBLIC_CANDLES_PATH, deadline())
+            .await
+            .unwrap();
         drop(candle_two);
     }
 

@@ -202,7 +202,9 @@ pub enum ResearchDataMode {
 pub enum GraphBacktestInput {
     #[default]
     LiveClosedCandles,
-    PinnedDataset { artifact_id: String },
+    PinnedDataset {
+        artifact_id: String,
+    },
 }
 
 impl GraphBacktestInput {
@@ -592,7 +594,9 @@ impl ResearchRequest {
                 return Err("research.graph_backtest.input:MULTI_INSTRUMENT_UNSUPPORTED".into());
             }
             if *data_mode != ResearchDataMode::Counterfactual {
-                return Err("research.graph_backtest.input:HISTORICAL_DATA_MODE_UNSUPPORTED".into());
+                return Err(
+                    "research.graph_backtest.input:HISTORICAL_DATA_MODE_UNSUPPORTED".into(),
+                );
             }
             if costs.funding_mode != FundingMode::ZeroAssumption {
                 return Err("research.graph_backtest.input:OBSERVED_FUNDING_UNSUPPORTED".into());
@@ -1327,9 +1331,11 @@ mod graph_backtest_contract_tests {
         ] {
             let mut invalid = pinned.clone();
             invalid["input"]["artifact_id"] = serde_json::json!(invalid_id);
-            assert!(!serde_json::from_value::<ResearchRequest>(invalid)
-                .unwrap()
-                .valid());
+            assert!(
+                !serde_json::from_value::<ResearchRequest>(invalid)
+                    .unwrap()
+                    .valid()
+            );
         }
     }
 
@@ -1340,23 +1346,31 @@ mod graph_backtest_contract_tests {
             "kind":"pinned_dataset","artifact_id":format!("sha256:{}", "f".repeat(64))
         });
         // Pinned v1 is one physical OHLCV port, not a portfolio join.
-        assert!(!serde_json::from_value::<ResearchRequest>(pinned.clone())
-            .unwrap()
-            .valid());
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(pinned.clone())
+                .unwrap()
+                .valid()
+        );
         pinned["instruments"] = serde_json::json!(["BTC-USDT"]);
         let mut observed = pinned.clone();
         observed["data_mode"] = serde_json::json!("historical_observed");
-        assert!(!serde_json::from_value::<ResearchRequest>(observed)
-            .unwrap()
-            .valid());
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(observed)
+                .unwrap()
+                .valid()
+        );
         let mut funding = pinned.clone();
         funding["costs"]["funding_mode"] = serde_json::json!("observed");
-        assert!(!serde_json::from_value::<ResearchRequest>(funding)
-            .unwrap()
-            .valid());
-        assert!(serde_json::from_value::<ResearchRequest>(pinned)
-            .unwrap()
-            .valid());
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(funding)
+                .unwrap()
+                .valid()
+        );
+        assert!(
+            serde_json::from_value::<ResearchRequest>(pinned)
+                .unwrap()
+                .valid()
+        );
     }
 
     #[test]
