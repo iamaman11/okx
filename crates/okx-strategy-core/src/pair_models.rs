@@ -164,14 +164,13 @@ pub fn paired_return_train_prefix_ols(
         } else {
             TrainPrefixOlsSegment::Holdout
         };
-        if segment == TrainPrefixOlsSegment::Train {
-            if let (Some(primary_return), Some(secondary_return)) =
+        if segment == TrainPrefixOlsSegment::Train
+            && let (Some(primary_return), Some(secondary_return)) =
                 (entry.primary_return, entry.secondary_return)
-            {
-                moments.add(secondary_return, primary_return);
-                if !moments.is_finite() {
-                    return Err("PAIR_RESIDUAL_TRAIN_STATISTICS_OVERFLOW");
-                }
+        {
+            moments.add(secondary_return, primary_return);
+            if !moments.is_finite() {
+                return Err("PAIR_RESIDUAL_TRAIN_STATISTICS_OVERFLOW");
             }
         }
         rows.push(TrainPrefixOlsRow {
