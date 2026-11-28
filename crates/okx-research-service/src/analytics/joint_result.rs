@@ -27,10 +27,7 @@ fn bounded_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
     let count = root["sample_rows"]
         .as_u64()
         .ok_or("JOINT_RESULT_SAMPLE_INVALID")?;
-    if refs.len() != 1
-        || !(1..=50).contains(&count)
-        || root["total_rows"].as_u64() != Some(count)
-    {
+    if refs.len() != 1 || !(1..=50).contains(&count) || root["total_rows"].as_u64() != Some(count) {
         return Err("JOINT_RESULT_SAMPLE_INVALID".into());
     }
     let id = refs[0].as_str().ok_or("JOINT_RESULT_SAMPLE_INVALID")?;

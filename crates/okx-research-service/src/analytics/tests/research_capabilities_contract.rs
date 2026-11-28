@@ -4,10 +4,19 @@ use super::*;
 fn joint_series_discovery_is_explicit_about_inputs_mathematics_and_missing_proof() {
     let joint = &research_capabilities()["joint_analysis"];
     assert_eq!(joint["action"], "joint_analysis");
-    assert_eq!(joint["input"], "two_immutable_sha256_spot_ohlcv_source_ports");
-    assert_eq!(joint["join_policies"], json!(["exact_closed", "last_completed"]));
+    assert_eq!(
+        joint["input"],
+        "two_immutable_sha256_spot_ohlcv_source_ports"
+    );
+    assert_eq!(
+        joint["join_policies"],
+        json!(["exact_closed", "last_completed"])
+    );
     assert_eq!(joint["min_paired_returns_for_pearson"], 30);
-    assert_eq!(joint["available_result_views"], json!(["summary", "export"]));
+    assert_eq!(
+        joint["available_result_views"],
+        json!(["summary", "export"])
+    );
     assert_eq!(joint["historical_publication_verified"], false);
     assert_eq!(joint["trading_authority"], false);
     assert_eq!(joint["position_ledger"], false);

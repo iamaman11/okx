@@ -176,7 +176,10 @@ async fn two_immutable_spot_series_are_projected_only_after_close_and_survive_re
     assert_eq!(rows[11]["secondary_close"], 1001.0);
     assert_eq!(rows[12]["secondary_close"], 1001.0);
     assert_eq!(rows[13]["secondary_close"], 1001.0);
-    assert_eq!(rows[14]["secondary_unavailable_reason"], "JOINT_SOURCE_BAR_STALE");
+    assert_eq!(
+        rows[14]["secondary_unavailable_reason"],
+        "JOINT_SOURCE_BAR_STALE"
+    );
     assert_eq!(rows[23]["secondary_close"], 1002.0);
     assert_eq!(rows[24]["secondary_close"], 1002.0);
     assert_eq!(summary["sample_scope"], "first_50_decisions_only");
@@ -185,8 +188,17 @@ async fn two_immutable_spot_series_are_projected_only_after_close_and_survive_re
         exported["integrity"]["quality"],
         "immutable_sources_verified_publication_unverified"
     );
-    assert_eq!(exported["integrity"]["source_artifacts"].as_array().unwrap().len(), 2);
-    assert_eq!(exported["integrity"]["historical_publication_verified"], false);
+    assert_eq!(
+        exported["integrity"]["source_artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        exported["integrity"]["historical_publication_verified"],
+        false
+    );
     assert_eq!(exported["integrity"]["sample_rows"], 25);
     assert_eq!(
         service

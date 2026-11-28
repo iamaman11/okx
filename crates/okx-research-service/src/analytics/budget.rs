@@ -74,11 +74,7 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
 }
 
 fn budget_for(instruments: usize, bars: u64, variant_count: usize) -> Result<u32, String> {
-    if instruments == 0
-        || instruments > 8
-        || variant_count == 0
-        || variant_count > 64
-    {
+    if instruments == 0 || instruments > 8 || variant_count == 0 || variant_count > 64 {
         return Err("LIMIT_EXCEEDED:RESEARCH_REQUEST".into());
     }
     if bars > 1_000_000 {

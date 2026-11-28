@@ -240,9 +240,8 @@ pub enum JointJoinPolicy {
 
 impl JointPinnedPort {
     fn validate(&self, role: &str) -> Result<u64, String> {
-        let fail = |field: &str, reason: &str| {
-            format!("research.joint_analysis.{role}.{field}:{reason}")
-        };
+        let fail =
+            |field: &str, reason: &str| format!("research.joint_analysis.{role}.{field}:{reason}");
         let parts = self.instrument.split('-').collect::<Vec<_>>();
         let spot_token = |token: &str| {
             (1..=32).contains(&token.len())
@@ -627,7 +626,9 @@ impl ResearchRequest {
             return Err("research.joint_analysis.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.joint_analysis.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.joint_analysis.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         let count = primary.validate("primary")?;
         let secondary_count = secondary.validate("secondary")?;
@@ -1008,31 +1009,38 @@ mod joint_analysis_contract_tests {
         );
         for (pointer, value, expected) in [
             (
-                "/primary/instrument", json!("ETH-USDT-SWAP"),
+                "/primary/instrument",
+                json!("ETH-USDT-SWAP"),
                 "research.joint_analysis.primary.instrument:INVALID_SPOT_INSTRUMENT",
             ),
             (
-                "/primary/instrument", json!("eth-usdt"),
+                "/primary/instrument",
+                json!("eth-usdt"),
                 "research.joint_analysis.primary.instrument:INVALID_SPOT_INSTRUMENT",
             ),
             (
-                "/secondary/artifact_id", json!(format!("sha256:{}", "A".repeat(64))),
+                "/secondary/artifact_id",
+                json!(format!("sha256:{}", "A".repeat(64))),
                 "research.joint_analysis.secondary.artifact_id:INVALID_SHA256",
             ),
             (
-                "/primary/timeframe_ms", json!(1),
+                "/primary/timeframe_ms",
+                json!(1),
                 "research.joint_analysis.primary.timeframe_ms:UNSUPPORTED",
             ),
             (
-                "/primary/end_ms", json!(21_600_001),
+                "/primary/end_ms",
+                json!(21_600_001),
                 "research.joint_analysis.primary.range:NOT_ALIGNED_OR_EMPTY",
             ),
             (
-                "/join/max_age_ms", json!(0),
+                "/join/max_age_ms",
+                json!(0),
                 "research.joint_analysis.join.max_age_ms:OUT_OF_RANGE",
             ),
             (
-                "/join/max_age_ms", json!(604_800_001),
+                "/join/max_age_ms",
+                json!(604_800_001),
                 "research.joint_analysis.join.max_age_ms:OUT_OF_RANGE",
             ),
         ] {

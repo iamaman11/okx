@@ -101,7 +101,12 @@ pub fn join_closed_series(
     if secondary.values.len() != secondary_len {
         return Err("JOINT_SERIES_SOURCE_LENGTH_MISMATCH");
     }
-    if secondary.values.iter().flatten().any(|value| !value.is_finite()) {
+    if secondary
+        .values
+        .iter()
+        .flatten()
+        .any(|value| !value.is_finite())
+    {
         return Err("JOINT_SERIES_NONFINITE_VALUE");
     }
 
@@ -118,8 +123,8 @@ pub fn join_closed_series(
         // are bounded by end_ms (including at u64::MAX).
         let decision_ms = primary.start_ms + (index as u64 + 1) * primary.timeframe_ms;
         while next < secondary_len {
-            let close_ms = secondary.range.start_ms
-                + (next as u64 + 1) * secondary.range.timeframe_ms;
+            let close_ms =
+                secondary.range.start_ms + (next as u64 + 1) * secondary.range.timeframe_ms;
             if close_ms > decision_ms {
                 break;
             }
@@ -137,8 +142,9 @@ pub fn join_closed_series(
             {
                 Err(ClosedJoinGap::StaleSourceBar)
             }
-            (Some((source_index, _)), _) => secondary.values[source_index]
-                .ok_or(ClosedJoinGap::MissingSourceValue),
+            (Some((source_index, _)), _) => {
+                secondary.values[source_index].ok_or(ClosedJoinGap::MissingSourceValue)
+            }
         };
         match choice {
             Ok(value) => {
@@ -442,10 +448,7 @@ mod tests {
         let fewer = paired_return_pearson(&primary[..30], &secondary[..30], 30).unwrap();
         assert_eq!(fewer.paired_returns, 29);
         assert_eq!(fewer.correlation, None);
-        assert_eq!(
-            fewer.reason_code,
-            Some("JOINT_INSUFFICIENT_PAIRED_RETURNS")
-        );
+        assert_eq!(fewer.reason_code, Some("JOINT_INSUFFICIENT_PAIRED_RETURNS"));
     }
 
     #[test]

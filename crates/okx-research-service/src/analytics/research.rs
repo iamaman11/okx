@@ -205,8 +205,11 @@ impl AnalyticsService {
                         port.timeframe_ms,
                     )
                     .map_err(str::to_owned)?;
-                    okx_analysis::query_plan::SeriesSource::Close
-                        .bind(&port.instrument, range, index)
+                    okx_analysis::query_plan::SeriesSource::Close.bind(
+                        &port.instrument,
+                        range,
+                        index,
+                    )
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             if bounds[0].instrument.quote_currency != bounds[1].instrument.quote_currency {
