@@ -5,7 +5,7 @@ use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde_json::{Value, json};
 
-fn checked_root<'a>(root: &'a Value) -> Result<(&'a Value, &'a Value), String> {
+fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
     if root["kind"] != "joint_series"
         || root["schema"] != JOINT_RESULT_SCHEMA
         || root["data_mode"] != "counterfactual"

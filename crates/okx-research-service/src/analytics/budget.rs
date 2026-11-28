@@ -168,7 +168,7 @@ mod tests {
         };
         assert!(request.valid());
         let estimate = estimated_mib(&request).unwrap();
-        assert!(estimate >= 64 && estimate <= MEMORY_TOTAL_MIB);
+        assert!((64..=MEMORY_TOTAL_MIB).contains(&estimate));
     }
     #[test]
     fn t10_breakout_grid_reuses_existing_pre_source_resource_fences() {
