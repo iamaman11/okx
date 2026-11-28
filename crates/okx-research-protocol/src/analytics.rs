@@ -193,6 +193,23 @@ pub enum ResearchDataMode {
     HistoricalObserved,
     Counterfactual,
 }
+
+/// Immutable OHLCV replay input for a graph experiment. The omitted field is
+/// the original public source route; legacy serialized job identities remain
+/// unchanged and a pinned dataset never implies a live venue read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphBacktestInput {
+    #[default]
+    LiveClosedCandles,
+    PinnedDataset { artifact_id: String },
+}
+
+impl GraphBacktestInput {
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::LiveClosedCandles)
+    }
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResearchResultView {
@@ -384,6 +401,9 @@ pub enum ResearchRequest {
         timeframe_ms: u64,
         start_ms: u64,
         end_ms: u64,
+        /// Optional typed alternative to the historical live candle source.
+        #[serde(default, skip_serializing_if = "GraphBacktestInput::is_live")]
+        input: GraphBacktestInput,
         graph_signal: GraphSignalSpec,
         costs: ResearchCosts,
         data_mode: ResearchDataMode,
@@ -514,8 +534,10 @@ impl ResearchRequest {
             timeframe_ms,
             start_ms,
             end_ms,
+            input,
             graph_signal,
             costs,
+            data_mode,
             ..
         } = self
         else {
@@ -554,6 +576,27 @@ impl ResearchRequest {
         let bars = (end_ms - start_ms) / timeframe_ms;
         if bars > 1_000_000 || bars.saturating_mul(instruments.len() as u64) > 1_000_000 {
             return Err("research.graph_backtest.range:RESOURCE_LIMIT".into());
+        }
+        if let GraphBacktestInput::PinnedDataset { artifact_id } = input {
+            let hex = artifact_id
+                .strip_prefix("sha256:")
+                .ok_or("research.graph_backtest.input.artifact_id:INVALID_SHA256")?;
+            if hex.len() != 64
+                || !hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err("research.graph_backtest.input.artifact_id:INVALID_SHA256".into());
+            }
+            if instruments.len() != 1 {
+                return Err("research.graph_backtest.input:MULTI_INSTRUMENT_UNSUPPORTED".into());
+            }
+            if *data_mode != ResearchDataMode::Counterfactual {
+                return Err("research.graph_backtest.input:HISTORICAL_DATA_MODE_UNSUPPORTED".into());
+            }
+            if costs.funding_mode != FundingMode::ZeroAssumption {
+                return Err("research.graph_backtest.input:OBSERVED_FUNDING_UNSUPPORTED".into());
+            }
         }
         for (field, value) in [
             ("maker_fee_bps", costs.maker_fee_bps),
@@ -1231,18 +1274,89 @@ mod graph_backtest_contract_tests {
             graph_signal,
             seed,
             instruments,
+            input,
             ..
         } = parsed
         {
             assert_eq!(seed, 0);
             assert_eq!(instruments.len(), 2);
+            assert_eq!(input, GraphBacktestInput::LiveClosedCandles);
             assert!(graph_signal.valid_structure());
         } else {
             panic!("unexpected Research variant");
         }
+        // The default must not silently change stored canonical job hashes.
+        let parsed: ResearchRequest = serde_json::from_value(wire()).unwrap();
+        assert!(serde_json::to_value(parsed).unwrap().get("input").is_none());
         let mut unknown = wire();
         unknown["script"] = serde_json::json!("buy whenever I want");
         assert!(serde_json::from_value::<ResearchRequest>(unknown).is_err());
+    }
+
+    #[test]
+    fn pinned_graph_backtest_has_a_single_strict_versioned_input() {
+        let id = format!("sha256:{}", "a".repeat(64));
+        let mut pinned = wire();
+        pinned["instruments"] = serde_json::json!(["BTC-USDT"]);
+        pinned["input"] = serde_json::json!({"kind":"pinned_dataset","artifact_id":id});
+        let parsed: ResearchRequest = serde_json::from_value(pinned.clone()).unwrap();
+        assert!(parsed.valid());
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["input"],
+            pinned["input"]
+        );
+        assert!(matches!(
+            parsed,
+            ResearchRequest::GraphBacktest {
+                input: GraphBacktestInput::PinnedDataset { .. },
+                ..
+            }
+        ));
+
+        let mut unknown_kind = pinned.clone();
+        unknown_kind["input"]["kind"] = serde_json::json!("code_execution");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown_kind).is_err());
+        let mut unknown_field = pinned.clone();
+        unknown_field["input"]["extra"] = serde_json::json!("ignored?");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown_field).is_err());
+        for invalid_id in [
+            "a".repeat(64),
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+            format!("sha256:{}", "b".repeat(63)),
+        ] {
+            let mut invalid = pinned.clone();
+            invalid["input"]["artifact_id"] = serde_json::json!(invalid_id);
+            assert!(!serde_json::from_value::<ResearchRequest>(invalid)
+                .unwrap()
+                .valid());
+        }
+    }
+
+    #[test]
+    fn pinned_graph_backtest_rejects_unmodeled_sources_and_economics() {
+        let mut pinned = wire();
+        pinned["input"] = serde_json::json!({
+            "kind":"pinned_dataset","artifact_id":format!("sha256:{}", "f".repeat(64))
+        });
+        // Pinned v1 is one physical OHLCV port, not a portfolio join.
+        assert!(!serde_json::from_value::<ResearchRequest>(pinned.clone())
+            .unwrap()
+            .valid());
+        pinned["instruments"] = serde_json::json!(["BTC-USDT"]);
+        let mut observed = pinned.clone();
+        observed["data_mode"] = serde_json::json!("historical_observed");
+        assert!(!serde_json::from_value::<ResearchRequest>(observed)
+            .unwrap()
+            .valid());
+        let mut funding = pinned.clone();
+        funding["costs"]["funding_mode"] = serde_json::json!("observed");
+        assert!(!serde_json::from_value::<ResearchRequest>(funding)
+            .unwrap()
+            .valid());
+        assert!(serde_json::from_value::<ResearchRequest>(pinned)
+            .unwrap()
+            .valid());
     }
 
     #[test]

@@ -95,6 +95,13 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::GraphBacktest {
+            input: GraphBacktestInput::PinnedDataset { .. },
+            ..
+        } => (
+            "analytics/518.9.graph-pinned-v1",
+            "analytics/semantic/518.9.graph-pinned-v1",
+        ),
         ResearchRequest::GraphBacktest { .. } => (
             "analytics/518.8.graph-single-oos-v1",
             "analytics/semantic/518.8.graph-single-oos-v1",
@@ -174,6 +181,37 @@ impl AnalyticsService {
         // Estimate the complete batch before SQL admission or fetching candles.
         // Large requests are rejected before any allocation or source I/O.
         let memory_mib = budget::estimated_mib(&request)?;
+        // Immutable input is verified BEFORE durable SQL admission and any
+        // public source request. Stream pages under the existing bounded CPU
+        // executor instead of holding an entire dataset in a queued job.
+        if let ResearchRequest::GraphBacktest {
+            input: GraphBacktestInput::PinnedDataset { artifact_id },
+            instruments,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+            ..
+        } = &request
+        {
+            let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
+            let (timeframe_ms, start_ms, end_ms) = (*timeframe_ms, *start_ms, *end_ms);
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    pinned_dataset::verify_pinned_dataset(
+                        &store,
+                        &artifact_id,
+                        &pinned_dataset::PinnedExpected {
+                            instrument: &instrument,
+                            timeframe_ms,
+                            start_ms,
+                            end_ms,
+                        },
+                    )
+                    .map(|_| ())
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -489,6 +527,7 @@ impl AnalyticsService {
             mode,
             seed,
             is_grid,
+            graph_input,
         ) = match request {
             ResearchRequest::Backtest {
                 instruments,
@@ -513,6 +552,7 @@ impl AnalyticsService {
                 data_mode,
                 seed,
                 false,
+                None,
             ),
             ResearchRequest::Grid {
                 instruments,
@@ -537,12 +577,14 @@ impl AnalyticsService {
                 data_mode,
                 seed,
                 true,
+                None,
             ),
             ResearchRequest::GraphBacktest {
                 instruments,
                 timeframe_ms,
                 start_ms,
                 end_ms,
+                input,
                 graph_signal,
                 costs,
                 data_mode,
@@ -560,6 +602,7 @@ impl AnalyticsService {
                 data_mode,
                 seed,
                 false,
+                Some(input),
             ),
             _ => unreachable!(),
         };
@@ -582,11 +625,40 @@ impl AnalyticsService {
         if matches!(mode, ResearchDataMode::HistoricalObserved) {
             return Err("HISTORICAL_RULES_AND_FEES_UNAVAILABLE".into());
         }
-        // K9: accepted research jobs use the existing central public-IP queued
-        // admission (bounded to 15s per page). Preview/validation keep their
-        // separate fail-fast paths; never replay entire instrument after a
-        // local rate defer or bypass the native per-endpoint rate budget.
-        let mut bars = tokio::select! {loaded=self.sources.candles(&instruments[0],ms,start,end,true)=>loaded?,_=cpu_executor::cancelled(cancel.clone())=>return Err("CANCELLED".into())};
+        // Pinned input reuses immutable SHA-verified OHLCV pages after the
+        // job's resource lease. Its pre-admission check ran in `submit`;
+        // repeat verification here so eviction/restart cannot change data.
+        // PublicSourceRequest must never be constructed on this branch.
+        let pinned = match graph_input {
+            Some(GraphBacktestInput::PinnedDataset { artifact_id }) => {
+                let store = self.artifacts.clone();
+                let instrument = instruments[0].clone();
+                Some(
+                    self.cpu
+                        .run(cancel.clone(), move |_| {
+                            pinned_dataset::load_pinned_dataset(
+                                &store,
+                                &artifact_id,
+                                &pinned_dataset::PinnedExpected {
+                                    instrument: &instrument,
+                                    timeframe_ms: ms,
+                                    start_ms: start,
+                                    end_ms: end,
+                                },
+                            )
+                        })
+                        .await?,
+                )
+            }
+            _ => None,
+        };
+        // K9: ordinary research jobs use the existing central public-IP
+        // queued admission. Pinned jobs do not touch the network boundary.
+        let mut bars = if let Some(dataset) = &pinned {
+            dataset.bars.clone()
+        } else {
+            tokio::select! {loaded=self.sources.candles(&instruments[0],ms,start,end,true)=>loaded?,_=cpu_executor::cancelled(cancel.clone())=>return Err("CANCELLED".into())}
+        };
         let expected_start = start.div_ceil(ms).saturating_mul(ms);
         let expected_end = end / ms * ms;
         if bars.first().is_none_or(|b| b.time > expected_start)
@@ -621,7 +693,13 @@ impl AnalyticsService {
             Vec::new()
         };
         let first = variants.first().copied();
-        let (mechanics, economic_basis, reference_capture) = if instruments[0].ends_with("-SWAP") {
+        let (mechanics, economic_basis, reference_capture) = if let Some(dataset) = &pinned {
+            (
+                dataset.metadata.mechanics.clone(),
+                dataset.metadata.economic_basis.clone(),
+                None,
+            )
+        } else if instruments[0].ends_with("-SWAP") {
             let reference = self
                 .sources
                 .bootstrap
@@ -808,12 +886,48 @@ impl AnalyticsService {
             graph,
             execution: execution.clone(),
         });
+        if let Some(dataset) = &pinned {
+            if dataset.metadata.bar_count != bars.len() {
+                return Err("PINNED_DATASET_INVALID".into());
+            }
+        }
+        let pinned_dataset_hash = pinned.as_ref().map(|dataset| dataset.metadata.dataset_hash.clone());
+        let pinned_dataset_id = pinned.as_ref().map(|dataset| dataset.metadata.dataset_id.clone());
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
         let artifact=self.cpu.run(cancel.clone(),move|c|{
                     let cancelled=||c.load(Ordering::Acquire);
-                    let mut chunks=Vec::new();for chunk in bars.chunks(4096){if cancelled(){return Err("CANCELLED".into())}chunks.push(store.publish_evidence(&chunk).map_err(|e|e.to_string())?.0);}
-                    let dataset=store.publish_evidence(&json!({"schema":"okx.research.dataset/398.1","instrument":instruments[0],"timeframe_ms":ms,"start_ms":start,"end_ms":end,"chunks":chunks})).map_err(|e|e.to_string())?.0;
+                    let dataset=if let Some(id)=&pinned_dataset_id {
+                        // Reuse the original immutable input identity; never
+                        // copy candle pages into an unrelated new dataset.
+                        id.clone()
+                    } else {
+                        let mut chunks=Vec::new();
+                        let mut digest=okx_research::strategy_registry::ChunkedDataHash::new(bars.len());
+                        for chunk in bars.chunks(4096) {
+                            if cancelled(){return Err("CANCELLED".into())}
+                            digest.update(chunk)?;
+                            chunks.push(store.publish_evidence(&chunk).map_err(|e|e.to_string())?.0);
+                        }
+                        let dataset_hash=digest.finish()?;
+                        let volume_unit=if economic_basis["product"]=="spot" {"base_asset"} else {"contracts"};
+                        let source_kind=if execution.costs.observed_funding {
+                            "closed_candles_with_observed_funding_projection"
+                        } else {
+                            pinned_dataset::SOURCE_KIND
+                        };
+                        store.publish_evidence(&json!({
+                            "schema":"okx.research.dataset/398.2",
+                            "instrument":instruments[0],"timeframe_ms":ms,
+                            "start_ms":start,"end_ms":end,"chunks":chunks,
+                            "bar_count":bars.len(),"dataset_hash":dataset_hash,
+                            "bar_time_basis":"utc_open_ms","volume_unit":volume_unit,
+                            "source":{"venue":"okx","kind":source_kind,
+                                "version":pinned_dataset::SOURCE_VERSION,
+                                "availability":pinned_dataset::SOURCE_AVAILABILITY},
+                            "economic_basis":economic_basis,
+                        })).map_err(|e|e.to_string())?.0
+                    };
                     // Persist the exact inputs and selection policy before any
                     // replay. This is immutable artifact metadata, not another
                     // job catalog, and its ID comes from the existing store.
@@ -853,6 +967,11 @@ impl AnalyticsService {
                         "variants":variants,"selection_policy":policy,"economic_basis":economic_basis,
                         "result_role":"counterfactual_research_only"
                     });
+                    if pinned_dataset_id.is_some() {
+                        experiment_inputs["graph_input"] = json!({
+                            "kind":"pinned_dataset","artifact_id":dataset
+                        });
+                    }
                     if let Some(graph) = &graph_spec {
                         experiment_inputs
                             .as_object_mut()
@@ -927,6 +1046,9 @@ impl AnalyticsService {
                             )
                         }
                     };
+                    if pinned_dataset_hash.as_deref().is_some_and(|expected| expected != result.dataset_hash) {
+                        return Err("PINNED_DATASET_INVALID".into());
+                    }
                     let audit = okx_research::economic_audit::audit_graph_replay(
                         &bars, &execution, &result, &settlement_currency,
                         score_start, bars.len(), &cancelled,

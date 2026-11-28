@@ -1,10 +1,7 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
-use super::{AnalyticsService, cursor, jobs, result_reexecution};
-use okx_research::{
-    ResearchArtifactStore,
-    strategy_registry::{Bar, ChunkedDataHash},
-};
+use super::{AnalyticsService, cursor, jobs, pinned_dataset, result_reexecution};
+use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -403,7 +400,9 @@ fn verify_experiment_dataset(
         .as_str()
         .ok_or("EXPERIMENT_PROVENANCE_MISMATCH")?;
     let dataset: Value = read_verified_result(store, id)?;
-    if dataset["schema"] != "okx.research.dataset/398.1" {
+    if dataset["schema"] != "okx.research.dataset/398.1"
+        && dataset["schema"] != pinned_dataset::DATASET_SCHEMA
+    {
         if expected_funding.is_some() {
             return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
         }
@@ -430,61 +429,35 @@ fn verify_experiment_dataset(
     if expected_funding.is_some_and(|rates| rates.len() != expected) {
         return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
     }
-    let pages = dataset["chunks"].as_array().ok_or_else(invalid)?;
-    if pages.len() != expected.div_ceil(4096) {
-        return Err("DATASET_PAGE_COUNT_MISMATCH".into());
-    }
-    let mut digest = ChunkedDataHash::new(expected);
-    let mut previous = None;
-    let mut first = None;
-    let mut observed_bars = 0usize;
-    for (index, reference) in pages.iter().enumerate() {
-        let reference = reference.as_str().ok_or_else(invalid)?;
-        let bars: Vec<Bar> = read_verified_result(store, reference)?;
-        if bars.is_empty() || bars.len() > 4096 || (index + 1 < pages.len() && bars.len() != 4096) {
-            return Err("DATASET_PAGE_SIZE_INVALID".into());
-        }
-        for bar in &bars {
-            if bar.time < start
-                || bar.time >= end
-                || !bar.time.is_multiple_of(timeframe)
-                || previous.is_some_and(|time: u64| time.checked_add(timeframe) != Some(bar.time))
-            {
-                return Err("DATASET_TIME_GRID_MISMATCH".into());
-            }
-            if let Some(projection) = expected_funding {
-                // A missing event is an arithmetic zero, but the event's
-                // presence is retained in `projection` for evidence.
-                if bar.funding_rate
-                    != projection
-                        .get(observed_bars)
-                        .map(|rate| Some(rate.unwrap_or(0.0)))
-                        .unwrap_or(None)
-                {
-                    return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-                }
-            }
-            observed_bars += 1;
-            first.get_or_insert(bar.time);
-            previous = Some(bar.time);
-        }
-        digest.update(&bars)?;
-    }
-    let computed = digest.finish()?;
-    if observed_bars != expected {
-        return Err("DATASET_PAGE_SIZE_INVALID".into());
-    }
-    let last_closed = previous.and_then(|time| time.checked_add(timeframe));
-    if inputs["effective_range"]["start_ms"].as_u64() != first
-        || inputs["effective_range"]["end_ms"].as_u64() != last_closed
-        || result["dataset_hash"].as_str() != Some(computed.as_str())
+    let pages = pinned_dataset::read_dataset_pages(
+        store,
+        &dataset,
+        expected,
+        timeframe,
+        start,
+        end,
+        expected_funding,
+        false,
+        false,
+    )
+    .map_err(|error| match error.as_str() {
+        "DATASET_ARTIFACT_NOT_FOUND" | "DATASET_ARTIFACT_CORRUPT" => "ARTIFACT_CORRUPT".into(),
+        _ => error,
+    })?;
+    if inputs["effective_range"]["start_ms"].as_u64() != pages.first_bar_ms
+        || inputs["effective_range"]["end_ms"].as_u64() != pages.last_closed_ms
+        || result["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())
+        || (dataset["schema"] == pinned_dataset::DATASET_SCHEMA
+            && (dataset["bar_count"].as_u64() != Some(expected as u64)
+                || dataset["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())))
     {
         return Err("EXPERIMENT_DATASET_MISMATCH".into());
     }
     Ok(
         json!({"artifact":id,"quality":"verified","bar_count":expected,
-        "pages":pages.len(),"first_bar_ms":first,"last_closed_ms":last_closed,
-        "dataset_hash":computed,"hash_algorithm":"okx.typed.chunks/4096/v1",
+        "pages":pages.pages,"first_bar_ms":pages.first_bar_ms,
+        "last_closed_ms":pages.last_closed_ms,
+        "dataset_hash":pages.dataset_hash,"hash_algorithm":"okx.typed.chunks/4096/v1",
         "funding_bar_projection_verified":expected_funding.is_some()}),
     )
 }

@@ -74,6 +74,16 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "FUNDING_REALIZED_RATE_INVALID",
         "FUNDING_CONFLICTING_EVENT_TIMESTAMP",
         "CACHE_MEMORY_LIMIT",
+        "PINNED_DATASET_INVALID",
+        "PINNED_DATASET_MISMATCH",
+        "PINNED_DATASET_EXPIRED",
+        "PINNED_DATASET_UNVERIFIED",
+        "SOURCE_ADMISSION_QUEUE_FULL",
+        "SOURCE_ADMISSION_TIMEOUT",
+        "SOURCE_ADMISSION_CLOSED",
+        "RESEARCH_PUBLIC_ADMISSION_QUEUE_FULL",
+        "RESEARCH_PUBLIC_ADMISSION_TIMEOUT",
+        "RESEARCH_PUBLIC_ADMISSION_CLOSED",
     ];
     for (index, code) in codes.iter().enumerate() {
         let id = format!("{index:064x}");
