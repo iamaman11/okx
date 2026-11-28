@@ -139,6 +139,11 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "PAIR_RESIDUAL_HOLDOUT_SCORE_NUMERIC_OVERFLOW",
         "PAIR_RESIDUAL_HOLDOUT_STATISTICS_OVERFLOW",
         "PAIR_RESIDUAL_APPLICABILITY_NUMERIC_OVERFLOW",
+        "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS",
+        "PAIR_RESIDUAL_WALK_FORWARD_INSUFFICIENT_GRID",
+        "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
+        "PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID",
+        "PAIR_WALK_FORWARD_RESULT_VIEW_UNSUPPORTED",
         "PAIR_RESIDUAL_TRAIN_FITTED_BETA_LIMIT",
         "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS",
         "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
@@ -214,6 +219,41 @@ fn train_fit_diagnostics_are_bounded_and_identical_before_and_after_restart() {
     assert_eq!(redacted["job"]["error_code"], "UNCLASSIFIED_RESEARCH_ERROR");
     assert!(!redacted.to_string().contains("DO_NOT_LEAK"));
     assert!(!redacted.to_string().contains("private-ols-error"));
+}
+
+#[test]
+fn walk_forward_diagnostics_preserve_safe_stage_codes_across_restart() {
+    let (jobs, path) = jobs("pair-walk-forward-reasons");
+    let codes = [
+        "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS",
+        "PAIR_RESIDUAL_WALK_FORWARD_INSUFFICIENT_GRID",
+        "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
+        "PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID",
+        "PAIR_WALK_FORWARD_RESULT_VIEW_UNSUPPORTED",
+    ];
+    for (index, code) in codes.iter().enumerate() {
+        let id = format!("{index:064x}");
+        jobs.enqueue(format!("walk-forward-{index}"), id.clone())
+            .unwrap();
+        jobs.update(&id, JobState::Failed, None, Some((*code).into()))
+            .unwrap();
+        let snapshot = jobs.diagnostic_readback(&id);
+        assert_eq!(safe_reason(code), *code);
+        assert_eq!(snapshot["job"]["error_code"], *code);
+        assert_eq!(snapshot["job"]["failure_class"], "contract");
+        assert!(!snapshot.to_string().contains("walk-forward-"));
+    }
+    drop(jobs);
+    let reopened = Jobs::open(path).unwrap();
+    for (index, code) in codes.iter().enumerate() {
+        let snapshot = reopened.diagnostic_readback(&format!("{index:064x}"));
+        assert_eq!(snapshot["job"]["error_code"], *code);
+        assert_eq!(snapshot["job"]["failure_class"], "contract");
+    }
+    assert_eq!(
+        safe_reason("PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID:api_token=private"),
+        "UNCLASSIFIED_RESEARCH_ERROR"
+    );
 }
 
 #[test]

@@ -10,6 +10,7 @@ use okx_strategy_core::pair_models::{
     TrainPrefixOlsSegment, TrainPrefixReturnOls, paired_return_train_prefix_ols,
     paired_return_train_prefix_ols_with_applicability,
 };
+use okx_strategy_core::pair_walk_forward::paired_return_walk_forward_ols;
 use std::sync::atomic::Ordering;
 
 pub(super) const PAIR_RESIDUAL_RESULT_SCHEMA: &str = "okx.research.pair-return-residual-result/v1";
@@ -70,6 +71,26 @@ impl AnalyticsService {
                     .iter()
                     .map(|bar| Some(bar.close))
                     .collect::<Vec<_>>();
+                if let PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+                    train_fraction_bps,
+                    folds,
+                } = model
+                {
+                    let evaluated = paired_return_walk_forward_ols(
+                        first_range,
+                        &primary_closes,
+                        ClosedSeries {
+                            range: second_range,
+                            values: &secondary_closes,
+                        },
+                        train_fraction_bps,
+                        folds,
+                    )
+                    .map_err(str::to_owned)?;
+                    return pair_walk_forward::publish(
+                        &store, &primary, &secondary, &verified, model, evaluated, cancelled,
+                    );
+                }
                 if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
                 | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } =
                     model

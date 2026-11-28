@@ -231,6 +231,42 @@ fn paired_return_train_prefix_ols_inner(
     if split_index == 0 || split_index >= total_bars {
         return Err("PAIR_RESIDUAL_TRAIN_SPLIT_INVALID");
     }
+    evaluate_train_prefix_split(
+        primary,
+        total_bars,
+        pairs,
+        coverage,
+        split_index,
+        with_applicability,
+    )
+}
+
+/// Reuses the *same* fitted-return arithmetic for every chronological
+/// walk-forward window. The caller must truncate the primary range at the
+/// current fold's holdout end and choose a past split index on that native
+/// closed-bar grid; no future close can enter the fitted moments.
+pub(crate) fn paired_return_train_prefix_ols_at_split(
+    primary: ClosedRange,
+    primary_closes: &[f64],
+    secondary: ClosedSeries<'_>,
+    split_index: usize,
+) -> Result<TrainPrefixReturnOls, &'static str> {
+    let (pairs, coverage) = adjacent_return_pairs(primary, primary_closes, secondary)?;
+    let total_bars = primary_closes.len();
+    if split_index == 0 || split_index >= total_bars {
+        return Err("PAIR_RESIDUAL_TRAIN_SPLIT_INVALID");
+    }
+    evaluate_train_prefix_split(primary, total_bars, pairs, coverage, split_index, true)
+}
+
+fn evaluate_train_prefix_split(
+    primary: ClosedRange,
+    total_bars: usize,
+    pairs: impl Iterator<Item = Result<crate::joint_series::AdjacentReturnPair, &'static str>>,
+    coverage: ClosedJoinCoverage,
+    split_index: usize,
+    with_applicability: bool,
+) -> Result<TrainPrefixReturnOls, &'static str> {
     let split_closed_ms = primary.start_ms + split_index as u64 * primary.timeframe_ms;
 
     let mut moments = OnlineBivariateMoments::default();

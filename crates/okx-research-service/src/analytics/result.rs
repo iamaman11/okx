@@ -556,6 +556,17 @@ impl AnalyticsService {
                 view,
             );
         }
+        if value["kind"] == "pair_return_walk_forward" {
+            return pair_walk_forward_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                cursor.as_deref(),
+                view,
+            );
+        }
         if failed_batch_diagnostic
             && (value["kind"] != "research_batch"
                 || value["summary"]["completed"] != 0

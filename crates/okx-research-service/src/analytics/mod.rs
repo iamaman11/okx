@@ -15,6 +15,8 @@ mod joint_series;
 mod market;
 mod pair_residual;
 mod pair_residual_result;
+mod pair_walk_forward;
+mod pair_walk_forward_result;
 mod pair_sources;
 mod pinned_dataset;
 pub mod planner;
@@ -526,10 +528,12 @@ impl AnalyticsService {
         if value["kind"] == "joint_series"
             || value["kind"] == "joint_graph"
             || value["kind"] == "pair_return_residual"
+            || value["kind"] == "pair_return_walk_forward"
         {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
+                Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
                 _ => "JOINT_RESULT_MANIFEST_INVALID",
             };
             for side in ["primary", "secondary"] {
@@ -577,6 +581,10 @@ mod joint_graph_tests;
 #[cfg(test)]
 #[path = "tests/pair_residual.rs"]
 mod pair_residual_tests;
+
+#[cfg(test)]
+#[path = "tests/pair_walk_forward.rs"]
+mod pair_walk_forward_tests;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {

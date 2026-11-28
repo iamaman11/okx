@@ -1400,6 +1400,30 @@
                       "train_fraction_bps"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "expanding_walk_forward_return_ols_v1"
+                      },
+                      "train_fraction_bps": {
+                        "type": "integer",
+                        "minimum": 5000,
+                        "maximum": 9000
+                      },
+                      "folds": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 4
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "train_fraction_bps",
+                      "folds"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               },

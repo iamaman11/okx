@@ -116,6 +116,13 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1a3c.train-prefix-oos-applicability-v1",
             "analytics/semantic/684.p1a3c.causal-oos-train-mean-baseline-v1",
         ),
+        ResearchRequest::PairResidualStudy {
+            model: PairResidualModel::ExpandingWalkForwardReturnOlsV1 { .. },
+            ..
+        } => (
+            "analytics/684.p1a3c2.expanding-return-ols-v1",
+            "analytics/semantic/684.p1a3c2.causal-native-grid-walk-forward-v1",
+        ),
         ResearchRequest::JointGraphStudy { .. } => (
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",

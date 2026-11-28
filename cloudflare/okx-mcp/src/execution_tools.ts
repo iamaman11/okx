@@ -105,8 +105,12 @@ const trainPrefixReturnOlsV1=object({kind:{const:'train_prefix_return_ols_v1'},
  train_fraction_bps:integer(5000,9000)});
 const trainPrefixReturnOlsDiagnosticsV1=object({kind:{const:'train_prefix_return_ols_diagnostics_v1'},
  train_fraction_bps:integer(5000,9000)});
+// Expanding train prefixes, disjoint chronological holdouts, ex-post returns.
+// This is NOT a pre-close price forecast or a trading signal.
+const expandingWalkForwardReturnOlsV1=object({kind:{const:'expanding_walk_forward_return_ols_v1'},
+ train_fraction_bps:integer(5000,9000),folds:integer(2,4)});
 const pairResidualStudy=action('pair_residual_study',{idempotency_key:token,
- primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1,trainPrefixReturnOlsDiagnosticsV1]},
+ primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1,trainPrefixReturnOlsDiagnosticsV1,expandingWalkForwardReturnOlsV1]},
  data_mode:choice('counterfactual')});
 const exactSigned={type:'string',pattern:'^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$',maxLength:29};
 const economicAmount=object({currency:text(16),amount:exactSigned});
@@ -379,9 +383,14 @@ function validJointPinnedPorts(args:Record<string,unknown>):boolean {
  const firstBars=(Number(primary.end_ms)-Number(primary.start_ms))/Number(primary.timeframe_ms);
  const secondBars=(Number(secondary.end_ms)-Number(secondary.start_ms))/Number(secondary.timeframe_ms);
  if(args.action==='pair_residual_study'&&isObject(args.model)&&
-    ['train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1'].includes(String(args.model.kind))&&
+    ['train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1','expanding_walk_forward_return_ols_v1'].includes(String(args.model.kind))&&
     Number.isInteger(args.model.train_fraction_bps)&&
     Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<=30)return false;
+ if(args.action==='pair_residual_study'&&isObject(args.model)&&
+    args.model.kind==='expanding_walk_forward_return_ols_v1'&&
+    Number.isInteger(args.model.train_fraction_bps)&&Number.isInteger(args.model.folds)&&
+    firstBars-Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<
+      30*Number(args.model.folds))return false;
  return firstBars>0&&secondBars>0&&firstBars+secondBars<=1_000_000;
 }
 function validJointGraphStudy(args:Record<string,unknown>):boolean {

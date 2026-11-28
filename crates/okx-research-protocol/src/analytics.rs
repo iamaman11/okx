@@ -273,6 +273,13 @@ pub enum PairResidualModel {
     TrainPrefixReturnOlsDiagnosticsV1 {
         train_fraction_bps: u16,
     },
+    /// Sequential expanding training prefixes with disjoint, native-grid
+    /// holdouts. Both asset returns are known only at their close; this is
+    /// descriptive contemporaneous fit, never pre-close forecasting.
+    ExpandingWalkForwardReturnOlsV1 {
+        train_fraction_bps: u16,
+        folds: u8,
+    },
 }
 
 impl PairResidualModel {
@@ -280,6 +287,9 @@ impl PairResidualModel {
     pub const MIN_TRAIN_PAIRS: u64 = 30;
     pub const MIN_TRAIN_FRACTION_BPS: u16 = 5_000;
     pub const MAX_TRAIN_FRACTION_BPS: u16 = 9_000;
+    pub const MIN_WALK_FORWARD_FOLDS: u8 = 2;
+    pub const MAX_WALK_FORWARD_FOLDS: u8 = 4;
+    pub const MIN_WALK_FORWARD_HOLDOUT_BARS: u64 = 30;
 
     pub fn validate(self) -> Result<(), &'static str> {
         match self {
@@ -298,6 +308,22 @@ impl PairResidualModel {
             }
             Self::TrainPrefixReturnOlsV1 { .. }
             | Self::TrainPrefixReturnOlsDiagnosticsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
+            Self::ExpandingWalkForwardReturnOlsV1 {
+                train_fraction_bps,
+                folds,
+            } => {
+                if !(Self::MIN_TRAIN_FRACTION_BPS..=Self::MAX_TRAIN_FRACTION_BPS)
+                    .contains(&train_fraction_bps)
+                {
+                    Err("INVALID_TRAIN_FRACTION_BPS")
+                } else if !(Self::MIN_WALK_FORWARD_FOLDS..=Self::MAX_WALK_FORWARD_FOLDS)
+                    .contains(&folds)
+                {
+                    Err("INVALID_FOLD_COUNT")
+                } else {
+                    Ok(())
+                }
+            }
         }
     }
 }
@@ -867,12 +893,24 @@ impl ResearchRequest {
             PairResidualModel::FixedReturnBeta { .. } => "beta",
             PairResidualModel::TrainPrefixReturnOlsV1 { .. }
             | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. } => "train_fraction_bps",
+            PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+                train_fraction_bps, ..
+            } if !(PairResidualModel::MIN_TRAIN_FRACTION_BPS
+                ..=PairResidualModel::MAX_TRAIN_FRACTION_BPS)
+                .contains(train_fraction_bps) =>
+            {
+                "train_fraction_bps"
+            }
+            PairResidualModel::ExpandingWalkForwardReturnOlsV1 { .. } => "folds",
         };
         model.validate().map_err(|reason| {
             format!("research.pair_residual_study.model.{model_field}:{reason}")
         })?;
         if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
-        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } = model
+        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps }
+        | PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+            train_fraction_bps, ..
+        } = model
         {
             // A train prefix with <= 30 native bars can yield at most 29
             // adjacent return pairs, even with completely available sources.
@@ -886,6 +924,20 @@ impl ResearchRequest {
                     "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
                         .into(),
                 );
+            }
+            if let PairResidualModel::ExpandingWalkForwardReturnOlsV1 { folds, .. } = model {
+                // Partition on the original native source grid, before any
+                // source availability can be observed; reject impossible
+                // folds without creating an SQL job or contacting the venue.
+                let holdout_bars = native_bars - train_bars;
+                if holdout_bars
+                    < PairResidualModel::MIN_WALK_FORWARD_HOLDOUT_BARS * u64::from(*folds)
+                {
+                    return Err(
+                        "research.pair_residual_study.model.folds:INSUFFICIENT_HOLDOUT_FOLD_GRID"
+                            .into(),
+                    );
+                }
             }
         }
         Ok(())
@@ -1624,6 +1676,71 @@ mod pair_residual_study_contract_tests {
     }
 
     #[test]
+    fn expanding_walk_forward_is_strict_causal_and_refuses_impossible_fold_grids() {
+        let mut valid = request();
+        // 1,200 native bars keep four 30-bar holdouts possible even at 90%
+        // training. Missing paired returns are intentionally not prefiltered.
+        valid["primary"]["end_ms"] = json!(1_200 * 300_000);
+        valid["secondary"]["end_ms"] = json!(1_200 * 300_000);
+        for fraction in [5_000_u16, 7_000, 9_000] {
+            for folds in [2_u8, 3, 4] {
+                let mut payload = valid.clone();
+                payload["model"] = json!({
+                    "kind":"expanding_walk_forward_return_ols_v1",
+                    "train_fraction_bps":fraction,"folds":folds,
+                });
+                let decoded: ResearchRequest = serde_json::from_value(payload.clone()).unwrap();
+                assert!(decoded.valid(), "bps={fraction}, folds={folds}");
+                assert_eq!(serde_json::to_value(decoded).unwrap(), payload);
+            }
+        }
+        for (fraction, folds, field, issue) in [
+            (4_999_u16, 2_u8, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
+            (9_001, 2, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
+            (4_999, 1, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
+            (7_000, 1, "folds", "INVALID_FOLD_COUNT"),
+            (7_000, 5, "folds", "INVALID_FOLD_COUNT"),
+        ] {
+            let mut payload = valid.clone();
+            payload["model"] = json!({
+                "kind":"expanding_walk_forward_return_ols_v1",
+                "train_fraction_bps":fraction,"folds":folds,
+            });
+            assert_eq!(
+                invalid_reason(payload),
+                format!("research.pair_residual_study.model.{field}:{issue}")
+            );
+        }
+        for invalid in [
+            json!({"kind":"expanding_walk_forward_return_ols_v1","train_fraction_bps":7000}),
+            json!({"kind":"expanding_walk_forward_return_ols_v1","train_fraction_bps":7000.5,"folds":2}),
+            json!({"kind":"expanding_walk_forward_return_ols_v1","train_fraction_bps":7000,"folds":2.5}),
+            json!({"kind":"expanding_walk_forward_return_ols_v1","train_fraction_bps":7000,"folds":"2"}),
+            json!({"kind":"expanding_walk_forward_return_ols_v1","train_fraction_bps":7000,"folds":2,"future_price":true}),
+        ] {
+            let mut payload = valid.clone();
+            payload["model"] = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(payload).is_err());
+        }
+        let mut insufficient = valid.clone();
+        insufficient["model"] = json!({
+            "kind":"expanding_walk_forward_return_ols_v1",
+            "train_fraction_bps":7000,"folds":2,
+        });
+        for (bars, field, issue) in [
+            (40_u64, "train_fraction_bps", "INSUFFICIENT_TRAIN_GRID"),
+            (80_u64, "folds", "INSUFFICIENT_HOLDOUT_FOLD_GRID"),
+        ] {
+            insufficient["primary"]["end_ms"] = json!(bars * 300_000);
+            insufficient["secondary"]["end_ms"] = json!(bars * 300_000);
+            assert_eq!(
+                invalid_reason(insufficient.clone()),
+                format!("research.pair_residual_study.model.{field}:{issue}")
+            );
+        }
+    }
+
+    #[test]
     fn train_prefix_with_impossible_thirty_adjacent_pairs_refuses_before_sql() {
         for kind in [
             "train_prefix_return_ols_v1",
@@ -1646,7 +1763,7 @@ mod pair_residual_study_contract_tests {
     }
 
     #[test]
-    fn rust_and_mcp_share_both_versioned_pair_model_golden_inputs() {
+    fn rust_and_mcp_share_all_versioned_pair_model_golden_inputs() {
         // MCP is deliberately a strict transport; Rust still performs the
         // authoritative semantic admission. Check the exact golden JSON
         // consumed by Worker tests without introducing a third schema DSL.
@@ -1658,6 +1775,7 @@ mod pair_residual_study_contract_tests {
             "pair_residual_study",
             "pair_residual_study_train_prefix_ols_v1",
             "pair_residual_study_train_prefix_ols_diagnostics_v1",
+            "pair_residual_study_expanding_walk_forward_v1",
         ] {
             let fixture = fixtures
                 .as_array()
