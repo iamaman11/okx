@@ -8,7 +8,18 @@ fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims(
         caps["version"],
         okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION
     );
-    assert_eq!(caps["models"], json!(["fixed_return_beta"]));
+    assert_eq!(
+        caps["models"],
+        json!(["fixed_return_beta", "train_prefix_return_ols_v1"])
+    );
+    assert_eq!(caps["train_fraction_bps"]["min"], 5_000);
+    assert_eq!(caps["train_fraction_bps"]["max"], 9_000);
+    assert_eq!(caps["train_min_valid_pairs"], 30);
+    assert_eq!(caps["train_ols_has_intercept"], true);
+    assert_eq!(
+        caps["train_ols_score"],
+        "holdout_only_with_frozen_coefficients"
+    );
     assert_eq!(
         caps["join_policy"],
         "exact_closed_only_no_asof_or_cross_timeframe_resampling"
@@ -18,7 +29,10 @@ fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims(
     assert_eq!(caps["available_result_views"], json!(["summary", "export"]));
     assert_eq!(caps["semantic_reexecution_verified"], false);
     assert_eq!(caps["historical_publication_verified"], false);
-    assert_eq!(caps["ols_estimation"], false);
+    assert_eq!(
+        caps["ols_estimation"],
+        "causal_frozen_train_prefix_single_predictor_only"
+    );
     assert_eq!(caps["cointegration_claim"], false);
     assert_eq!(caps["price_spread"], false);
     assert_eq!(caps["trading_authority"], false);

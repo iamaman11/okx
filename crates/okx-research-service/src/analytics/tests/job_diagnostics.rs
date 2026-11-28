@@ -132,6 +132,15 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "PAIR_RESIDUAL_RETURN_OVERFLOW",
         "PAIR_RESIDUAL_NUMERIC_OVERFLOW",
         "PAIR_RESIDUAL_STATISTICS_OVERFLOW",
+        "PAIR_RESIDUAL_TRAIN_INVALID_FRACTION",
+        "PAIR_RESIDUAL_TRAIN_SPLIT_INVALID",
+        "PAIR_RESIDUAL_TRAIN_STATISTICS_OVERFLOW",
+        "PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW",
+        "PAIR_RESIDUAL_HOLDOUT_SCORE_NUMERIC_OVERFLOW",
+        "PAIR_RESIDUAL_HOLDOUT_STATISTICS_OVERFLOW",
+        "PAIR_RESIDUAL_TRAIN_FITTED_BETA_LIMIT",
+        "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS",
+        "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
         "SOURCE_ADMISSION_QUEUE_FULL",
         "SOURCE_ADMISSION_TIMEOUT",
         "SOURCE_ADMISSION_CLOSED",
@@ -155,6 +164,54 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
             *code
         );
     }
+}
+
+#[test]
+fn train_fit_diagnostics_are_bounded_and_identical_before_and_after_restart() {
+    let (jobs, path) = jobs("pair-ols-reasons");
+    let train_codes = [
+        "PAIR_RESIDUAL_TRAIN_INVALID_FRACTION",
+        "PAIR_RESIDUAL_TRAIN_SPLIT_INVALID",
+        "PAIR_RESIDUAL_TRAIN_STATISTICS_OVERFLOW",
+        "PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW",
+        "PAIR_RESIDUAL_HOLDOUT_SCORE_NUMERIC_OVERFLOW",
+        "PAIR_RESIDUAL_HOLDOUT_STATISTICS_OVERFLOW",
+        "PAIR_RESIDUAL_TRAIN_FITTED_BETA_LIMIT",
+        "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS",
+        "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
+    ];
+    for (index, code) in train_codes.iter().enumerate() {
+        let id = format!("{index:064x}");
+        jobs.enqueue(format!("train-code-{index}"), id.clone())
+            .unwrap();
+        jobs.update(&id, JobState::Failed, None, Some((*code).into()))
+            .unwrap();
+        let live = jobs.diagnostic_readback(&id);
+        assert_eq!(live["job"]["error_code"], *code);
+        assert_eq!(live["job"]["failure_class"], "contract");
+        assert_eq!(safe_reason(code), *code);
+    }
+    drop(jobs);
+    let restored = Jobs::open(path).unwrap();
+    for (index, code) in train_codes.iter().enumerate() {
+        let snapshot = restored.diagnostic_readback(&format!("{index:064x}"));
+        assert_eq!(snapshot["job"]["error_code"], *code);
+        assert_eq!(snapshot["job"]["failure_class"], "contract");
+        assert!(!snapshot.to_string().contains("train-code-"));
+    }
+    let injected = "PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW:secret=DO_NOT_LEAK";
+    assert_eq!(safe_reason(injected), "UNCLASSIFIED_RESEARCH_ERROR");
+    let injected_id = "f".repeat(64);
+    restored
+        .enqueue("private-ols-error".into(), injected_id.clone())
+        .unwrap();
+    restored
+        .update(&injected_id, JobState::Failed, None, Some(injected.into()))
+        .unwrap();
+    let redacted = restored.diagnostic_readback(&injected_id);
+    assert_eq!(redacted["job"]["error_code"], "UNCLASSIFIED_RESEARCH_ERROR");
+    assert!(!redacted.to_string().contains("DO_NOT_LEAK"));
+    assert!(!redacted.to_string().contains("private-ols-error"));
 }
 
 #[test]

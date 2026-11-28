@@ -331,21 +331,76 @@ pub struct PairedReturnResidual {
     pub stats: PairResidualStats,
 }
 
-/// Compare adjacent native close-to-close returns on the same timeframe.
-/// The only cross-source arithmetic is `r_primary - beta * r_secondary`
-/// where both operands, and beta, are dimensionless. Missing exact source
-/// closes at either t or t-1 invalidate the entire return at t. A sparse
-/// secondary cannot be backfilled by an older observation, and any future
-/// suffix is invisible to earlier rows.
-pub fn paired_return_residual(
-    primary: ClosedRange,
-    primary_closes: &[f64],
-    secondary: ClosedSeries<'_>,
-    beta: f64,
-) -> Result<PairedReturnResidual, &'static str> {
-    if !beta.is_finite() || beta.abs() > 1_000.0 {
-        return Err("PAIR_RESIDUAL_INVALID_FIXED_BETA");
+/// One decision-close pair of dimensionless adjacent native returns. This
+/// representation is independent of any fitted or caller-supplied model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdjacentReturnPair {
+    pub closed_ms: u64,
+    pub primary_return: Option<f64>,
+    pub secondary_return: Option<f64>,
+    pub unavailable: Option<PairResidualGap>,
+}
+
+/// Shared causal iterator for fixed-beta and fitted pair models. Each value
+/// at t uses only closes at t and t-1, with no gap skipping or forward fill.
+pub struct AdjacentReturnPairs<'a> {
+    range: ClosedRange,
+    primary_closes: &'a [f64],
+    projection: ClosedJoinResult,
+    index: usize,
+}
+
+impl Iterator for AdjacentReturnPairs<'_> {
+    type Item = Result<AdjacentReturnPair, &'static str>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let index = self.index;
+        if index == self.primary_closes.len() {
+            return None;
+        }
+        self.index += 1;
+        let closed_ms = self.range.start_ms + (index as u64 + 1) * self.range.timeframe_ms;
+        let unavailable = if index == 0 {
+            Some(PairResidualGap::FirstBar)
+        } else if let Some(gap) = self.projection.gaps[index] {
+            Some(PairResidualGap::CurrentSecondary(gap))
+        } else {
+            self.projection.gaps[index - 1].map(PairResidualGap::PreviousSecondary)
+        };
+        if let Some(gap) = unavailable {
+            return Some(Ok(AdjacentReturnPair {
+                closed_ms,
+                primary_return: None,
+                secondary_return: None,
+                unavailable: Some(gap),
+            }));
+        }
+        let result = (|| {
+            let previous_secondary =
+                self.projection.values[index - 1].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+            let current_secondary =
+                self.projection.values[index].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+            let primary_return =
+                checked_simple_return(self.primary_closes[index], self.primary_closes[index - 1])
+                    .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+            let secondary_return = checked_simple_return(current_secondary, previous_secondary)
+                .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+            Ok(AdjacentReturnPair {
+                closed_ms,
+                primary_return: Some(primary_return),
+                secondary_return: Some(secondary_return),
+                unavailable: None,
+            })
+        })();
+        Some(result)
     }
+}
+
+pub fn adjacent_return_pairs<'a>(
+    primary: ClosedRange,
+    primary_closes: &'a [f64],
+    secondary: ClosedSeries<'_>,
+) -> Result<(AdjacentReturnPairs<'a>, ClosedJoinCoverage), &'static str> {
     if primary.timeframe_ms != secondary.range.timeframe_ms {
         return Err("PAIR_RESIDUAL_TIMEFRAME_MISMATCH");
     }
@@ -367,10 +422,38 @@ pub fn paired_return_residual(
     {
         return Err("PAIR_RESIDUAL_INVALID_CLOSE");
     }
-    let projected = join_closed_series(primary, secondary, ClosedJoinPolicy::ExactClosed)?;
-    if primary_closes.len() != projected.values.len() {
+    let projection = join_closed_series(primary, secondary, ClosedJoinPolicy::ExactClosed)?;
+    if primary_closes.len() != projection.values.len() {
         return Err("PAIR_RESIDUAL_PRIMARY_LENGTH_MISMATCH");
     }
+    let coverage = projection.coverage;
+    Ok((
+        AdjacentReturnPairs {
+            range: primary,
+            primary_closes,
+            projection,
+            index: 0,
+        },
+        coverage,
+    ))
+}
+
+/// Compare adjacent native close-to-close returns on the same timeframe.
+/// The only cross-source arithmetic is `r_primary - beta * r_secondary`
+/// where both operands, and beta, are dimensionless. Missing exact source
+/// closes at either t or t-1 invalidate the entire return at t. A sparse
+/// secondary cannot be backfilled by an older observation, and any future
+/// suffix is invisible to earlier rows.
+pub fn paired_return_residual(
+    primary: ClosedRange,
+    primary_closes: &[f64],
+    secondary: ClosedSeries<'_>,
+    beta: f64,
+) -> Result<PairedReturnResidual, &'static str> {
+    if !beta.is_finite() || beta.abs() > 1_000.0 {
+        return Err("PAIR_RESIDUAL_INVALID_FIXED_BETA");
+    }
+    let (pairs, coverage) = adjacent_return_pairs(primary, primary_closes, secondary)?;
 
     let mut rows = Vec::with_capacity(primary_closes.len());
     let mut paired_returns = 0usize;
@@ -378,15 +461,14 @@ pub fn paired_return_residual(
     let mut squared_deviations = 0.0_f64;
     let mut max_abs_residual = 0.0_f64;
     let mut rms_residual = 0.0_f64;
-    for index in 0..primary_closes.len() {
-        let closed_ms = primary.start_ms + (index as u64 + 1) * primary.timeframe_ms;
-        let unavailable = if index == 0 {
-            Some(PairResidualGap::FirstBar)
-        } else if let Some(gap) = projected.gaps[index] {
-            Some(PairResidualGap::CurrentSecondary(gap))
-        } else {
-            projected.gaps[index - 1].map(PairResidualGap::PreviousSecondary)
-        };
+    for pair in pairs {
+        let pair = pair?;
+        let AdjacentReturnPair {
+            closed_ms,
+            primary_return,
+            secondary_return,
+            unavailable,
+        } = pair;
         if unavailable.is_some() {
             rows.push(PairResidualRow {
                 closed_ms,
@@ -397,15 +479,8 @@ pub fn paired_return_residual(
             });
             continue;
         }
-        // The exact-close join and the unavailable guard above prove that
-        // both adjacent secondary prices are present on their native grid.
-        let previous_secondary = projected.values[index - 1].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
-        let current_secondary = projected.values[index].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
-        let primary_return =
-            checked_simple_return(primary_closes[index], primary_closes[index - 1])
-                .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
-        let secondary_return = checked_simple_return(current_secondary, previous_secondary)
-            .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+        let primary_return = primary_return.ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+        let secondary_return = secondary_return.ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
         let residual = primary_return - beta * secondary_return;
         if !residual.is_finite() {
             return Err("PAIR_RESIDUAL_NUMERIC_OVERFLOW");
@@ -440,7 +515,7 @@ pub fn paired_return_residual(
         });
     }
     Ok(PairedReturnResidual {
-        coverage: projected.coverage,
+        coverage,
         stats: PairResidualStats {
             paired_returns,
             unavailable_returns: rows.len() - paired_returns,

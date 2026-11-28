@@ -95,9 +95,19 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
-        ResearchRequest::PairResidualStudy { .. } => (
+        ResearchRequest::PairResidualStudy {
+            model: PairResidualModel::FixedReturnBeta { .. },
+            ..
+        } => (
             "analytics/684.p1a3.fixed-return-beta-v1",
             "analytics/semantic/684.p1a3.fixed-return-beta-v1",
+        ),
+        ResearchRequest::PairResidualStudy {
+            model: PairResidualModel::TrainPrefixReturnOlsV1 { .. },
+            ..
+        } => (
+            "analytics/684.p1a3b.train-prefix-return-ols-v1",
+            "analytics/semantic/684.p1a3b.frozen-train-prefix-return-ols-v1",
         ),
         ResearchRequest::JointGraphStudy { .. } => (
             "analytics/684.p1a2.two-native-graph-v1",

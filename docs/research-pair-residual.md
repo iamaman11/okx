@@ -70,3 +70,46 @@ historical venue publication latency or availability.
 Re-evaluate them only for an independently tested rolling/train-prefix
 regression or statistical applicability checks. An extra SQL/OLAP database,
 process, DSL or signal engine is unnecessary for this slice.
+
+## P1-A3b: causal train-prefix return OLS
+
+The same `pair_residual_study` action accepts a separate, versioned
+`train_prefix_return_ols_v1` model. The caller supplies an explicit
+`train_fraction_bps` in `[5000, 9000]` (for example `7000` for a 70/30 split).
+The split is based on the original chronological **native closed-bar grid**,
+not on the number of valid observations; missing returns cannot shift the
+boundary or move future samples into the training prefix.
+
+For a valid pair of *adjacent* native simple returns `(rA, rB)` inside the
+training prefix, the pure Strategy Core fits an intercept and slope using
+centered online covariance and variance (at least 30 valid training pairs):
+
+```text
+beta  = covariance(rB, rA) / variance(rB)
+alpha = mean(rA) - beta * mean(rB)
+```
+
+The fitted `alpha` and `beta` are frozen before scoring any holdout close.
+Each eligible holdout observation reports the dimensionless return residual
+`rA(t) - alpha - beta*rB(t)`. The first holdout return may refer to the last
+train close as *past* context, but is never used to fit coefficients. No
+training row is scored with a model trained on its own future.
+
+- Training-pair insufficiency or (near-)zero secondary-return variance yields
+  an explicit typed fit issue, null coefficients and no scored holdout rows.
+  Numeric overflow and out-of-bounds fitted coefficients fail explicitly.
+- Source gaps are not forward-filled, skipped across, or interpreted as zero;
+  each affected row retains its precise source reason.
+- The v2 immutable result separates train counts, the split close, fitted
+  parameters, holdout coverage, statistics and unavailable reasons. A bounded
+  sample shows the first 25 and last 25 **holdout** decisions (or all if at
+  most 50), each with the original `source_index` and close timestamp.
+- The original `fixed_return_beta` model and its v1 result remain intact.
+  Neither variant claims full semantic result reexecution, historical
+  publication timing, stationary residuals, cointegration, a hedge quantity,
+  two-leg portfolio economics or live trading authority.
+
+This is a reproducible *research fit and holdout check*, not a pairs trading
+strategy. Independent OOS statistical applicability checks and a typed
+multi-leg economic ledger remain separate work. No additional database,
+executor process or mathematics implementation at MCP is needed.

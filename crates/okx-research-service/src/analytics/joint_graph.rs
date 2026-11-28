@@ -3,9 +3,7 @@
 //! This is a descriptive Research study, not a multi-leg backtest. It reuses
 //! the existing checked graph stream, pinned dataset owner and CPU lease.
 use super::*;
-use okx_strategy_core::{
-    joint_series::ClosedJoinPolicy, stream::ClosedBar, time_series::ClosedRange,
-};
+use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use std::{num::NonZeroU64, sync::atomic::Ordering};
 
 pub(super) const JOINT_GRAPH_RESULT_SCHEMA: &str = "okx.research.joint-graph-result/v1";
@@ -57,57 +55,22 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let first_range =
-                    ClosedRange::strict(primary.start_ms, primary.end_ms, primary.timeframe_ms)
-                        .map_err(|_| "JOINT_GRAPH_PRIMARY_RANGE_INVALID")?;
-                let second_range = ClosedRange::strict(
-                    secondary.start_ms,
-                    secondary.end_ms,
-                    secondary.timeframe_ms,
-                )
-                .map_err(|_| "JOINT_GRAPH_SECONDARY_RANGE_INVALID")?;
-                let first = pinned_dataset::load_pinned_dataset(
+                let checked = pair_sources::load_pinned_spot_pair(
                     &store,
-                    &primary.artifact_id,
-                    &pinned_dataset::PinnedExpected {
-                        instrument: &primary.instrument,
-                        timeframe_ms: primary.timeframe_ms,
-                        start_ms: primary.start_ms,
-                        end_ms: primary.end_ms,
-                    },
+                    &primary,
+                    &secondary,
+                    cancelled,
+                    pair_sources::PairStudyKind::JointGraph,
                 )?;
-                if cancelled() {
-                    return Err("CANCELLED".into());
-                }
-                let second = pinned_dataset::load_pinned_dataset(
-                    &store,
-                    &secondary.artifact_id,
-                    &pinned_dataset::PinnedExpected {
-                        instrument: &secondary.instrument,
-                        timeframe_ms: secondary.timeframe_ms,
-                        start_ms: secondary.start_ms,
-                        end_ms: secondary.end_ms,
-                    },
-                )?;
-                if first.bars.len() as u64 != first_range.expected_bars
-                    || second.bars.len() as u64 != second_range.expected_bars
-                {
-                    return Err("JOINT_GRAPH_DATASET_RANGE_MISMATCH".into());
-                }
+                let first_range = checked.primary_range;
+                let second_range = checked.secondary_range;
+                let first = checked.primary;
+                let second = checked.secondary;
                 let first_basis = &first.metadata.economic_basis;
                 let second_basis = &second.metadata.economic_basis;
                 // Comparing native predicates is dimensionless. Even if both
                 // prices use USDT, there is no permission to add BTC+ETH price,
                 // convert cash, or infer a hedge ratio from this predicate.
-                if first_basis["product"] != "spot"
-                    || second_basis["product"] != "spot"
-                    || first_basis["quote_currency"].as_str().is_none()
-                    || first_basis["quote_currency"] != second_basis["quote_currency"]
-                    || first_basis["price_unit"] != "quote_currency_per_base_asset"
-                    || second_basis["price_unit"] != "quote_currency_per_base_asset"
-                {
-                    return Err("JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH".into());
-                }
                 let policy = match join {
                     JointJoinPolicy::ExactClosed => ClosedJoinPolicy::ExactClosed,
                     JointJoinPolicy::LastCompleted { max_age_ms } => {

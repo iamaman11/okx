@@ -5,6 +5,8 @@
 pub mod joint_series;
 pub mod operation_contract;
 pub mod operators;
+pub mod pair_models;
 pub mod query_plan;
+mod statistics;
 pub mod stream;
 pub mod time_series;

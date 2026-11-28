@@ -1346,22 +1346,44 @@
               "primary": {},
               "secondary": {},
               "model": {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "const": "fixed_return_beta"
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "fixed_return_beta"
+                      },
+                      "beta": {
+                        "type": "number",
+                        "minimum": -1000,
+                        "maximum": 1000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "beta"
+                    ],
+                    "additionalProperties": false
                   },
-                  "beta": {
-                    "type": "number",
-                    "minimum": -1000,
-                    "maximum": 1000
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "train_prefix_return_ols_v1"
+                      },
+                      "train_fraction_bps": {
+                        "type": "integer",
+                        "minimum": 5000,
+                        "maximum": 9000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "train_fraction_bps"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "kind",
-                  "beta"
-                ],
-                "additionalProperties": false
+                ]
               },
               "data_mode": {
                 "enum": [

@@ -1,6 +1,6 @@
 //! Honest presentation of a descriptive two-port Research result.
 //! A joint feature study has no trades, equity, portfolio PnL or live signal.
-use super::{joint_series::JOINT_RESULT_SCHEMA, pinned_dataset, result::read_verified_result};
+use super::{joint_series::JOINT_RESULT_SCHEMA, result::read_verified_result, result_integrity};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde_json::{Value, json};
@@ -46,46 +46,6 @@ fn bounded_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
     Ok(rows)
 }
 
-pub(super) fn checked_port(store: &ResearchArtifactStore, port: &Value) -> Result<Value, String> {
-    let instrument = port["instrument"]
-        .as_str()
-        .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
-    let timeframe_ms = port["timeframe_ms"]
-        .as_u64()
-        .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
-    let start_ms = port["start_ms"]
-        .as_u64()
-        .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
-    let end_ms = port["end_ms"]
-        .as_u64()
-        .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
-    let artifact_id = port["dataset_artifact"]
-        .as_str()
-        .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
-    let checked = pinned_dataset::verify_pinned_dataset(
-        store,
-        artifact_id,
-        &pinned_dataset::PinnedExpected {
-            instrument,
-            timeframe_ms,
-            start_ms,
-            end_ms,
-        },
-    )?;
-    if Some(checked.dataset_hash.as_str()) != port["dataset_hash"].as_str()
-        || checked.economic_basis != port["economic_basis"]
-    {
-        return Err("JOINT_RESULT_SOURCE_MISMATCH".into());
-    }
-    Ok(json!({
-        "artifact": checked.dataset_id,
-        "dataset_hash": checked.dataset_hash,
-        "bar_count": checked.bar_count,
-        "checksum_verified": true,
-        "publication_time_verified": false,
-    }))
-}
-
 /// Bounded sample projection and immutable-source verification. This is a
 /// separate result kind so trade/equity pagination cannot mislabel observations.
 pub(super) fn project(
@@ -124,8 +84,8 @@ pub(super) fn project(
         ResearchResultView::Export => {
             // Re-read and SHA-verify every immutable source page rather than
             // promoting a previously claimed hash to historical evidence.
-            let a = checked_port(store, primary)?;
-            let b = checked_port(store, secondary)?;
+            let a = result_integrity::checked_port(store, primary)?;
+            let b = result_integrity::checked_port(store, secondary)?;
             let sample = bounded_sample(store, root)?;
             Ok(json!({
                 "view":"export",

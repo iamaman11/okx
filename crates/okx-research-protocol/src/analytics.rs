@@ -250,18 +250,29 @@ pub enum JointBooleanGate {
     Or,
 }
 
-/// An explicitly assumed, dimensionless return coefficient. A fixed beta
-/// is not a fitted hedge ratio, evidence of cointegration, or permission to
-/// subtract the spot *prices* of two different instruments. Future fitted
-/// models must be separate versioned variants with causal training windows.
+/// Dimensionless return models, with the training policy part of the typed
+/// request. An assumed beta is not a fitted hedge ratio; fitted coefficients
+/// cannot use the future holdout suffix, prove cointegration, or authorize
+/// subtraction of spot prices or a two-leg trading portfolio.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PairResidualModel {
-    FixedReturnBeta { beta: f64 },
+    FixedReturnBeta {
+        beta: f64,
+    },
+    /// Fit intercept and beta on the closed train prefix only; freeze both
+    /// coefficients before scoring the untouched holdout suffix. This is a
+    /// return regression, not a price-spread or tradable hedge model.
+    TrainPrefixReturnOlsV1 {
+        train_fraction_bps: u16,
+    },
 }
 
 impl PairResidualModel {
     pub const MAX_ABS_BETA: f64 = 1_000.0;
+    pub const MIN_TRAIN_PAIRS: u64 = 30;
+    pub const MIN_TRAIN_FRACTION_BPS: u16 = 5_000;
+    pub const MAX_TRAIN_FRACTION_BPS: u16 = 9_000;
 
     pub fn validate(self) -> Result<(), &'static str> {
         match self {
@@ -270,7 +281,14 @@ impl PairResidualModel {
             {
                 Ok(())
             }
-            _ => Err("INVALID_DIMENSIONLESS_BETA"),
+            Self::FixedReturnBeta { .. } => Err("INVALID_DIMENSIONLESS_BETA"),
+            Self::TrainPrefixReturnOlsV1 { train_fraction_bps }
+                if (Self::MIN_TRAIN_FRACTION_BPS..=Self::MAX_TRAIN_FRACTION_BPS)
+                    .contains(&train_fraction_bps) =>
+            {
+                Ok(())
+            }
+            Self::TrainPrefixReturnOlsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
         }
     }
 }
@@ -836,9 +854,29 @@ impl ResearchRequest {
         {
             return Err("research.pair_residual_study.quote_currency:MISMATCH".into());
         }
-        model
-            .validate()
-            .map_err(|reason| format!("research.pair_residual_study.model.beta:{reason}"))
+        let model_field = match model {
+            PairResidualModel::FixedReturnBeta { .. } => "beta",
+            PairResidualModel::TrainPrefixReturnOlsV1 { .. } => "train_fraction_bps",
+        };
+        model.validate().map_err(|reason| {
+            format!("research.pair_residual_study.model.{model_field}:{reason}")
+        })?;
+        if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps } = model {
+            // A train prefix with <= 30 native bars can yield at most 29
+            // adjacent return pairs, even with completely available sources.
+            // Actual complete pairs are verified by Strategy Core after the
+            // SHA-pinned sources pass admission; this cheap impossible-case
+            // refusal runs before a durable SQL job is created.
+            let native_bars = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
+            let train_bars = native_bars * u64::from(*train_fraction_bps) / 10_000;
+            if train_bars <= PairResidualModel::MIN_TRAIN_PAIRS {
+                return Err(
+                    "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
+                        .into(),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Field-specific admission for a graph experiment. This is the single
@@ -1494,6 +1532,91 @@ mod pair_residual_study_contract_tests {
                     .unwrap()
                     .valid()
             );
+        }
+    }
+
+    #[test]
+    fn train_prefix_ols_v1_is_versioned_bounded_and_roundtrips_without_changing_fixed_beta() {
+        for fraction in [5_000_u16, 7_000, 9_000] {
+            let mut payload = request();
+            payload["model"] = json!({
+                "kind":"train_prefix_return_ols_v1",
+                "train_fraction_bps":fraction,
+            });
+            let typed: ResearchRequest = serde_json::from_value(payload.clone()).unwrap();
+            assert!(typed.valid(), "fraction={fraction}");
+            assert_eq!(serde_json::to_value(typed).unwrap(), payload);
+        }
+        for bad_fraction in [0_u16, 4_999, 9_001, u16::MAX] {
+            let mut payload = request();
+            payload["model"] = json!({
+                "kind":"train_prefix_return_ols_v1",
+                "train_fraction_bps":bad_fraction,
+            });
+            assert_eq!(
+                invalid_reason(payload),
+                "research.pair_residual_study.model.train_fraction_bps:INVALID_TRAIN_FRACTION_BPS"
+            );
+        }
+        for invalid in [
+            json!({"kind":"train_prefix_return_ols_v1"}),
+            json!({"kind":"train_prefix_return_ols_v1","train_fraction_bps":"7000"}),
+            json!({"kind":"train_prefix_return_ols_v1","train_fraction_bps":7000.5}),
+            json!({"kind":"train_prefix_return_ols_v1","train_fraction_bps":7000,"beta":1}),
+        ] {
+            let mut payload = request();
+            payload["model"] = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(payload).is_err());
+        }
+    }
+
+    #[test]
+    fn train_prefix_with_impossible_thirty_adjacent_pairs_refuses_before_sql() {
+        let mut payload = request();
+        payload["model"] = json!({
+            "kind":"train_prefix_return_ols_v1", "train_fraction_bps":5000,
+        });
+        // At 50% only 20 of the 40 source bars lie in the train prefix,
+        // so it is impossible to form 30 adjacent train return pairs.
+        payload["primary"]["end_ms"] = json!(40 * 300_000);
+        payload["secondary"]["start_ms"] = json!(0);
+        payload["secondary"]["end_ms"] = json!(40 * 300_000);
+        assert_eq!(
+            invalid_reason(payload),
+            "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
+        );
+    }
+
+    #[test]
+    fn rust_and_mcp_share_both_versioned_pair_model_golden_inputs() {
+        // MCP is deliberately a strict transport; Rust still performs the
+        // authoritative semantic admission. Check the exact golden JSON
+        // consumed by Worker tests without introducing a third schema DSL.
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        for action in [
+            "pair_residual_study",
+            "pair_residual_study_train_prefix_ols_v1",
+        ] {
+            let fixture = fixtures
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == "research" && entry["action"] == action)
+                .unwrap_or_else(|| panic!("MCP pair fixture missing: {action}"));
+            let positive: ResearchRequest =
+                serde_json::from_value(fixture["positive"].clone()).unwrap();
+            assert!(positive.valid(), "MCP pair positive {action}");
+            for (index, negative) in fixture["negative"].as_array().unwrap().iter().enumerate() {
+                if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
+                    assert!(
+                        !decoded.valid(),
+                        "Rust accepted negative MCP pair fixture {action}[{index}]"
+                    );
+                }
+            }
         }
     }
 
