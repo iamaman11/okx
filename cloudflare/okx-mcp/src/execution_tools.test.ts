@@ -546,6 +546,38 @@ for(const [index,bad] of badDiagnosticPairs.entries())
  fail(!validTool('research',bad),`P1-A3c rejects invalid, untyped, impossible or trading diagnostic ${index}`);
 payloadFixtures.push({tool:'research',action:'pair_residual_study_train_prefix_ols_diagnostics_v1',
  positive:diagnosticsPair,negative:badDiagnosticPairs.slice(0,3)});
+// P1-A3c2: time-ordered, expanding OLS re-fits. Each later fold may learn
+// from earlier holdout history, never from its own or subsequent rows.
+// This remains contemporaneous return explanation, not a pre-close signal.
+const walkForwardPair={...trainPrefixPair,
+ primary:{...trainPrefixPair.primary,end_ms:360_000_000},
+ secondary:{...trainPrefixPair.secondary,end_ms:360_000_000},
+ model:{kind:'expanding_walk_forward_return_ols_v1',train_fraction_bps:7000,folds:4}};
+for(const fraction of [5000,7000,9000])for(const folds of [2,3,4])
+ fail(validTool('research',{...walkForwardPair,model:{...walkForwardPair.model,train_fraction_bps:fraction,folds}}),
+  `P1-A3c2 admits native chronological bps=${fraction}, folds=${folds}`);
+const badWalkForwardPairs=[
+ {...walkForwardPair,model:{...walkForwardPair.model,train_fraction_bps:4999}},
+ {...walkForwardPair,model:{...walkForwardPair.model,train_fraction_bps:9001}},
+ {...walkForwardPair,model:{...walkForwardPair.model,folds:5}},
+ {...walkForwardPair,model:{...walkForwardPair.model,folds:1}},
+ {...walkForwardPair,model:{...walkForwardPair.model,folds:'4'}},
+ {...walkForwardPair,model:{...walkForwardPair.model,folds:2.5}},
+ {...walkForwardPair,model:{...walkForwardPair.model,folds:4,trade:true}},
+ {...walkForwardPair,primary:{...walkForwardPair.primary,end_ms:12_000_000},
+   secondary:{...walkForwardPair.secondary,end_ms:12_000_000},
+   model:{...walkForwardPair.model,train_fraction_bps:5000,folds:2}},
+ {...walkForwardPair,primary:{...walkForwardPair.primary,end_ms:24_000_000},
+   secondary:{...walkForwardPair.secondary,end_ms:24_000_000},
+   model:{...walkForwardPair.model,train_fraction_bps:7000,folds:2}},
+ {...walkForwardPair,model:{kind:'expanding_walk_forward_return_ols_v1',train_fraction_bps:7000}},
+ {...walkForwardPair,join:{kind:'last_completed',max_age_ms:300000}},
+ {...walkForwardPair,trading_authority:true},
+];
+for(const [index,bad] of badWalkForwardPairs.entries())
+ fail(!validTool('research',bad),`P1-A3c2 refuses untyped, impossible or trading fold ${index}`);
+payloadFixtures.push({tool:'research',action:'pair_residual_study_expanding_walk_forward_v1',
+ positive:walkForwardPair,negative:[badWalkForwardPairs[2],badWalkForwardPairs[7],badWalkForwardPairs[8]]});
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -721,8 +753,8 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
-   const [fixed,train,diagnostic]=model.oneOf;
-   fail(!('join'in pair.properties)&&model.oneOf.length===3&&
+   const [fixed,train,diagnostic,walkForward]=model.oneOf;
+   fail(!('join'in pair.properties)&&model.oneOf.length===4&&
       fixed.additionalProperties===false&&fixed.properties.kind.const==='fixed_return_beta'&&
       fixed.properties.beta.type==='number'&&fixed.properties.beta.minimum===-1000&&
       fixed.properties.beta.maximum===1000&&train.additionalProperties===false&&
@@ -735,8 +767,16 @@ for(const tool of PUBLIC_TOOLS as any[]){
       diagnostic.properties.train_fraction_bps.type==='integer'&&
       diagnostic.properties.train_fraction_bps.minimum===5000&&
       diagnostic.properties.train_fraction_bps.maximum===9000&&
+      walkForward.additionalProperties===false&&
+      walkForward.properties.kind.const==='expanding_walk_forward_return_ols_v1'&&
+      walkForward.properties.train_fraction_bps.type==='integer'&&
+      walkForward.properties.train_fraction_bps.minimum===5000&&
+      walkForward.properties.train_fraction_bps.maximum===9000&&
+      walkForward.properties.folds.type==='integer'&&
+      walkForward.properties.folds.minimum===2&&
+      walkForward.properties.folds.maximum===4&&
       pair.properties.data_mode.enum[0]==='counterfactual',
-      'P1-A3c public schema exposes fixed beta, causal train-only OLS and opt-in OOS diagnostics');
+      'P1-A3c2 public schema exposes bounded expanding fold OLS without trading authority');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

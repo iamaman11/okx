@@ -124,8 +124,10 @@ request continues publishing the unchanged v2 result. Historical v1/v2
 artifacts remain readable, and the new request has its own job/semantic
 identity; no extra MCP tool, SQL database, process or exchange call exists.
 
-For every genuinely valid holdout return pair, compare both predictions on
-**exactly the same row**. The benchmark is the mean primary return measured
+For every genuinely valid holdout return pair, compare both **ex-post
+contemporaneous return explanations**, not tradeable forecasts, on **exactly
+the same row**. The secondary return at time `t` is only known when that
+same closed bar is available. The benchmark is the mean primary return measured
 exclusively on the training prefix, fixed before the holdout:
 
 ```text
@@ -158,3 +160,66 @@ OOS_skill     = 1 - SSE(y_holdout - y_model) / SSE(y_holdout - y_baseline)
 Next slices must separately address temporal folds/walk-forward and sensitivity,
 correctly specified price-level stationarity/cointegration with independent
 oracles, deep full-aggregate Export proof and two-leg economic/position ledger.
+
+## P1-A3c2: bounded expanding walk-forward checks
+
+The typed `expanding_walk_forward_return_ols_v1` model is a **fourth opt-in**
+variant of the existing `pair_residual_study` action. Its bounded input is
+`train_fraction_bps` in `[5000,9000]` and `folds` in `[2,4]`. Pre-SQL
+validation rejects a native source grid that cannot accommodate more than
+30 initial training bars and at least 30 bars in *every* holdout fold.
+Actual complete/available pairs can still be fewer; this produces typed
+unavailability, never an artificially shortened holdout period.
+
+With `N` closed source bars, `S=floor(N*train_fraction_bps/10000)`,
+`H=N-S`, and `K=folds`, chronological fold `i` is exactly
+`[S+floor(i*H/K), S+floor((i+1)*H/K))`. Boundaries are determined from
+the **original native closed-bar index**, before examining missing values,
+so a source gap cannot move the time window:
+
+1. Fit intercept, slope and frozen train-mean benchmark using only the
+   available adjacent return pairs at indices **strictly before** this
+   fold's start. Fit remains subject to the original `>=30` valid
+   training-pair and variance guards.
+2. Score each eligible adjacent return **only within** this fold. The
+   previous closed bar can supply past return context; there is no gap
+   bridging, forward fill or future fit.
+3. At the **next** fold, already completed observations from earlier
+   holdouts may legitimately become part of an *expanding* historical
+   training prefix. Earlier fits, predictions, row status and scores
+   cannot change when a later suffix changes.
+
+Each fold reports its original train/holdout boundaries, valid training
+pairs, fitted coefficients or typed fit issue, exact holdout coverage,
+frozen train baseline, model/baseline RMS, signed OOS `R²` and typed
+`holdout_status`. An OOS skill is defined only with at least 30 genuine
+scored holdout return pairs and a nondegenerate baseline. A negative score
+is informative. The top-level range between the minimum and maximum
+available fold scores describes **temporal variation**, not statistical
+significance: folds are sequential and *not independent*. In particular,
+do not take an unweighted arithmetic average of fold `R²` values.
+
+The new immutable Research result has its own `pair_return_walk_forward`
+kind, `pair-return-walk-forward-result/v1` schema and separate job/semantic
+fingerprint; the old fixed-beta and frozen single-split v1/v2/v3
+results are unaffected and remain readable. For audit, each fold contributes
+up to its **first four and last four** holdout rows (at most 32 total),
+preserving native `source_index`, close time and original source-gap reason.
+The existing source SHA, retention, bounded CPU executor, cancellation and
+Summary/Export verification remain the only storage/execution owners;
+the new result does **not** add a database or Worker.
+
+This is strictly `contemporaneous_return_explanation`. Both assets' returns
+for interval `t` become observable only after their respective bar close,
+so **`forecast_verified:false`** and strategy signal, trade count,
+position model and PnL remain null. Likewise `stationarity:not_tested`,
+`price_cointegration:not_applicable_to_return_ols`,
+`trading_profitability:not_tested`, `publication_time_verified:false`
+and `semantic_reexecution_verified:false`. The latter still requires
+bounded *full-aggregate* replay, not merely SHA-verified bounded rows.
+
+Further work must independently specify lagged/available-at features if
+pre-close prediction is intended, examine parameter sensitivity and folds
+under varied data gaps, test properly specified **price-level**
+stationarity/cointegration where warranted, and build any two-leg
+execution economics only in the Engine-owned ledger.
