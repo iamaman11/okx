@@ -99,12 +99,14 @@ const jointGraphStudy=action('joint_graph_study',{idempotency_key:token,
  gate:choice('and','or'),data_mode:choice('counterfactual')});
 // Dimensionless return-only models. The fitted variant trains on a bounded
 // historical prefix and freezes its coefficients for the untouched suffix;
-// neither variant models a tradable hedge or cross-asset price spread.
+// the diagnostic variant adds OOS evidence, not a trading/cointegration proof.
 const fixedReturnBeta=object({kind:{const:'fixed_return_beta'},beta:number(-1000,1000)});
 const trainPrefixReturnOlsV1=object({kind:{const:'train_prefix_return_ols_v1'},
  train_fraction_bps:integer(5000,9000)});
+const trainPrefixReturnOlsDiagnosticsV1=object({kind:{const:'train_prefix_return_ols_diagnostics_v1'},
+ train_fraction_bps:integer(5000,9000)});
 const pairResidualStudy=action('pair_residual_study',{idempotency_key:token,
- primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1]},
+ primary:jointPort,secondary:jointPort,model:{oneOf:[fixedReturnBeta,trainPrefixReturnOlsV1,trainPrefixReturnOlsDiagnosticsV1]},
  data_mode:choice('counterfactual')});
 const exactSigned={type:'string',pattern:'^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$',maxLength:29};
 const economicAmount=object({currency:text(16),amount:exactSigned});
@@ -377,7 +379,7 @@ function validJointPinnedPorts(args:Record<string,unknown>):boolean {
  const firstBars=(Number(primary.end_ms)-Number(primary.start_ms))/Number(primary.timeframe_ms);
  const secondBars=(Number(secondary.end_ms)-Number(secondary.start_ms))/Number(secondary.timeframe_ms);
  if(args.action==='pair_residual_study'&&isObject(args.model)&&
-    args.model.kind==='train_prefix_return_ols_v1'&&
+    ['train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1'].includes(String(args.model.kind))&&
     Number.isInteger(args.model.train_fraction_bps)&&
     Math.floor(firstBars*Number(args.model.train_fraction_bps)/10000)<=30)return false;
  return firstBars>0&&secondBars>0&&firstBars+secondBars<=1_000_000;

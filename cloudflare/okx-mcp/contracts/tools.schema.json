@@ -1382,6 +1382,24 @@
                       "train_fraction_bps"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "train_prefix_return_ols_diagnostics_v1"
+                      },
+                      "train_fraction_bps": {
+                        "type": "integer",
+                        "minimum": 5000,
+                        "maximum": 9000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "train_fraction_bps"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               },

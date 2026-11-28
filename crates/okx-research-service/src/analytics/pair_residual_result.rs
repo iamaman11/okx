@@ -1,7 +1,10 @@
 //! Explicit, bounded presentation of versioned descriptive return models.
 //! Neither source SHA nor a sample checksum proves complete semantic replay.
 use super::{
-    pair_residual::{PAIR_RESIDUAL_RESULT_SCHEMA, PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA},
+    pair_residual::{
+        PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA, PAIR_RESIDUAL_RESULT_SCHEMA,
+        PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA,
+    },
     result::read_verified_result,
     result_integrity,
 };
@@ -13,13 +16,18 @@ use serde_json::{Value, json};
 enum ResultVersion {
     FixedBetaV1,
     TrainPrefixV2,
+    ApplicabilityV3,
 }
 
 impl ResultVersion {
+    const fn is_train_prefix(self) -> bool {
+        matches!(self, Self::TrainPrefixV2 | Self::ApplicabilityV3)
+    }
+
     const fn sample_scope(self) -> &'static str {
         match self {
             Self::FixedBetaV1 => "first_50_decisions_only",
-            Self::TrainPrefixV2 => "holdout_head_25_tail_25",
+            Self::TrainPrefixV2 | Self::ApplicabilityV3 => "holdout_head_25_tail_25",
         }
     }
 
@@ -27,7 +35,137 @@ impl ResultVersion {
         match self {
             Self::FixedBetaV1 => "okx.research.pair-return-residual-export/v1",
             Self::TrainPrefixV2 => "okx.research.pair-return-residual-export/v2",
+            Self::ApplicabilityV3 => "okx.research.pair-return-residual-export/v3",
         }
+    }
+}
+
+/// Keep new evidence opt-in and preserve the old v2 manifest contract. This
+/// only verifies bounded shape and internal consistency, not full numeric
+/// replay (which is expressly false in every result's integrity statement).
+fn checked_applicability(root: &Value) -> bool {
+    let a = &root["summary"]["applicability"];
+    let Some(fields) = a.as_object() else {
+        return false;
+    };
+    const KEYS: [&str; 10] = [
+        "train_r_squared",
+        "train_mean_primary_return",
+        "holdout_baseline_rms",
+        "holdout_model_rms",
+        "holdout_r_squared_vs_train_mean",
+        "holdout_scored_pairs",
+        "holdout_status",
+        "stationarity",
+        "price_cointegration",
+        "trading_profitability",
+    ];
+    if fields.len() != KEYS.len() || !KEYS.into_iter().all(|key| fields.contains_key(key)) {
+        return false;
+    }
+    let finite_or_null = |key: &str| {
+        a[key].is_null() || a[key].as_f64().is_some_and(f64::is_finite)
+    };
+    if a["stationarity"] != "not_tested"
+        || a["price_cointegration"] != "not_applicable_to_return_ols"
+        || a["trading_profitability"] != "not_tested"
+        || ![
+            "train_r_squared",
+            "train_mean_primary_return",
+            "holdout_baseline_rms",
+            "holdout_model_rms",
+            "holdout_r_squared_vs_train_mean",
+        ]
+        .into_iter()
+        .all(finite_or_null)
+    {
+        return false;
+    }
+    let Some(scored) = a["holdout_scored_pairs"].as_u64() else {
+        return false;
+    };
+    if root["summary"]["holdout_paired_returns"].as_u64() != Some(scored) {
+        return false;
+    }
+    let available_fit = root["summary"]["fit_issue"].is_null();
+    if !available_fit
+        && (!a["train_mean_primary_return"].is_null()
+            || !a["train_r_squared"].is_null())
+    {
+        return false;
+    }
+    if available_fit != a["train_mean_primary_return"].as_f64().is_some_and(f64::is_finite) {
+        return false;
+    }
+    if a["train_r_squared"]
+        .as_f64()
+        .is_some_and(|score| !(0.0..=1.0 + 1e-9).contains(&score))
+    {
+        return false;
+    }
+    if scored == 0 {
+        if !a["holdout_baseline_rms"].is_null() || !a["holdout_model_rms"].is_null() {
+            return false;
+        }
+    } else if !["holdout_baseline_rms", "holdout_model_rms"]
+        .into_iter()
+        .all(|key| a[key].as_f64().is_some_and(|v| v.is_finite() && v >= 0.0))
+    {
+        return false;
+    }
+    match a["holdout_status"].as_str() {
+        Some("available") => {
+            let baseline = a["holdout_baseline_rms"].as_f64().unwrap_or(0.0);
+            let model = a["holdout_model_rms"].as_f64().unwrap_or(0.0);
+            let observed = a["holdout_r_squared_vs_train_mean"].as_f64();
+            let expected = 1.0 - (model / baseline).powi(2);
+            available_fit
+                && scored >= 30
+                && baseline > 1e-12
+                && observed.is_some_and(|score| {
+                    score.is_finite()
+                        && score <= 1.0 + 1e-9
+                        && expected.is_finite()
+                        && (score - expected).abs() <= 1e-8 * (1.0 + expected.abs())
+                })
+        }
+        Some("insufficient_holdout_pairs") => {
+            available_fit && scored < 30 && a["holdout_r_squared_vs_train_mean"].is_null()
+        }
+        Some("degenerate_baseline") => {
+            available_fit
+                && scored >= 30
+                && a["holdout_baseline_rms"]
+                    .as_f64()
+                    .is_some_and(|rms| rms <= 1e-12)
+                && a["holdout_r_squared_vs_train_mean"].is_null()
+        }
+        Some("model_unavailable") => {
+            !available_fit && scored == 0 && a["holdout_r_squared_vs_train_mean"].is_null()
+        }
+        _ => false,
+    }
+}
+
+fn checked_train_version(root: &Value) -> Option<ResultVersion> {
+    if root["schema"] == PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA
+        && root["code_version"] == "pair-residual/2.frozen-train-prefix-return-ols"
+        && root["model"]["kind"] == "train_prefix_return_ols_v1"
+        && root["summary"]["semantics"]
+            == "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades"
+        && root["summary"]["applicability"].is_null()
+    {
+        Some(ResultVersion::TrainPrefixV2)
+    } else if root["schema"] == PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA
+        && root["code_version"] == "pair-residual/3.train-prefix-oos-applicability"
+        && root["model"]["kind"] == "train_prefix_return_ols_diagnostics_v1"
+        && root["summary"]["semantics"]
+            == "descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades"
+        && checked_applicability(root)
+    {
+        Some(ResultVersion::ApplicabilityV3)
+    } else {
+        None
     }
 }
 
@@ -60,15 +198,11 @@ fn checked_root(root: &Value) -> Result<(ResultVersion, &Value, &Value), String>
         && root["summary"]["beta_origin"] == "caller_assumption_unverified"
     {
         ResultVersion::FixedBetaV1
-    } else if root["schema"] == PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA
-        && root["code_version"] == "pair-residual/2.frozen-train-prefix-return-ols"
-        && root["model"]["kind"] == "train_prefix_return_ols_v1"
+    } else if let Some(train_version) = checked_train_version(root)
         && root["model"]["train_fraction_bps"]
             .as_u64()
             .is_some_and(|value| (5_000..=9_000).contains(&value))
         && root["sample_scope"] == "holdout_head_25_tail_25"
-        && root["summary"]["semantics"]
-            == "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades"
         && root["summary"]["beta_origin"] == "causally_fitted_train_prefix_only"
         && root["summary"]["train_fraction_bps"] == root["model"]["train_fraction_bps"]
         && root["summary"]["alpha_unit"] == "ratio"
@@ -106,7 +240,7 @@ fn checked_root(root: &Value) -> Result<(ResultVersion, &Value, &Value), String>
             }
         })
     {
-        ResultVersion::TrainPrefixV2
+        train_version
     } else {
         return Err("PAIR_RESIDUAL_RESULT_MANIFEST_INVALID".into());
     };
@@ -127,7 +261,7 @@ fn bounded_sample(
     if refs.len() != 1 || !(1..=50).contains(&count) || root["total_rows"].as_u64() != Some(count) {
         return Err("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID".into());
     }
-    if version == ResultVersion::TrainPrefixV2
+    if version.is_train_prefix()
         && root["holdout_rows"].as_u64().map(|n| n.min(50)) != Some(count)
     {
         return Err("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID".into());
@@ -139,7 +273,7 @@ fn bounded_sample(
     if rows.len() != count as usize
         || rows.iter().any(|row| {
             row["decision_closed_ms"].as_u64().is_none()
-                || (version == ResultVersion::TrainPrefixV2
+                || (version.is_train_prefix()
                     && (row["source_index"].as_u64().is_none()
                         || row["source_index"].as_u64() < root["summary"]["split_index"].as_u64()
                         || row["source_index"].as_u64()
@@ -159,7 +293,7 @@ fn bounded_sample(
                                 | "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE"
                         )
                     )
-                    && !(version == ResultVersion::TrainPrefixV2
+                    && !(version.is_train_prefix()
                         && matches!(
                             row["unavailable_reason"].as_str(),
                             Some("PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS")
@@ -181,7 +315,7 @@ fn bounded_sample(
                         || row["secondary_return"].is_null()
                         || !row["secondary_source_gap"].is_null()))
         })
-        || (version == ResultVersion::TrainPrefixV2
+        || (version.is_train_prefix()
             && rows.windows(2).any(|pair| {
                 pair[0]["source_index"].as_u64() >= pair[1]["source_index"].as_u64()
                     || pair[0]["decision_closed_ms"].as_u64()
@@ -190,7 +324,7 @@ fn bounded_sample(
     {
         return Err("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID".into());
     }
-    if version == ResultVersion::TrainPrefixV2 {
+    if version.is_train_prefix() {
         let split = root["summary"]["split_index"]
             .as_u64()
             .ok_or("PAIR_RESIDUAL_RESULT_SAMPLE_INVALID")?;

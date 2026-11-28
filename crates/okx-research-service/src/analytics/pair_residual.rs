@@ -8,12 +8,15 @@ use super::*;
 use okx_analysis::query_plan::{ClosedSeries, PairResidualGap, paired_return_residual};
 use okx_strategy_core::pair_models::{
     TrainPrefixOlsSegment, TrainPrefixReturnOls, paired_return_train_prefix_ols,
+    paired_return_train_prefix_ols_with_applicability,
 };
 use std::sync::atomic::Ordering;
 
 pub(super) const PAIR_RESIDUAL_RESULT_SCHEMA: &str = "okx.research.pair-return-residual-result/v1";
 pub(super) const PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA: &str =
     "okx.research.pair-return-residual-result/v2";
+pub(super) const PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA: &str =
+    "okx.research.pair-return-residual-result/v3";
 
 impl AnalyticsService {
     pub(super) async fn execute_pair_residual_study(
@@ -67,16 +70,28 @@ impl AnalyticsService {
                     .iter()
                     .map(|bar| Some(bar.close))
                     .collect::<Vec<_>>();
-                if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps } = model {
-                    let evaluated = paired_return_train_prefix_ols(
-                        first_range,
-                        &primary_closes,
-                        ClosedSeries {
-                            range: second_range,
-                            values: &secondary_closes,
-                        },
-                        train_fraction_bps,
-                    )
+                if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
+                | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } = model
+                {
+                    let source = ClosedSeries {
+                        range: second_range,
+                        values: &secondary_closes,
+                    };
+                    let evaluated = if matches!(model, PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }) {
+                        paired_return_train_prefix_ols_with_applicability(
+                            first_range,
+                            &primary_closes,
+                            source,
+                            train_fraction_bps,
+                        )
+                    } else {
+                        paired_return_train_prefix_ols(
+                            first_range,
+                            &primary_closes,
+                            source,
+                            train_fraction_bps,
+                        )
+                    }
                     .map_err(str::to_owned)?;
                     return publish_train_prefix_result(
                         &store, &primary, &secondary, &verified, model, evaluated, cancelled,
@@ -297,14 +312,16 @@ fn publish_train_prefix_result(
     let fitted_beta = evaluated.fitted.map(|fit| fit.beta);
     let fit_issue = evaluated.fit_issue.map(|issue| issue.reason_code());
     let train_fraction_bps = match model {
-        PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps } => train_fraction_bps,
+        PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
+        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } => train_fraction_bps,
         _ => return Err("PAIR_RESIDUAL_REQUEST_KIND_MISMATCH".into()),
     };
+    let extended = matches!(model, PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. });
     let first_unavailable_holdout_ms = holdout
         .iter()
         .find(|row| row.unavailable.is_some())
         .map(|row| row.closed_ms);
-    let summary = json!({
+    let mut summary = json!({
         "semantics":"descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades",
         "quality":quality,
         "availability_proven":false,
@@ -341,10 +358,43 @@ fn publish_train_prefix_result(
         "trade_count":null,
         "portfolio_pnl":null,
     });
+    if extended {
+        // This evidence compares a *frozen* return predictor against the
+        // train-only unconditional mean on identical scored holdout pairs.
+        // It is not a price-level cointegration test, significance claim, or
+        // evidence of executable two-leg profitability.
+        let applicability = evaluated
+            .applicability
+            .as_ref()
+            .ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+        summary["applicability"] = json!({
+            "train_r_squared":applicability.train_r_squared,
+            "train_mean_primary_return":applicability.train_mean_primary_return,
+            "holdout_baseline_rms":applicability.holdout_baseline_rms,
+            "holdout_model_rms":applicability.holdout_model_rms,
+            "holdout_r_squared_vs_train_mean":applicability.holdout_r_squared_vs_train_mean,
+            "holdout_scored_pairs":applicability.holdout_scored_pairs,
+            "holdout_status":applicability.holdout_status.as_str(),
+            "stationarity":"not_tested",
+            "price_cointegration":"not_applicable_to_return_ols",
+            "trading_profitability":"not_tested",
+        });
+        summary["semantics"] = json!("descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades");
+    }
+    let schema = if extended {
+        PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA
+    } else {
+        PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA
+    };
+    let code_version = if extended {
+        "pair-residual/3.train-prefix-oos-applicability"
+    } else {
+        "pair-residual/2.frozen-train-prefix-return-ols"
+    };
     let root = json!({
         "kind":"pair_return_residual",
-        "schema":PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA,
-        "code_version":"pair-residual/2.frozen-train-prefix-return-ols",
+        "schema":schema,
+        "code_version":code_version,
         "quality":quality,
         "data_mode":"counterfactual",
         "join":"exact_closed",

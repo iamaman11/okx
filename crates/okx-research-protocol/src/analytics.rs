@@ -266,6 +266,13 @@ pub enum PairResidualModel {
     TrainPrefixReturnOlsV1 {
         train_fraction_bps: u16,
     },
+    /// Opt-in OOS applicability evidence using the same frozen train-only
+    /// coefficients. A distinct model request keeps the v1 OLS result and
+    /// durable job identity unchanged; diagnostics never authorize trading,
+    /// assert stationarity, or test cointegration of price levels.
+    TrainPrefixReturnOlsDiagnosticsV1 {
+        train_fraction_bps: u16,
+    },
 }
 
 impl PairResidualModel {
@@ -283,12 +290,14 @@ impl PairResidualModel {
             }
             Self::FixedReturnBeta { .. } => Err("INVALID_DIMENSIONLESS_BETA"),
             Self::TrainPrefixReturnOlsV1 { train_fraction_bps }
+            | Self::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps }
                 if (Self::MIN_TRAIN_FRACTION_BPS..=Self::MAX_TRAIN_FRACTION_BPS)
                     .contains(&train_fraction_bps) =>
             {
                 Ok(())
             }
-            Self::TrainPrefixReturnOlsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
+            Self::TrainPrefixReturnOlsV1 { .. }
+            | Self::TrainPrefixReturnOlsDiagnosticsV1 { .. } => Err("INVALID_TRAIN_FRACTION_BPS"),
         }
     }
 }
@@ -856,12 +865,15 @@ impl ResearchRequest {
         }
         let model_field = match model {
             PairResidualModel::FixedReturnBeta { .. } => "beta",
-            PairResidualModel::TrainPrefixReturnOlsV1 { .. } => "train_fraction_bps",
+            PairResidualModel::TrainPrefixReturnOlsV1 { .. }
+            | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. } => "train_fraction_bps",
         };
         model.validate().map_err(|reason| {
             format!("research.pair_residual_study.model.{model_field}:{reason}")
         })?;
-        if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps } = model {
+        if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
+        | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps } = model
+        {
             // A train prefix with <= 30 native bars can yield at most 29
             // adjacent return pairs, even with completely available sources.
             // Actual complete pairs are verified by Strategy Core after the
@@ -1571,20 +1583,66 @@ mod pair_residual_study_contract_tests {
     }
 
     #[test]
-    fn train_prefix_with_impossible_thirty_adjacent_pairs_refuses_before_sql() {
+    fn opt_in_ols_diagnostics_is_strict_and_preserves_original_train_model() {
+        let original = json!({"kind":"train_prefix_return_ols_v1", "train_fraction_bps":7000});
         let mut payload = request();
-        payload["model"] = json!({
-            "kind":"train_prefix_return_ols_v1", "train_fraction_bps":5000,
-        });
-        // At 50% only 20 of the 40 source bars lie in the train prefix,
-        // so it is impossible to form 30 adjacent train return pairs.
-        payload["primary"]["end_ms"] = json!(40 * 300_000);
-        payload["secondary"]["start_ms"] = json!(0);
-        payload["secondary"]["end_ms"] = json!(40 * 300_000);
-        assert_eq!(
-            invalid_reason(payload),
-            "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
-        );
+        payload["model"] = original.clone();
+        let typed: ResearchRequest = serde_json::from_value(payload.clone()).unwrap();
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), payload);
+        for fraction in [5_000_u16, 7_000, 9_000] {
+            let mut diagnostic = request();
+            diagnostic["model"] = json!({
+                "kind":"train_prefix_return_ols_diagnostics_v1",
+                "train_fraction_bps":fraction,
+            });
+            let decoded: ResearchRequest = serde_json::from_value(diagnostic.clone()).unwrap();
+            assert!(decoded.valid());
+            assert_eq!(serde_json::to_value(decoded).unwrap(), diagnostic);
+        }
+        for invalid in [
+            json!({"kind":"train_prefix_return_ols_diagnostics_v1"}),
+            json!({"kind":"train_prefix_return_ols_diagnostics_v1","train_fraction_bps":"7000"}),
+            json!({"kind":"train_prefix_return_ols_diagnostics_v1","train_fraction_bps":7000.5}),
+            json!({"kind":"train_prefix_return_ols_diagnostics_v1","train_fraction_bps":7000,"sizing":1}),
+        ] {
+            let mut diagnostic = request();
+            diagnostic["model"] = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(diagnostic).is_err());
+        }
+        for fraction in [0_u16, 4_999, 9_001, u16::MAX] {
+            let mut diagnostic = request();
+            diagnostic["model"] = json!({
+                "kind":"train_prefix_return_ols_diagnostics_v1",
+                "train_fraction_bps":fraction,
+            });
+            assert_eq!(
+                invalid_reason(diagnostic),
+                "research.pair_residual_study.model.train_fraction_bps:INVALID_TRAIN_FRACTION_BPS"
+            );
+        }
+    }
+
+    #[test]
+    fn train_prefix_with_impossible_thirty_adjacent_pairs_refuses_before_sql() {
+        for kind in [
+            "train_prefix_return_ols_v1",
+            "train_prefix_return_ols_diagnostics_v1",
+        ] {
+            let mut payload = request();
+            payload["model"] = json!({
+                "kind":kind, "train_fraction_bps":5000,
+            });
+            // At 50% only 20 of the 40 source bars lie in the train prefix,
+            // so it is impossible to form 30 adjacent train return pairs.
+            payload["primary"]["end_ms"] = json!(40 * 300_000);
+            payload["secondary"]["start_ms"] = json!(0);
+            payload["secondary"]["end_ms"] = json!(40 * 300_000);
+            assert_eq!(
+                invalid_reason(payload),
+                "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
+            );
+        }
     }
 
     #[test]
@@ -1599,6 +1657,7 @@ mod pair_residual_study_contract_tests {
         for action in [
             "pair_residual_study",
             "pair_residual_study_train_prefix_ols_v1",
+            "pair_residual_study_train_prefix_ols_diagnostics_v1",
         ] {
             let fixture = fixtures
                 .as_array()
