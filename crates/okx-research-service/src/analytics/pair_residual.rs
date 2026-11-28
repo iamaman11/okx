@@ -48,7 +48,7 @@ impl AnalyticsService {
                     &store,
                     &primary,
                     &secondary,
-                    &cancelled,
+                    cancelled,
                     PairStudyKind::PairResidual,
                 )?;
                 let first_range = verified.primary_range;
