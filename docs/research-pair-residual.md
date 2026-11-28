@@ -113,3 +113,48 @@ This is a reproducible *research fit and holdout check*, not a pairs trading
 strategy. Independent OOS statistical applicability checks and a typed
 multi-leg economic ledger remain separate work. No additional database,
 executor process or mathematics implementation at MCP is needed.
+
+## P1-A3c1: opt-in causal out-of-sample skill evidence
+
+The strictly typed `train_prefix_return_ols_diagnostics_v1` model reuses the
+same one-predictor frozen-return-OLS evaluator and `train_fraction_bps` grid
+validation, but requests **additional applicability evidence** in a new
+immutable result schema **v3**. The existing `train_prefix_return_ols_v1`
+request continues publishing the unchanged v2 result. Historical v1/v2
+artifacts remain readable, and the new request has its own job/semantic
+identity; no extra MCP tool, SQL database, process or exchange call exists.
+
+For every genuinely valid holdout return pair, compare both predictions on
+**exactly the same row**. The benchmark is the mean primary return measured
+exclusively on the training prefix, fixed before the holdout:
+
+```text
+y_model(t)    = alpha_train + beta_train * secondary_return(t)
+y_baseline(t) = mean(primary_train_returns)
+OOS_skill     = 1 - SSE(y_holdout - y_model) / SSE(y_holdout - y_baseline)
+```
+
+- The `summary.applicability` object reports the frozen train mean, train R²
+  (only an *in-sample* descriptive statistic), the number of actually scored
+  holdout pairs, the two comparable holdout RMS errors and OOS R² versus that
+  frozen benchmark. A **negative** OOS R² is retained: the model was worse
+  than the naive train-only baseline on this particular holdout.
+- At least **30 valid scored holdout pairs** are required before an OOS skill
+  estimate is reported; smaller samples retain descriptive RMS values when
+  available, with status `insufficient_holdout_pairs` and null OOS R².
+  Unavailable fit and degenerate baseline instead report typed
+  `model_unavailable` / `degenerate_baseline` statuses and null metrics as
+  appropriate. Unavailable source rows are never treated as zero returns.
+- `stationarity` remains `not_tested`, `price_cointegration` is
+  `not_applicable_to_return_ols`, and `trading_profitability` is `not_tested`.
+  These are **return** regressions, not cointegration tests of price levels,
+  evidence of a tradable price spread or validated trading performance.
+- The service publishes statistics produced by Strategy Core, retains SHA
+  proofs of both source artifacts, and exposes the existing bounded first/last
+  holdout sample through Summary/Export. `publication_time_verified:false`
+  and `semantic_reexecution_verified:false` remain honest: neither full
+  aggregate replay nor historical timestamp proof was added.
+
+Next slices must separately address temporal folds/walk-forward and sensitivity,
+correctly specified price-level stationarity/cointegration with independent
+oracles, deep full-aggregate Export proof and two-leg economic/position ledger.

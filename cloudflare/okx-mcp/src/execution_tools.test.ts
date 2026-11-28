@@ -521,6 +521,31 @@ for(const [index,bad] of badTrainPrefixPairs.entries())
  fail(!validTool('research',bad),`P1-A3b refuses untyped, impossible or future-leaking fit ${index}`);
 payloadFixtures.push({tool:'research',action:'pair_residual_study_train_prefix_ols_v1',
  positive:trainPrefixPair,negative:badTrainPrefixPairs.slice(0,3)});
+// P1-A3c: diagnostics are opt-in and have a distinct versioned result.
+// The preexisting train-prefix payload is unchanged, and this strict model
+// cannot request a full-sample refit, price cointegration or trade execution.
+const diagnosticsPair={...trainPrefixPair,
+ model:{kind:'train_prefix_return_ols_diagnostics_v1',train_fraction_bps:7000}};
+for(const fraction of [5000,7000,9000])
+ fail(validTool('research',{...diagnosticsPair,model:{...diagnosticsPair.model,train_fraction_bps:fraction}}),
+  `P1-A3c admits explicit diagnostic train-only fraction ${fraction}`);
+const badDiagnosticPairs=[
+ {...diagnosticsPair,model:{...diagnosticsPair.model,train_fraction_bps:4999}},
+ {...diagnosticsPair,model:{...diagnosticsPair.model,train_fraction_bps:9001}},
+ {...diagnosticsPair,model:{...diagnosticsPair.model,train_fraction_bps:7000.5}},
+ {...diagnosticsPair,model:{...diagnosticsPair.model,train_fraction_bps:'7000'}},
+ {...diagnosticsPair,model:{...diagnosticsPair.model,price_cointegration:true}},
+ {...diagnosticsPair,model:{kind:'train_prefix_return_ols_diagnostics_v1'}},
+ {...diagnosticsPair,primary:{...diagnosticsPair.primary,end_ms:12_000_000},
+   secondary:{...diagnosticsPair.secondary,end_ms:12_000_000},
+   model:{...diagnosticsPair.model,train_fraction_bps:5000}},
+ {...diagnosticsPair,model:{kind:'train_prefix_return_ols_diagnostics_full_sample_v1',train_fraction_bps:7000}},
+ {...diagnosticsPair,trading_authority:true},
+];
+for(const [index,bad] of badDiagnosticPairs.entries())
+ fail(!validTool('research',bad),`P1-A3c rejects invalid, untyped, impossible or trading diagnostic ${index}`);
+payloadFixtures.push({tool:'research',action:'pair_residual_study_train_prefix_ols_diagnostics_v1',
+ positive:diagnosticsPair,negative:badDiagnosticPairs.slice(0,3)});
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -696,8 +721,8 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
-   const [fixed,train]=model.oneOf;
-   fail(!('join'in pair.properties)&&model.oneOf.length===2&&
+   const [fixed,train,diagnostic]=model.oneOf;
+   fail(!('join'in pair.properties)&&model.oneOf.length===3&&
       fixed.additionalProperties===false&&fixed.properties.kind.const==='fixed_return_beta'&&
       fixed.properties.beta.type==='number'&&fixed.properties.beta.minimum===-1000&&
       fixed.properties.beta.maximum===1000&&train.additionalProperties===false&&
@@ -705,8 +730,13 @@ for(const tool of PUBLIC_TOOLS as any[]){
       train.properties.train_fraction_bps.type==='integer'&&
       train.properties.train_fraction_bps.minimum===5000&&
       train.properties.train_fraction_bps.maximum===9000&&
+      diagnostic.additionalProperties===false&&
+      diagnostic.properties.kind.const==='train_prefix_return_ols_diagnostics_v1'&&
+      diagnostic.properties.train_fraction_bps.type==='integer'&&
+      diagnostic.properties.train_fraction_bps.minimum===5000&&
+      diagnostic.properties.train_fraction_bps.maximum===9000&&
       pair.properties.data_mode.enum[0]==='counterfactual',
-      'P1-A3b public schema exposes versioned exact-close return beta or causal train-only OLS');
+      'P1-A3c public schema exposes fixed beta, causal train-only OLS and opt-in OOS diagnostics');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

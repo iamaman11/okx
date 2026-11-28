@@ -15,6 +15,9 @@ use crate::{
 use okx_research_protocol::analytics::PairResidualModel;
 
 pub const MIN_TRAIN_RETURN_PAIRS: usize = PairResidualModel::MIN_TRAIN_PAIRS as usize;
+/// An OOS comparison based on fewer points is presented only as an error
+/// magnitude, not as an estimate of model applicability.
+pub const MIN_HOLDOUT_APPLICABILITY_PAIRS: usize = 30;
 pub const MIN_TRAIN_FRACTION_BPS: u16 = PairResidualModel::MIN_TRAIN_FRACTION_BPS;
 pub const MAX_TRAIN_FRACTION_BPS: u16 = PairResidualModel::MAX_TRAIN_FRACTION_BPS;
 const MAX_ABS_FITTED_BETA: f64 = PairResidualModel::MAX_ABS_BETA;
@@ -76,6 +79,45 @@ pub struct TrainPrefixOlsFit {
     pub beta: f64,
 }
 
+/// Describes what could actually be established about frozen-model OOS
+/// applicability. Neither a positive OOS score nor an in-sample R² tests
+/// stationarity, cointegration, data publication time, or profitability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrainPrefixOlsApplicabilityStatus {
+    Available,
+    ModelUnavailable,
+    InsufficientHoldoutPairs,
+    DegenerateBaseline,
+}
+
+impl TrainPrefixOlsApplicabilityStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::InsufficientHoldoutPairs => "insufficient_holdout_pairs",
+            Self::DegenerateBaseline => "degenerate_baseline",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrainPrefixOlsApplicability {
+    /// Centered in-sample return R²; absent for a constant training target.
+    pub train_r_squared: Option<f64>,
+    /// Fixed historical naive benchmark, estimated from training only.
+    pub train_mean_primary_return: Option<f64>,
+    /// RMS of y_holdout - mean(y_train) on precisely the scored holdout rows.
+    pub holdout_baseline_rms: Option<f64>,
+    /// RMS of y_holdout - (alpha_train + beta_train*x_holdout), same rows.
+    pub holdout_model_rms: Option<f64>,
+    /// 1 - MSE_model/MSE_baseline; may be negative and must not be clipped.
+    /// Requires at least 30 scored rows and a nondegenerate frozen benchmark.
+    pub holdout_r_squared_vs_train_mean: Option<f64>,
+    pub holdout_scored_pairs: usize,
+    pub holdout_status: TrainPrefixOlsApplicabilityStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrainPrefixOlsRow {
     /// Exact index on the primary pinned source's native closed grid.
@@ -102,6 +144,9 @@ pub struct TrainPrefixReturnOls {
     pub holdout_stats: PairResidualStats,
     pub fitted: Option<TrainPrefixOlsFit>,
     pub fit_issue: Option<TrainPrefixOlsFitIssue>,
+    /// None for the original v2 train-prefix result; v3 callers explicitly
+    /// opt into extra applicability calculations.
+    pub applicability: Option<TrainPrefixOlsApplicability>,
 }
 
 /// One-predictor fit from the *same* numerically centered moments used by
@@ -143,6 +188,39 @@ pub fn paired_return_train_prefix_ols(
     primary_closes: &[f64],
     secondary: ClosedSeries<'_>,
     train_fraction_bps: u16,
+) -> Result<TrainPrefixReturnOls, &'static str> {
+    paired_return_train_prefix_ols_inner(
+        primary,
+        primary_closes,
+        secondary,
+        train_fraction_bps,
+        false,
+    )
+}
+
+/// Evaluate the original frozen train-prefix model with additional bounded,
+/// causally eligible OOS comparison. Old callers are intentionally unaffected.
+pub fn paired_return_train_prefix_ols_with_applicability(
+    primary: ClosedRange,
+    primary_closes: &[f64],
+    secondary: ClosedSeries<'_>,
+    train_fraction_bps: u16,
+) -> Result<TrainPrefixReturnOls, &'static str> {
+    paired_return_train_prefix_ols_inner(
+        primary,
+        primary_closes,
+        secondary,
+        train_fraction_bps,
+        true,
+    )
+}
+
+fn paired_return_train_prefix_ols_inner(
+    primary: ClosedRange,
+    primary_closes: &[f64],
+    secondary: ClosedSeries<'_>,
+    train_fraction_bps: u16,
+    with_applicability: bool,
 ) -> Result<TrainPrefixReturnOls, &'static str> {
     if !(MIN_TRAIN_FRACTION_BPS..=MAX_TRAIN_FRACTION_BPS).contains(&train_fraction_bps) {
         return Err("PAIR_RESIDUAL_TRAIN_INVALID_FRACTION");
@@ -200,6 +278,9 @@ pub fn paired_return_train_prefix_ols(
     let mut squared_deviations = 0.0_f64;
     let mut rms_residual = 0.0_f64;
     let mut max_abs_residual = 0.0_f64;
+    let mut baseline_mean_error = 0.0_f64;
+    let mut baseline_squared_deviations = 0.0_f64;
+    let mut baseline_rms = 0.0_f64;
     for row in &mut rows[split_index..] {
         if row.unavailable.is_some() {
             continue;
@@ -226,6 +307,27 @@ pub fn paired_return_train_prefix_ols(
         let variance = (squared_deviations / count).max(0.0);
         rms_residual = (variance + mean_residual * mean_residual).sqrt();
         max_abs_residual = max_abs_residual.max(residual.abs());
+        // The benchmark remains immutable throughout the holdout: never
+        // estimate its level from the scored future suffix.
+        if with_applicability {
+            let naive_error = primary_return - moments.mean_y;
+            let naive_delta = naive_error - baseline_mean_error;
+            baseline_mean_error += naive_delta / count;
+            baseline_squared_deviations += naive_delta * (naive_error - baseline_mean_error);
+            baseline_rms = ((baseline_squared_deviations / count).max(0.0)
+                + baseline_mean_error * baseline_mean_error)
+                .sqrt();
+            if ![
+                baseline_mean_error,
+                baseline_squared_deviations,
+                baseline_rms,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+            {
+                return Err("PAIR_RESIDUAL_APPLICABILITY_NUMERIC_OVERFLOW");
+            }
+        }
         if ![
             mean_residual,
             squared_deviations,
@@ -238,6 +340,49 @@ pub fn paired_return_train_prefix_ols(
             return Err("PAIR_RESIDUAL_HOLDOUT_STATISTICS_OVERFLOW");
         }
     }
+    let applicability = if with_applicability {
+        let train_mean_primary_return = fitted.map(|_| moments.mean_y);
+        let target_variance = moments.m2_y / moments.n.max(1) as f64;
+        let target_variance_floor = 1e-24_f64.max(1e-12 * moments.mean_y * moments.mean_y);
+        let train_r_squared = (fitted.is_some() && target_variance > target_variance_floor)
+            .then(|| {
+                moments
+                    .coefficient()
+                    .map(|coefficient| coefficient * coefficient)
+            })
+            .flatten();
+        let holdout_status = if fitted.is_none() {
+            TrainPrefixOlsApplicabilityStatus::ModelUnavailable
+        } else if scored < MIN_HOLDOUT_APPLICABILITY_PAIRS {
+            TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs
+        } else if baseline_rms <= 1e-12 {
+            TrainPrefixOlsApplicabilityStatus::DegenerateBaseline
+        } else {
+            TrainPrefixOlsApplicabilityStatus::Available
+        };
+        let holdout_r_squared_vs_train_mean =
+            if holdout_status == TrainPrefixOlsApplicabilityStatus::Available {
+                let error_ratio = rms_residual / baseline_rms;
+                let score = 1.0 - error_ratio * error_ratio;
+                if !score.is_finite() {
+                    return Err("PAIR_RESIDUAL_APPLICABILITY_NUMERIC_OVERFLOW");
+                }
+                Some(score)
+            } else {
+                None
+            };
+        Some(TrainPrefixOlsApplicability {
+            train_r_squared,
+            train_mean_primary_return,
+            holdout_baseline_rms: (scored > 0).then_some(baseline_rms),
+            holdout_model_rms: (scored > 0).then_some(rms_residual),
+            holdout_r_squared_vs_train_mean,
+            holdout_scored_pairs: scored,
+            holdout_status,
+        })
+    } else {
+        None
+    };
     Ok(TrainPrefixReturnOls {
         rows,
         coverage,
@@ -253,6 +398,7 @@ pub fn paired_return_train_prefix_ols(
         },
         fitted,
         fit_issue,
+        applicability,
     })
 }
 
@@ -293,6 +439,23 @@ mod tests {
         )
     }
 
+    fn evaluate_applicability(
+        primary: &[f64],
+        secondary: &[Option<f64>],
+        split_bps: u16,
+    ) -> Result<TrainPrefixReturnOls, &'static str> {
+        let range = ClosedRange::strict(0, primary.len() as u64 * TF, TF).unwrap();
+        paired_return_train_prefix_ols_with_applicability(
+            range,
+            primary,
+            ClosedSeries {
+                range,
+                values: secondary,
+            },
+            split_bps,
+        )
+    }
+
     fn some(values: &[f64]) -> Vec<Option<f64>> {
         values.iter().copied().map(Some).collect()
     }
@@ -307,6 +470,7 @@ mod tests {
         assert_eq!(result.holdout_stats.paired_returns, 30);
         assert_eq!(result.holdout_stats.unavailable_returns, 0);
         assert_eq!(result.fit_issue, None);
+        assert!(result.applicability.is_none(), "v2 has no new semantics");
         let fitted = result.fitted.unwrap();
         assert!((fitted.alpha - 0.00015).abs() < 1e-12);
         assert!((fitted.beta - 1.75).abs() < 1e-10);
@@ -440,5 +604,155 @@ mod tests {
         .unwrap();
         assert_eq!(fixed.rows.len(), 100);
         assert_eq!(fixed.stats.paired_returns, 99);
+    }
+
+    #[test]
+    fn applicability_perfect_train_and_oos_against_frozen_training_mean() {
+        let (primary, secondary) = synthetic_closes(100, 0.00015, 1.75);
+        let result = evaluate_applicability(&primary, &some(&secondary), 7_000).unwrap();
+        let evidence = result.applicability.unwrap();
+        assert_eq!(evidence.holdout_scored_pairs, 30);
+        assert_eq!(
+            evidence.holdout_status,
+            TrainPrefixOlsApplicabilityStatus::Available
+        );
+        let independent_train_mean = (1..70)
+            .map(|t| primary[t] / primary[t - 1] - 1.0)
+            .sum::<f64>()
+            / 69.0;
+        assert!(
+            (evidence.train_mean_primary_return.unwrap() - independent_train_mean).abs() < 1e-14
+        );
+        assert!((evidence.train_r_squared.unwrap() - 1.0).abs() < 1e-9);
+        assert!(evidence.holdout_baseline_rms.unwrap() > 1e-6);
+        assert!(evidence.holdout_model_rms.unwrap() < 1e-11);
+        assert!((evidence.holdout_r_squared_vs_train_mean.unwrap() - 1.0).abs() < 1e-8);
+        assert_eq!(
+            result.holdout_stats.rms_residual,
+            evidence.holdout_model_rms
+        );
+    }
+
+    #[test]
+    fn applicability_is_causal_and_negative_oos_skill_is_not_clipped() {
+        let mut primary = vec![100.0_f64];
+        let mut secondary = vec![200.0_f64];
+        for t in 1..100 {
+            let x = ((t * 37 % 23) as f64 - 11.0) * 0.001;
+            let y = if t < 70 { x } else { -x };
+            primary.push(primary[t - 1] * (1.0 + y));
+            secondary.push(secondary[t - 1] * (1.0 + x));
+        }
+        let evidence = evaluate_applicability(&primary, &some(&secondary), 7_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(
+            evidence.holdout_status,
+            TrainPrefixOlsApplicabilityStatus::Available
+        );
+        assert!(evidence.holdout_r_squared_vs_train_mean.unwrap() < -1.0);
+        assert!(evidence.holdout_model_rms.unwrap() > evidence.holdout_baseline_rms.unwrap());
+
+        // A suffix edit changes only OOS evaluation: fitted moments and the
+        // frozen naive benchmark cannot depend on later closing prices.
+        let mut changed = primary.clone();
+        changed[95] *= 1.05;
+        let future = evaluate_applicability(&changed, &some(&secondary), 7_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(evidence.train_r_squared, future.train_r_squared);
+        assert_eq!(
+            evidence.train_mean_primary_return,
+            future.train_mean_primary_return
+        );
+        assert_ne!(
+            evidence.holdout_r_squared_vs_train_mean,
+            future.holdout_r_squared_vs_train_mean
+        );
+    }
+
+    #[test]
+    fn applicability_null_reasons_distinguish_no_fit_small_oos_and_constant_baseline() {
+        let (primary, secondary) = synthetic_closes(50, 0.0001, 1.2);
+        let small = evaluate_applicability(&primary, &some(&secondary), 9_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(small.holdout_scored_pairs, 5);
+        assert_eq!(small.holdout_status.as_str(), "insufficient_holdout_pairs");
+        assert!(small.holdout_r_squared_vs_train_mean.is_none());
+        assert!(small.holdout_baseline_rms.is_some());
+        assert!(small.holdout_model_rms.is_some());
+
+        let (primary, _secondary) = synthetic_closes(100, 0.0001, 1.2);
+        let no_fit = evaluate_applicability(&primary, &vec![Some(100.0); 100], 7_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(no_fit.holdout_status.as_str(), "model_unavailable");
+        assert!(no_fit.train_r_squared.is_none());
+        assert!(no_fit.train_mean_primary_return.is_none());
+        assert!(no_fit.holdout_baseline_rms.is_none());
+        assert!(no_fit.holdout_model_rms.is_none());
+        assert!(no_fit.holdout_r_squared_vs_train_mean.is_none());
+
+        let (_primary, secondary) = synthetic_closes(100, 0.0001, 1.2);
+        let flat = vec![100.0; 100];
+        let constant = evaluate_applicability(&flat, &some(&secondary), 7_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(constant.holdout_status.as_str(), "degenerate_baseline");
+        assert!(constant.train_r_squared.is_none());
+        assert_eq!(constant.holdout_baseline_rms, Some(0.0));
+        assert_eq!(constant.holdout_model_rms, Some(0.0));
+        assert!(constant.holdout_r_squared_vs_train_mean.is_none());
+
+        let mut missing = some(&secondary);
+        for entry in &mut missing[70..] {
+            *entry = None;
+        }
+        let none_scored = evaluate_applicability(&primary, &missing, 7_000)
+            .unwrap()
+            .applicability
+            .unwrap();
+        assert_eq!(
+            none_scored.holdout_status.as_str(),
+            "insufficient_holdout_pairs"
+        );
+        assert_eq!(none_scored.holdout_scored_pairs, 0);
+        assert!(none_scored.holdout_baseline_rms.is_none());
+        assert!(none_scored.holdout_model_rms.is_none());
+    }
+
+    #[test]
+    fn applicability_baseline_uses_only_matched_holdout_pairs_across_source_gaps() {
+        let (primary, secondary) = synthetic_closes(100, 0.0001, 1.3);
+        let mut secondary = some(&secondary);
+        secondary[95] = None;
+        let result = evaluate_applicability(&primary, &secondary, 7_000).unwrap();
+        let diagnostics = result.applicability.unwrap();
+        assert_eq!(diagnostics.holdout_scored_pairs, 28);
+        assert_eq!(
+            diagnostics.holdout_status.as_str(),
+            "insufficient_holdout_pairs"
+        );
+        assert!(diagnostics.holdout_r_squared_vs_train_mean.is_none());
+        assert!(result.rows[95].unavailable.is_some());
+        assert!(result.rows[96].unavailable.is_some());
+        let train_mean = diagnostics.train_mean_primary_return.unwrap();
+        let oracle_mean_square = (70..100)
+            .filter(|&t| t != 95 && t != 96)
+            .map(|t| {
+                let error = primary[t] / primary[t - 1] - 1.0 - train_mean;
+                error * error
+            })
+            .sum::<f64>()
+            / 28.0;
+        assert!(
+            (diagnostics.holdout_baseline_rms.unwrap() - oracle_mean_square.sqrt()).abs() < 1e-13
+        );
     }
 }
