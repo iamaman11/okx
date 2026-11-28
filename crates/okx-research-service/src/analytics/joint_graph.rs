@@ -3,9 +3,7 @@
 //! This is a descriptive Research study, not a multi-leg backtest. It reuses
 //! the existing checked graph stream, pinned dataset owner and CPU lease.
 use super::*;
-use okx_strategy_core::{
-    joint_series::ClosedJoinPolicy, stream::ClosedBar,
-};
+use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use std::{num::NonZeroU64, sync::atomic::Ordering};
 
 pub(super) const JOINT_GRAPH_RESULT_SCHEMA: &str = "okx.research.joint-graph-result/v1";

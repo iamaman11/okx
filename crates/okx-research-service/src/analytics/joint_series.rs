@@ -4,8 +4,8 @@
 //! It never turns aligned prices into a spread, position, portfolio, trade,
 //! historical publication claim, or Engine decision.
 use super::*;
-use okx_strategy_core::{
-    joint_series::{ClosedJoinPolicy, ClosedSeries, join_closed_series, paired_return_pearson},
+use okx_strategy_core::joint_series::{
+    ClosedJoinPolicy, ClosedSeries, join_closed_series, paired_return_pearson,
 };
 use std::{num::NonZeroU64, sync::atomic::Ordering};
 

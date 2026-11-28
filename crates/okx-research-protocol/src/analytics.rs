@@ -257,11 +257,15 @@ pub enum JointBooleanGate {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PairResidualModel {
-    FixedReturnBeta { beta: f64 },
+    FixedReturnBeta {
+        beta: f64,
+    },
     /// Fit intercept and beta on the closed train prefix only; freeze both
     /// coefficients before scoring the untouched holdout suffix. This is a
     /// return regression, not a price-spread or tradable hedge model.
-    TrainPrefixReturnOlsV1 { train_fraction_bps: u16 },
+    TrainPrefixReturnOlsV1 {
+        train_fraction_bps: u16,
+    },
 }
 
 impl PairResidualModel {
@@ -854,9 +858,9 @@ impl ResearchRequest {
             PairResidualModel::FixedReturnBeta { .. } => "beta",
             PairResidualModel::TrainPrefixReturnOlsV1 { .. } => "train_fraction_bps",
         };
-        model
-            .validate()
-            .map_err(|reason| format!("research.pair_residual_study.model.{model_field}:{reason}"))?;
+        model.validate().map_err(|reason| {
+            format!("research.pair_residual_study.model.{model_field}:{reason}")
+        })?;
         if let PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps } = model {
             // A train prefix with <= 30 native bars can yield at most 29
             // adjacent return pairs, even with completely available sources.

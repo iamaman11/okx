@@ -182,7 +182,8 @@ fn train_fit_diagnostics_are_bounded_and_identical_before_and_after_restart() {
     ];
     for (index, code) in train_codes.iter().enumerate() {
         let id = format!("{index:064x}");
-        jobs.enqueue(format!("train-code-{index}"), id.clone()).unwrap();
+        jobs.enqueue(format!("train-code-{index}"), id.clone())
+            .unwrap();
         jobs.update(&id, JobState::Failed, None, Some((*code).into()))
             .unwrap();
         let live = jobs.diagnostic_readback(&id);
@@ -201,7 +202,9 @@ fn train_fit_diagnostics_are_bounded_and_identical_before_and_after_restart() {
     let injected = "PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW:secret=DO_NOT_LEAK";
     assert_eq!(safe_reason(injected), "UNCLASSIFIED_RESEARCH_ERROR");
     let injected_id = "f".repeat(64);
-    restored.enqueue("private-ols-error".into(), injected_id.clone()).unwrap();
+    restored
+        .enqueue("private-ols-error".into(), injected_id.clone())
+        .unwrap();
     restored
         .update(&injected_id, JobState::Failed, None, Some(injected.into()))
         .unwrap();

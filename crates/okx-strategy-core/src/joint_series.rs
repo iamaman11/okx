@@ -376,15 +376,13 @@ impl Iterator for AdjacentReturnPairs<'_> {
             }));
         }
         let result = (|| {
-            let previous_secondary = self.projection.values[index - 1]
-                .ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
-            let current_secondary = self.projection.values[index]
-                .ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
-            let primary_return = checked_simple_return(
-                self.primary_closes[index],
-                self.primary_closes[index - 1],
-            )
-            .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+            let previous_secondary =
+                self.projection.values[index - 1].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+            let current_secondary =
+                self.projection.values[index].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+            let primary_return =
+                checked_simple_return(self.primary_closes[index], self.primary_closes[index - 1])
+                    .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
             let secondary_return = checked_simple_return(current_secondary, previous_secondary)
                 .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
             Ok(AdjacentReturnPair {

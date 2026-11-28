@@ -3,8 +3,8 @@
 //! Math and timestamp alignment live in Strategy Core. Research owns only
 //! SHA-verified source admission, CPU/resource leases and immutable evidence.
 //! This does not model a price spread, hedge trade or portfolio PnL.
-use super::*;
 use super::pair_sources::{self, PairStudyKind};
+use super::*;
 use okx_analysis::query_plan::{ClosedSeries, PairResidualGap, paired_return_residual};
 use okx_strategy_core::pair_models::{
     TrainPrefixOlsSegment, TrainPrefixReturnOls, paired_return_train_prefix_ols,
@@ -79,14 +79,7 @@ impl AnalyticsService {
                     )
                     .map_err(str::to_owned)?;
                     return publish_train_prefix_result(
-                        &store,
-                        &primary,
-                        &secondary,
-                        &first,
-                        &second,
-                        model,
-                        evaluated,
-                        cancelled,
+                        &store, &primary, &secondary, &first, &second, model, evaluated, cancelled,
                     );
                 }
                 let PairResidualModel::FixedReturnBeta { beta } = model else {

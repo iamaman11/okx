@@ -70,18 +70,11 @@ pub(super) fn load_pinned_spot_pair(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let primary_range = ClosedRange::strict(
-        primary.start_ms,
-        primary.end_ms,
-        primary.timeframe_ms,
-    )
-    .map_err(|_| study.primary_range_error())?;
-    let secondary_range = ClosedRange::strict(
-        secondary.start_ms,
-        secondary.end_ms,
-        secondary.timeframe_ms,
-    )
-    .map_err(|_| study.secondary_range_error())?;
+    let primary_range = ClosedRange::strict(primary.start_ms, primary.end_ms, primary.timeframe_ms)
+        .map_err(|_| study.primary_range_error())?;
+    let secondary_range =
+        ClosedRange::strict(secondary.start_ms, secondary.end_ms, secondary.timeframe_ms)
+            .map_err(|_| study.secondary_range_error())?;
     let first = pinned_dataset::load_pinned_dataset(
         store,
         &primary.artifact_id,
@@ -113,8 +106,8 @@ pub(super) fn load_pinned_spot_pair(
     // Avoid indexing dynamic manifest JSON in every study. The verified
     // manifest already binds its economic basis to the instrument name; this
     // checked domain type is sufficient for the cross-source invariant.
-    let primary_spot = SpotPair::from_instrument(&primary.instrument)
-        .map_err(|_| study.basis_mismatch_error())?;
+    let primary_spot =
+        SpotPair::from_instrument(&primary.instrument).map_err(|_| study.basis_mismatch_error())?;
     let secondary_spot = SpotPair::from_instrument(&secondary.instrument)
         .map_err(|_| study.basis_mismatch_error())?;
     if primary_spot.quote_currency != secondary_spot.quote_currency {

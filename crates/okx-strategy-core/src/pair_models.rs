@@ -181,10 +181,13 @@ pub fn paired_return_train_prefix_ols(
             primary_return: entry.primary_return,
             secondary_return: entry.secondary_return,
             residual_return: None,
-            unavailable: entry.unavailable.map(TrainPrefixOlsRowGap::Source).or_else(|| {
-                (segment == TrainPrefixOlsSegment::Train)
-                    .then_some(TrainPrefixOlsRowGap::TrainingNotScored)
-            }),
+            unavailable: entry
+                .unavailable
+                .map(TrainPrefixOlsRowGap::Source)
+                .or_else(|| {
+                    (segment == TrainPrefixOlsSegment::Train)
+                        .then_some(TrainPrefixOlsRowGap::TrainingNotScored)
+                }),
         });
     }
     let train_valid_pairs = moments.n;
@@ -333,7 +336,10 @@ mod tests {
         assert_eq!(baseline.fitted, future.fitted);
         assert_eq!(baseline.train_valid_pairs, future.train_valid_pairs);
         assert_eq!(&baseline.rows[..90], &future.rows[..90]);
-        assert_ne!(baseline.rows[90].residual_return, future.rows[90].residual_return);
+        assert_ne!(
+            baseline.rows[90].residual_return,
+            future.rows[90].residual_return
+        );
     }
 
     #[test]
@@ -365,7 +371,10 @@ mod tests {
         let (primary, secondary) = synthetic_closes(40, 0.0001, 2.0);
         let insufficient = evaluate(&primary, &some(&secondary), 7_000).unwrap();
         assert_eq!(insufficient.train_valid_pairs, 27);
-        assert_eq!(insufficient.fit_issue, Some(TrainPrefixOlsFitIssue::InsufficientTrainPairs));
+        assert_eq!(
+            insufficient.fit_issue,
+            Some(TrainPrefixOlsFitIssue::InsufficientTrainPairs)
+        );
         assert_eq!(insufficient.fitted, None);
         assert_eq!(
             insufficient.rows[28].unavailable,

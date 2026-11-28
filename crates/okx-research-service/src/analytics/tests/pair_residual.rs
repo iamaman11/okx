@@ -495,18 +495,8 @@ async fn train_prefix_ols_fits_only_past_then_scores_unchanged_holdout() {
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let (primary_closes, secondary_closes) = synthetic_ols_closes();
-    let (primary, _) = publish(
-        &service,
-        "ETH-USDT",
-        TF,
-        &candles(&primary_closes, 0, TF),
-    );
-    let (secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        TF,
-        &candles(&secondary_closes, 0, TF),
-    );
+    let (primary, _) = publish(&service, "ETH-USDT", TF, &candles(&primary_closes, 0, TF));
+    let (secondary, _) = publish(&service, "BTC-USDT", TF, &candles(&secondary_closes, 0, TF));
     let mut changed_future_closes = secondary_closes.clone();
     *changed_future_closes.last_mut().unwrap() *= 1.5;
     let (changed_future, _) = publish(
@@ -521,7 +511,10 @@ async fn train_prefix_ols_fits_only_past_then_scores_unchanged_holdout() {
     let (job_id, artifact) = completed(&service, request).await;
     let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
     assert_eq!(manifest["kind"], "pair_return_residual");
-    assert_eq!(manifest["schema"], "okx.research.pair-return-residual-result/v2");
+    assert_eq!(
+        manifest["schema"],
+        "okx.research.pair-return-residual-result/v2"
+    );
     assert_eq!(manifest["semantic_reexecution_verified"], false);
     assert_eq!(manifest["publication_time_verified"], false);
     assert_eq!(manifest["sample_scope"], "holdout_head_25_tail_25");
@@ -548,23 +541,32 @@ async fn train_prefix_ols_fits_only_past_then_scores_unchanged_holdout() {
 
     let (altered_id, altered_artifact) = completed(
         &service,
-        train_prefix_study("pair-ols-prefix-future-edited", &primary, &changed_future, 7_000),
+        train_prefix_study(
+            "pair-ols-prefix-future-edited",
+            &primary,
+            &changed_future,
+            7_000,
+        ),
     )
     .await;
-    assert_ne!(artifact, altered_artifact, "different sources must have different provenance");
+    assert_ne!(
+        artifact, altered_artifact,
+        "different sources must have different provenance"
+    );
     let altered = result(&service, &altered_id, ResearchResultView::Summary).await;
     assert_eq!(
-        projected["summary"]["fitted_alpha"],
-        altered["summary"]["fitted_alpha"],
+        projected["summary"]["fitted_alpha"], altered["summary"]["fitted_alpha"],
         "holdout suffix must not influence the fitted intercept"
     );
     assert_eq!(
-        projected["summary"]["fitted_beta"],
-        altered["summary"]["fitted_beta"],
+        projected["summary"]["fitted_beta"], altered["summary"]["fitted_beta"],
         "holdout suffix must not influence the fitted coefficient"
     );
     let edited_rows = altered["rows"].as_array().unwrap();
-    assert_eq!(&rows[..rows.len() - 1], &edited_rows[..edited_rows.len() - 1]);
+    assert_eq!(
+        &rows[..rows.len() - 1],
+        &edited_rows[..edited_rows.len() - 1]
+    );
     assert_ne!(
         rows.last().unwrap()["residual_return"],
         edited_rows.last().unwrap()["residual_return"]
@@ -629,18 +631,8 @@ async fn train_prefix_ols_rejects_invalid_admission_before_sql_or_exchange() {
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let (primary_closes, secondary_closes) = synthetic_ols_closes();
-    let (primary, _) = publish(
-        &service,
-        "ETH-USDT",
-        TF,
-        &candles(&primary_closes, 0, TF),
-    );
-    let (secondary, page) = publish(
-        &service,
-        "BTC-USDT",
-        TF,
-        &candles(&secondary_closes, 0, TF),
-    );
+    let (primary, _) = publish(&service, "ETH-USDT", TF, &candles(&primary_closes, 0, TF));
+    let (secondary, page) = publish(&service, "BTC-USDT", TF, &candles(&secondary_closes, 0, TF));
     let before = service.jobs.snapshot().len();
     for (key, bps) in [
         ("pair-ols-too-low-fraction", 4_999),
@@ -716,21 +708,11 @@ async fn train_prefix_ols_preserves_typed_unavailability_on_ill_conditioned_trai
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let (primary_closes, _) = synthetic_ols_closes();
-    let (primary, _) = publish(
-        &service,
-        "ETH-USDT",
-        TF,
-        &candles(&primary_closes, 0, TF),
-    );
+    let (primary, _) = publish(&service, "ETH-USDT", TF, &candles(&primary_closes, 0, TF));
 
     // A flat secondary produces 55 valid pairs but Var(secondary_return)=0.
     // The model must never silently fit beta=0 and pretend to have a signal.
-    let (flat_secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        TF,
-        &candles(&[200.0; 80], 0, TF),
-    );
+    let (flat_secondary, _) = publish(&service, "BTC-USDT", TF, &candles(&[200.0; 80], 0, TF));
     let (flat_id, _) = completed(
         &service,
         train_prefix_study("pair-ols-zero-variance", &primary, &flat_secondary, 7_000),
@@ -767,7 +749,12 @@ async fn train_prefix_ols_preserves_typed_unavailability_on_ill_conditioned_trai
     );
     let (short_id, _) = completed(
         &service,
-        train_prefix_study("pair-ols-too-few-real-pairs", &primary, &short_secondary, 7_000),
+        train_prefix_study(
+            "pair-ols-too-few-real-pairs",
+            &primary,
+            &short_secondary,
+            7_000,
+        ),
     )
     .await;
     let short = result(&service, &short_id, ResearchResultView::Summary).await;
@@ -795,21 +782,16 @@ async fn train_prefix_ols_sample_shows_first_and_last_holdout_not_train_warmup()
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let (primary_closes, secondary_closes) = synthetic_ols_closes_with_bars(200);
-    let (primary, _) = publish(
-        &service,
-        "ETH-USDT",
-        TF,
-        &candles(&primary_closes, 0, TF),
-    );
-    let (secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        TF,
-        &candles(&secondary_closes, 0, TF),
-    );
+    let (primary, _) = publish(&service, "ETH-USDT", TF, &candles(&primary_closes, 0, TF));
+    let (secondary, _) = publish(&service, "BTC-USDT", TF, &candles(&secondary_closes, 0, TF));
     let (id, artifact) = completed(
         &service,
-        train_prefix_study("pair-ols-stratified-holdout-sample", &primary, &secondary, 7_000),
+        train_prefix_study(
+            "pair-ols-stratified-holdout-sample",
+            &primary,
+            &secondary,
+            7_000,
+        ),
     )
     .await;
     let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();

@@ -2,7 +2,8 @@
 //! Neither source SHA nor a sample checksum proves complete semantic replay.
 use super::{
     pair_residual::{PAIR_RESIDUAL_RESULT_SCHEMA, PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA},
-    result::read_verified_result, result_integrity,
+    result::read_verified_result,
+    result_integrity,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -75,7 +76,9 @@ fn checked_root(root: &Value) -> Result<(ResultVersion, &Value, &Value), String>
         && root["summary"]["split_closed_ms"].as_u64().is_some()
         && root["summary"]["train_valid_pairs"].as_u64().is_some()
         && root["summary"]["holdout_paired_returns"].as_u64().is_some()
-        && root["summary"]["holdout_unavailable_returns"].as_u64().is_some()
+        && root["summary"]["holdout_unavailable_returns"]
+            .as_u64()
+            .is_some()
         && root["summary"]["holdout_decisions"] == root["holdout_rows"]
         && root["holdout_rows"].as_u64().is_some_and(|n| n > 0)
         && (root["summary"]["fit_issue"].is_null()
@@ -95,10 +98,12 @@ fn checked_root(root: &Value) -> Result<(ResultVersion, &Value, &Value), String>
                     .is_some_and(|beta| beta.abs() <= 1_000.0)
                     && root["summary"]["fit_status"] == "fitted"
             }
-            Some(_) => root["summary"]["fitted_alpha"].is_null()
-                && root["summary"]["fitted_beta"].is_null()
-                && root["summary"]["fit_status"] == "unavailable"
-                && root["summary"]["holdout_paired_returns"] == 0,
+            Some(_) => {
+                root["summary"]["fitted_alpha"].is_null()
+                    && root["summary"]["fitted_beta"].is_null()
+                    && root["summary"]["fit_status"] == "unavailable"
+                    && root["summary"]["holdout_paired_returns"] == 0
+            }
         })
     {
         ResultVersion::TrainPrefixV2
@@ -136,8 +141,7 @@ fn bounded_sample(
             row["decision_closed_ms"].as_u64().is_none()
                 || (version == ResultVersion::TrainPrefixV2
                     && (row["source_index"].as_u64().is_none()
-                        || row["source_index"].as_u64()
-                            < root["summary"]["split_index"].as_u64()
+                        || row["source_index"].as_u64() < root["summary"]["split_index"].as_u64()
                         || row["source_index"].as_u64()
                             >= root["summary"]["total_decisions"].as_u64()
                         || row["segment"] != "holdout"))

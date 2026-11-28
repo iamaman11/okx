@@ -1,6 +1,8 @@
 //! Versioned, bounded projection of the descriptive two-native-graph study.
 //! No trade/equity view is produced from Boolean observations.
-use super::{joint_graph::JOINT_GRAPH_RESULT_SCHEMA, result::read_verified_result, result_integrity};
+use super::{
+    joint_graph::JOINT_GRAPH_RESULT_SCHEMA, result::read_verified_result, result_integrity,
+};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde_json::{Value, json};
