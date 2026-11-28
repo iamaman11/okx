@@ -527,7 +527,9 @@ impl AnalyticsService {
             leaf_artifact = id.to_owned();
             value = read_verified_result(&self.artifacts, id)?;
         }
-        if cursor.as_deref().is_some_and(|token| token.starts_with("case:"))
+        if cursor
+            .as_deref()
+            .is_some_and(|token| token.starts_with("case:"))
             && value["kind"] != "pair_return_sensitivity"
         {
             return Err("INVALID_CURSOR".into());

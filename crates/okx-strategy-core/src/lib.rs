@@ -5,8 +5,8 @@
 pub mod joint_series;
 pub mod operation_contract;
 pub mod operators;
-pub mod pair_models;
 pub mod pair_lagged;
+pub mod pair_models;
 pub mod pair_sensitivity;
 pub mod pair_walk_forward;
 pub mod query_plan;

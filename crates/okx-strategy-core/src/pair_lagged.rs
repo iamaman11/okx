@@ -73,8 +73,7 @@ pub fn paired_return_lagged_prefix_ols(
         let gap = if index < 2 {
             Some(PairResidualGap::FirstBar)
         } else {
-            predictor
-                .and_then(|row| row.unavailable)
+            predictor.and_then(|row| row.unavailable)
         };
         if index >= 2 && predictor_return.is_none() && gap.is_none() {
             return Err("PAIR_RESIDUAL_INTERNAL_GAP");
@@ -187,7 +186,10 @@ mod tests {
         assert!((fit.beta - 1.45).abs() < 1e-10);
         assert!(model.result.holdout_stats.rms_residual.unwrap() < 1e-11);
         let status = model.result.applicability.unwrap();
-        assert_eq!(status.holdout_status, TrainPrefixOlsApplicabilityStatus::Available);
+        assert_eq!(
+            status.holdout_status,
+            TrainPrefixOlsApplicabilityStatus::Available
+        );
         assert!((status.holdout_r_squared_vs_train_mean.unwrap() - 1.0).abs() < 1e-8);
         assert!(model.result.rows[0].secondary_return.is_none());
         assert!(model.result.rows[1].secondary_return.is_none());
@@ -234,7 +236,10 @@ mod tests {
         assert_eq!(result.result.holdout_stats.paired_returns, 88);
         assert_eq!(result.predictor_coverage.matched_predictors, 296);
         assert_eq!(result.predictor_coverage.unavailable_predictors, 2);
-        assert_eq!(result.predictor_coverage.first_unavailable_target_ms, Some(252 * TF));
+        assert_eq!(
+            result.predictor_coverage.first_unavailable_target_ms,
+            Some(252 * TF)
+        );
     }
 
     #[test]

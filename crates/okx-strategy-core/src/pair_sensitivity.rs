@@ -52,9 +52,7 @@ pub fn paired_return_sensitivity_ols(
         let case_work = primary.expected_bars.checked_mul(u64::from(config.folds))?;
         acc.checked_add(case_work)
     });
-    if work.is_none_or(|work| {
-        work > PairResidualModel::MAX_TOTAL_FOLD_BAR_EVALUATIONS
-    }) {
+    if work.is_none_or(|work| work > PairResidualModel::MAX_TOTAL_FOLD_BAR_EVALUATIONS) {
         return Err("PAIR_SENSITIVITY_RESOURCE_LIMIT");
     }
     let mut cases = Vec::with_capacity(configs.len());

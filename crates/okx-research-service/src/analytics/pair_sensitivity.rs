@@ -69,7 +69,9 @@ pub(super) fn publish(
     evaluated: SensitivityGrid,
     cancelled: impl Fn() -> bool,
 ) -> Result<String, String> {
-    let configs = model.sensitivity_configs().map_err(|_| "PAIR_SENSITIVITY_REQUEST_KIND_MISMATCH")?;
+    let configs = model
+        .sensitivity_configs()
+        .map_err(|_| "PAIR_SENSITIVITY_REQUEST_KIND_MISMATCH")?;
     let count = configs.len();
     if !(1..=8).contains(&count) || evaluated.cases.len() != count {
         return Err("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID".into());
@@ -79,9 +81,7 @@ pub(super) fn publish(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        if case.train_fraction_bps != config.train_fraction_bps
-            || case.folds != config.folds
-        {
+        if case.train_fraction_bps != config.train_fraction_bps || case.folds != config.folds {
             return Err("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID".into());
         }
         // Reuse the independently checked, immutable v1 walk-forward
@@ -155,6 +155,7 @@ pub(super) fn publish(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let root = serde_json::to_value(root).map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
+    let root =
+        serde_json::to_value(root).map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
     Ok(store.publish_evidence(&root).map_err(|e| e.to_string())?.0)
 }

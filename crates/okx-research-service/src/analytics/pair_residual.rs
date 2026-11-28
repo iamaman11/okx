@@ -6,13 +6,13 @@
 use super::pair_sources::{self, PairStudyKind, VerifiedPinnedSpotPair};
 use super::*;
 use okx_analysis::query_plan::{ClosedSeries, PairResidualGap, paired_return_residual};
+use okx_strategy_core::pair_lagged::paired_return_lagged_prefix_ols;
 use okx_strategy_core::pair_models::{
     TrainPrefixOlsSegment, TrainPrefixReturnOls, paired_return_train_prefix_ols,
     paired_return_train_prefix_ols_with_applicability,
 };
-use okx_strategy_core::pair_walk_forward::paired_return_walk_forward_ols;
-use okx_strategy_core::pair_lagged::paired_return_lagged_prefix_ols;
 use okx_strategy_core::pair_sensitivity::paired_return_sensitivity_ols;
+use okx_strategy_core::pair_walk_forward::paired_return_walk_forward_ols;
 use std::sync::atomic::Ordering;
 
 pub(super) const PAIR_RESIDUAL_RESULT_SCHEMA: &str = "okx.research.pair-return-residual-result/v1";

@@ -1404,18 +1404,17 @@ mod t09_currency_batch_tests {
                 folds: 2,
             },
         ));
-        let sensitivity = research_job_versions(&request(
-            PairResidualModel::SensitivityWalkForwardV1 {
+        let sensitivity =
+            research_job_versions(&request(PairResidualModel::SensitivityWalkForwardV1 {
                 fraction_start_bps: 6_000,
                 fraction_step_bps: 1_000,
                 fraction_count: 2,
                 folds_start: 2,
                 folds_count: 2,
-            },
-        ));
-        let lagged = research_job_versions(&request(
-            PairResidualModel::LaggedReturnOlsV1 { train_fraction_bps: 7_000 },
-        ));
+            }));
+        let lagged = research_job_versions(&request(PairResidualModel::LaggedReturnOlsV1 {
+            train_fraction_bps: 7_000,
+        }));
         assert_ne!(legacy, sensitivity);
         assert_ne!(legacy, lagged);
         assert_ne!(sensitivity, lagged);

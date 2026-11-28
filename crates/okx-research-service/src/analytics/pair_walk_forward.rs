@@ -223,8 +223,8 @@ pub(super) fn publish(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let sample_value = serde_json::to_value(&sample)
-        .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
+    let sample_value =
+        serde_json::to_value(&sample).map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
     let sample_id = store
         .publish_evidence(&sample_value)
         .map_err(|error| error.to_string())?
@@ -312,8 +312,8 @@ pub(super) fn publish(
         sample_scope: "per_fold_head4_tail4",
         side_effects: "none",
     };
-    let root_value = serde_json::to_value(&root)
-        .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
+    let root_value =
+        serde_json::to_value(&root).map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
     if cancelled() {
         return Err("CANCELLED".into());
     }

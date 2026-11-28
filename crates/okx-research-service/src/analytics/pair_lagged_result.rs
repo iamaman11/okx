@@ -12,6 +12,33 @@ fn finite_or_null(value: &Value) -> bool {
     value.is_null() || value.as_f64().is_some_and(f64::is_finite)
 }
 
+// JSON null and a string are the only legal optional reason encodings.
+// `Value::as_str()` alone conflates JSON numbers/objects with a missing reason.
+fn strict_optional_reason(value: &Value) -> Option<Option<&str>> {
+    match value {
+        Value::Null => Some(None),
+        Value::String(reason) => Some(Some(reason.as_str())),
+        _ => None,
+    }
+}
+
+fn exact_sample_keys(row: &Value) -> bool {
+    const FIELDS: [&str; 9] = [
+        "source_index",
+        "segment",
+        "decision_closed_ms",
+        "predictor_closed_ms",
+        "primary_return",
+        "lagged_secondary_return",
+        "residual_return",
+        "unavailable_reason",
+        "secondary_source_gap",
+    ];
+    row.as_object().is_some_and(|fields| {
+        fields.len() == FIELDS.len() && FIELDS.into_iter().all(|key| fields.contains_key(key))
+    })
+}
+
 fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
     if root["kind"] != "pair_return_lagged_ols"
         || root["schema"] != pair_lagged::RESULT_SCHEMA
@@ -71,22 +98,26 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
     let s = &root["summary"];
     let predictor = &s["predictor_coverage"];
     let matched_predictors = predictor["matched_predictors"].as_u64().ok_or(INVALID)?;
-    let unavailable_predictors = predictor["unavailable_predictors"].as_u64().ok_or(INVALID)?;
+    let unavailable_predictors = predictor["unavailable_predictors"]
+        .as_u64()
+        .ok_or(INVALID)?;
     let missing_target = predictor["first_unavailable_target_ms"].as_u64();
     // This proves only that a declared first-gap timestamp is on the native
     // eligible target grid, NOT that all unmaterialized rows were replayed.
-    let eligible_start = start.checked_add(timeframe.checked_mul(3).ok_or(INVALID)?)
+    let eligible_start = start
+        .checked_add(timeframe.checked_mul(3).ok_or(INVALID)?)
         .ok_or(INVALID)?;
     if predictor["total_target_bars"].as_u64() != Some(n)
         || predictor["warmup_bars"].as_u64() != Some(2)
-        || matched_predictors.checked_add(unavailable_predictors)
-            .and_then(|number| number.checked_add(2)) != Some(n)
+        || matched_predictors
+            .checked_add(unavailable_predictors)
+            .and_then(|number| number.checked_add(2))
+            != Some(n)
         || (!predictor["first_unavailable_target_ms"].is_null()
             && predictor["first_unavailable_target_ms"].as_u64().is_none())
-        || ((unavailable_predictors == 0)
-            != predictor["first_unavailable_target_ms"].is_null())
-        || missing_target.is_some_and(|ms| ms < eligible_start || ms > end
-            || (ms - start) % timeframe != 0)
+        || ((unavailable_predictors == 0) != predictor["first_unavailable_target_ms"].is_null())
+        || missing_target
+            .is_some_and(|ms| ms < eligible_start || ms > end || (ms - start) % timeframe != 0)
     {
         return Err(INVALID.into());
     }
@@ -99,28 +130,50 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
         || root["holdout_rows"].as_u64() != Some(holdout)
         || s["holdout_paired_returns"].as_u64().is_none()
         || s["holdout_unavailable_returns"].as_u64().is_none()
-        || s["holdout_paired_returns"].as_u64().unwrap_or(0)
-            .checked_add(s["holdout_unavailable_returns"].as_u64().unwrap_or(0)) != Some(holdout)
-        || s["raw_source_exact_closed_observations"].as_u64().is_none_or(|count| count > n)
-        || s["train_valid_pairs"].as_u64().is_none_or(|count| count >= split)
+        || s["holdout_paired_returns"]
+            .as_u64()
+            .unwrap_or(0)
+            .checked_add(s["holdout_unavailable_returns"].as_u64().unwrap_or(0))
+            != Some(holdout)
+        || s["raw_source_exact_closed_observations"]
+            .as_u64()
+            .is_none_or(|count| count > n)
+        || s["train_valid_pairs"]
+            .as_u64()
+            .is_none_or(|count| count >= split)
         || s["split_closed_ms"].as_u64()
-            != split.checked_mul(timeframe).and_then(|ms| start.checked_add(ms))
-        || !["mean_residual", "rms_residual", "max_abs_residual", "fitted_alpha", "fitted_beta"]
-            .into_iter().all(|key| finite_or_null(&s[key]))
+            != split
+                .checked_mul(timeframe)
+                .and_then(|ms| start.checked_add(ms))
+        || ![
+            "mean_residual",
+            "rms_residual",
+            "max_abs_residual",
+            "fitted_alpha",
+            "fitted_beta",
+        ]
+        .into_iter()
+        .all(|key| finite_or_null(&s[key]))
     {
         return Err(INVALID.into());
     }
-    match s["fit_issue"].as_str() {
+    match strict_optional_reason(&s["fit_issue"]).ok_or(INVALID)? {
         None => {
             if s["fit_status"] != "fitted"
                 || !["fitted_alpha", "fitted_beta"]
-                    .into_iter().all(|key| s[key].as_f64().is_some_and(f64::is_finite))
-                || s["fitted_beta"].as_f64().is_none_or(|value| value.abs() > 1000.0)
+                    .into_iter()
+                    .all(|key| s[key].as_f64().is_some_and(f64::is_finite))
+                || s["fitted_beta"]
+                    .as_f64()
+                    .is_none_or(|value| value.abs() > 1000.0)
             {
                 return Err(INVALID.into());
             }
         }
-        Some("PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS" | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE") => {
+        Some(
+            "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
+            | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
+        ) => {
             if s["fit_status"] != "unavailable"
                 || !s["fitted_alpha"].is_null()
                 || !s["fitted_beta"].is_null()
@@ -136,9 +189,14 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
         || a["holdout_scored_pairs"] != s["holdout_paired_returns"]
         || a["holdout_model_rms"] != s["rms_residual"]
         || ![
-            "train_r_squared", "train_mean_primary_return", "holdout_baseline_rms",
-            "holdout_model_rms", "holdout_r_squared_vs_train_mean"
-        ].into_iter().all(|key| finite_or_null(&a[key]))
+            "train_r_squared",
+            "train_mean_primary_return",
+            "holdout_baseline_rms",
+            "holdout_model_rms",
+            "holdout_r_squared_vs_train_mean",
+        ]
+        .into_iter()
+        .all(|key| finite_or_null(&a[key]))
     {
         return Err(INVALID.into());
     }
@@ -147,21 +205,28 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value), String> {
         Some("available") => {
             let baseline = a["holdout_baseline_rms"].as_f64().ok_or(INVALID)?;
             let rms = a["holdout_model_rms"].as_f64().ok_or(INVALID)?;
-            let score = a["holdout_r_squared_vs_train_mean"].as_f64().ok_or(INVALID)?;
+            let score = a["holdout_r_squared_vs_train_mean"]
+                .as_f64()
+                .ok_or(INVALID)?;
             let expected = 1.0 - (rms / baseline).powi(2);
-            if scored < 30 || baseline <= 1e-12 || !expected.is_finite()
+            if scored < 30
+                || baseline <= 1e-12
+                || !expected.is_finite()
                 || (score - expected).abs() > 1e-8 * (1.0 + expected.abs())
             {
                 return Err(INVALID.into());
             }
         }
-        Some("insufficient_holdout_pairs") if scored < 30
-            && a["holdout_r_squared_vs_train_mean"].is_null() => {}
-        Some("degenerate_baseline") if scored >= 30
-            && a["holdout_baseline_rms"].as_f64().is_some_and(|n| n <= 1e-12)
-            && a["holdout_r_squared_vs_train_mean"].is_null() => {}
-        Some("model_unavailable") if scored == 0
-            && a["holdout_r_squared_vs_train_mean"].is_null() => {}
+        Some("insufficient_holdout_pairs")
+            if scored < 30 && a["holdout_r_squared_vs_train_mean"].is_null() => {}
+        Some("degenerate_baseline")
+            if scored >= 30
+                && a["holdout_baseline_rms"]
+                    .as_f64()
+                    .is_some_and(|n| n <= 1e-12)
+                && a["holdout_r_squared_vs_train_mean"].is_null() => {}
+        Some("model_unavailable")
+            if scored == 0 && a["holdout_r_squared_vs_train_mean"].is_null() => {}
         _ => return Err(INVALID.into()),
     }
     Ok((primary, secondary))
@@ -191,21 +256,28 @@ fn checked_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
             holdout - 50 + index as u64
         };
         let expected_index = split.checked_add(offset).ok_or(BAD_SAMPLE)?;
-        let close = expected_index.checked_add(1)
+        let close = expected_index
+            .checked_add(1)
             .and_then(|i| i.checked_mul(interval))
             .and_then(|ms| first_ms.checked_add(ms))
             .ok_or(BAD_SAMPLE)?;
-        if expected_index < 2
+        if !exact_sample_keys(row)
+            || expected_index < 2
             || row["source_index"].as_u64() != Some(expected_index)
             || row["segment"] != "holdout"
             || row["decision_closed_ms"].as_u64() != Some(close)
             || row["predictor_closed_ms"].as_u64() != close.checked_sub(interval)
-            || !["primary_return", "lagged_secondary_return", "residual_return"]
-                .into_iter().all(|key| finite_or_null(&row[key]))
+            || ![
+                "primary_return",
+                "lagged_secondary_return",
+                "residual_return",
+            ]
+            .into_iter()
+            .all(|key| finite_or_null(&row[key]))
         {
             return Err(BAD_SAMPLE.into());
         }
-        match row["unavailable_reason"].as_str() {
+        match strict_optional_reason(&row["unavailable_reason"]).ok_or(BAD_SAMPLE)? {
             None => {
                 let y = row["primary_return"].as_f64().ok_or(BAD_SAMPLE)?;
                 let x = row["lagged_secondary_return"].as_f64().ok_or(BAD_SAMPLE)?;
@@ -219,26 +291,79 @@ fn checked_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
                     return Err(BAD_SAMPLE.into());
                 }
             }
-            Some("PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE"
-                | "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")
-                if row["residual_return"].is_null()
-                    && row["lagged_secondary_return"].is_null()
-                    && row["primary_return"].as_f64().is_some_and(f64::is_finite)
-                    && matches!(row["secondary_source_gap"].as_str(), Some(
-                        "JOINT_NO_COMPLETED_SOURCE_BAR" | "JOINT_NO_EXACT_CLOSE"
-                        | "JOINT_SOURCE_VALUE_MISSING" | "JOINT_SOURCE_BAR_STALE"
-                    )) => {}
-            Some("PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
-                | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE")
-                if row["unavailable_reason"] == root["summary"]["fit_issue"]
-                    && row["residual_return"].is_null()
-                    && row["lagged_secondary_return"].as_f64().is_some_and(f64::is_finite)
-                    && row["primary_return"].as_f64().is_some_and(f64::is_finite)
-                    && row["secondary_source_gap"].is_null() => {}
+            Some(
+                "PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE"
+                | "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE",
+            ) if row["residual_return"].is_null()
+                && row["lagged_secondary_return"].is_null()
+                && row["primary_return"].as_f64().is_some_and(f64::is_finite)
+                && matches!(
+                    row["secondary_source_gap"].as_str(),
+                    Some(
+                        "JOINT_NO_COMPLETED_SOURCE_BAR"
+                            | "JOINT_NO_EXACT_CLOSE"
+                            | "JOINT_SOURCE_VALUE_MISSING"
+                            | "JOINT_SOURCE_BAR_STALE"
+                    )
+                ) => {}
+            Some(
+                "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
+                | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE",
+            ) if row["unavailable_reason"] == root["summary"]["fit_issue"]
+                && row["residual_return"].is_null()
+                && row["lagged_secondary_return"]
+                    .as_f64()
+                    .is_some_and(f64::is_finite)
+                && row["primary_return"].as_f64().is_some_and(f64::is_finite)
+                && row["secondary_source_gap"].is_null() => {}
             _ => return Err(BAD_SAMPLE.into()),
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod strict_shape_tests {
+    use super::*;
+
+    fn row() -> Value {
+        json!({
+            "source_index": 210,
+            "segment": "holdout",
+            "decision_closed_ms": 63_300_000,
+            "predictor_closed_ms": 63_000_000,
+            "primary_return": 0.01,
+            "lagged_secondary_return": 0.02,
+            "residual_return": 0.0,
+            "unavailable_reason": null,
+            "secondary_source_gap": null,
+        })
+    }
+
+    #[test]
+    fn optional_reason_requires_json_null_or_string_never_scalar_or_object() {
+        assert_eq!(strict_optional_reason(&Value::Null), Some(None));
+        assert_eq!(
+            strict_optional_reason(&json!("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")),
+            Some(Some("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE"))
+        );
+        for unexpected in [json!(0), json!(false), json!([]), json!({"kind": "gap"})] {
+            assert_eq!(strict_optional_reason(&unexpected), None);
+        }
+    }
+
+    #[test]
+    fn lagged_sample_requires_exact_nine_typed_field_names() {
+        let valid = row();
+        assert!(exact_sample_keys(&valid));
+        let mut extra = valid.clone();
+        extra["account_id"] = json!("not_allowed");
+        assert!(!exact_sample_keys(&extra));
+        let mut missing = valid;
+        missing.as_object_mut().unwrap().remove("secondary_source_gap");
+        assert!(!exact_sample_keys(&missing));
+        assert!(!exact_sample_keys(&json!([1, 2, 3])));
+    }
 }
 
 pub(super) fn project(
@@ -274,29 +399,27 @@ pub(super) fn project(
             "total_rows":root["sample_rows"],
             "next_cursor":null,
         })),
-        ResearchResultView::Export => {
-            Ok(json!({
-                "view":"export",
-                "schema":pair_lagged::EXPORT_SCHEMA,
-                "job_id":job_id,
-                "result_id":result_id,
-                "expires_at_ms":expires_at_ms,
-                "integrity":{
-                    "quality":"immutable_sources_verified_close_order_only",
-                    "source_artifacts":[checked_primary,checked_secondary],
-                    "sample_rows_checksum_verified":true,
-                    "sample_rows":rows.len(),
-                    "semantic_reexecution_verified":false,
-                    "historical_publication_verified":false,
-                    "live_forecast_verified":false,
-                    "predictor_availability_basis":"previous_closed_bar_only",
-                },
-                "summary":root["summary"],
-                "model":root["model"],
-                "join":"exact_closed",
-                "side_effects":"none",
-            }))
-        }
+        ResearchResultView::Export => Ok(json!({
+            "view":"export",
+            "schema":pair_lagged::EXPORT_SCHEMA,
+            "job_id":job_id,
+            "result_id":result_id,
+            "expires_at_ms":expires_at_ms,
+            "integrity":{
+                "quality":"immutable_sources_verified_close_order_only",
+                "source_artifacts":[checked_primary,checked_secondary],
+                "sample_rows_checksum_verified":true,
+                "sample_rows":rows.len(),
+                "semantic_reexecution_verified":false,
+                "historical_publication_verified":false,
+                "live_forecast_verified":false,
+                "predictor_availability_basis":"previous_closed_bar_only",
+            },
+            "summary":root["summary"],
+            "model":root["model"],
+            "join":"exact_closed",
+            "side_effects":"none",
+        })),
         _ => Err("PAIR_LAGGED_RESULT_VIEW_UNSUPPORTED".into()),
     }
 }

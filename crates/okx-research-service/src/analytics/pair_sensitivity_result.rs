@@ -1,7 +1,9 @@
 //! Read-only, bounded evidence projection for a Cartesian sensitivity grid.
 //! Each case is the existing fully validated walk-forward result. A different
 //! training fraction changes the holdout clock; no inter-case ranking exists.
-use super::{pair_sensitivity, pair_walk_forward_result, result::read_verified_result, result_integrity};
+use super::{
+    pair_sensitivity, pair_walk_forward_result, result::read_verified_result, result_integrity,
+};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{PairResidualModel, ResearchResultView};
 use serde_json::{Value, json};
@@ -20,7 +22,8 @@ pub(super) fn project(
     let selected_case = match cursor {
         None => None,
         Some(token) => Some(
-            token.strip_prefix("case:")
+            token
+                .strip_prefix("case:")
                 .filter(|value| value.len() == 1 && value.as_bytes()[0].is_ascii_digit())
                 .and_then(|value| value.parse::<usize>().ok())
                 .filter(|index| *index < 8)
@@ -44,8 +47,7 @@ pub(super) fn project(
         || root["summary"]["semantics"]
             != "independent_expanding_return_ols_sensitivity_no_selection_or_trades"
         || root["summary"]["selection"] != "none"
-        || root["summary"]["comparability"]
-            != "not_proven_distinct_train_and_holdout_clocks"
+        || root["summary"]["comparability"] != "not_proven_distinct_train_and_holdout_clocks"
         || root["summary"]["forecast_verified"] != false
         || root["summary"]["stationarity"] != "not_tested"
         || root["summary"]["price_cointegration"] != "not_applicable_to_return_ols"
@@ -79,7 +81,7 @@ pub(super) fn project(
             return Err(INVALID.into());
         }
         let child_id = case["result_artifact"].as_str().ok_or(INVALID)?;
-        let child = read_verified_result(store, child_id).map_err(|_| INVALID)?;
+        let child: Value = read_verified_result(store, child_id).map_err(|_| INVALID)?;
         if child["model"]["kind"] != "expanding_walk_forward_return_ols_v1"
             || child["model"]["train_fraction_bps"] != case["train_fraction_bps"]
             || child["model"]["folds"] != case["folds"]

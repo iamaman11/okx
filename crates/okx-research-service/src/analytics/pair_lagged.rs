@@ -188,11 +188,16 @@ pub(super) fn publish(
             lagged_secondary_return: row.secondary_return,
             residual_return: row.residual_return,
             unavailable_reason: row.unavailable.map(|gap| gap.reason_code()),
-            secondary_source_gap: row.unavailable.and_then(|gap| gap.source_gap())
+            secondary_source_gap: row
+                .unavailable
+                .and_then(|gap| gap.source_gap())
                 .map(|gap| gap.reason_code()),
         });
     }
-    let page_id = store.publish_evidence(&sample).map_err(|e|e.to_string())?.0;
+    let page_id = store
+        .publish_evidence(&sample)
+        .map_err(|e| e.to_string())?
+        .0;
     if cancelled() {
         return Err("CANCELLED".into());
     }
@@ -231,7 +236,11 @@ pub(super) fn publish(
         fitted_alpha,
         fitted_beta,
         fit_issue,
-        fit_status: if fit_issue.is_some() { "unavailable" } else { "fitted" },
+        fit_status: if fit_issue.is_some() {
+            "unavailable"
+        } else {
+            "fitted"
+        },
         applicability: LaggedApplicability {
             train_r_squared: applicability.train_r_squared,
             train_mean_primary_return: applicability.train_mean_primary_return,
@@ -294,5 +303,5 @@ pub(super) fn publish(
         return Err("CANCELLED".into());
     }
     let root = serde_json::to_value(root).map_err(|_| "PAIR_LAGGED_RESULT_MANIFEST_INVALID")?;
-    Ok(store.publish_evidence(&root).map_err(|e|e.to_string())?.0)
+    Ok(store.publish_evidence(&root).map_err(|e| e.to_string())?.0)
 }
