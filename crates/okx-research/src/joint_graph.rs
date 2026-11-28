@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn higher_timeframe_ema_runs_once_per_native_closed_hour_and_never_before_close() {
-        let primary = candles(&vec![101.0; 40], 5 * MINUTE);
+        let primary = candles(&[101.0; 40], 5 * MINUTE);
         let secondary = candles(&[100.0, 200.0, 100.0], 60 * MINUTE);
         let result = evaluate_joint_graph(
             range(40, 5),
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn final_closed_bar_is_eligible_with_exactly_two_ema_hours() {
-        let primary = candles(&vec![101.0; 24], 5 * MINUTE);
+        let primary = candles(&[101.0; 24], 5 * MINUTE);
         let secondary = candles(&[100.0, 200.0], 60 * MINUTE);
         let result = evaluate_joint_graph(
             range(24, 5),
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn future_hour_and_future_primary_suffix_cannot_change_past_projection() {
-        let mut primary = candles(&vec![101.0; 40], 5 * MINUTE);
+        let mut primary = candles(&[101.0; 40], 5 * MINUTE);
         let mut secondary = candles(&[100.0, 200.0, 100.0], 60 * MINUTE);
         let baseline = evaluate_joint_graph(
             range(40, 5),
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn missing_latest_hour_blocks_the_older_known_signal_without_backtracking() {
-        let primary = candles(&vec![101.0; 40], 5 * MINUTE);
+        let primary = candles(&[101.0; 40], 5 * MINUTE);
         let mut secondary = candles(&[100.0, 200.0, 100.0], 60 * MINUTE);
         secondary[2].close = None;
         let result = evaluate_joint_graph(
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn rejects_non_boolean_targets_flat_on_missing_and_grid_mismatch() {
-        let primary = candles(&vec![101.0; 40], 5 * MINUTE);
+        let primary = candles(&[101.0; 40], 5 * MINUTE);
         let secondary = candles(&[100.0, 200.0, 100.0], 60 * MINUTE);
         let mut secondary_graph = secondary_graph();
         secondary_graph.target_if_true = -1;
