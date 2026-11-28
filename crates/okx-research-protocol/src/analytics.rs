@@ -212,6 +212,77 @@ impl GraphBacktestInput {
         matches!(self, Self::LiveClosedCandles)
     }
 }
+
+/// Read-only, two-port Research input. Both pages must be immutable SPOT
+/// OHLCV datasets with their economic basis verified by the Research owner.
+/// Nothing here grants a position, portfolio ledger or trading authority.
+pub const JOINT_ANALYSIS_VERSION: &str = "okx.research.joint-series/v1";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointPinnedPort {
+    pub instrument: String,
+    pub timeframe_ms: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub artifact_id: String,
+}
+
+/// Select at the decision close, never at a still-open secondary bar.
+/// The bounded as-of mode is explicit and must never be treated as a proof
+/// of historical publication time (the current dataset cannot supply it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JointJoinPolicy {
+    ExactClosed,
+    LastCompleted { max_age_ms: u64 },
+}
+
+impl JointPinnedPort {
+    fn validate(&self, role: &str) -> Result<u64, String> {
+        let fail =
+            |field: &str, reason: &str| format!("research.joint_analysis.{role}.{field}:{reason}");
+        let parts = self.instrument.split('-').collect::<Vec<_>>();
+        let spot_token = |token: &str| {
+            (1..=32).contains(&token.len())
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        };
+        if !matches!(parts.as_slice(), [base, quote] if spot_token(base) && spot_token(quote) && base != quote)
+        {
+            return Err(fail("instrument", "INVALID_SPOT_INSTRUMENT"));
+        }
+        if !matches!(
+            self.timeframe_ms,
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+        ) {
+            return Err(fail("timeframe_ms", "UNSUPPORTED"));
+        }
+        if self.end_ms <= self.start_ms
+            || !self.start_ms.is_multiple_of(self.timeframe_ms)
+            || !self.end_ms.is_multiple_of(self.timeframe_ms)
+        {
+            return Err(fail("range", "NOT_ALIGNED_OR_EMPTY"));
+        }
+        let count = (self.end_ms - self.start_ms) / self.timeframe_ms;
+        if count == 0 || count > 1_000_000 {
+            return Err(fail("range", "RESOURCE_LIMIT"));
+        }
+        let digest = self
+            .artifact_id
+            .strip_prefix("sha256:")
+            .ok_or_else(|| fail("artifact_id", "INVALID_SHA256"))?;
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(fail("artifact_id", "INVALID_SHA256"));
+        }
+        Ok(count)
+    }
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResearchResultView {
@@ -412,6 +483,16 @@ pub enum ResearchRequest {
         #[serde(default)]
         seed: u64,
     },
+    /// P1-A1: two immutable SPOT source ports, joined by closed decision time
+    /// for descriptive, counterfactual analysis only. This is NOT a multi-leg
+    /// replay, live signal, or proof of historical venue publication timing.
+    JointAnalysis {
+        idempotency_key: String,
+        primary: JointPinnedPort,
+        secondary: JointPinnedPort,
+        join: JointJoinPolicy,
+        data_mode: ResearchDataMode,
+    },
     Grid {
         idempotency_key: String,
         instruments: Vec<String>,
@@ -526,6 +607,42 @@ impl ResearchCosts {
     }
 }
 impl ResearchRequest {
+    pub fn validate_joint_analysis(&self) -> Result<(), String> {
+        let Self::JointAnalysis {
+            idempotency_key,
+            primary,
+            secondary,
+            join,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(1..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        {
+            return Err("research.joint_analysis.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err(
+                "research.joint_analysis.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
+        }
+        let count = primary.validate("primary")?;
+        let secondary_count = secondary.validate("secondary")?;
+        if count + secondary_count > 1_000_000 {
+            return Err("research.joint_analysis.range:RESOURCE_LIMIT".into());
+        }
+        if let JointJoinPolicy::LastCompleted { max_age_ms } = join
+            && !(*max_age_ms > 0 && *max_age_ms <= 7 * 86_400_000)
+        {
+            return Err("research.joint_analysis.join.max_age_ms:OUT_OF_RANGE".into());
+        }
+        Ok(())
+    }
+
     /// Field-specific admission for a graph experiment. This is the single
     /// structural source of truth for both `valid()` and the Research owner;
     /// the causal Rust compiler separately checks units, references and work.
@@ -713,6 +830,7 @@ impl ResearchRequest {
                     && costs.valid()
             }
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
+            Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::Grid {
                 idempotency_key,
                 instruments,
@@ -799,6 +917,147 @@ fn valid_annotation(value: &str, max: usize) -> bool {
 }
 fn valid_job(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod joint_analysis_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn valid_request() -> Value {
+        json!({
+            "action": "joint_analysis",
+            "idempotency_key": "btc-eth-spot-correlation-v1",
+            "primary": {
+                "instrument": "ETH-USDT",
+                "timeframe_ms": 300_000,
+                "start_ms": 0,
+                "end_ms": 21_600_000,
+                "artifact_id": format!("sha256:{}", "a".repeat(64))
+            },
+            "secondary": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 3_600_000,
+                "start_ms": 0,
+                "end_ms": 21_600_000,
+                "artifact_id": format!("sha256:{}", "b".repeat(64))
+            },
+            "join": {"kind": "last_completed", "max_age_ms": 3_600_000},
+            "data_mode": "counterfactual"
+        })
+    }
+
+    fn invalid_reason(request: Value) -> String {
+        let parsed: ResearchRequest = serde_json::from_value(request).unwrap();
+        assert!(!parsed.valid());
+        parsed.validate_joint_analysis().unwrap_err()
+    }
+
+    #[test]
+    fn joint_analysis_is_a_strict_round_trippable_read_only_contract() {
+        let request = valid_request();
+        let parsed: ResearchRequest = serde_json::from_value(request.clone()).unwrap();
+        assert!(parsed.valid());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), request);
+        assert_eq!(JOINT_ANALYSIS_VERSION, "okx.research.joint-series/v1");
+
+        let mut exact = request;
+        exact["join"] = json!({"kind":"exact_closed"});
+        let parsed: ResearchRequest = serde_json::from_value(exact.clone()).unwrap();
+        assert!(parsed.valid());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), exact);
+    }
+
+    #[test]
+    fn joint_analysis_rejects_unrecognized_or_privileged_fields() {
+        for (pointer, value) in [
+            ("/account_id", json!("private")),
+            ("/primary/fee", json!("0")),
+            ("/secondary/contract_multiplier", json!("1")),
+            ("/join/forward_fill", json!(true)),
+        ] {
+            let mut request = valid_request();
+            if pointer == "/account_id" {
+                request["account_id"] = value;
+            } else {
+                let parent = pointer.rsplit_once('/').unwrap().0;
+                let key = pointer.rsplit_once('/').unwrap().1;
+                request.pointer_mut(parent).unwrap()[key] = value;
+            }
+            assert!(
+                serde_json::from_value::<ResearchRequest>(request).is_err(),
+                "{pointer}"
+            );
+        }
+        for (pointer, value) in [
+            ("/join/kind", json!("unsafe_asof")),
+            ("/data_mode", json!("live")),
+        ] {
+            let mut request = valid_request();
+            *request.pointer_mut(pointer).unwrap() = value;
+            assert!(serde_json::from_value::<ResearchRequest>(request).is_err());
+        }
+    }
+
+    #[test]
+    fn joint_analysis_rejects_unverified_time_units_and_artifact_id() {
+        let mut invalid = valid_request();
+        invalid["data_mode"] = json!("historical_observed");
+        assert_eq!(
+            invalid_reason(invalid),
+            "research.joint_analysis.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED"
+        );
+        for (pointer, value, expected) in [
+            (
+                "/primary/instrument",
+                json!("ETH-USDT-SWAP"),
+                "research.joint_analysis.primary.instrument:INVALID_SPOT_INSTRUMENT",
+            ),
+            (
+                "/primary/instrument",
+                json!("eth-usdt"),
+                "research.joint_analysis.primary.instrument:INVALID_SPOT_INSTRUMENT",
+            ),
+            (
+                "/secondary/artifact_id",
+                json!(format!("sha256:{}", "A".repeat(64))),
+                "research.joint_analysis.secondary.artifact_id:INVALID_SHA256",
+            ),
+            (
+                "/primary/timeframe_ms",
+                json!(1),
+                "research.joint_analysis.primary.timeframe_ms:UNSUPPORTED",
+            ),
+            (
+                "/primary/end_ms",
+                json!(21_600_001),
+                "research.joint_analysis.primary.range:NOT_ALIGNED_OR_EMPTY",
+            ),
+            (
+                "/join/max_age_ms",
+                json!(0),
+                "research.joint_analysis.join.max_age_ms:OUT_OF_RANGE",
+            ),
+            (
+                "/join/max_age_ms",
+                json!(604_800_001),
+                "research.joint_analysis.join.max_age_ms:OUT_OF_RANGE",
+            ),
+        ] {
+            let mut request = valid_request();
+            *request.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(invalid_reason(request), expected, "{pointer}");
+        }
+        let mut giant = valid_request();
+        giant["primary"]["end_ms"] = json!(500_001_u64 * 60_000);
+        giant["primary"]["timeframe_ms"] = json!(60_000);
+        giant["secondary"]["end_ms"] = json!(500_000_u64 * 60_000);
+        giant["secondary"]["timeframe_ms"] = json!(60_000);
+        assert_eq!(
+            invalid_reason(giant),
+            "research.joint_analysis.range:RESOURCE_LIMIT"
+        );
+    }
 }
 
 #[cfg(test)]

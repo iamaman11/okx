@@ -38,6 +38,7 @@ Source baseline: [`main` `16888173684e`](https://github.com/iamaman11/okx/commit
 | `research.backtest` | Y | S | R | — | S |
 | `research.grid` | Y | S | R | — | S |
 | `research.graph_backtest` | Y | S | R | Y | S |
+| `research.joint_analysis` | Y | S | D | — | S |
 | `research.benchmark` | Y | S | R | — | S |
 | `research.status` | Y | S | R | Y | S |
 | `research.cancel` | Y | S | R | — | S |
@@ -58,7 +59,7 @@ Source baseline: [`main` `16888173684e`](https://github.com/iamaman11/okx/commit
 | `diagnostics.explain` | Y | S | M | P | S |
 | `diagnostics.runtime` | Y | S | D | Y | S |
 
-**Exact inventory:** 13 MCP tool descriptors (six multi-action tools, seven standalone `trade.*` tools), 45 public action variants. The 45 rows above are checked against runtime `ACTION_SCHEMAS` by `cloudflare/okx-mcp/scripts/test-tool-result.mjs` in CI. `research.result` Live `Y` now also covers a newly submitted graph backtest's `summary`, paginated `trades` and `export`; the earlier pinned job supplied all five views. A graph backtest does not produce grid `variants`. `research.list` Live `S+L` includes invalid limit/cursor/extra-parameter refusals. `diagnostics.explain` Live `P` records intermittent `CONTROL_ATTEST_OFFLINE`/`CONTROL_PID_SHA_GENERATION`, despite independently verified living processes; current passing probes do not yet establish stable production attestation.
+**Exact inventory:** 13 MCP tool descriptors (six multi-action tools, seven standalone `trade.*` tools), 46 public action variants. The 46 rows above are checked against runtime `ACTION_SCHEMAS` by `cloudflare/okx-mcp/scripts/test-tool-result.mjs` in CI. The new strict `joint_analysis` and pinned GraphBacktest input have **CI/source evidence only**, not installed or live acceptance; the earlier successful GraphBacktest did not exercise a pinned dataset. MCP `tools/list` publishes the six non-trade descriptors first and the seven trade descriptors after an opaque continuation cursor, keeping both complete strict-schema pages under 24 KiB. `research.result` Live `Y` now also covers a newly submitted graph backtest's `summary`, paginated `trades` and `export`; the earlier pinned job supplied all five views. A graph backtest does not produce grid `variants`. `research.list` Live `S+L` includes invalid limit/cursor/extra-parameter refusals. `diagnostics.explain` Live `P` records intermittent `CONTROL_ATTEST_OFFLINE`/`CONTROL_PID_SHA_GENERATION`, despite independently verified living processes; current passing probes do not yet establish stable production attestation.
 
 ### 2026-11-28 live Research acceptance addendum
 
@@ -68,7 +69,7 @@ Source baseline: [`main` `16888173684e`](https://github.com/iamaman11/okx/commit
 - Before writing a decision, the new job returned `DECISION_NOT_FOUND`. A subsequent non-trading `record_decision(rejected)` published decision artifact `sha256:cfb4a7c101ae60c150551c1d2ed26358b46bea67b08e89cfe43b78f7fc631d57`, and an independent readback confirmed `revision:1`, `rejected`, `trading_authority:false`. Re-submitting the exact graph request with the same idempotency key returned the same original job and result without a second execution.
 - `diagnostics.runtime` returned PASS. Several successive `diagnostics.explain(view=research, reference=deployment)` probes returned `fresh/PASS` and matched the Research PID/SHA. However, job-specific `diagnostics.explain` reported `history:UNKNOWN`, `reason_code:JOB_SNAPSHOT` and `first_unproven_fact:FULL_CAUSAL_HISTORY`. This is the declared bounded diagnostic contract, not proof of a full durable causal trace or stress stability.
 - Eight concurrent read-only calls (four Research status and four deployment explanations) passed, including four fresh CONTROL proofs, but total wall time was about 19.8 seconds; this does **not** establish a latency SLO or stable attestation under heavy load.
-- This is a positive **installed Research** and MCP proof for one new graph backtest. It is not acceptance of all 45 actions, `historical_observed` execution, research cancellation/restart, high-load T10, financial cutover, or parity of older installed Engine/CONTROL with `main`.
+- This is a positive **installed Research** and MCP proof for one new graph backtest. It is not acceptance of all 46 declared source actions (including the newly added joint analysis), `historical_observed` execution, research cancellation/restart, high-load T10, financial cutover, or parity of older installed Engine/CONTROL with `main`.
 
 Installed baseline: [CONTROL issue #12](https://github.com/iamaman11/okx/issues/12) established running Research executable tree `9652f03674790ade9f1d3f6dfffc71d4b9fa31cb`; Engine tree `ed0884d1402565378a7c61265700eeeb42be1ad0`, CONTROL tree `dad0fb6dfb26ebe62d662a1e8a95413704327880`. Production Edge [deploy #125](https://github.com/iamaman11/okx/actions/runs/46093524489) is the source tree above. Version drift is **not** equivalent to a proven failure of an old installed action.
 

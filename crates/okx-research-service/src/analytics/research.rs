@@ -95,6 +95,10 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::JointAnalysis { .. } => (
+            "analytics/684.p1a1.joint-pinned-v1",
+            "analytics/semantic/684.p1a1.joint-pinned-v1",
+        ),
         ResearchRequest::GraphBacktest {
             input: GraphBacktestInput::PinnedDataset { .. },
             ..
@@ -131,6 +135,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::GraphBacktest {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::JointAnalysis {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             }
@@ -181,6 +188,53 @@ impl AnalyticsService {
         // Estimate the complete batch before SQL admission or fetching candles.
         // Large requests are rejected before any allocation or source I/O.
         let memory_mib = budget::estimated_mib(&request)?;
+        // P1-A1: validate both immutable SPOT source ports and their exact
+        // native units BEFORE durable SQL admission. No historical-publication
+        // proof, price conversion, secondary trading leg or venue fallback.
+        if let ResearchRequest::JointAnalysis {
+            primary, secondary, ..
+        } = &request
+        {
+            let bounds = [primary, secondary]
+                .into_iter()
+                .enumerate()
+                .map(|(index, port)| {
+                    let range = okx_analysis::time_series::ClosedRange::strict(
+                        port.start_ms,
+                        port.end_ms,
+                        port.timeframe_ms,
+                    )
+                    .map_err(str::to_owned)?;
+                    okx_analysis::query_plan::SeriesSource::Close.bind(
+                        &port.instrument,
+                        range,
+                        index,
+                    )
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if bounds[0].instrument.quote_currency != bounds[1].instrument.quote_currency {
+                return Err("JOINT_QUOTE_CURRENCY_MISMATCH".into());
+            }
+            let ports = (primary.clone(), secondary.clone());
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    for port in [&ports.0, &ports.1] {
+                        pinned_dataset::verify_pinned_dataset(
+                            &store,
+                            &port.artifact_id,
+                            &pinned_dataset::PinnedExpected {
+                                instrument: &port.instrument,
+                                timeframe_ms: port.timeframe_ms,
+                                start_ms: port.start_ms,
+                                end_ms: port.end_ms,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         // Immutable input is verified BEFORE durable SQL admission and any
         // public source request. Stream pages under the existing bounded CPU
         // executor instead of holding an entire dataset in a queued job.
@@ -228,6 +282,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
+                idempotency_key, ..
+            }
+            | ResearchRequest::JointAnalysis {
                 idempotency_key, ..
             }
             | ResearchRequest::Benchmark { idempotency_key } => idempotency_key.clone(),
@@ -309,6 +366,9 @@ impl AnalyticsService {
                             this.producer.clone(),
                         )
                         .await;
+                    }
+                    if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
+                        return this.execute_joint_analysis(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

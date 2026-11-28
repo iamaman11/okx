@@ -57,8 +57,22 @@ def check(root):
     tools=schema['tools']
     if {t['name'] for t in tools}!=TOOLS or len(tools)!=len(TOOLS):
         errors.append('public tool set must expose six core tools and seven explicit trade operations')
-    if len(json.dumps({'jsonrpc':'2.0','id':1,'result':{'tools':tools}},ensure_ascii=False,separators=(',',':')).encode())>24576:
-        errors.append('tools/list exceeds 24 KiB')
+    # MCP tools/list is standard cursor-paginated. Check actual page envelopes,
+    # not an artificial all-tools response which this server never emits.
+    # The complete allowlist is still checked above; no schema is truncated.
+    first=[t for t in tools if not t['name'].startswith('trade.')]
+    second=[t for t in tools if t['name'].startswith('trade.')]
+    cursor='okx.mcp.tools.v1:trade'
+    pages=[{'tools':first,'nextCursor':cursor},{'tools':second}]
+    if len(first)!=len(CORE_TOOLS) or len(second)!=len(TRADE_ACTIONS):
+        errors.append('tools/list pagination lost a core or trade tool')
+    for page in pages:
+        response={'jsonrpc':'2.0','id':1,'result':page}
+        if len(json.dumps(response,ensure_ascii=False,separators=(',',':')).encode())>24576:
+            errors.append('tools/list page exceeds 24 KiB')
+    mcp_source=(root/'cloudflare/okx-mcp/src/mcp.ts').read_text(encoding='utf-8-sig')
+    if cursor not in mcp_source or 'nextCursor:cursor' not in mcp_source:
+        errors.append('tools/list cursor contract missing from actual transport')
     for tool in tools:
         name=tool['name']
         ann=tool.get('annotations',{})
