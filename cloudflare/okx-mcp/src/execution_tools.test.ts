@@ -463,6 +463,39 @@ for(const [index,bad] of badJointGraph.entries())
 jointStudyFixture.positive=jointGraphStudy;
 // The richer refusals run above; keep the golden fixture compact with its
 // three standard negative cases instead of serializing fourteen full graphs.
+// P1-A3: a return residual is a descriptive dimensionless Ratio, not a BTC
+// price minus an ETH price, fitted OLS beta, or a tradable two-leg portfolio.
+const pairFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pair_residual_study')!;
+const pairResidual={...pairFixture.positive,
+ primary:{...joint.primary,instrument:'ETH-USDT',timeframe_ms:300000,end_ms:10500000},
+ secondary:{...joint.secondary,instrument:'BTC-USDT',timeframe_ms:300000,end_ms:10500000},
+ model:{kind:'fixed_return_beta',beta:2},data_mode:'counterfactual'};
+fail(validTool('research',pairResidual),'P1-A3 explicit dimensionless fixed-beta native return residual is callable');
+fail(isExecutionMutation('research','pair_residual_study'),'P1-A3 native job is durable Research only');
+for(const [index,bad] of [
+ {...pairResidual,secondary:modified(pairResidual.secondary,{timeframe_ms:3600000,end_ms:10800000})},
+ {...pairResidual,secondary:modified(pairResidual.secondary,{instrument:'BTC-USDC'})},
+ {...pairResidual,secondary:modified(pairResidual.secondary,{instrument:'BTC-USDT-SWAP'})},
+ {...pairResidual,secondary:modified(pairResidual.secondary,{artifact_id:'sha256:'+'F'.repeat(64)})},
+ {...pairResidual,secondary:modified(pairResidual.secondary,{start_ms:1})},
+ {...pairResidual,primary:modified(pairResidual.primary,{end_ms:10500001})},
+ {...pairResidual,model:{kind:'ols_in_sample',beta:2}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:1001}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:-1001}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:Number.NaN}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:Infinity}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:'2'}},
+ {...pairResidual,model:{kind:'fixed_return_beta',beta:2,price_spread:true}},
+ {...pairResidual,join:{kind:'last_completed',max_age_ms:60000}},
+ {...pairResidual,join:{kind:'exact_closed'}},
+ {...pairResidual,data_mode:'historical_observed'},
+ {...pairResidual,trading_authority:true},
+].entries())fail(!validTool('research',bad),`P1-A3 refuses invalid pair/model/availability/price join ${index}`);
+fail(validTool('research',{...pairResidual,model:{kind:'fixed_return_beta',beta:0}}),
+ 'P1-A3 accepts explicit zero-beta primary-return baseline');
+fail(validTool('research',{...pairResidual,secondary:modified(pairResidual.secondary,{start_ms:300000})}),
+ 'P1-A3 allows shifted native overlap but refuses non-exact joins');
+pairFixture.positive=pairResidual;
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -636,6 +669,13 @@ for(const tool of PUBLIC_TOOLS as any[]){
       !publishedPredicate.properties.graph.properties.steps.items.properties.op.enum.includes('forward_return_label')&&
       JSON.stringify(jointGraph.properties.gate.enum)===JSON.stringify(['and','or']),
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
+   const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
+   const model=pair.properties.model;
+   fail(!('join'in pair.properties)&&model.additionalProperties===false&&
+      model.properties.kind.const==='fixed_return_beta'&&
+      model.properties.beta.type==='number'&&model.properties.beta.minimum===-1000&&
+      model.properties.beta.maximum===1000&&pair.properties.data_mode.enum[0]==='counterfactual',
+      'P1-A3 public schema exposes only fixed dimensionless beta with exact-close implied');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }

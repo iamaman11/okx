@@ -186,6 +186,14 @@ pub struct PairedReturnPearson {
 
 pub const MIN_PAIRED_RETURNS_FOR_PEARSON: usize = 30;
 
+/// The one numerical oracle for adjacent simple returns used by paired
+/// descriptive statistics. Inputs are strictly positive native closes; no
+/// price from a different base asset is subtracted from another price.
+fn checked_simple_return(current: f64, previous: f64) -> Option<f64> {
+    let value = current / previous - 1.0;
+    value.is_finite().then_some(value)
+}
+
 /// Deterministic online centered covariance/variance, without a second
 /// statistics runtime or a hidden fill-forward policy. Native-grid simple
 /// returns are `close[t] / close[t-1] - 1` for adjacent, known observations.
@@ -221,11 +229,10 @@ pub fn paired_return_pearson(
         ) else {
             continue;
         };
-        let x = primary_closes[index] / primary_closes[index - 1] - 1.0;
-        let y = current_y / previous_y - 1.0;
-        if !x.is_finite() || !y.is_finite() {
-            return Err("JOINT_PEARSON_RETURN_OVERFLOW");
-        }
+        let x = checked_simple_return(primary_closes[index], primary_closes[index - 1])
+            .ok_or("JOINT_PEARSON_RETURN_OVERFLOW")?;
+        let y =
+            checked_simple_return(current_y, previous_y).ok_or("JOINT_PEARSON_RETURN_OVERFLOW")?;
         n += 1;
         let count = n as f64;
         let dx = x - mean_x;
@@ -264,6 +271,184 @@ pub fn paired_return_pearson(
         paired_returns: n,
         correlation: Some(correlation.clamp(-1.0, 1.0)),
         reason_code: None,
+    })
+}
+
+/// A paired return residual is a *dimensionless* descriptive observation,
+/// not a raw cross-instrument Price spread, hedge position or PnL. Beta is
+/// supplied explicitly by the caller as a research hypothesis; this function
+/// does NOT fit beta on the full future sample or claim cointegration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairResidualGap {
+    /// The first primary close cannot produce an adjacent return.
+    FirstBar,
+    /// The previous secondary close was not available at that exact close.
+    PreviousSecondary(ClosedJoinGap),
+    /// The current secondary close is not available at that exact close.
+    CurrentSecondary(ClosedJoinGap),
+}
+
+impl PairResidualGap {
+    pub const fn reason_code(self) -> &'static str {
+        match self {
+            Self::FirstBar => "PAIR_RESIDUAL_FIRST_BAR",
+            Self::PreviousSecondary(_) => "PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE",
+            Self::CurrentSecondary(_) => "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE",
+        }
+    }
+
+    /// More precise source explanation, shared with the existing causal join.
+    pub const fn source_gap(self) -> Option<ClosedJoinGap> {
+        match self {
+            Self::FirstBar => None,
+            Self::PreviousSecondary(reason) | Self::CurrentSecondary(reason) => Some(reason),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairResidualRow {
+    pub closed_ms: u64,
+    pub primary_return: Option<f64>,
+    pub secondary_return: Option<f64>,
+    pub residual_return: Option<f64>,
+    pub unavailable: Option<PairResidualGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PairResidualStats {
+    pub paired_returns: usize,
+    pub unavailable_returns: usize,
+    pub mean_residual: Option<f64>,
+    pub rms_residual: Option<f64>,
+    pub max_abs_residual: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedReturnResidual {
+    pub rows: Vec<PairResidualRow>,
+    pub coverage: ClosedJoinCoverage,
+    pub stats: PairResidualStats,
+}
+
+/// Compare adjacent native close-to-close returns on the same timeframe.
+/// The only cross-source arithmetic is `r_primary - beta * r_secondary`
+/// where both operands, and beta, are dimensionless. Missing exact source
+/// closes at either t or t-1 invalidate the entire return at t. A sparse
+/// secondary cannot be backfilled by an older observation, and any future
+/// suffix is invisible to earlier rows.
+pub fn paired_return_residual(
+    primary: ClosedRange,
+    primary_closes: &[f64],
+    secondary: ClosedSeries<'_>,
+    beta: f64,
+) -> Result<PairedReturnResidual, &'static str> {
+    if !beta.is_finite() || beta.abs() > 1_000.0 {
+        return Err("PAIR_RESIDUAL_INVALID_FIXED_BETA");
+    }
+    if primary.timeframe_ms != secondary.range.timeframe_ms {
+        return Err("PAIR_RESIDUAL_TIMEFRAME_MISMATCH");
+    }
+    if primary
+        .expected_bars
+        .checked_add(secondary.range.expected_bars)
+        .is_none_or(|sum| sum > MAX_JOINT_SERIES_BARS)
+    {
+        return Err("PAIR_RESIDUAL_TOTAL_BARS_LIMIT");
+    }
+    if primary_closes
+        .iter()
+        .any(|close| !close.is_finite() || *close <= 0.0)
+        || secondary
+            .values
+            .iter()
+            .flatten()
+            .any(|close| !close.is_finite() || *close <= 0.0)
+    {
+        return Err("PAIR_RESIDUAL_INVALID_CLOSE");
+    }
+    let projected = join_closed_series(primary, secondary, ClosedJoinPolicy::ExactClosed)?;
+    if primary_closes.len() != projected.values.len() {
+        return Err("PAIR_RESIDUAL_PRIMARY_LENGTH_MISMATCH");
+    }
+
+    let mut rows = Vec::with_capacity(primary_closes.len());
+    let mut paired_returns = 0usize;
+    let mut mean_residual = 0.0_f64;
+    let mut squared_deviations = 0.0_f64;
+    let mut max_abs_residual = 0.0_f64;
+    let mut rms_residual = 0.0_f64;
+    for index in 0..primary_closes.len() {
+        let closed_ms = primary.start_ms + (index as u64 + 1) * primary.timeframe_ms;
+        let unavailable = if index == 0 {
+            Some(PairResidualGap::FirstBar)
+        } else if let Some(gap) = projected.gaps[index] {
+            Some(PairResidualGap::CurrentSecondary(gap))
+        } else {
+            projected.gaps[index - 1].map(PairResidualGap::PreviousSecondary)
+        };
+        if unavailable.is_some() {
+            rows.push(PairResidualRow {
+                closed_ms,
+                primary_return: None,
+                secondary_return: None,
+                residual_return: None,
+                unavailable,
+            });
+            continue;
+        }
+        // The exact-close join and the unavailable guard above prove that
+        // both adjacent secondary prices are present on their native grid.
+        let previous_secondary = projected.values[index - 1].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+        let current_secondary = projected.values[index].ok_or("PAIR_RESIDUAL_INTERNAL_GAP")?;
+        let primary_return =
+            checked_simple_return(primary_closes[index], primary_closes[index - 1])
+                .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+        let secondary_return = checked_simple_return(current_secondary, previous_secondary)
+            .ok_or("PAIR_RESIDUAL_RETURN_OVERFLOW")?;
+        let residual = primary_return - beta * secondary_return;
+        if !residual.is_finite() {
+            return Err("PAIR_RESIDUAL_NUMERIC_OVERFLOW");
+        }
+        paired_returns += 1;
+        let count = paired_returns as f64;
+        // The same online centered Welford update used by the existing
+        // paired Pearson oracle. RMS = sqrt(variance_population + mean^2).
+        let delta = residual - mean_residual;
+        mean_residual += delta / count;
+        squared_deviations += delta * (residual - mean_residual);
+        let variance = (squared_deviations / count).max(0.0);
+        rms_residual = (variance + mean_residual * mean_residual).sqrt();
+        max_abs_residual = max_abs_residual.max(residual.abs());
+        if ![
+            mean_residual,
+            squared_deviations,
+            rms_residual,
+            max_abs_residual,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err("PAIR_RESIDUAL_STATISTICS_OVERFLOW");
+        }
+        rows.push(PairResidualRow {
+            closed_ms,
+            primary_return: Some(primary_return),
+            secondary_return: Some(secondary_return),
+            residual_return: Some(residual),
+            unavailable: None,
+        });
+    }
+    Ok(PairedReturnResidual {
+        coverage: projected.coverage,
+        stats: PairResidualStats {
+            paired_returns,
+            unavailable_returns: rows.len() - paired_returns,
+            mean_residual: (paired_returns != 0).then_some(mean_residual),
+            rms_residual: (paired_returns != 0).then_some(rms_residual),
+            max_abs_residual: (paired_returns != 0).then_some(max_abs_residual),
+        },
+        rows,
     })
 }
 
@@ -493,6 +678,226 @@ mod tests {
         assert_eq!(
             paired_return_pearson(&primary, &secondary, 30).unwrap_err(),
             "JOINT_PEARSON_INVALID_CLOSE"
+        );
+    }
+
+    #[test]
+    fn fixed_beta_residual_uses_dimensionless_adjacent_returns_not_price_spread() {
+        let secondary = [Some(200.0), Some(220.0), Some(198.0), Some(217.8)];
+        let result = paired_return_residual(
+            range(0, 20, 5),
+            &[100.0, 110.0, 121.0, 133.1],
+            ClosedSeries {
+                range: range(0, 20, 5),
+                values: &secondary,
+            },
+            0.5,
+        )
+        .unwrap();
+        assert_eq!(result.rows.len(), 4);
+        assert_eq!(result.rows[0].unavailable, Some(PairResidualGap::FirstBar));
+        assert_eq!(result.rows[0].residual_return, None);
+        for (index, expected) in [(1, 0.05), (2, 0.15), (3, 0.05)] {
+            assert!((result.rows[index].residual_return.unwrap() - expected).abs() < 1e-12);
+            assert_eq!(result.rows[index].unavailable, None);
+        }
+        assert_eq!(result.stats.paired_returns, 3);
+        assert_eq!(result.stats.unavailable_returns, 1);
+        assert!((result.stats.mean_residual.unwrap() - (0.25 / 3.0)).abs() < 1e-12);
+        assert!((result.stats.rms_residual.unwrap() - (0.0275_f64 / 3.0).sqrt()).abs() < 1e-12);
+        assert!((result.stats.max_abs_residual.unwrap() - 0.15).abs() < 1e-12);
+        assert_eq!(result.coverage.matched, 4);
+    }
+
+    #[test]
+    fn exact_pair_alignment_never_backfills_shifted_ranges_or_bridges_a_hole() {
+        let shifted = paired_return_residual(
+            range(0, 25, 5),
+            &[100.0, 110.0, 120.0, 130.0, 140.0],
+            ClosedSeries {
+                range: range(5, 20, 5),
+                values: &[Some(200.0), Some(220.0), Some(240.0)],
+            },
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(
+            shifted.rows[1].unavailable,
+            Some(PairResidualGap::PreviousSecondary(
+                ClosedJoinGap::NoCompletedSourceBar
+            ))
+        );
+        assert_eq!(shifted.rows[2].unavailable, None);
+        assert_eq!(shifted.rows[3].unavailable, None);
+        assert_eq!(
+            shifted.rows[4].unavailable,
+            Some(PairResidualGap::CurrentSecondary(
+                ClosedJoinGap::NoExactClose
+            ))
+        );
+        assert_eq!(shifted.coverage.no_completed, 1);
+        assert_eq!(shifted.coverage.no_exact, 1);
+        assert_eq!(shifted.stats.paired_returns, 2);
+
+        let gap = paired_return_residual(
+            range(0, 25, 5),
+            &[100.0, 110.0, 120.0, 130.0, 140.0],
+            ClosedSeries {
+                range: range(0, 25, 5),
+                values: &[Some(200.0), Some(220.0), None, Some(240.0), Some(260.0)],
+            },
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(gap.stats.paired_returns, 2); // only t1 and t4.
+        assert_eq!(
+            gap.rows[2].unavailable,
+            Some(PairResidualGap::CurrentSecondary(
+                ClosedJoinGap::MissingSourceValue
+            ))
+        );
+        assert_eq!(
+            gap.rows[3].unavailable,
+            Some(PairResidualGap::PreviousSecondary(
+                ClosedJoinGap::MissingSourceValue
+            ))
+        );
+        assert_eq!(
+            gap.rows[3]
+                .unavailable
+                .unwrap()
+                .source_gap()
+                .unwrap()
+                .reason_code(),
+            "JOINT_SOURCE_VALUE_MISSING"
+        );
+        assert!(gap.rows[2].residual_return.is_none());
+        assert!(gap.rows[3].residual_return.is_none());
+    }
+
+    #[test]
+    fn future_suffix_cannot_rewrite_past_residual_rows_and_constant_series_is_zero() {
+        let primary = [100.0, 110.0, 120.0, 130.0, 140.0];
+        let mut secondary = [
+            Some(100.0),
+            Some(105.0),
+            Some(110.0),
+            Some(115.0),
+            Some(120.0),
+        ];
+        let original = paired_return_residual(
+            range(0, 25, 5),
+            &primary,
+            ClosedSeries {
+                range: range(0, 25, 5),
+                values: &secondary,
+            },
+            1.0,
+        )
+        .unwrap();
+        secondary[4] = Some(1_000_000.0);
+        let changed = paired_return_residual(
+            range(0, 25, 5),
+            &primary,
+            ClosedSeries {
+                range: range(0, 25, 5),
+                values: &secondary,
+            },
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(&original.rows[..4], &changed.rows[..4]);
+        assert_ne!(original.rows[4], changed.rows[4]);
+
+        let constant = paired_return_residual(
+            range(0, 20, 5),
+            &[100.0; 4],
+            ClosedSeries {
+                range: range(0, 20, 5),
+                values: &[Some(200.0); 4],
+            },
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(constant.stats.paired_returns, 3);
+        assert_eq!(constant.stats.mean_residual, Some(0.0));
+        assert_eq!(constant.stats.rms_residual, Some(0.0));
+        assert_eq!(constant.stats.max_abs_residual, Some(0.0));
+    }
+
+    #[test]
+    fn fixed_beta_timeframe_prices_and_overflow_fail_closed() {
+        let short = ClosedSeries {
+            range: range(0, 10, 5),
+            values: &[Some(100.0), Some(110.0)],
+        };
+        assert_eq!(
+            paired_return_residual(range(0, 10, 5), &[100.0, 120.0], short, f64::NAN).unwrap_err(),
+            "PAIR_RESIDUAL_INVALID_FIXED_BETA"
+        );
+        assert_eq!(
+            paired_return_residual(range(0, 10, 5), &[100.0, 120.0], short, 1_001.0).unwrap_err(),
+            "PAIR_RESIDUAL_INVALID_FIXED_BETA"
+        );
+        assert_eq!(
+            paired_return_residual(
+                range(0, 10, 5),
+                &[100.0, 120.0],
+                ClosedSeries {
+                    range: range(0, 10, 10),
+                    values: &[Some(100.0)],
+                },
+                1.0
+            )
+            .unwrap_err(),
+            "PAIR_RESIDUAL_TIMEFRAME_MISMATCH"
+        );
+        assert_eq!(
+            paired_return_residual(range(0, 10, 5), &[100.0, 0.0], short, 1.0).unwrap_err(),
+            "PAIR_RESIDUAL_INVALID_CLOSE"
+        );
+        assert_eq!(
+            paired_return_residual(
+                range(5, 15, 5),
+                &[100.0, 110.0],
+                ClosedSeries {
+                    range: range(0, 15, 5),
+                    values: &[Some(0.0), Some(200.0), Some(210.0)],
+                },
+                1.0,
+            )
+            .unwrap_err(),
+            "PAIR_RESIDUAL_INVALID_CLOSE"
+        );
+        assert_eq!(
+            paired_return_residual(range(0, 10, 5), &[1e-308, 1e308], short, 1.0).unwrap_err(),
+            "PAIR_RESIDUAL_RETURN_OVERFLOW"
+        );
+        assert_eq!(
+            paired_return_residual(
+                range(0, 10, 5),
+                &[1.0, 1.0],
+                ClosedSeries {
+                    range: range(0, 10, 5),
+                    values: &[Some(1e-307), Some(1.0)],
+                },
+                1000.0,
+            )
+            .unwrap_err(),
+            "PAIR_RESIDUAL_NUMERIC_OVERFLOW"
+        );
+        assert_eq!(
+            paired_return_residual(
+                range(0, 10, 5),
+                &[1.0, 1e200],
+                ClosedSeries {
+                    range: range(0, 10, 5),
+                    values: &[Some(1.0), Some(1.0)],
+                },
+                0.0,
+            )
+            .unwrap_err(),
+            "PAIR_RESIDUAL_STATISTICS_OVERFLOW"
         );
     }
 }

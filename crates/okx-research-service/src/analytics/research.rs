@@ -95,6 +95,10 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::PairResidualStudy { .. } => (
+            "analytics/684.p1a3.fixed-return-beta-v1",
+            "analytics/semantic/684.p1a3.fixed-return-beta-v1",
+        ),
         ResearchRequest::JointGraphStudy { .. } => (
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",
@@ -145,6 +149,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::JointGraphStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::PairResidualStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             }
@@ -247,6 +254,9 @@ impl AnalyticsService {
         }
         | ResearchRequest::JointGraphStudy {
             primary, secondary, ..
+        }
+        | ResearchRequest::PairResidualStudy {
+            primary, secondary, ..
         } = &request
         {
             let bounds = [primary, secondary]
@@ -344,6 +354,9 @@ impl AnalyticsService {
             | ResearchRequest::JointGraphStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::PairResidualStudy {
+                idempotency_key, ..
+            }
             | ResearchRequest::Benchmark { idempotency_key } => idempotency_key.clone(),
             _ => return Err("INVALID_JOB_REQUEST".into()),
         };
@@ -429,6 +442,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
                         return this.execute_joint_graph_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
+                        return this.execute_pair_residual_study(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

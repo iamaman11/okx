@@ -588,6 +588,7 @@ const researchRoutes:[string,any,string,boolean][]=[
  ['market',payloadFixtures.find(f=>f.tool==='market'&&f.action==='screen')!.positive,'market',true],
  ['research',{action:'capabilities'},'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='joint_graph_study')!.positive,'research',true],
+ ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='pair_residual_study')!.positive,'research',true],
  ['diagnostics',{action:'explain',view:'research',reference:'job_fixture'},'diagnostics',true],
  ['diagnostics',{action:'explain',view:'finance',reference:'intent_fixture'},'diagnostics',false],
  ['portfolio',payloadFixtures.find(f=>f.tool==='portfolio'&&f.action==='scenario')!.positive,'portfolio_scenario',true],
@@ -742,6 +743,43 @@ for(const gate of ['and','or'] as const){
  }
 }
 console.log('mcp_joint_graph_study_strict_native_route PASS two gates, no exchange');
+
+// P1-A3: both native SHA-pinned price ports retain their own identities, and
+// only the Rust owner computes adjacent dimensionless return residuals.
+const pairRequest=payloadFixtures.find(f=>f.tool==='research'&&f.action==='pair_residual_study')!.positive;
+const pairNativeCalls:any[]=[];
+const pairEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+ RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  const native=JSON.parse(String(init.body));pairNativeCalls.push(native);
+  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   status:'completed',quality:'FRESH',warnings:[],result:{job_id:'fake_pair_return_residual'}});
+ }})}};
+const invokePair=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:93,method:'tools/call',
+  params:{name:'research',arguments:args}})}),pairEnv,ctx)).json() as any;
+const pairResult=await invokePair(pairRequest);
+if(pairResult.error||pairResult.result?.structuredContent?.status!=='completed'||
+ pairNativeCalls.length!==1||pairNativeCalls[0].operation?.type!=='research'||
+ pairNativeCalls[0].target_owner!=='research'||
+ JSON.stringify(pairNativeCalls[0].operation.request)!==JSON.stringify(pairRequest))
+ throw Error('pair residual study did not preserve exact strictly validated DTO and Research owner');
+for(const invalid of [
+ {...pairRequest,secondary:{...pairRequest.secondary,timeframe_ms:3600000,end_ms:10800000}},
+ {...pairRequest,secondary:{...pairRequest.secondary,instrument:'BTC-USDC'}},
+ {...pairRequest,secondary:{...pairRequest.secondary,instrument:'BTC-USDT-SWAP'}},
+ {...pairRequest,primary:{...pairRequest.primary,artifact_id:'sha256:'+'A'.repeat(64)}},
+ {...pairRequest,model:{kind:'fixed_return_beta',beta:1001}},
+ {...pairRequest,model:{kind:'fixed_return_beta',beta:'2'}},
+ {...pairRequest,model:{kind:'in_sample_ols',beta:2}},
+ {...pairRequest,join:{kind:'last_completed',max_age_ms:300000}},
+ {...pairRequest,data_mode:'historical_observed'},
+ {...pairRequest,trading_authority:true},
+]){
+ const refused=await invokePair(invalid);
+ if(refused.error?.code!==-32602||pairNativeCalls.length!==1)
+  throw Error('invalid pair return residual reached Native or financial execution');
+}
+console.log('mcp_pair_residual_study_native_route PASS exact DTO and typed denials zero exchange');
 
 // P0 #537: an optional user graph must reach the Native request unchanged.
 // Otherwise different hypotheses can silently reuse the flat market job.
