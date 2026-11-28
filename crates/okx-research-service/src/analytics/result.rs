@@ -1,8 +1,8 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, jobs, joint_graph_result, joint_result, pinned_dataset,
-    result_reexecution,
+    AnalyticsService, cursor, jobs, joint_graph_result, joint_result, pair_residual_result,
+    pinned_dataset, result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -536,6 +536,17 @@ impl AnalyticsService {
         }
         if value["kind"] == "joint_graph" {
             return joint_graph_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                cursor.as_deref(),
+                view,
+            );
+        }
+        if value["kind"] == "pair_return_residual" {
+            return pair_residual_result::project(
                 &self.artifacts,
                 &job_id,
                 &leaf_artifact,

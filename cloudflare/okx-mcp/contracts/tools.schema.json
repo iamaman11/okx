@@ -1340,6 +1340,47 @@
           {
             "properties": {
               "action": {
+                "const": "pair_residual_study"
+              },
+              "idempotency_key": {},
+              "primary": {},
+              "secondary": {},
+              "model": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "fixed_return_beta"
+                  },
+                  "beta": {
+                    "type": "number",
+                    "minimum": -1000,
+                    "maximum": 1000
+                  }
+                },
+                "required": [
+                  "kind",
+                  "beta"
+                ],
+                "additionalProperties": false
+              },
+              "data_mode": {
+                "enum": [
+                  "counterfactual"
+                ]
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "primary",
+              "secondary",
+              "model",
+              "data_mode"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "benchmark"
               },
               "idempotency_key": {}

@@ -13,6 +13,8 @@ mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
+mod pair_residual;
+mod pair_residual_result;
 mod pinned_dataset;
 pub mod planner;
 mod research;
@@ -200,6 +202,8 @@ impl AnalyticsService {
             request.validate_joint_analysis()?;
         } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
             request.validate_joint_graph_study()?;
+        } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
+            request.validate_pair_residual_study()?;
         } else if !request.valid() {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
@@ -517,11 +521,14 @@ impl AnalyticsService {
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
-        if value["kind"] == "joint_series" || value["kind"] == "joint_graph" {
-            let missing_port_reason = if value["kind"] == "joint_graph" {
-                "JOINT_GRAPH_RESULT_MANIFEST_INVALID"
-            } else {
-                "JOINT_RESULT_MANIFEST_INVALID"
+        if value["kind"] == "joint_series"
+            || value["kind"] == "joint_graph"
+            || value["kind"] == "pair_return_residual"
+        {
+            let missing_port_reason = match value["kind"].as_str() {
+                Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
+                Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
+                _ => "JOINT_RESULT_MANIFEST_INVALID",
             };
             for side in ["primary", "secondary"] {
                 let child = value
@@ -564,6 +571,10 @@ mod joint_analysis_tests;
 #[cfg(test)]
 #[path = "tests/joint_graph.rs"]
 mod joint_graph_tests;
+
+#[cfg(test)]
+#[path = "tests/pair_residual.rs"]
+mod pair_residual_tests;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {
@@ -762,6 +773,30 @@ fn research_capabilities() -> Value {
             "native_grid_indicators_before_join":true,
             "semantic_reexecution_verified":false,
             "model_next_open_replay":false,
+            "position_ledger":false,"trading_authority":false,"fx_conversion":false,
+        },
+        "pair_residual_study":{
+            "action":"pair_residual_study",
+            "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,
+            "input":"two_immutable_sha256_spot_ohlcv_same_native_timeframe_ports",
+            "output":"dimensionless_adjacent_simple_return_residual",
+            "models":["fixed_return_beta"],
+            "beta":"explicit_finite_caller_assumption_abs_max_1000_not_hedge_ratio_fit",
+            "beta_unit":"coefficient",
+            "primary_return_unit":"ratio",
+            "secondary_return_unit":"ratio",
+            "residual_unit":"ratio",
+            "join_policy":"exact_closed_only_no_asof_or_cross_timeframe_resampling",
+            "missing":"first_bar_and_prev_or_current_source_gap_are_null_no_backfill",
+            "max_total_source_bars":1000000,
+            "available_result_views":["summary","export"],
+            "first_page_sample_rows_max":50,
+            "semantic_reexecution_verified":false,
+            "historical_publication_verified":false,
+            "data_mode":"counterfactual",
+            "ols_estimation":false,
+            "cointegration_claim":false,
+            "price_spread":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
         "strategy_compositions":{"ema_momentum_confirm_v1":{"version":1,"kernels":["ema_cross_v1","close_momentum"],"parameters":"ema_fast_slow","warmup":"slow_closed_bars","disagreement":"flat","execution":"next_open_counterfactual"}},

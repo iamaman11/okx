@@ -218,6 +218,7 @@ impl GraphBacktestInput {
 /// Nothing here grants a position, portfolio ledger or trading authority.
 pub const JOINT_ANALYSIS_VERSION: &str = "okx.research.joint-series/v1";
 pub const JOINT_GRAPH_STUDY_VERSION: &str = "okx.research.joint-graph-study/v1";
+pub const PAIR_RESIDUAL_STUDY_VERSION: &str = "okx.research.pair-residual-study/v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -247,6 +248,31 @@ pub enum JointJoinPolicy {
 pub enum JointBooleanGate {
     And,
     Or,
+}
+
+/// An explicitly assumed, dimensionless return coefficient. A fixed beta
+/// is not a fitted hedge ratio, evidence of cointegration, or permission to
+/// subtract the spot *prices* of two different instruments. Future fitted
+/// models must be separate versioned variants with causal training windows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PairResidualModel {
+    FixedReturnBeta { beta: f64 },
+}
+
+impl PairResidualModel {
+    pub const MAX_ABS_BETA: f64 = 1_000.0;
+
+    pub fn validate(self) -> Result<(), &'static str> {
+        match self {
+            Self::FixedReturnBeta { beta }
+                if beta.is_finite() && beta.abs() <= Self::MAX_ABS_BETA =>
+            {
+                Ok(())
+            }
+            _ => Err("INVALID_DIMENSIONLESS_BETA"),
+        }
+    }
 }
 
 impl JointPinnedPort {
@@ -516,6 +542,17 @@ pub enum ResearchRequest {
         gate: JointBooleanGate,
         data_mode: ResearchDataMode,
     },
+    /// P1-A3: two explicitly bound SPOT sources of identical bar duration.
+    /// Only adjacent, exact-closed simple returns are composable across the
+    /// assets: residual = primary_return - beta * secondary_return. This is a
+    /// descriptive ratio-domain study, not a price spread or two-leg PnL.
+    PairResidualStudy {
+        idempotency_key: String,
+        primary: JointPinnedPort,
+        secondary: JointPinnedPort,
+        model: PairResidualModel,
+        data_mode: ResearchDataMode,
+    },
     Grid {
         idempotency_key: String,
         instruments: Vec<String>,
@@ -629,9 +666,9 @@ impl ResearchCosts {
             .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
     }
 }
-/// Both joint studies share *one* admission rule for identity, immutable
-/// source ranges and historical data honesty. The graph variant adds only
-/// native graph and Boolean projection validation below.
+/// All pinned two-port studies share *one* admission rule for identity,
+/// immutable source ranges and historical data honesty. Each study then adds
+/// only its own graph, timeframe or model-specific validation below.
 fn validate_joint_ports(
     action: &str,
     idempotency_key: &str,
@@ -757,6 +794,51 @@ impl ResearchRequest {
             }
         }
         Ok(())
+    }
+
+    /// Two explicitly pinned native SPOT histories are compared only at
+    /// identical bar closes. Comparing 5m and 1h returns, silently filling a
+    /// missing candle or inferring a currency conversion is not permitted.
+    pub fn validate_pair_residual_study(&self) -> Result<(), String> {
+        let Self::PairResidualStudy {
+            idempotency_key,
+            primary,
+            secondary,
+            model,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        validate_joint_ports(
+            "pair_residual_study",
+            idempotency_key,
+            primary,
+            secondary,
+            &JointJoinPolicy::ExactClosed,
+            *data_mode,
+        )?;
+        if primary.timeframe_ms != secondary.timeframe_ms {
+            return Err("research.pair_residual_study.timeframe_ms:MISMATCH".into());
+        }
+        for (role, port) in [("primary", primary), ("secondary", secondary)] {
+            if port.end_ms > i64::MAX as u64 {
+                return Err(format!(
+                    "research.pair_residual_study.{role}.range:TIMESTAMP_OVERFLOW"
+                ));
+            }
+        }
+        // Port validation above establishes exactly two BASE-QUOTE symbols.
+        // Matching the quote currency is necessary but never authorizes a
+        // multi-leg ledger, cash conversion or subtraction of raw prices.
+        if primary.instrument.split_once('-').map(|(_, quote)| quote)
+            != secondary.instrument.split_once('-').map(|(_, quote)| quote)
+        {
+            return Err("research.pair_residual_study.quote_currency:MISMATCH".into());
+        }
+        model
+            .validate()
+            .map_err(|reason| format!("research.pair_residual_study.model.beta:{reason}"))
     }
 
     /// Field-specific admission for a graph experiment. This is the single
@@ -948,6 +1030,7 @@ impl ResearchRequest {
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
+            Self::PairResidualStudy { .. } => self.validate_pair_residual_study().is_ok(),
             Self::Grid {
                 idempotency_key,
                 instruments,
@@ -1360,6 +1443,173 @@ mod joint_graph_study_contract_tests {
             invalid_reason(oversized),
             "research.joint_graph_study:CELLS_LIMIT"
         );
+    }
+}
+
+#[cfg(test)]
+mod pair_residual_study_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn request() -> Value {
+        json!({
+            "action":"pair_residual_study",
+            "idempotency_key":"pair-return-residual-v1",
+            "primary":{
+                "instrument":"ETH-USDT", "timeframe_ms":300_000,
+                "start_ms":0, "end_ms":21_600_000,
+                "artifact_id":format!("sha256:{}", "a".repeat(64))
+            },
+            "secondary":{
+                "instrument":"BTC-USDT", "timeframe_ms":300_000,
+                "start_ms":300_000, "end_ms":21_900_000,
+                "artifact_id":format!("sha256:{}", "b".repeat(64))
+            },
+            "model":{"kind":"fixed_return_beta", "beta":1.5},
+            "data_mode":"counterfactual"
+        })
+    }
+
+    fn invalid_reason(value: Value) -> String {
+        let request: ResearchRequest = serde_json::from_value(value).unwrap();
+        assert!(!request.valid());
+        request.validate_pair_residual_study().unwrap_err()
+    }
+
+    #[test]
+    fn pair_returns_have_an_explicit_dimensionless_hypothesis_and_strict_roundtrip() {
+        assert_eq!(
+            PAIR_RESIDUAL_STUDY_VERSION,
+            "okx.research.pair-residual-study/v1"
+        );
+        let payload = request();
+        let typed: ResearchRequest = serde_json::from_value(payload.clone()).unwrap();
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), payload);
+        for beta in [0.0, 1.0, -999.0, 1_000.0] {
+            let mut payload = request();
+            payload["model"]["beta"] = json!(beta);
+            assert!(
+                serde_json::from_value::<ResearchRequest>(payload)
+                    .unwrap()
+                    .valid()
+            );
+        }
+    }
+
+    #[test]
+    fn typed_model_refuses_synthetic_trades_price_spreads_and_implicit_resampling() {
+        for pointer in [
+            "/join",
+            "/account_id",
+            "/position_ledger",
+            "/primary/contract_value",
+            "/secondary/fx_quote",
+            "/model/hedge_notional",
+        ] {
+            let mut payload = request();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            let value = if parent.is_empty() {
+                &mut payload
+            } else {
+                payload.pointer_mut(parent).unwrap()
+            };
+            value[key] = json!(true);
+            assert!(
+                serde_json::from_value::<ResearchRequest>(payload).is_err(),
+                "{pointer}"
+            );
+        }
+        for (pointer, value) in [
+            ("/model/kind", json!("price_spread")),
+            ("/model/beta", json!("1.5")),
+            ("/model/beta", json!(null)),
+            ("/data_mode", json!("live")),
+        ] {
+            let mut payload = request();
+            *payload.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                serde_json::from_value::<ResearchRequest>(payload).is_err(),
+                "{pointer}"
+            );
+        }
+    }
+
+    #[test]
+    fn source_time_quote_beta_and_publication_guards_fail_before_job() {
+        for (pointer, value, reason) in [
+            (
+                "/secondary/timeframe_ms",
+                json!(60_000),
+                "research.pair_residual_study.timeframe_ms:MISMATCH",
+            ),
+            (
+                "/secondary/instrument",
+                json!("BTC-USDC"),
+                "research.pair_residual_study.quote_currency:MISMATCH",
+            ),
+            (
+                "/secondary/instrument",
+                json!("BTC-USDT-SWAP"),
+                "research.pair_residual_study.secondary.instrument:INVALID_SPOT_INSTRUMENT",
+            ),
+            (
+                "/secondary/artifact_id",
+                json!("unverified"),
+                "research.pair_residual_study.secondary.artifact_id:INVALID_SHA256",
+            ),
+            (
+                "/model/beta",
+                json!(1_000.01),
+                "research.pair_residual_study.model.beta:INVALID_DIMENSIONLESS_BETA",
+            ),
+            (
+                "/model/beta",
+                json!(-1_000.01),
+                "research.pair_residual_study.model.beta:INVALID_DIMENSIONLESS_BETA",
+            ),
+            (
+                "/data_mode",
+                json!("historical_observed"),
+                "research.pair_residual_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED",
+            ),
+        ] {
+            let mut payload = request();
+            *payload.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(invalid_reason(payload), reason, "{pointer}");
+        }
+        for role in ["primary", "secondary"] {
+            let mut overflow = request();
+            let ms = overflow[role]["timeframe_ms"].as_u64().unwrap();
+            let too_late = (i64::MAX as u64 / ms + 1) * ms;
+            overflow[role]["start_ms"] = json!(too_late - ms);
+            overflow[role]["end_ms"] = json!(too_late);
+            assert_eq!(
+                invalid_reason(overflow),
+                format!("research.pair_residual_study.{role}.range:TIMESTAMP_OVERFLOW")
+            );
+        }
+        let mut oversized = request();
+        for port in ["primary", "secondary"] {
+            oversized[port]["timeframe_ms"] = json!(60_000);
+            oversized[port]["start_ms"] = json!(0);
+            oversized[port]["end_ms"] = json!(500_001_u64 * 60_000);
+        }
+        assert_eq!(
+            invalid_reason(oversized),
+            "research.pair_residual_study.range:RESOURCE_LIMIT"
+        );
+
+        for beta in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let mut request = serde_json::from_value::<ResearchRequest>(request()).unwrap();
+            if let ResearchRequest::PairResidualStudy { model, .. } = &mut request {
+                *model = PairResidualModel::FixedReturnBeta { beta };
+            }
+            assert_eq!(
+                request.validate_pair_residual_study().unwrap_err(),
+                "research.pair_residual_study.model.beta:INVALID_DIMENSIONLESS_BETA"
+            );
+        }
     }
 }
 

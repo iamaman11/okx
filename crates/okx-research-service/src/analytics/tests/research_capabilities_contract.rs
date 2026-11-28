@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims() {
+    let caps = &research_capabilities()["pair_residual_study"];
+    assert_eq!(caps["action"], "pair_residual_study");
+    assert_eq!(
+        caps["version"],
+        okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION
+    );
+    assert_eq!(caps["models"], json!(["fixed_return_beta"]));
+    assert_eq!(
+        caps["join_policy"],
+        "exact_closed_only_no_asof_or_cross_timeframe_resampling"
+    );
+    assert_eq!(caps["residual_unit"], "ratio");
+    assert_eq!(caps["beta_unit"], "coefficient");
+    assert_eq!(caps["available_result_views"], json!(["summary", "export"]));
+    assert_eq!(caps["semantic_reexecution_verified"], false);
+    assert_eq!(caps["historical_publication_verified"], false);
+    assert_eq!(caps["ols_estimation"], false);
+    assert_eq!(caps["cointegration_claim"], false);
+    assert_eq!(caps["price_spread"], false);
+    assert_eq!(caps["trading_authority"], false);
+    assert_eq!(caps["position_ledger"], false);
+}
+
+#[test]
 fn joint_series_discovery_is_explicit_about_inputs_mathematics_and_missing_proof() {
     let joint = &research_capabilities()["joint_analysis"];
     assert_eq!(joint["action"], "joint_analysis");
