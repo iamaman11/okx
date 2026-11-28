@@ -104,9 +104,7 @@ pub(super) fn publish(
     }
     let quality = "counterfactual_exact_closed_pair_returns_publication_time_unverified";
     let spread = match (evaluated.min_oos_r_squared, evaluated.max_oos_r_squared) {
-        (Some(minimum), Some(maximum)) if evaluated.available_folds >= 2 => {
-            Some(maximum - minimum)
-        }
+        (Some(minimum), Some(maximum)) if evaluated.available_folds >= 2 => Some(maximum - minimum),
         _ => None,
     };
     let summary = json!({

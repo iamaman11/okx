@@ -178,8 +178,15 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
     let second = &root["secondary"];
     let first_ms = first["start_ms"].as_u64().ok_or(INVALID)?;
     let end_ms = first["end_ms"].as_u64().ok_or(INVALID)?;
-    let timeframe = first["timeframe_ms"].as_u64().filter(|n| *n > 0).ok_or(INVALID)?;
-    let total = end_ms.checked_sub(first_ms).filter(|n| *n > 0 && *n % timeframe == 0).ok_or(INVALID)? / timeframe;
+    let timeframe = first["timeframe_ms"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or(INVALID)?;
+    let total = end_ms
+        .checked_sub(first_ms)
+        .filter(|n| *n > 0 && *n % timeframe == 0)
+        .ok_or(INVALID)?
+        / timeframe;
     if second["timeframe_ms"] != first["timeframe_ms"]
         || summary["total_decisions"].as_u64() != Some(total)
         || summary["total_bars"].as_u64() != Some(total)
@@ -188,7 +195,10 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
     }
     let split = total.checked_mul(bps).map(|n| n / 10_000).ok_or(INVALID)?;
     let remaining = total.checked_sub(split).ok_or(INVALID)?;
-    if split <= 30 || remaining < 30 * folds || summary["initial_split_index"].as_u64() != Some(split) {
+    if split <= 30
+        || remaining < 30 * folds
+        || summary["initial_split_index"].as_u64() != Some(split)
+    {
         return Err(INVALID.into());
     }
     let rows = root["folds"].as_array().ok_or(INVALID)?;
@@ -207,7 +217,9 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
         let start = split + remaining.checked_mul(i).ok_or(INVALID)? / folds;
         let end = split + remaining.checked_mul(i + 1).ok_or(INVALID)? / folds;
         let paired = fold["holdout_paired_returns"].as_u64().ok_or(INVALID)?;
-        let missing = fold["holdout_unavailable_returns"].as_u64().ok_or(INVALID)?;
+        let missing = fold["holdout_unavailable_returns"]
+            .as_u64()
+            .ok_or(INVALID)?;
         if fold["fold_index"].as_u64() != Some(i)
             || fold["train_end_index"].as_u64() != Some(start)
             || fold["holdout_start_index"].as_u64() != Some(start)
@@ -230,19 +242,20 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
         if (!fold["fit_issue"].is_null() && fit_issue.is_none())
             || train_valid_pairs < previous_train_valid_pairs
             || fit_issue.is_some_and(|code| {
-            !matches!(
-                code,
-                "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
-                    | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
-            )
-        }) || (fit_available
-            && (fold["fit_status"] != "fitted"
-                || !["fitted_alpha", "fitted_beta"]
-                    .into_iter()
-                    .all(|key| fold[key].as_f64().is_some_and(f64::is_finite))
-                || fold["fitted_beta"]
-                    .as_f64()
-                    .is_some_and(|n| n.abs() > 1_000.0)))
+                !matches!(
+                    code,
+                    "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
+                        | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
+                )
+            })
+            || (fit_available
+                && (fold["fit_status"] != "fitted"
+                    || !["fitted_alpha", "fitted_beta"]
+                        .into_iter()
+                        .all(|key| fold[key].as_f64().is_some_and(f64::is_finite))
+                    || fold["fitted_beta"]
+                        .as_f64()
+                        .is_some_and(|n| n.abs() > 1_000.0)))
             || (!fit_available
                 && (fold["fit_status"] != "unavailable"
                     || !fold["fitted_alpha"].is_null()
@@ -333,15 +346,22 @@ fn checked_sample(
             .and_then(|n| n.checked_add(first_ms))
             .ok_or(BAD_SAMPLE)?;
         let expected_fields = [
-            "fold_index", "source_index", "segment", "decision_closed_ms",
-            "primary_return", "secondary_return", "residual_return",
-            "unavailable_reason", "secondary_source_gap",
+            "fold_index",
+            "source_index",
+            "segment",
+            "decision_closed_ms",
+            "primary_return",
+            "secondary_return",
+            "residual_return",
+            "unavailable_reason",
+            "secondary_source_gap",
         ];
         if !row.as_object().is_some_and(|fields| {
             fields.len() == expected_fields.len()
-                && expected_fields.into_iter().all(|key| fields.contains_key(key))
-        })
-            || row["fold_index"].as_u64() != Some(fold_index as u64)
+                && expected_fields
+                    .into_iter()
+                    .all(|key| fields.contains_key(key))
+        }) || row["fold_index"].as_u64() != Some(fold_index as u64)
             || row["source_index"].as_u64() != Some(expected_source)
             || row["decision_closed_ms"].as_u64() != Some(expected_close)
             || row["segment"] != "holdout"
@@ -364,8 +384,7 @@ fn checked_sample(
                     "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
                         | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
                 )
-            )
-                && row["unavailable_reason"] != fold["fit_issue"])
+            ) && row["unavailable_reason"] != fold["fit_issue"])
             || (!row["secondary_source_gap"].is_null()
                 && !matches!(
                     row["secondary_source_gap"].as_str(),

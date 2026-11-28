@@ -211,7 +211,10 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     assert_eq!(manifest["sample_scope"], "per_fold_head4_tail4");
     assert_eq!(manifest["publication_time_verified"], false);
     assert_eq!(manifest["semantic_reexecution_verified"], false);
-    assert_eq!(manifest["model"]["kind"], "expanding_walk_forward_return_ols_v1");
+    assert_eq!(
+        manifest["model"]["kind"],
+        "expanding_walk_forward_return_ols_v1"
+    );
 
     let projection = result(&service, &id, ResearchResultView::Summary).await;
     assert_eq!(projection["summary"]["initial_split_index"], 180);
@@ -267,8 +270,16 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     assert_eq!(rows.len(), 24);
     for (fold_index, group) in rows.chunks_exact(8).enumerate() {
         let start = 180 + 40 * fold_index;
-        let expected = [start, start + 1, start + 2, start + 3,
-            start + 36, start + 37, start + 38, start + 39];
+        let expected = [
+            start,
+            start + 1,
+            start + 2,
+            start + 3,
+            start + 36,
+            start + 37,
+            start + 38,
+            start + 39,
+        ];
         for (row, index) in group.iter().zip(expected) {
             assert_eq!(row["fold_index"], fold_index as u64);
             assert_eq!(row["source_index"], index as u64);
@@ -284,9 +295,15 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     );
     assert_eq!(export["integrity"]["sample_rows_checksum_verified"], true);
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], false);
-    assert_eq!(export["integrity"]["historical_publication_verified"], false);
     assert_eq!(
-        export["integrity"]["source_artifacts"].as_array().unwrap().len(),
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
+    assert_eq!(
+        export["integrity"]["source_artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
         2
     );
     let mut ancestors = std::collections::BTreeSet::new();
@@ -300,8 +317,13 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     forged_aggregate["summary"]["min_oos_r_squared"] = json!(-123.0);
     assert_eq!(
         pair_walk_forward_result::project(
-            &service.artifacts, &id, &artifact, None,
-            &forged_aggregate, None, ResearchResultView::Summary,
+            &service.artifacts,
+            &id,
+            &artifact,
+            None,
+            &forged_aggregate,
+            None,
+            ResearchResultView::Summary,
         )
         .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
@@ -310,8 +332,13 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     forged_fit_issue["folds"][0]["fit_issue"] = json!(123);
     assert_eq!(
         pair_walk_forward_result::project(
-            &service.artifacts, &id, &artifact, None,
-            &forged_fit_issue, None, ResearchResultView::Summary,
+            &service.artifacts,
+            &id,
+            &artifact,
+            None,
+            &forged_fit_issue,
+            None,
+            ResearchResultView::Summary,
         )
         .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
@@ -319,22 +346,41 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     let sample_id = manifest["row_pages"][0].as_str().unwrap();
     let mut forged_sample: Value = service.artifacts.read_evidence_json(sample_id).unwrap();
     forged_sample[0]["source_index"] = json!(0);
-    let forged_page_id = service.artifacts.publish_evidence(&forged_sample).unwrap().0;
+    let forged_page_id = service
+        .artifacts
+        .publish_evidence(&forged_sample)
+        .unwrap()
+        .0;
     let mut forged_sample_root = manifest.clone();
     forged_sample_root["row_pages"][0] = json!(forged_page_id);
     assert_eq!(
         pair_walk_forward_result::project(
-            &service.artifacts, &id, &artifact, None,
-            &forged_sample_root, None, ResearchResultView::Summary,
+            &service.artifacts,
+            &id,
+            &artifact,
+            None,
+            &forged_sample_root,
+            None,
+            ResearchResultView::Summary,
         )
         .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID"
     );
 
-    for view in [ResearchResultView::Trades, ResearchResultView::Equity, ResearchResultView::Variants] {
-        let unavailable = service.research(ResearchRequest::Result {
-            job_id: id.clone(), cursor: None, limit: 50, view,
-        }).await.unwrap_err();
+    for view in [
+        ResearchResultView::Trades,
+        ResearchResultView::Equity,
+        ResearchResultView::Variants,
+    ] {
+        let unavailable = service
+            .research(ResearchRequest::Result {
+                job_id: id.clone(),
+                cursor: None,
+                limit: 50,
+                view,
+            })
+            .await
+            .unwrap_err();
         assert_eq!(unavailable, "PAIR_WALK_FORWARD_RESULT_VIEW_UNSUPPORTED");
     }
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -358,8 +404,7 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     assert_eq!(projection["folds"], reopened_projection["folds"]);
     assert_eq!(artifact, reopened_artifact);
     assert_eq!(
-        result(&reopened, &reopened_id, ResearchResultView::Export).await["integrity"]
-            ["sample_rows_checksum_verified"],
+        result(&reopened, &reopened_id, ResearchResultView::Export).await["integrity"]["sample_rows_checksum_verified"],
         true
     );
     std::fs::write(&primary_page, b"tampered SHA-pinned primary source page").unwrap();
@@ -405,7 +450,13 @@ async fn expanding_walk_forward_prevents_future_fit_leakage_but_relearns_past_re
     let (changed_primary, _) = publish(&service, "ETH-USDT", &candles(&future, 0));
     let (changed_id, changed_artifact) = completed(
         &service,
-        walk_forward("pair-wf-leak-future", &changed_primary, &secondary, 6_000, 3),
+        walk_forward(
+            "pair-wf-leak-future",
+            &changed_primary,
+            &secondary,
+            6_000,
+            3,
+        ),
     )
     .await;
     assert_ne!(original_artifact, changed_artifact);
@@ -416,7 +467,10 @@ async fn expanding_walk_forward_prevents_future_fit_leakage_but_relearns_past_re
         original_folds[2]["fitted_alpha"],
         changed_folds[2]["fitted_alpha"]
     );
-    assert_eq!(original_folds[2]["fitted_beta"], changed_folds[2]["fitted_beta"]);
+    assert_eq!(
+        original_folds[2]["fitted_beta"],
+        changed_folds[2]["fitted_beta"]
+    );
     assert_eq!(
         original_folds[2]["applicability"]["train_mean_primary_return"],
         changed_folds[2]["applicability"]["train_mean_primary_return"]
@@ -443,15 +497,33 @@ async fn expanding_walk_forward_prevents_future_fit_leakage_but_relearns_past_re
     let (past_primary, _) = publish(&service, "ETH-USDT", &candles(&altered_past, 0));
     let (past_id, _) = completed(
         &service,
-        walk_forward("pair-wf-previous-fold-reused", &past_primary, &secondary, 6_000, 3),
+        walk_forward(
+            "pair-wf-previous-fold-reused",
+            &past_primary,
+            &secondary,
+            6_000,
+            3,
+        ),
     )
     .await;
     let past = result(&service, &past_id, ResearchResultView::Summary).await;
     let past_folds = past["folds"].as_array().unwrap();
-    assert_eq!(original_folds[0]["fitted_alpha"], past_folds[0]["fitted_alpha"]);
-    assert_eq!(original_folds[0]["fitted_beta"], past_folds[0]["fitted_beta"]);
-    assert_ne!(original_folds[1]["fitted_beta"], past_folds[1]["fitted_beta"]);
-    assert_eq!(original_folds[0]["holdout_start_index"], past_folds[0]["holdout_start_index"]);
+    assert_eq!(
+        original_folds[0]["fitted_alpha"],
+        past_folds[0]["fitted_alpha"]
+    );
+    assert_eq!(
+        original_folds[0]["fitted_beta"],
+        past_folds[0]["fitted_beta"]
+    );
+    assert_ne!(
+        original_folds[1]["fitted_beta"],
+        past_folds[1]["fitted_beta"]
+    );
+    assert_eq!(
+        original_folds[0]["holdout_start_index"],
+        past_folds[0]["holdout_start_index"]
+    );
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
@@ -466,11 +538,7 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
 
     // Missing last twenty exact closes: native fold boundaries stay fixed;
     // an apparently sufficient 40-bar fold has only 20 real return pairs.
-    let (short_secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        &candles(&secondary_closes[..280], 0),
-    );
+    let (short_secondary, _) = publish(&service, "BTC-USDT", &candles(&secondary_closes[..280], 0));
     let (short_id, _) = completed(
         &service,
         walk_forward("pair-wf-source-gap", &primary, &short_secondary, 6_000, 3),
@@ -486,9 +554,7 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
         short_folds[2]["applicability"]["holdout_status"],
         "insufficient_holdout_pairs"
     );
-    assert!(
-        short_folds[2]["applicability"]["holdout_r_squared_vs_train_mean"].is_null()
-    );
+    assert!(short_folds[2]["applicability"]["holdout_r_squared_vs_train_mean"].is_null());
     let short_rows = short["rows"].as_array().unwrap();
     assert_eq!(short_rows.len(), 24);
     assert!(short_rows.last().unwrap()["residual_return"].is_null());
@@ -500,7 +566,13 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
     let (flat_secondary, _) = publish(&service, "BTC-USDT", &candles(&[200.0; N], 0));
     let (flat_id, flat_artifact) = completed(
         &service,
-        walk_forward("pair-wf-flat-predictor", &primary, &flat_secondary, 6_000, 3),
+        walk_forward(
+            "pair-wf-flat-predictor",
+            &primary,
+            &flat_secondary,
+            6_000,
+            3,
+        ),
     )
     .await;
     let flat = result(&service, &flat_id, ResearchResultView::Summary).await;
@@ -515,14 +587,22 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
     malformed_null["summary"]["min_oos_r_squared"] = json!("none");
     assert_eq!(
         pair_walk_forward_result::project(
-            &service.artifacts, &flat_id, &flat_artifact, None,
-            &malformed_null, None, ResearchResultView::Summary,
+            &service.artifacts,
+            &flat_id,
+            &flat_artifact,
+            None,
+            &malformed_null,
+            None,
+            ResearchResultView::Summary,
         )
         .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
     );
     for fold in flat["folds"].as_array().unwrap() {
-        assert_eq!(fold["fit_issue"], "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE");
+        assert_eq!(
+            fold["fit_issue"],
+            "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
+        );
         assert_eq!(fold["applicability"]["holdout_status"], "model_unavailable");
         assert_eq!(fold["applicability"]["holdout_scored_pairs"], 0);
         assert!(fold["applicability"]["holdout_r_squared_vs_train_mean"].is_null());
@@ -531,13 +611,22 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
     let (flat_primary, _) = publish(&service, "ETH-USDT", &candles(&[100.0; N], 0));
     let (baseline_id, _) = completed(
         &service,
-        walk_forward("pair-wf-zero-baseline", &flat_primary, &complete_secondary, 6_000, 3),
+        walk_forward(
+            "pair-wf-zero-baseline",
+            &flat_primary,
+            &complete_secondary,
+            6_000,
+            3,
+        ),
     )
     .await;
     let baseline = result(&service, &baseline_id, ResearchResultView::Summary).await;
     for fold in baseline["folds"].as_array().unwrap() {
         assert!(fold["fit_issue"].is_null());
-        assert_eq!(fold["applicability"]["holdout_status"], "degenerate_baseline");
+        assert_eq!(
+            fold["applicability"]["holdout_status"],
+            "degenerate_baseline"
+        );
         assert!(fold["applicability"]["holdout_r_squared_vs_train_mean"].is_null());
     }
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -583,16 +672,9 @@ async fn walk_forward_invalid_grid_refuses_pre_sql_and_old_result_versions_stay_
 
     // A valid parameter combination can still have an *impossible* native
     // grid. Reject it before creating a durable job or reading source bars.
-    let (too_short_primary, _) = publish(
-        &service,
-        "ETH-USDT",
-        &candles(&primary_closes[..100], 0),
-    );
-    let (too_short_secondary, _) = publish(
-        &service,
-        "BTC-USDT",
-        &candles(&secondary_closes[..100], 0),
-    );
+    let (too_short_primary, _) = publish(&service, "ETH-USDT", &candles(&primary_closes[..100], 0));
+    let (too_short_secondary, _) =
+        publish(&service, "BTC-USDT", &candles(&secondary_closes[..100], 0));
     let impossible = walk_forward(
         "pair-wf-100bars-twofolds",
         &too_short_primary,
@@ -646,7 +728,10 @@ async fn walk_forward_invalid_grid_refuses_pre_sql_and_old_result_versions_stay_
         assert_eq!(old["schema"], schema);
         assert_eq!(old["join"], "exact_closed");
         let old_export = result(&service, &id, ResearchResultView::Export).await;
-        assert_eq!(old_export["integrity"]["semantic_reexecution_verified"], false);
+        assert_eq!(
+            old_export["integrity"]["semantic_reexecution_verified"],
+            false
+        );
     }
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
