@@ -1,6 +1,6 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
-use super::{AnalyticsService, cursor, jobs, pinned_dataset, result_reexecution};
+use super::{AnalyticsService, cursor, jobs, joint_result, pinned_dataset, result_reexecution};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::de::DeserializeOwned;
@@ -519,6 +519,17 @@ impl AnalyticsService {
         if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
             leaf_artifact = id.to_owned();
             value = read_verified_result(&self.artifacts, id)?;
+        }
+        if value["kind"] == "joint_series" {
+            return joint_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                cursor.as_deref(),
+                view,
+            );
         }
         if failed_batch_diagnostic
             && (value["kind"] != "research_batch"

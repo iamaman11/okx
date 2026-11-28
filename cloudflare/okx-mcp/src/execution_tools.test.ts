@@ -17,7 +17,22 @@ fail(isResearchNativeOperation({type:'diagnostics',request:{view:'research'}}), 
 fail(!isResearchNativeOperation({type:'diagnostics'}), 'Research diagnostics require an explicit scoped view');
 fail(validTool('diagnostics',{action:'explain',view:'research',reference:'a'.repeat(64)}),'research diagnostics uses existing strict tool');
 fail(!validTool('diagnostics',{action:'explain',view:'unknown',reference:'a'.repeat(64)}),'unknown diagnostic view is rejected');
-function sample(s:any):any{if('const'in s)return s.const;if(s.enum)return s.enum[0];if(s.oneOf)return sample(s.oneOf[0]);if(s.anyOf)return sample(s.anyOf[0]);if(s.type==='object'||(s.properties&&s.required))return Object.fromEntries(Object.entries(s.properties).filter(([k])=>s.required.includes(k)).map(([k,x])=>[k,sample(x)]));if(s.type==='array')return [sample(s.items)];if(s.type==='string'&&s.pattern==='^sha256:[0-9a-f]{64}$')return 'sha256:'+'a'.repeat(64);if(s.type==='string'&&s.pattern==='^[0-9a-f]{64}$')return 'a'.repeat(64);if(s.type==='string')return (s.pattern && s.maxLength===29 && new RegExp(s.pattern).test('1'))?'1':(s.pattern?.includes('0-9]{1,9}')||s.pattern?.includes('\\d{1,9}'))?'1':s.minLength===8?'command_0001':'fixture';if(s.type==='integer'||s.type==='number')return s.minimum??1;if(s.type==='boolean')return true;return null;}
+function sample(s:any):any{
+ if(s?.properties?.instrument?.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$')
+  return {instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:120000,artifact_id:'sha256:'+'a'.repeat(64)};
+ if('const'in s)return s.const;
+ if(s.enum)return s.enum[0];
+ if(s.oneOf)return sample(s.oneOf[0]);
+ if(s.anyOf)return sample(s.anyOf[0]);
+ if(s.type==='object'||(s.properties&&s.required))return Object.fromEntries(Object.entries(s.properties).filter(([k])=>s.required.includes(k)).map(([k,x])=>[k,sample(x)]));
+ if(s.type==='array')return [sample(s.items)];
+ if(s.type==='string'&&s.pattern==='^sha256:[0-9a-f]{64}$')return 'sha256:'+'a'.repeat(64);
+ if(s.type==='string'&&s.pattern==='^[0-9a-f]{64}$')return 'a'.repeat(64);
+ if(s.type==='string')return (s.pattern && s.maxLength===29 && new RegExp(s.pattern).test('1'))?'1':(s.pattern?.includes('0-9]{1,9}')||s.pattern?.includes('\\d{1,9}'))?'1':s.minLength===8?'command_0001':'fixture';
+ if(s.type==='integer'||s.type==='number')return s.minimum??1;
+ if(s.type==='boolean')return true;
+ return null;
+}
 export const payloadFixtures:{tool:string;action:string;positive:any;negative:any[]}[]=[];
 for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of schemas){const good=sample(schema);if('start_ms'in good)good.end_ms=good.start_ms+100000;if(tool==='market'&&good.action==='screen'){good.instruments=['BTC-USDT-SWAP'];good.fields=[MARKET_OPERATORS[0]];}if(tool==='research'&&good.action==='backtest')good.parameters={fast:9,slow:21};if(tool==='research'&&good.action==='economics')good.cases=[{instrument:'BTC-USDT',product:'spot',side:'long',quantity:'2',entry_price:'100',exit_price:'110',fees:{currency:'USDT',amount:'0'},funding:{currency:'USDT',amount:'0'}}];if(tool==='portfolio'&&good.action==='scenario')good.correlations=[];if(tool==='trade'&&['execute','preview'].includes(good.action))good.protection={stop_distance_bps:50};if(tool==='diagnostics'&&good.action==='explain')good.reference='intent_fixture';if(good.order)good.order.type='fok';fail(validTool(tool,good),`positive ${tool}.${good.action}`);const badExtra={...good,raw_rpc:'forbidden'},badRequired={...good};delete badRequired.action;const badType={...good,action:12};for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});}
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
@@ -377,6 +392,36 @@ const graphInvalid=[
 for(const bad of graphInvalid)
  fail(!validTool('research',bad),'research graph rejects malformed or noncausal input before native dispatch');
 payloadFixtures.push({tool:'research',action:'graph_backtest_causal',positive:graphPayload,negative:graphInvalid});
+const pinnedInput={kind:'pinned_dataset',artifact_id:'sha256:'+'f'.repeat(64)};
+const pinnedGraph={...graphPayload,input:pinnedInput,costs:{...graphPayload.costs,funding_mode:'zero_assumption'},data_mode:'counterfactual',instruments:['ETH-USDT']};
+fail(validTool('research',pinnedGraph),'pinned OHLCV graph is callable through MCP');
+for(const bad of [
+ {...pinnedGraph,input:{...pinnedInput,artifact_id:'sha256:'+'F'.repeat(64)}},
+ {...pinnedGraph,input:{...pinnedInput,from_account:'private'}},
+ {...pinnedGraph,input:{kind:'unknown',artifact_id:pinnedInput.artifact_id}},
+ {...pinnedGraph,instruments:['ETH-USDT','BTC-USDT']},
+ {...pinnedGraph,costs:{...pinnedGraph.costs,funding_mode:'observed'}},
+ {...pinnedGraph,data_mode:'historical_observed'},
+])fail(!validTool('research',bad),'pinned graph rejects unverified or malformed source');
+const joint=payloadFixtures.find(x=>x.tool==='research'&&x.action==='joint_analysis')!.positive;
+fail(validTool('research',joint),'P1-A joint descriptive study is strictly typed');
+fail(isExecutionMutation('research','joint_analysis'),'durable joint study is a Research job');
+const modified=(port:any,change:Record<string,unknown>)=>({...port,...change});
+for(const bad of [
+ {...joint,primary:modified(joint.primary,{instrument:'BTC-USDT-SWAP'})},
+ {...joint,primary:modified(joint.primary,{instrument:'BTC-BTC'})},
+ {...joint,secondary:modified(joint.secondary,{instrument:'ETH-USDC'})},
+ {...joint,primary:modified(joint.primary,{artifact_id:'sha256:'+'A'.repeat(64)})},
+ {...joint,primary:modified(joint.primary,{end_ms:100001})},
+ {...joint,primary:modified(joint.primary,{timeframe_ms:1})},
+ {...joint,primary:modified(joint.primary,{private_account:'invalid'})},
+ {...joint,join:{kind:'last_completed',max_age_ms:0}},
+ {...joint,join:{kind:'last_completed',max_age_ms:604800001}},
+ {...joint,join:{kind:'last_completed',max_age_ms:60000,forward_fill:true}},
+ {...joint,data_mode:'historical_observed'},
+])fail(!validTool('research',bad),'joint port rejects unsupported product, unit, availability or source');
+fail(validTool('research',{...joint,join:{kind:'last_completed',max_age_ms:60000}}),
+ 'bounded asof accepts explicit freshness');
 // Public acceptance must not promise unsupported live strategy versions/bounds.
 const liveCreate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='create')!.positive;
 const liveUpdate=payloadFixtures.find(x=>x.tool==='strategies'&&x.action==='update')!.positive;
@@ -523,6 +568,22 @@ for(const tool of PUBLIC_TOOLS as any[]){
       expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_backtest')?.properties.graph_signal?.type==='object'&&
       variants.every((branch:any)=>branch.additionalProperties===false),
       'research shared types preserve action-specific closed objects');
+  if(tool.name==='research'){
+   const pinned=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_backtest')!.properties.input;
+   const joint=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_analysis')!.properties;
+   for(const port of ['primary','secondary'])
+    fail(joint[port].type==='object'&&joint[port].additionalProperties===false
+      &&joint[port].properties.instrument.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$'
+      &&joint[port].properties.artifact_id.pattern==='^sha256:[0-9a-f]{64}$',
+      'published joint port retains full SPOT and content-digest validation');
+   fail(joint.join.oneOf.length===2
+      &&joint.join.oneOf.every((s:any)=>s.additionalProperties===false),
+      'published join is strictly discriminated with closed object branches');
+   fail(joint.data_mode.enum.length===1&&joint.data_mode.enum[0]==='counterfactual',
+      'published joint mode cannot imply historical availability');
+   fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
+      'published GraphBacktest pinned input is a strict discriminated union');
+  }
   const comparable=tool.name==='strategies'||tool.name==='research'?{oneOf:variants}:expanded;
   fail(JSON.stringify(comparable)===JSON.stringify({oneOf:ACTION_SCHEMAS[tool.name]}),
     `exact public schema factoring ${tool.name}`);

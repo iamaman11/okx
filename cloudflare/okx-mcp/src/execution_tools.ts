@@ -71,8 +71,20 @@ researchRun.allOf=[{oneOf:[{required:['parameters']},{required:['variants']}]},
  {if:{properties:{action:{const:'backtest'}}},then:{required:['parameters']}},
  {if:{properties:{action:{const:'grid'}}},then:{required:['variants']}}];
 const {strategy_id:_unusedGraphStrategy,...graphResearch}=research;
-const graphBacktest=action('graph_backtest',{...graphResearch,graph_signal:graphSignal},
+const graphInput={oneOf:[object({kind:{const:'live_closed_candles'}}),
+ object({kind:{const:'pinned_dataset'},artifact_id:artifactId})]};
+const graphBacktest=action('graph_backtest',{...graphResearch,graph_signal:graphSignal,input:graphInput},
  Object.keys(graphResearch).filter(key=>key!=='seed').concat('graph_signal'));
+// Research-only descriptive two-port study. Pinned OHLCV has an immutable
+// checksum but does NOT prove historical venue publication time.
+const spotInstrument:Schema={type:'string',pattern:'^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$',maxLength:65};
+const jointPort=object({instrument:spotInstrument,timeframe_ms:timeframe,
+ start_ms:integer(0),end_ms:integer(1),artifact_id:artifactId});
+const jointJoin={oneOf:[object({kind:{const:'exact_closed'}}),
+ object({kind:{const:'last_completed'},max_age_ms:integer(1,604800000)})]};
+const jointAnalysis=action('joint_analysis',{idempotency_key:token,
+ primary:jointPort,secondary:jointPort,join:jointJoin,
+ data_mode:choice('counterfactual')});
 const exactSigned={type:'string',pattern:'^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$',maxLength:29};
 const economicAmount=object({currency:text(16),amount:exactSigned});
 const economicCase=object({instrument:text(64),product:choice('spot','linear_swap','inverse_swap','option'),
@@ -94,7 +106,7 @@ export const ACTION_SCHEMAS:Record<string,Schema[]>={
   action('capital_assign',{account,...mutation,...instance,direction:choice('assign','release'),amount_usd:money,expected_authority_revision:integer(1)},['account','idempotency_key','instance_id','direction','amount_usd','expected_authority_revision']),
  ],
  market:[screenCompare,action('instruments',{asset:text(16),settle_currency:text(16)},['asset']),action('snapshot',{instrument:text(64)}),action('microstructure',{instrument:text(64),size_contracts:money},['instrument']),action('capabilities')],
- research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),researchRun,graphBacktest,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities'),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
+ research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),researchRun,graphBacktest,jointAnalysis,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities'),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
  trade:[action('preview',{account,...trade},['account','operation','strategy_instance','instrument','side','sizing','order']),action('execute',{account,...mutation,...trade,expires_in_ms:integer(1,30000)},['account','idempotency_key','operation','strategy_instance','instrument','side','sizing','order','expires_in_ms']),action('status',{account,reference:text()}),action('cancel',{account,...mutation,reference:text()}),action('close',{account,...mutation,reference:text(),expires_in_ms:integer(1,30000)}),action('capabilities',{account}),action('preflight',{account})],
  portfolio:[portfolioHistory,action('scenario',{equity_usd:money,positions:array(object({instrument:text(64),side:choice('long','short'),notional_usd:money,margin_usd:money,price_shock_bps:integer(-10000,10000),volatility_bps:integer(0,10000),liquidity_cost_bps:integer(0,10000)}),8),correlations:array(object({left:integer(0,7),right:integer(0,7),rho:number(-1,1)}),28)},['equity_usd','positions','correlations'])],
  diagnostics:[action('explain',{reference:text(),account,view:choice('finance','operation','research','storage'),cycle_id:integer(1),limit:integer(1,4)},[]),action('runtime')],
@@ -131,8 +143,9 @@ const annotation=(meta:{readOnlyHint:boolean;destructiveHint:boolean})=>({
 // expanded constraint. Standard JSON Schema references preserve tools/list bounds.
 function publicSchema(schema:Schema):Schema {
 // g = signed finite filter bound; m = positive source budget/price;
-// o = nonnegative cost bps. Short local keys keep the MCP 24 KiB limit.
-const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000)};
+// o = nonnegative cost bps; P = pinned joint port.
+// Short local keys keep every strict schema page inside the 24 KiB bound.
+const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000),P:jointPort};
  const counts:Record<string,number>={};
  const key=(node:any):string|undefined=>Object.keys(definitions).find(k=>JSON.stringify(node)===JSON.stringify(definitions[k]));
  const count=(node:any):void=>{
@@ -199,35 +212,31 @@ function publicStrategiesSchema():Schema {
 // but avoids repeating long nested Research schemas in the 24 KiB tool list.
 function publicResearchSchema():Schema {
  const actions=ACTION_SCHEMAS.research;
- // Status/result/cancel use the same bounded text job identifier; decisions
- // impose an additional exact digest. Put the shared outer bound at the root
- // while keeping the decision-specific pattern in its branch.
+ // Share the common action-agnostic values at the root while every branch
+ // remains a closed, independently typed list of permitted member names.
  const common:Schema={job_id:text()};
  const differing=new Set<string>();
  const counts=new Map<string,number>();
  for(const schema of actions)for(const [field,value]of Object.entries(schema.properties)){
-   if(field==='action')continue;
-   // Some job_id actions require the exact content address, others accept the
-   // broader job identifier. Keep such field-specific checks in each branch.
-   if(field==='job_id')continue;
+   if(field==='action'||field==='job_id')continue;
    counts.set(field,(counts.get(field)??0)+1);
    if(!(field in common))common[field]=field==='graph_signal'?{type:'object'}:value;
    else if(JSON.stringify(common[field])!==JSON.stringify(value))differing.add(field);
  }
- // One-off fields stay inside their own branch; a duplicate root declaration
- // would add bytes without sharing any validation or strengthening the schema.
- for(const field of Object.keys(common))if((counts.get(field)??0)<2||differing.has(field))delete common[field];
+ // One-off types live in their action branch. Only repeated, identical types
+ // are shared to avoid a second field declaration in the public schema.
+ for(const field of Object.keys(common))
+  if(field!=='job_id'&&((counts.get(field)??0)<2||differing.has(field)))delete common[field];
  const branches=actions.map(schema=>{
-   const properties=Object.fromEntries(Object.entries(schema.properties).map(([field,value])=>[
-     field,field==='action'||(field==='job_id'&&['record_decision','decision'].includes(schema.properties.action.const))||!(field in common)||differing.has(field)||
-       (schema.properties.action.const==='result'&&field==='view')?value:{}
-   ]));
+   const properties=Object.fromEntries(Object.entries(schema.properties).map(([field,value])=>
+     [field,field==='action'||(field==='job_id'&&['record_decision','decision'].includes(schema.properties.action.const))
+       ||!(field in common)||differing.has(field)?value:{}]));
+   // Existing graph composition is opaque only in the published catalog.
+   // The local validator still verifies every nested member against Native.
    if(schema.properties.action.const==='graph_backtest')properties.graph_signal={type:'object'};
    const {properties:_properties,...rest}=schema;
    // Every action discriminator is required exactly once at the root. The
-   // branch retains its exact const/enum and independent field requirements.
-   // The existing product-acceptance proof also requires the no-argument
-   // capabilities branch to spell out that same discriminator explicitly.
+   // branch retains its exact const/enum and independent requirements.
    const required=(rest.required as string[]).filter(field=>field!=='action');
    return {properties,...rest,required:schema.properties.action.const==='capabilities'?['action']:required};
  });
@@ -309,6 +318,11 @@ function validResearchStrategy(args:Record<string,unknown>):boolean {
 }
 function validResearchGraph(args:Record<string,unknown>):boolean {
  if(args.action!=='graph_backtest')return true;
+ if(isObject(args.input)&&args.input.kind==='pinned_dataset'){
+  if(!Array.isArray(args.instruments)||args.instruments.length!==1||
+     args.data_mode!=='counterfactual'||!isObject(args.costs)||
+     args.costs.funding_mode!=='zero_assumption')return false;
+ }
  const spec=args.graph_signal;
  if(!isObject(spec)||!isObject(spec.graph)||!Array.isArray(spec.graph.steps)||
     !Array.isArray(spec.graph.result_steps)||!spec.graph.result_steps.includes(spec.signal_step))return false;
@@ -317,12 +331,34 @@ function validResearchGraph(args:Record<string,unknown>):boolean {
  return spec.graph.steps.every((step:unknown)=>isObject(step)&&
    step.op!=='forward_return_label'&&validCompositionStep(step));
 }
+function validJointAnalysis(args:Record<string,unknown>):boolean {
+ if(args.action!=='joint_analysis')return true;
+ if(!isObject(args.primary)||!isObject(args.secondary)||!isObject(args.join)||
+    args.data_mode!=='counterfactual')return false;
+ const primary=args.primary,secondary=args.secondary;
+ const spot=(port:Record<string,unknown>):[string,string]|null=>{
+  if(typeof port.instrument!=='string'||!port.instrument.includes('-'))return null;
+  const tokens=port.instrument.split('-');
+  if(tokens.length!==2||tokens[0]===tokens[1])return null;
+  if(!SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(port.timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])||
+     typeof port.start_ms!=='number'||typeof port.end_ms!=='number'||
+     !Number.isSafeInteger(port.start_ms)||!Number.isSafeInteger(port.end_ms)||
+     port.end_ms<=port.start_ms||port.start_ms%Number(port.timeframe_ms)!==0||
+     port.end_ms%Number(port.timeframe_ms)!==0)return null;
+  return [tokens[0],tokens[1]];
+ };
+ const a=spot(primary),b=spot(secondary);
+ if(!a||!b||a[1]!==b[1])return false;
+ const firstBars=(Number(primary.end_ms)-Number(primary.start_ms))/Number(primary.timeframe_ms);
+ const secondBars=(Number(secondary.end_ms)-Number(secondary.start_ms))/Number(secondary.timeframe_ms);
+ return firstBars>0&&secondBars>0&&firstBars+secondBars<=1_000_000;
+}
 export function validTool(name:string,args:unknown):boolean {
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
      typeof args.expected_revision!=='number'||args.source_revision>=args.expected_revision))return false;
- if(name==='market'&&isObject(args)&&!validMarketOperatorRefs(args))return false;if(name==='research'&&isObject(args)&&(!validResearchStrategy(args)||!validResearchGraph(args)))return false;if(name==='research'&&isObject(args)&&args.action==='record_decision'){for(const [field,max]of [['name',128],['hypothesis',4096],['reason',2048]]as const){const value=args[field];if(typeof value!=='string'||!value.trim()||new TextEncoder().encode(value).byteLength>max)return false;}if(new TextEncoder().encode(JSON.stringify([args.name,args.hypothesis,args.reason])).byteLength>6144)return false;}if(name==='market'&&isObject(args)&&isObject(args.composition)){if(args.action!=='screen'||!Array.isArray(args.fields)||!Array.isArray(args.composition.result_steps)||args.fields.length+args.composition.result_steps.length>14)return false;if(Array.isArray(args.composition.steps)&&!args.composition.steps.every(validCompositionStep))return false;}if(name==='trade'&&isObject(args)&&['preview','execute'].includes(String(args.action))&&['open','add','replace'].includes(String(args.operation))&&!args.protection)return false;return !!ACTION_SCHEMAS[name]&&matches({oneOf:ACTION_SCHEMAS[name]},args)&&!(isObject(args)&&typeof args.start_ms==='number'&&typeof args.end_ms==='number'&&args.end_ms<=args.start_ms);}
-export function isExecutionMutation(type:unknown,action?:unknown):boolean{return type==='connect_account'||(type==='trade'&&['execute','cancel','close'].includes(String(action)))||(type==='strategies'&&!['list','status'].includes(String(action)))||(type==='research'&&['backtest','graph_backtest','grid','benchmark','cancel','record_decision'].includes(String(action)));}
+ if(name==='market'&&isObject(args)&&!validMarketOperatorRefs(args))return false;if(name==='research'&&isObject(args)&&(!validResearchStrategy(args)||!validResearchGraph(args)||!validJointAnalysis(args)))return false;if(name==='research'&&isObject(args)&&args.action==='record_decision'){for(const [field,max]of [['name',128],['hypothesis',4096],['reason',2048]]as const){const value=args[field];if(typeof value!=='string'||!value.trim()||new TextEncoder().encode(value).byteLength>max)return false;}if(new TextEncoder().encode(JSON.stringify([args.name,args.hypothesis,args.reason])).byteLength>6144)return false;}if(name==='market'&&isObject(args)&&isObject(args.composition)){if(args.action!=='screen'||!Array.isArray(args.fields)||!Array.isArray(args.composition.result_steps)||args.fields.length+args.composition.result_steps.length>14)return false;if(Array.isArray(args.composition.steps)&&!args.composition.steps.every(validCompositionStep))return false;}if(name==='trade'&&isObject(args)&&['preview','execute'].includes(String(args.action))&&['open','add','replace'].includes(String(args.operation))&&!args.protection)return false;return !!ACTION_SCHEMAS[name]&&matches({oneOf:ACTION_SCHEMAS[name]},args)&&!(isObject(args)&&typeof args.start_ms==='number'&&typeof args.end_ms==='number'&&args.end_ms<=args.start_ms);}
+export function isExecutionMutation(type:unknown,action?:unknown):boolean{return type==='connect_account'||(type==='trade'&&['execute','cancel','close'].includes(String(action)))||(type==='strategies'&&!['list','status'].includes(String(action)))||(type==='research'&&['backtest','graph_backtest','joint_analysis','grid','benchmark','cancel','record_decision'].includes(String(action)));}
 // One policy for both owner routing and native-profile admission. Keeping
 // independent operation allowlists in each layer risks accepting a Research
 // route that its own execution profile then rejects (or vice versa).

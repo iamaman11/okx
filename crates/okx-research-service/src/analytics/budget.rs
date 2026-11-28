@@ -14,6 +14,24 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);
     }
+    if let ResearchRequest::JointAnalysis {
+        primary, secondary, ..
+    } = request
+    {
+        // Two individually verified immutable ports share the same memory
+        // budget and heavy/CPU resource gates as every other Research job.
+        let bars = [primary, secondary]
+            .into_iter()
+            .try_fold(0_u64, |count, port| {
+                count.checked_add(
+                    port.end_ms
+                        .checked_sub(port.start_ms)?
+                        .checked_div(port.timeframe_ms)?,
+                )
+            })
+            .ok_or("LIMIT_EXCEEDED:RESEARCH_BARS")?;
+        return budget_for(2, bars, 1);
+    }
     let (instruments, start_ms, end_ms, timeframe_ms, variant_count) = match request {
         ResearchRequest::Backtest {
             instruments,
@@ -45,19 +63,24 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         ),
         _ => return Err("RESOURCE_BUDGET_NOT_RESEARCH_JOB".into()),
     };
-    if instruments == 0
-        || instruments > 8
-        || timeframe_ms == 0
-        || end_ms <= start_ms
-        || variant_count == 0
-        || variant_count > 64
-    {
+    if timeframe_ms == 0 || end_ms <= start_ms {
         return Err("LIMIT_EXCEEDED:RESEARCH_REQUEST".into());
     }
     let bars = (end_ms - start_ms)
         .div_ceil(timeframe_ms)
         .checked_mul(instruments as u64)
         .ok_or("LIMIT_EXCEEDED:RESEARCH_BARS")?;
+    budget_for(instruments, bars, variant_count)
+}
+
+fn budget_for(instruments: usize, bars: u64, variant_count: usize) -> Result<u32, String> {
+    if instruments == 0
+        || instruments > 8
+        || variant_count == 0
+        || variant_count > 64
+    {
+        return Err("LIMIT_EXCEEDED:RESEARCH_REQUEST".into());
+    }
     if bars > 1_000_000 {
         return Err("LIMIT_EXCEEDED:RESEARCH_BARS".into());
     }
@@ -127,6 +150,29 @@ mod tests {
             estimated_mib(&request).unwrap_err(),
             "LIMIT_EXCEEDED:RESEARCH_REQUEST"
         );
+    }
+    #[test]
+    fn joint_pinned_ports_use_same_bounded_resource_gate() {
+        let port = JointPinnedPort {
+            instrument: "ETH-USDT".into(),
+            timeframe_ms: 60_000,
+            start_ms: 0,
+            end_ms: 30_000 * 60_000,
+            artifact_id: format!("sha256:{}", "a".repeat(64)),
+        };
+        let request = ResearchRequest::JointAnalysis {
+            idempotency_key: "joint-budget".into(),
+            primary: port.clone(),
+            secondary: JointPinnedPort {
+                instrument: "BTC-USDT".into(),
+                ..port
+            },
+            join: JointJoinPolicy::ExactClosed,
+            data_mode: ResearchDataMode::Counterfactual,
+        };
+        assert!(request.valid());
+        let estimate = estimated_mib(&request).unwrap();
+        assert!(estimate >= 64 && estimate <= MEMORY_TOTAL_MIB);
     }
     #[test]
     fn t10_breakout_grid_reuses_existing_pre_source_resource_fences() {

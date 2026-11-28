@@ -403,7 +403,20 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
  const rpc=parsed,id=rpc.id as Json;
  if(rpc.method==='initialize')return jsonRpc(id,{protocolVersion:MCP_PROTOCOL_VERSION,capabilities:{tools:{}},serverInfo:{name:'okx-cloudflare-mcp',version:MCP_SERVER_VERSION}});
  if(rpc.method==='ping')return jsonRpc(id,{});
- if (rpc.method === "tools/list") {return jsonRpc(id,{tools:PUBLIC_TOOLS});}
+ if(rpc.method==='tools/list'){
+  // MCP tools/list supports an opaque cursor. Separate the six read/research
+  // families from the seven explicit trade tools so each strict schema page
+  // stays within the transport's 24 KiB response budget.
+  const cursor='okx.mcp.tools.v1:trade';
+  const params=rpc.params;
+  if(params!==undefined&&(!isObject(params)||
+    Object.keys(params).some(key=>key!=='cursor')||
+    ('cursor'in params&&params.cursor!==cursor)))
+   return jsonRpcError(id,-32602,'invalid tools/list cursor');
+  const tradePage=isObject(params)&&params.cursor===cursor;
+  const tools=PUBLIC_TOOLS.filter(tool=>String((tool as any).name).startsWith('trade.')===tradePage);
+  return jsonRpc(id,tradePage?{tools}:{tools,nextCursor:cursor});
+ }
  if(rpc.method!=='tools/call')return jsonRpcError(id,-32601,'method not found');
  if(!isObject(rpc.params))return jsonRpcError(id,-32602,'invalid params');
  const name=rpc.params.name,args=rpc.params.arguments;

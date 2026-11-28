@@ -8,6 +8,8 @@ mod cursor;
 mod decision;
 mod economic_scenario;
 pub mod jobs;
+mod joint_result;
+mod joint_series;
 mod market;
 mod pinned_dataset;
 pub mod planner;
@@ -192,6 +194,8 @@ impl AnalyticsService {
         // request admission and error contract.
         if matches!(&request, ResearchRequest::GraphBacktest { .. }) {
             request.validate_graph_backtest()?;
+        } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
+            request.validate_joint_analysis()?;
         } else if !request.valid() {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
@@ -506,6 +510,18 @@ impl AnalyticsService {
                 self.artifact_graph(child, seen)?;
             }
         }
+        // A two-port descriptive result owns both source datasets. Retention
+        // and pinned-job reachability must not silently drop either immutable
+        // side merely because the manifest keeps them under named ports.
+        if value["kind"] == "joint_series" {
+            for side in ["primary", "secondary"] {
+                let child = value
+                    .pointer(&format!("/{side}/dataset_artifact"))
+                    .and_then(Value::as_str)
+                    .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(child, seen)?;
+            }
+        }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
             if let Some(child) = value
                 .pointer(&format!("/economic_basis/{key}"))
@@ -531,6 +547,10 @@ mod artifact_job_fixtures;
 #[cfg(test)]
 #[path = "tests/pinned_replay.rs"]
 mod pinned_replay;
+
+#[cfg(test)]
+#[path = "tests/joint_analysis.rs"]
+mod joint_analysis_tests;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {
@@ -668,6 +688,8 @@ fn research_capabilities() -> Value {
         "graph_backtest":{
             "action":"graph_backtest","version":"okx.graph-signal/v1",
             "input":"okx.market.composition/v1","sources":supported_sources,
+            "pinned_input":{"kind":"pinned_dataset","schema":pinned_dataset::DATASET_SCHEMA,
+                "product":"spot","historical_publication_verified":false},
             "execution":"same_next_open_costs_funding_and_decimal_ledger_as_registered_backtest",
             "supported_operators":supported_operators,
             "unavailable_operators":unavailable_operators,
@@ -686,6 +708,22 @@ fn research_capabilities() -> Value {
                 "signal_step":"positive","target_if_true":1,"target_if_false":0,
                 "missing":"hold"
             }
+        },
+        "joint_analysis":{
+            "action":"joint_analysis",
+            "version":okx_research_protocol::analytics::JOINT_ANALYSIS_VERSION,
+            "input":"two_immutable_sha256_spot_ohlcv_source_ports",
+            "join_policies":["exact_closed","last_completed"],
+            "asof_max_age_ms_max":604800000_u64,
+            "max_total_source_bars":1000000,
+            "units":"native_price_kept_separate_return_pearson_dimensionless",
+            "min_paired_returns_for_pearson":okx_strategy_core::joint_series::MIN_PAIRED_RETURNS_FOR_PEARSON,
+            "pearson_policy":"same_timeframe_exact_close_only_no_cointegration_claim",
+            "available_result_views":["summary","export"],
+            "first_page_sample_rows_max":50,
+            "historical_publication_verified":false,
+            "data_mode":"counterfactual",
+            "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
         "strategy_compositions":{"ema_momentum_confirm_v1":{"version":1,"kernels":["ema_cross_v1","close_momentum"],"parameters":"ema_fast_slow","warmup":"slow_closed_bars","disagreement":"flat","execution":"next_open_counterfactual"}},
         "strategy_definitions":{

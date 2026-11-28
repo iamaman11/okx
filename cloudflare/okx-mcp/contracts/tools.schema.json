@@ -906,6 +906,11 @@
       "description": "Study",
       "inputSchema": {
         "properties": {
+          "job_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -987,12 +992,6 @@
               "funding_mode"
             ],
             "additionalProperties": false
-          },
-          "data_mode": {
-            "enum": [
-              "counterfactual",
-              "historical_observed"
-            ]
           },
           "seed": {
             "$ref": "#/$defs/i"
@@ -1102,7 +1101,9 @@
               "end_ms": {},
               "strategy_id": {},
               "costs": {},
-              "data_mode": {},
+              "data_mode": {
+                "$ref": "#/$defs/v"
+              },
               "seed": {},
               "parameters": {},
               "variants": {
@@ -1181,10 +1182,44 @@
               "start_ms": {},
               "end_ms": {},
               "costs": {},
-              "data_mode": {},
+              "data_mode": {
+                "$ref": "#/$defs/v"
+              },
               "seed": {},
               "graph_signal": {
                 "type": "object"
+              },
+              "input": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "live_closed_candles"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "pinned_dataset"
+                      },
+                      "artifact_id": {
+                        "$ref": "#/$defs/a"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "artifact_id"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
               }
             },
             "required": [
@@ -1196,6 +1231,67 @@
               "costs",
               "data_mode",
               "graph_signal"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "joint_analysis"
+              },
+              "idempotency_key": {},
+              "primary": {
+                "$ref": "#/$defs/P"
+              },
+              "secondary": {
+                "$ref": "#/$defs/P"
+              },
+              "join": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "exact_closed"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "last_completed"
+                      },
+                      "max_age_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 604800000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "max_age_ms"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "data_mode": {
+                "enum": [
+                  "counterfactual"
+                ]
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "primary",
+              "secondary",
+              "join",
+              "data_mode"
             ],
             "additionalProperties": false
           },
@@ -1216,9 +1312,7 @@
               "action": {
                 "const": "status"
               },
-              "job_id": {
-                "$ref": "#/$defs/t"
-              }
+              "job_id": {}
             },
             "required": [
               "job_id"
@@ -1230,9 +1324,7 @@
               "action": {
                 "const": "cancel"
               },
-              "job_id": {
-                "$ref": "#/$defs/t"
-              },
+              "job_id": {},
               "idempotency_key": {}
             },
             "required": [
@@ -1246,9 +1338,7 @@
               "action": {
                 "const": "result"
               },
-              "job_id": {
-                "$ref": "#/$defs/t"
-              },
+              "job_id": {},
               "cursor": {
                 "type": "string",
                 "minLength": 1,
@@ -1357,7 +1447,9 @@
                 "minItems": 1,
                 "maxItems": 8
               },
-              "data_mode": {}
+              "data_mode": {
+                "$ref": "#/$defs/v"
+              }
             },
             "required": [
               "cases",
@@ -1383,7 +1475,9 @@
               "strategy_id": {},
               "parameters": {},
               "costs": {},
-              "data_mode": {}
+              "data_mode": {
+                "$ref": "#/$defs/v"
+              }
             },
             "required": [
               "instruments",
@@ -1403,11 +1497,6 @@
             "type": "string",
             "pattern": "^(?!\\d{29})(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
             "maxLength": 29
-          },
-          "t": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
           },
           "b": {
             "type": "string",
@@ -1480,6 +1569,53 @@
             "required": [
               "currency",
               "amount"
+            ],
+            "additionalProperties": false
+          },
+          "v": {
+            "enum": [
+              "counterfactual",
+              "historical_observed"
+            ]
+          },
+          "P": {
+            "type": "object",
+            "properties": {
+              "instrument": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
+                "maxLength": 65
+              },
+              "timeframe_ms": {
+                "enum": [
+                  60000,
+                  180000,
+                  300000,
+                  900000,
+                  1800000,
+                  3600000,
+                  14400000,
+                  86400000
+                ]
+              },
+              "start_ms": {
+                "$ref": "#/$defs/i"
+              },
+              "end_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "artifact_id": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "required": [
+              "instrument",
+              "timeframe_ms",
+              "start_ms",
+              "end_ms",
+              "artifact_id"
             ],
             "additionalProperties": false
           }
