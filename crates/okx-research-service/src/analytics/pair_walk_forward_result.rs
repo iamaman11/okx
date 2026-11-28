@@ -364,6 +364,7 @@ fn checked_sample(
                     "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS"
                         | "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE"
                 )
+            )
                 && row["unavailable_reason"] != fold["fit_issue"])
             || (!row["secondary_source_gap"].is_null()
                 && !matches!(

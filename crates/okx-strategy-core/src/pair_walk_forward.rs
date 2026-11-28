@@ -10,9 +10,9 @@
 use crate::{
     joint_series::{ClosedJoinCoverage, ClosedSeries, PairResidualStats},
     pair_models::{
-        TrainPrefixOlsApplicability, TrainPrefixOlsFit, TrainPrefixOlsFitIssue,
-        TrainPrefixOlsRow, TrainPrefixOlsSegment, paired_return_train_prefix_ols_at_split,
         MAX_TRAIN_FRACTION_BPS, MIN_TRAIN_FRACTION_BPS, MIN_TRAIN_RETURN_PAIRS,
+        TrainPrefixOlsApplicability, TrainPrefixOlsFit, TrainPrefixOlsFitIssue, TrainPrefixOlsRow,
+        TrainPrefixOlsSegment, paired_return_train_prefix_ols_at_split,
     },
     time_series::ClosedRange,
 };
@@ -255,11 +255,20 @@ mod tests {
             assert_eq!(fold.train_end_index, expected_start);
             assert_eq!(fold.holdout_start_index, expected_start);
             assert_eq!(fold.holdout_end_index, expected_end);
-            assert_eq!(fold.holdout_stats.paired_returns, expected_end - expected_start);
+            assert_eq!(
+                fold.holdout_stats.paired_returns,
+                expected_end - expected_start
+            );
             assert_eq!(fold.holdout_stats.unavailable_returns, 0);
             assert_eq!(fold.train_valid_pairs, expected_start - 1);
-            assert_eq!(fold.applicability.holdout_scored_pairs, expected_end - expected_start);
-            assert_eq!(fold.applicability.holdout_status, TrainPrefixOlsApplicabilityStatus::Available);
+            assert_eq!(
+                fold.applicability.holdout_scored_pairs,
+                expected_end - expected_start
+            );
+            assert_eq!(
+                fold.applicability.holdout_status,
+                TrainPrefixOlsApplicabilityStatus::Available
+            );
             assert_eq!(fold.sample.len(), MAX_FOLD_SAMPLE_ROWS);
             let expected_indices = (expected_start..expected_start + 4)
                 .chain(expected_end - 4..expected_end)
@@ -274,7 +283,11 @@ mod tests {
             close(fold.fitted.unwrap().alpha, 0.0002, 1e-12);
             close(fold.fitted.unwrap().beta, 1.75, 1e-10);
             close(fold.applicability.train_r_squared.unwrap(), 1.0, 1e-9);
-            close(fold.applicability.holdout_r_squared_vs_train_mean.unwrap(), 1.0, 1e-8);
+            close(
+                fold.applicability.holdout_r_squared_vs_train_mean.unwrap(),
+                1.0,
+                1e-8,
+            );
         }
     }
 
@@ -296,9 +309,21 @@ mod tests {
                 benchmark_sse += (y - benchmark).powi(2);
             }
             let count = (fold.holdout_end_index - fold.holdout_start_index) as f64;
-            close(fold.applicability.holdout_model_rms.unwrap(), (model_sse / count).sqrt(), 1e-12);
-            close(fold.applicability.holdout_baseline_rms.unwrap(), (benchmark_sse / count).sqrt(), 1e-12);
-            close(fold.applicability.holdout_r_squared_vs_train_mean.unwrap(), 1.0 - model_sse / benchmark_sse, 1e-8);
+            close(
+                fold.applicability.holdout_model_rms.unwrap(),
+                (model_sse / count).sqrt(),
+                1e-12,
+            );
+            close(
+                fold.applicability.holdout_baseline_rms.unwrap(),
+                (benchmark_sse / count).sqrt(),
+                1e-12,
+            );
+            close(
+                fold.applicability.holdout_r_squared_vs_train_mean.unwrap(),
+                1.0 - model_sse / benchmark_sse,
+                1e-8,
+            );
         }
         assert!(result.min_oos_r_squared.unwrap() < 0.0);
         assert!(result.max_oos_r_squared.unwrap() > 0.0);
@@ -313,19 +338,33 @@ mod tests {
         let changed = evaluate(&edited, &some(&secondary), 7_000, 3).unwrap();
         assert_eq!(baseline.folds[0].fitted, changed.folds[0].fitted);
         assert_eq!(baseline.folds[1].fitted, changed.folds[1].fitted);
-        assert_eq!(baseline.folds[1].applicability.train_mean_primary_return,
-                   changed.folds[1].applicability.train_mean_primary_return);
-        assert_ne!(baseline.folds[1].applicability.holdout_model_rms,
-                   changed.folds[1].applicability.holdout_model_rms);
-        assert_ne!(baseline.folds[2].fitted, changed.folds[2].fitted,
-                   "the second holdout has become historical training for fold three");
+        assert_eq!(
+            baseline.folds[1].applicability.train_mean_primary_return,
+            changed.folds[1].applicability.train_mean_primary_return
+        );
+        assert_ne!(
+            baseline.folds[1].applicability.holdout_model_rms,
+            changed.folds[1].applicability.holdout_model_rms
+        );
+        assert_ne!(
+            baseline.folds[2].fitted, changed.folds[2].fitted,
+            "the second holdout has become historical training for fold three"
+        );
 
         let mut last_only = primary.clone();
         last_only[390] *= 1.05;
         let changed_last = evaluate(&last_only, &some(&secondary), 7_000, 3).unwrap();
         assert_eq!(
-            baseline.folds.iter().map(|fold| fold.fitted).collect::<Vec<_>>(),
-            changed_last.folds.iter().map(|fold| fold.fitted).collect::<Vec<_>>(),
+            baseline
+                .folds
+                .iter()
+                .map(|fold| fold.fitted)
+                .collect::<Vec<_>>(),
+            changed_last
+                .folds
+                .iter()
+                .map(|fold| fold.fitted)
+                .collect::<Vec<_>>(),
             "no fit may depend on the last fold's holdout suffix"
         );
     }
@@ -344,35 +383,58 @@ mod tests {
         assert_eq!(first.holdout_start_index, 280);
         assert_eq!(first.holdout_end_index, 320);
         assert!(first.holdout_stats.paired_returns < 30);
-        assert_eq!(first.applicability.holdout_status,
-                   TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs);
-        assert!(first.applicability.holdout_r_squared_vs_train_mean.is_none());
-        assert_eq!(result.folds[1].holdout_start_index, 320,
-                   "missing prices must not shift future folds");
-        assert!(result.folds[1].train_valid_pairs < 319,
-                "later training must account for the missing earlier holdout returns");
+        assert_eq!(
+            first.applicability.holdout_status,
+            TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs
+        );
+        assert!(
+            first
+                .applicability
+                .holdout_r_squared_vs_train_mean
+                .is_none()
+        );
+        assert_eq!(
+            result.folds[1].holdout_start_index, 320,
+            "missing prices must not shift future folds"
+        );
+        assert!(
+            result.folds[1].train_valid_pairs < 319,
+            "later training must account for the missing earlier holdout returns"
+        );
     }
 
     #[test]
     fn invalid_folds_and_impossible_grids_fail_without_fitting() {
         let (primary, secondary) = synthetic_closes(100, None);
-        assert_eq!(evaluate(&primary, &some(&secondary), 7_000, 1).unwrap_err(),
-                   "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS");
-        assert_eq!(evaluate(&primary, &some(&secondary), 7_000, 5).unwrap_err(),
-                   "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS");
-        assert_eq!(evaluate(&primary, &some(&secondary), 7_000, 3).unwrap_err(),
-                   "PAIR_RESIDUAL_WALK_FORWARD_INSUFFICIENT_GRID");
-        assert_eq!(evaluate(&primary, &some(&secondary), 4_999, 2).unwrap_err(),
-                   "PAIR_RESIDUAL_TRAIN_INVALID_FRACTION");
+        assert_eq!(
+            evaluate(&primary, &some(&secondary), 7_000, 1).unwrap_err(),
+            "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS"
+        );
+        assert_eq!(
+            evaluate(&primary, &some(&secondary), 7_000, 5).unwrap_err(),
+            "PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS"
+        );
+        assert_eq!(
+            evaluate(&primary, &some(&secondary), 7_000, 3).unwrap_err(),
+            "PAIR_RESIDUAL_WALK_FORWARD_INSUFFICIENT_GRID"
+        );
+        assert_eq!(
+            evaluate(&primary, &some(&secondary), 4_999, 2).unwrap_err(),
+            "PAIR_RESIDUAL_TRAIN_INVALID_FRACTION"
+        );
         let range = ClosedRange::strict(0, 100 * TF, TF).unwrap();
         assert_eq!(
             paired_return_walk_forward_ols(
                 range,
                 &primary[..99],
-                ClosedSeries { range, values: &some(&secondary) },
+                ClosedSeries {
+                    range,
+                    values: &some(&secondary)
+                },
                 7_000,
                 2,
-            ).unwrap_err(),
+            )
+            .unwrap_err(),
             "PAIR_RESIDUAL_PRIMARY_LENGTH_MISMATCH",
             "per-fold truncation must not silently shrink the original pinned grid",
         );
@@ -384,8 +446,10 @@ mod tests {
         assert!(unavailable.min_oos_r_squared.is_none());
         assert!(unavailable.max_oos_r_squared.is_none());
         for fold in unavailable.folds {
-            assert_eq!(fold.applicability.holdout_status,
-                       TrainPrefixOlsApplicabilityStatus::ModelUnavailable);
+            assert_eq!(
+                fold.applicability.holdout_status,
+                TrainPrefixOlsApplicabilityStatus::ModelUnavailable
+            );
             assert!(fold.fitted.is_none());
         }
         let (_primary, secondary) = synthetic_closes(400, None);
@@ -393,8 +457,10 @@ mod tests {
         assert_eq!(constant_target.available_folds, 0);
         for fold in constant_target.folds {
             assert!(fold.fitted.is_some());
-            assert_eq!(fold.applicability.holdout_status,
-                       TrainPrefixOlsApplicabilityStatus::DegenerateBaseline);
+            assert_eq!(
+                fold.applicability.holdout_status,
+                TrainPrefixOlsApplicabilityStatus::DegenerateBaseline
+            );
             assert!(fold.applicability.holdout_r_squared_vs_train_mean.is_none());
         }
     }

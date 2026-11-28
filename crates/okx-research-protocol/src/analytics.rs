@@ -1695,7 +1695,12 @@ mod pair_residual_study_contract_tests {
             }
         }
         for (fraction, folds, field, issue) in [
-            (4_999_u16, 2_u8, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
+            (
+                4_999_u16,
+                2_u8,
+                "train_fraction_bps",
+                "INVALID_TRAIN_FRACTION_BPS",
+            ),
             (9_001, 2, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
             (4_999, 1, "train_fraction_bps", "INVALID_TRAIN_FRACTION_BPS"),
             (7_000, 1, "folds", "INVALID_FOLD_COUNT"),
