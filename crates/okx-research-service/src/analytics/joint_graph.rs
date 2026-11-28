@@ -59,7 +59,7 @@ impl AnalyticsService {
                     &store,
                     &primary,
                     &secondary,
-                    &cancelled,
+                    cancelled,
                     pair_sources::PairStudyKind::JointGraph,
                 )?;
                 let first_range = checked.primary_range;

@@ -3,7 +3,7 @@
 //! Math and timestamp alignment live in Strategy Core. Research owns only
 //! SHA-verified source admission, CPU/resource leases and immutable evidence.
 //! This does not model a price spread, hedge trade or portfolio PnL.
-use super::pair_sources::{self, PairStudyKind};
+use super::pair_sources::{self, PairStudyKind, VerifiedPinnedSpotPair};
 use super::*;
 use okx_analysis::query_plan::{ClosedSeries, PairResidualGap, paired_return_residual};
 use okx_strategy_core::pair_models::{
@@ -48,13 +48,13 @@ impl AnalyticsService {
                     &store,
                     &primary,
                     &secondary,
-                    || cancelled(),
+                    &cancelled,
                     PairStudyKind::PairResidual,
                 )?;
                 let first_range = verified.primary_range;
                 let second_range = verified.secondary_range;
-                let first = verified.primary;
-                let second = verified.secondary;
+                let first = &verified.primary;
+                let second = &verified.secondary;
                 let first_basis = &first.metadata.economic_basis;
                 let second_basis = &second.metadata.economic_basis;
                 // The Strategy Core converts native positive Price observations
@@ -79,7 +79,7 @@ impl AnalyticsService {
                     )
                     .map_err(str::to_owned)?;
                     return publish_train_prefix_result(
-                        &store, &primary, &secondary, &first, &second, model, evaluated, cancelled,
+                        &store, &primary, &secondary, &verified, model, evaluated, cancelled,
                     );
                 }
                 let PairResidualModel::FixedReturnBeta { beta } = model else {
@@ -239,12 +239,13 @@ fn publish_train_prefix_result(
     store: &ResearchArtifactStore,
     primary: &JointPinnedPort,
     secondary: &JointPinnedPort,
-    first: &pinned_dataset::PinnedDataset,
-    second: &pinned_dataset::PinnedDataset,
+    sources: &VerifiedPinnedSpotPair,
     model: PairResidualModel,
     evaluated: TrainPrefixReturnOls,
     cancelled: impl Fn() -> bool,
 ) -> Result<String, String> {
+    let first = &sources.primary;
+    let second = &sources.secondary;
     if cancelled() {
         return Err("CANCELLED".into());
     }
