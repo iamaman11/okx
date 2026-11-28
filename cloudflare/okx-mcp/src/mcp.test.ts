@@ -587,6 +587,7 @@ const researchRoutes:[string,any,string,boolean][]=[
  ['market',{action:'microstructure',instrument:'BTC-USDT'},'market_microstructure',true],
  ['market',payloadFixtures.find(f=>f.tool==='market'&&f.action==='screen')!.positive,'market',true],
  ['research',{action:'capabilities'},'research',true],
+ ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='joint_graph_study')!.positive,'research',true],
  ['diagnostics',{action:'explain',view:'research',reference:'job_fixture'},'diagnostics',true],
  ['diagnostics',{action:'explain',view:'finance',reference:'intent_fixture'},'diagnostics',false],
  ['portfolio',payloadFixtures.find(f=>f.tool==='portfolio'&&f.action==='scenario')!.positive,'portfolio_scenario',true],
@@ -707,6 +708,40 @@ for(const forbidden of [
  if(reply.error?.code!==-32602)throw Error('MCP caller tried to override authenticated target owner');
 }
 console.log('mcp_research_owner_routes_independent_of_credential PASS');
+
+// P1-A2: one strictly validated two-port, two-graph research job crosses
+// the Edge unchanged. No exchange, trading owner, or graph evaluation in JS.
+const jointGraphRequest=payloadFixtures.find(f=>f.tool==='research'&&f.action==='joint_graph_study')!.positive;
+for(const gate of ['and','or'] as const){
+ const request={...jointGraphRequest,gate};
+ const nativeCalls:any[]=[];
+ const researchEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+   const native=JSON.parse(String(init.body));nativeCalls.push(native);
+   return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+    status:'completed',quality:'FRESH',warnings:[],result:{job_id:'fake_joint_graph_job'}});
+  }})}};
+ const invoke=async(argumentsValue:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+  method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:92,method:'tools/call',
+   params:{name:'research',arguments:argumentsValue}})}),researchEnv,ctx)).json() as any;
+ const response=await invoke(request);
+ if(response.error||response.result?.structuredContent?.status!=='completed'||
+   nativeCalls.length!==1||nativeCalls[0].operation?.type!=='research'||
+   nativeCalls[0].target_owner!=='research'||
+   JSON.stringify(nativeCalls[0].operation.request)!==JSON.stringify(request))
+  throw Error('joint graph study did not preserve strict research DTO and owner');
+ for(const invalid of [
+  {...request,primary_graph:{...request.primary_graph,target_if_true:2}},
+  {...request,secondary:{...request.secondary,artifact_id:'sha256:'+'A'.repeat(64)}},
+  {...request,data_mode:'historical_observed'},
+  {...request,execution:'trade'},
+ ]){
+  const refused=await invoke(invalid);
+  if(refused.error?.code!==-32602||nativeCalls.length!==1)
+   throw Error('joint graph malformed input reached Native or financial execution');
+ }
+}
+console.log('mcp_joint_graph_study_strict_native_route PASS two gates, no exchange');
 
 // P0 #537: an optional user graph must reach the Native request unchanged.
 // Otherwise different hypotheses can silently reuse the flat market job.

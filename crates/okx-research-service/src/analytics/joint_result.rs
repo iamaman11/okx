@@ -46,7 +46,7 @@ fn bounded_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
     Ok(rows)
 }
 
-fn checked_port(store: &ResearchArtifactStore, port: &Value) -> Result<Value, String> {
+pub(super) fn checked_port(store: &ResearchArtifactStore, port: &Value) -> Result<Value, String> {
     let instrument = port["instrument"]
         .as_str()
         .ok_or("JOINT_RESULT_MANIFEST_INVALID")?;

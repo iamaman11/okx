@@ -16,6 +16,9 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
+    }
+    | ResearchRequest::JointGraphStudy {
+        primary, secondary, ..
     } = request
     {
         // Two individually verified immutable ports share the same memory

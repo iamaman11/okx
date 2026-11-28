@@ -1,6 +1,6 @@
 //! Public compact analytics contract. No transport or financial logic.
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
-use crate::strategy_contract::{CompositionRequest, GraphSignalSpec};
+use crate::strategy_contract::{CompositionRequest, GraphSignalSpec, MissingSignalPolicy};
 use okx_research_domain::numeric::is_positive_decimal;
 use serde::{Deserialize, Serialize};
 
@@ -217,6 +217,7 @@ impl GraphBacktestInput {
 /// OHLCV datasets with their economic basis verified by the Research owner.
 /// Nothing here grants a position, portfolio ledger or trading authority.
 pub const JOINT_ANALYSIS_VERSION: &str = "okx.research.joint-series/v1";
+pub const JOINT_GRAPH_STUDY_VERSION: &str = "okx.research.joint-graph-study/v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,10 +239,19 @@ pub enum JointJoinPolicy {
     LastCompleted { max_age_ms: u64 },
 }
 
+/// A typed, three-valued gate over two independently evaluated *native*
+/// signal graphs. An unavailable operand always makes the decision unknown;
+/// this cannot synthesize a position, an order or a historical publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JointBooleanGate {
+    And,
+    Or,
+}
+
 impl JointPinnedPort {
-    fn validate(&self, role: &str) -> Result<u64, String> {
-        let fail =
-            |field: &str, reason: &str| format!("research.joint_analysis.{role}.{field}:{reason}");
+    fn validate(&self, action: &str, role: &str) -> Result<u64, String> {
+        let fail = |field: &str, reason: &str| format!("research.{action}.{role}.{field}:{reason}");
         let parts = self.instrument.split('-').collect::<Vec<_>>();
         let spot_token = |token: &str| {
             (1..=32).contains(&token.len())
@@ -493,6 +503,19 @@ pub enum ResearchRequest {
         join: JointJoinPolicy,
         data_mode: ResearchDataMode,
     },
+    /// P1-A2: exactly two independently compiled graph fragments on their
+    /// own native SPOT time grids. Their Boolean/Event projections are joined
+    /// only after a secondary candle closes, then gated without trades/PnL.
+    JointGraphStudy {
+        idempotency_key: String,
+        primary: JointPinnedPort,
+        secondary: JointPinnedPort,
+        join: JointJoinPolicy,
+        primary_graph: GraphSignalSpec,
+        secondary_graph: GraphSignalSpec,
+        gate: JointBooleanGate,
+        data_mode: ResearchDataMode,
+    },
     Grid {
         idempotency_key: String,
         instruments: Vec<String>,
@@ -606,6 +629,42 @@ impl ResearchCosts {
             .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
     }
 }
+/// Both joint studies share *one* admission rule for identity, immutable
+/// source ranges and historical data honesty. The graph variant adds only
+/// native graph and Boolean projection validation below.
+fn validate_joint_ports(
+    action: &str,
+    idempotency_key: &str,
+    primary: &JointPinnedPort,
+    secondary: &JointPinnedPort,
+    join: &JointJoinPolicy,
+    data_mode: ResearchDataMode,
+) -> Result<(), String> {
+    if !(1..=128).contains(&idempotency_key.len())
+        || !idempotency_key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(format!("research.{action}.idempotency_key:INVALID"));
+    }
+    if data_mode != ResearchDataMode::Counterfactual {
+        return Err(format!(
+            "research.{action}.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED"
+        ));
+    }
+    let count = primary.validate(action, "primary")?;
+    let secondary_count = secondary.validate(action, "secondary")?;
+    if count + secondary_count > 1_000_000 {
+        return Err(format!("research.{action}.range:RESOURCE_LIMIT"));
+    }
+    if let JointJoinPolicy::LastCompleted { max_age_ms } = join
+        && !(*max_age_ms > 0 && *max_age_ms <= 7 * 86_400_000)
+    {
+        return Err(format!("research.{action}.join.max_age_ms:OUT_OF_RANGE"));
+    }
+    Ok(())
+}
+
 impl ResearchRequest {
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
@@ -618,27 +677,84 @@ impl ResearchRequest {
         else {
             return Err("INVALID_RESEARCH_REQUEST".into());
         };
-        if !(1..=128).contains(&idempotency_key.len())
-            || !idempotency_key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-        {
-            return Err("research.joint_analysis.idempotency_key:INVALID".into());
+        validate_joint_ports(
+            "joint_analysis",
+            idempotency_key,
+            primary,
+            secondary,
+            join,
+            *data_mode,
+        )
+    }
+
+    /// A native graph is compiled independently per pinned grid; the only
+    /// cross-source operation permitted here is a typed Boolean/Event gate.
+    /// Changing a missing target into `flat` or a price into a graph signal
+    /// would silently manufacture a result and is rejected before the job.
+    pub fn validate_joint_graph_study(&self) -> Result<(), String> {
+        let Self::JointGraphStudy {
+            idempotency_key,
+            primary,
+            secondary,
+            join,
+            primary_graph,
+            secondary_graph,
+            data_mode,
+            ..
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        validate_joint_ports(
+            "joint_graph_study",
+            idempotency_key,
+            primary,
+            secondary,
+            join,
+            *data_mode,
+        )?;
+        // The existing native causal stream timestamps are i64 milliseconds.
+        // Reject an unrepresentable grid before SHA I/O or a durable SQL job.
+        for (role, port) in [("primary", primary), ("secondary", secondary)] {
+            if port.end_ms > i64::MAX as u64 {
+                return Err(format!(
+                    "research.joint_graph_study.{role}.range:TIMESTAMP_OVERFLOW"
+                ));
+            }
         }
-        if *data_mode != ResearchDataMode::Counterfactual {
-            return Err(
-                "research.joint_analysis.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
-            );
-        }
-        let count = primary.validate("primary")?;
-        let secondary_count = secondary.validate("secondary")?;
-        if count + secondary_count > 1_000_000 {
-            return Err("research.joint_analysis.range:RESOURCE_LIMIT".into());
-        }
-        if let JointJoinPolicy::LastCompleted { max_age_ms } = join
-            && !(*max_age_ms > 0 && *max_age_ms <= 7 * 86_400_000)
-        {
-            return Err("research.joint_analysis.join.max_age_ms:OUT_OF_RANGE".into());
+        let mut total_cells = 0_u64;
+        for (role, graph, bars) in [
+            (
+                "primary_graph",
+                primary_graph,
+                (primary.end_ms - primary.start_ms) / primary.timeframe_ms,
+            ),
+            (
+                "secondary_graph",
+                secondary_graph,
+                (secondary.end_ms - secondary.start_ms) / secondary.timeframe_ms,
+            ),
+        ] {
+            graph
+                .validate_structure()
+                .map_err(|error| format!("research.joint_graph_study.{role}:{error}"))?;
+            if graph.target_if_true != 1
+                || graph.target_if_false != 0
+                || graph.missing != MissingSignalPolicy::Hold
+            {
+                return Err(format!(
+                    "research.joint_graph_study.{role}:BOOLEAN_PROJECTION_REQUIRED"
+                ));
+            }
+            let cells = bars
+                .checked_mul(graph.graph.steps.len() as u64)
+                .ok_or("research.joint_graph_study:CELLS_OVERFLOW")?;
+            total_cells = total_cells
+                .checked_add(cells)
+                .ok_or("research.joint_graph_study:CELLS_OVERFLOW")?;
+            if total_cells > 8_000_000 {
+                return Err("research.joint_graph_study:CELLS_LIMIT".into());
+            }
         }
         Ok(())
     }
@@ -831,6 +947,7 @@ impl ResearchRequest {
             }
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
+            Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::Grid {
                 idempotency_key,
                 instruments,
@@ -1056,6 +1173,192 @@ mod joint_analysis_contract_tests {
         assert_eq!(
             invalid_reason(giant),
             "research.joint_analysis.range:RESOURCE_LIMIT"
+        );
+    }
+}
+
+#[cfg(test)]
+mod joint_graph_study_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn native_graph() -> Value {
+        json!({
+            "version": "okx.graph-signal/v1",
+            "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [{"id":"positive","op":"greater_than","input":"close","threshold":0.0}],
+                "result_steps": ["positive"]
+            },
+            "signal_step": "positive",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+        })
+    }
+
+    fn request() -> Value {
+        json!({
+            "action":"joint_graph_study",
+            "idempotency_key":"btc-regime-eth-trigger-v1",
+            "primary":{
+                "instrument":"ETH-USDT", "timeframe_ms":300_000,
+                "start_ms":0, "end_ms":21_600_000,
+                "artifact_id":format!("sha256:{}", "a".repeat(64))
+            },
+            "secondary":{
+                "instrument":"BTC-USDT", "timeframe_ms":3_600_000,
+                "start_ms":0, "end_ms":21_600_000,
+                "artifact_id":format!("sha256:{}", "b".repeat(64))
+            },
+            "join":{"kind":"last_completed", "max_age_ms":3_600_000},
+            "primary_graph":native_graph(),
+            "secondary_graph":native_graph(),
+            "gate":"and",
+            "data_mode":"counterfactual"
+        })
+    }
+
+    fn invalid_reason(request: Value) -> String {
+        let parsed: ResearchRequest = serde_json::from_value(request).unwrap();
+        assert!(!parsed.valid());
+        parsed.validate_joint_graph_study().unwrap_err()
+    }
+
+    #[test]
+    fn native_graphs_are_strict_causal_and_round_trip_with_explicit_gate() {
+        assert_eq!(
+            JOINT_GRAPH_STUDY_VERSION,
+            "okx.research.joint-graph-study/v1"
+        );
+        let basic = request();
+        let parsed: ResearchRequest = serde_json::from_value(basic.clone()).unwrap();
+        assert!(parsed.valid());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), basic);
+
+        let mut alternative = request();
+        alternative["gate"] = json!("or");
+        alternative["join"] = json!({"kind":"exact_closed"});
+        let parsed: ResearchRequest = serde_json::from_value(alternative.clone()).unwrap();
+        assert!(parsed.valid());
+        assert_eq!(serde_json::to_value(parsed).unwrap(), alternative);
+    }
+
+    #[test]
+    fn native_graph_study_never_accepts_unknown_trade_or_cross_asset_fields() {
+        for pointer in [
+            "/account_id",
+            "/primary/costs",
+            "/secondary/fx_quote",
+            "/primary_graph/graph/steps/0/instrument",
+            "/secondary_graph/graph/steps/0/timeframe_ms",
+            "/join/forward_fill",
+        ] {
+            let mut malformed = request();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            let target = if parent.is_empty() {
+                &mut malformed
+            } else {
+                malformed.pointer_mut(parent).unwrap()
+            };
+            target[key] = json!(true);
+            assert!(
+                serde_json::from_value::<ResearchRequest>(malformed).is_err(),
+                "{pointer}"
+            );
+        }
+        for (pointer, value) in [
+            ("/gate", json!("add_prices")),
+            ("/data_mode", json!("live")),
+        ] {
+            let mut malformed = request();
+            *malformed.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                serde_json::from_value::<ResearchRequest>(malformed).is_err(),
+                "{pointer}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_graph_signal_is_not_converted_into_a_false_or_a_position() {
+        for (pointer, value, expected) in [
+            (
+                "/primary_graph/missing",
+                json!("flat"),
+                "research.joint_graph_study.primary_graph:BOOLEAN_PROJECTION_REQUIRED",
+            ),
+            (
+                "/secondary_graph/target_if_true",
+                json!(-1),
+                "research.joint_graph_study.secondary_graph:BOOLEAN_PROJECTION_REQUIRED",
+            ),
+            (
+                "/secondary_graph/target_if_false",
+                json!(-1),
+                "research.joint_graph_study.secondary_graph:BOOLEAN_PROJECTION_REQUIRED",
+            ),
+            (
+                "/secondary/instrument",
+                json!("BTC-USDT-SWAP"),
+                "research.joint_graph_study.secondary.instrument:INVALID_SPOT_INSTRUMENT",
+            ),
+            (
+                "/join/max_age_ms",
+                json!(0),
+                "research.joint_graph_study.join.max_age_ms:OUT_OF_RANGE",
+            ),
+            (
+                "/primary_graph/graph/steps/0/op",
+                json!("forward_return_label"),
+                "research.joint_graph_study.primary_graph:graph_signal.graph.steps[0].op:FORWARD_LABEL_FORBIDDEN",
+            ),
+        ] {
+            let mut malformed = request();
+            *malformed.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(invalid_reason(malformed), expected, "{pointer}");
+        }
+        let mut historical = request();
+        historical["data_mode"] = json!("historical_observed");
+        assert_eq!(
+            invalid_reason(historical),
+            "research.joint_graph_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED"
+        );
+        for role in ["primary", "secondary"] {
+            let mut overflow = request();
+            let timeframe = overflow[role]["timeframe_ms"].as_u64().unwrap();
+            let first_unrepresentable = (i64::MAX as u64 / timeframe + 1) * timeframe;
+            overflow[role]["start_ms"] = json!(first_unrepresentable - timeframe);
+            overflow[role]["end_ms"] = json!(first_unrepresentable);
+            assert_eq!(
+                invalid_reason(overflow),
+                format!("research.joint_graph_study.{role}.range:TIMESTAMP_OVERFLOW")
+            );
+        }
+    }
+
+    #[test]
+    fn both_native_graphs_share_one_bounded_work_budget() {
+        let mut oversized = request();
+        for port in ["primary", "secondary"] {
+            oversized[port]["timeframe_ms"] = json!(60_000);
+            oversized[port]["end_ms"] = json!(250_000_u64 * 60_000);
+        }
+        for role in ["primary_graph", "secondary_graph"] {
+            oversized[role]["graph"]["steps"] = json!(
+                (0..32)
+                    .map(|index| json!({
+                        "id": format!("step{index}"),
+                        "op":"greater_than", "input":"close", "threshold":0.0,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+            oversized[role]["graph"]["result_steps"] = json!(["step0"]);
+            oversized[role]["signal_step"] = json!("step0");
+        }
+        assert_eq!(
+            invalid_reason(oversized),
+            "research.joint_graph_study:CELLS_LIMIT"
         );
     }
 }

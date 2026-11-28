@@ -108,11 +108,27 @@ pub(crate) fn compiled_graph(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(CheckedGraphSignal, CausalGraphStream), String> {
+    let (checked, stream) = compiled_graph_closed(spec, total_bars)?;
+    // A next-open backtest needs a *following* execution bar. A descriptive
+    // closed-bar projection instead can inspect the final completed bar.
+    if total_bars <= checked.warmup_bars() as u64 {
+        return Err("graph_signal:INSUFFICIENT_BARS_FOR_WARMUP".into());
+    }
+    Ok((checked, stream))
+}
+
+/// Compile the same Strategy Core graph for a descriptive completed-bar
+/// result. Unlike next-open replay, there is no need to reserve another bar
+/// after the final eligible signal; all future-labels remain forbidden.
+pub(crate) fn compiled_graph_closed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(CheckedGraphSignal, CausalGraphStream), String> {
     let checked = CheckedGraphSignal::compile(spec.clone(), total_bars)?;
     // Admission-time proof that this graph has no unimplemented or unavailable
     // source/operator. Source acquisition is not allowed before this check.
     let stream = CausalGraphStream::new(checked.graph())?;
-    if total_bars <= checked.warmup_bars() as u64 {
+    if total_bars < checked.warmup_bars() as u64 {
         return Err("graph_signal:INSUFFICIENT_BARS_FOR_WARMUP".into());
     }
     Ok((checked, stream))
@@ -133,11 +149,26 @@ pub fn preflight_graph_sources(
 ) -> Result<(usize, Vec<SeriesSource>), String> {
     let (checked, _) = compiled_graph(spec, total_bars)
         .map_err(|error| fielded_unavailable_source(spec, error))?;
-    let sources = okx_analysis::query_plan::SERIES_SOURCES
+    Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
+}
+
+/// Same checked physical ports and graph compiler, but allow a valid signal
+/// on the last closed bar in a descriptive Research study. This makes EMA2
+/// on exactly two hours usable without pretending a third next-open exists.
+pub fn preflight_graph_sources_closed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(usize, Vec<SeriesSource>), String> {
+    let (checked, _) = compiled_graph_closed(spec, total_bars)
+        .map_err(|error| fielded_unavailable_source(spec, error))?;
+    Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
+}
+
+fn physical_graph_sources(checked: &CheckedGraphSignal) -> Vec<SeriesSource> {
+    okx_analysis::query_plan::SERIES_SOURCES
         .into_iter()
         .filter(|source| checked.graph().uses_source(source.as_str()))
-        .collect();
-    Ok((checked.warmup_bars(), sources))
+        .collect()
 }
 
 /// The streaming owner deliberately rejects non-candle sources. Convert its

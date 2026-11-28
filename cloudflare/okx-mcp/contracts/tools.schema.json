@@ -998,6 +998,46 @@
           },
           "parameters": {
             "$ref": "#/$defs/q"
+          },
+          "primary": {
+            "$ref": "#/$defs/P"
+          },
+          "secondary": {
+            "$ref": "#/$defs/P"
+          },
+          "join": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "exact_closed"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "last_completed"
+                  },
+                  "max_age_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 604800000
+                  }
+                },
+                "required": [
+                  "kind",
+                  "max_age_ms"
+                ],
+                "additionalProperties": false
+              }
+            ]
           }
         },
         "required": [
@@ -1240,44 +1280,43 @@
                 "const": "joint_analysis"
               },
               "idempotency_key": {},
-              "primary": {
-                "$ref": "#/$defs/P"
+              "primary": {},
+              "secondary": {},
+              "join": {},
+              "data_mode": {
+                "enum": [
+                  "counterfactual"
+                ]
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "primary",
+              "secondary",
+              "join",
+              "data_mode"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "joint_graph_study"
               },
-              "secondary": {
-                "$ref": "#/$defs/P"
+              "idempotency_key": {},
+              "primary": {},
+              "secondary": {},
+              "join": {},
+              "primary_graph": {
+                "$ref": "#/$defs/G"
               },
-              "join": {
-                "oneOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "const": "exact_closed"
-                      }
-                    },
-                    "required": [
-                      "kind"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "const": "last_completed"
-                      },
-                      "max_age_ms": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 604800000
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "max_age_ms"
-                    ],
-                    "additionalProperties": false
-                  }
+              "secondary_graph": {
+                "$ref": "#/$defs/G"
+              },
+              "gate": {
+                "enum": [
+                  "and",
+                  "or"
                 ]
               },
               "data_mode": {
@@ -1291,6 +1330,9 @@
               "primary",
               "secondary",
               "join",
+              "primary_graph",
+              "secondary_graph",
+              "gate",
               "data_mode"
             ],
             "additionalProperties": false
@@ -1616,6 +1658,135 @@
               "start_ms",
               "end_ms",
               "artifact_id"
+            ],
+            "additionalProperties": false
+          },
+          "G": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.graph-signal/v1"
+                ]
+              },
+              "graph": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "enum": [
+                      "okx.market.composition/v1"
+                    ]
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]{1,32}$"
+                        },
+                        "op": {
+                          "enum": [
+                            "returns_series",
+                            "rolling_mean",
+                            "rolling_max",
+                            "rolling_min",
+                            "rolling_range",
+                            "rolling_pearson",
+                            "rolling_zscore",
+                            "rolling_stddev",
+                            "ema_series",
+                            "scale_series",
+                            "add_series",
+                            "subtract_series",
+                            "divide_series",
+                            "and",
+                            "or",
+                            "not",
+                            "if_else",
+                            "lag",
+                            "greater_than",
+                            "greater_than_series",
+                            "less_than",
+                            "less_than_series",
+                            "rising_edge",
+                            "falling_edge",
+                            "cooldown"
+                          ]
+                        },
+                        "input": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]{1,32}$"
+                        },
+                        "other": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]{1,32}$"
+                        },
+                        "period": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 1000
+                        },
+                        "threshold": {
+                          "type": "number"
+                        },
+                        "factor": {
+                          "type": "number"
+                        },
+                        "when": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_]{1,32}$"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "op",
+                        "input"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 32
+                  },
+                  "result_steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9_]{1,32}$"
+                    },
+                    "minItems": 1,
+                    "maxItems": 14
+                  }
+                },
+                "required": [
+                  "version",
+                  "steps",
+                  "result_steps"
+                ],
+                "additionalProperties": false
+              },
+              "signal_step": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]{1,32}$"
+              },
+              "target_if_true": {
+                "const": 1
+              },
+              "target_if_false": {
+                "const": 0
+              },
+              "missing": {
+                "const": "hold"
+              }
+            },
+            "required": [
+              "version",
+              "graph",
+              "signal_step",
+              "target_if_true",
+              "target_if_false",
+              "missing"
             ],
             "additionalProperties": false
           }
