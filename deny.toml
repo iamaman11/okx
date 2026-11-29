@@ -4,7 +4,7 @@ allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "ISC", "Unicode-3.0", "Zlib", "BSL
 # Reviewed exact-package grants; texts and obligations are retained in
 # docs/acceptance/512/licenses and dependency-baseline.md.
 exceptions = [
-  { name = "curve25519-dalek", version = "=5.0.0", allow = ["BSD-3-Clause"] },
+  { name = "curve25519-dalek", version = "=5.1.0", allow = ["BSD-3-Clause"] },
   { name = "subtle", version = "=2.6.1", allow = ["BSD-3-Clause"] },
   { name = "x25519-dalek", version = "=3.0.0", allow = ["BSD-3-Clause"] },
   { name = "webpki-roots", version = "=0.26.11", allow = ["CDLA-Permissive-2.0"] },

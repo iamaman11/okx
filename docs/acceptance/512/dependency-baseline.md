@@ -177,7 +177,7 @@ release owner must verify that the required notices are distributed with
 that release; retaining them in this repository alone does not fulfill that
 step. Follow-up owner: repository maintainer / #569.
 
-- curve25519-dalek 5.0.0, subtle 2.6.1 and x25519-dalek 3.0.0: BSD-3-Clause.
+- curve25519-dalek 5.1.0, subtle 2.6.1 and x25519-dalek 3.0.0: BSD-3-Clause.
   Retain their individual copyright/conditions/disclaimer in source and binary
   distribution materials; do not imply contributor endorsement. Only these
   versions receive package grants; the global license list is unchanged.
