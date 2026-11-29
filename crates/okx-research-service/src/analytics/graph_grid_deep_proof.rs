@@ -9,8 +9,10 @@ use super::{
     graph_grid_selection::TrainSelectionSemanticProof,
     result::{read_verified_result, verify_export_manifest},
 };
-use okx_research::{ResearchArtifactStore, graph_grid::preflight_graph_grid, graph_signal::GraphSignalSpec,
-    strategy_registry};
+use okx_research::{
+    ResearchArtifactStore, graph_grid::preflight_graph_grid, graph_signal::GraphSignalSpec,
+    strategy_registry,
+};
 use okx_research_protocol::strategy_contract::GraphVariant;
 use serde_json::Value;
 
@@ -46,13 +48,20 @@ pub(super) fn verify_grid_semantics(
     let input: Value = read_verified_result(store, grid_input_id)?;
     let start = input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?;
     let end = input["range"]["end_ms"].as_u64().ok_or_else(mismatch)?;
-    let step = input["timeframe_ms"].as_u64().filter(|n| *n > 0).ok_or_else(mismatch)?;
-    let bars = end.checked_sub(start).filter(|n| *n > 0)
-        .filter(|n| n % step == 0).map(|n| n / step).ok_or_else(mismatch)?;
-    let template: GraphSignalSpec = serde_json::from_value(input["graph_signal"].clone())
-        .map_err(|_| mismatch())?;
-    let variants: Vec<GraphVariant> = serde_json::from_value(input["variants"].clone())
-        .map_err(|_| mismatch())?;
+    let step = input["timeframe_ms"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or_else(mismatch)?;
+    let bars = end
+        .checked_sub(start)
+        .filter(|n| *n > 0)
+        .filter(|n| n % step == 0)
+        .map(|n| n / step)
+        .ok_or_else(mismatch)?;
+    let template: GraphSignalSpec =
+        serde_json::from_value(input["graph_signal"].clone()).map_err(|_| mismatch())?;
+    let variants: Vec<GraphVariant> =
+        serde_json::from_value(input["variants"].clone()).map_err(|_| mismatch())?;
     let admission = preflight_graph_grid(&template, &variants, bars).map_err(|_| mismatch())?;
     if input["schema"] != "okx.research.graph-grid-input/v2"
         || root["total_rows"].as_u64() != Some(variants.len() as u64)
@@ -64,9 +73,7 @@ pub(super) fn verify_grid_semantics(
     // fourth unit reserves work for audits, validation and source-page reads.
     // Checked arithmetic prevents a forged input from evading admission.
     let work = admission.declared_cells().checked_mul(4);
-    if bars > MAX_BARS || variants.len() > MAX_VARIANTS
-        || work.is_none_or(|n| n > MAX_WORK_UNITS)
-    {
+    if bars > MAX_BARS || variants.len() > MAX_VARIANTS || work.is_none_or(|n| n > MAX_WORK_UNITS) {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED",
         ));
@@ -78,7 +85,9 @@ pub(super) fn verify_grid_semantics(
     let mut leaves = Vec::with_capacity(variants.len());
     for index in 0..variants.len() {
         let lineage = verify_graph_grid_variant_lineage(store, root, index)?;
-        let experiment_id = lineage.leaf["experiment_artifact"].as_str().ok_or_else(mismatch)?;
+        let experiment_id = lineage.leaf["experiment_artifact"]
+            .as_str()
+            .ok_or_else(mismatch)?;
         let experiment: Value = read_verified_result(store, experiment_id)?;
         if lineage.leaf["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
             || experiment["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
@@ -126,10 +135,19 @@ mod budget_tests {
 
     #[test]
     fn proof_has_stricter_aggregate_bounds_than_batch_admission() {
-        assert!(240_u64.checked_mul(2).and_then(|n| n.checked_mul(2))
-            .and_then(|n| n.checked_mul(4)).is_some_and(|n| n <= MAX_WORK_UNITS));
-        assert!(8192_u64.checked_mul(3).and_then(|n| n.checked_mul(4))
-            .is_none_or(|n| n > MAX_WORK_UNITS));
+        assert!(
+            240_u64
+                .checked_mul(2)
+                .and_then(|n| n.checked_mul(2))
+                .and_then(|n| n.checked_mul(4))
+                .is_some_and(|n| n <= MAX_WORK_UNITS)
+        );
+        assert!(
+            8192_u64
+                .checked_mul(3)
+                .and_then(|n| n.checked_mul(4))
+                .is_none_or(|n| n > MAX_WORK_UNITS)
+        );
         assert_eq!(MAX_VARIANTS, 16);
     }
 }

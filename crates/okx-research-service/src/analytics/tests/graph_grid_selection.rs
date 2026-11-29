@@ -63,14 +63,16 @@ fn grid(source: &str, key: &str, reverse: bool) -> ResearchRequest {
 fn wide_grid(source: &str, key: &str) -> ResearchRequest {
     let mut request = backtest(Some(source), key);
     request["action"] = json!("graph_grid");
-    request["variants"] = json!((2..=101)
-        .enumerate()
-        .map(|(index, period)| json!({
-            "id":format!("variant_{index}"),"overrides":[{
-                "step_id":"ema","parameter":{"kind":"period","value":period}
-            }]
-        }))
-        .collect::<Vec<_>>());
+    request["variants"] = json!(
+        (2..=101)
+            .enumerate()
+            .map(|(index, period)| json!({
+                "id":format!("variant_{index}"),"overrides":[{
+                    "step_id":"ema","parameter":{"kind":"period","value":period}
+                }]
+            }))
+            .collect::<Vec<_>>()
+    );
     serde_json::from_value(request).unwrap()
 }
 
@@ -201,7 +203,10 @@ fn rebind_leaf(
     leaf: &Value,
 ) -> Value {
     let mut root = original_root.clone();
-    let old_leaf = root["variant_artifacts"][index].as_str().unwrap().to_owned();
+    let old_leaf = root["variant_artifacts"][index]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let new_leaf = service.artifacts.publish_evidence(leaf).unwrap().0;
     root["variant_artifacts"][index] = json!(new_leaf);
 
@@ -225,8 +230,7 @@ fn rebind_leaf(
     if selection["selected"]["leaf_result"].as_str() == Some(old_leaf.as_str()) {
         selection["selected"]["leaf_result"] = json!(new_leaf);
     }
-    root["selection_artifact"] =
-        json!(service.artifacts.publish_evidence(&selection).unwrap().0);
+    root["selection_artifact"] = json!(service.artifacts.publish_evidence(&selection).unwrap().0);
     root
 }
 
@@ -309,7 +313,10 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     // not just the train-only choice. Historical publication is still unproven.
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(export["integrity"]["reason_code"], Value::Null);
-    assert_eq!(export["integrity"]["historical_publication_verified"], false);
+    assert_eq!(
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
     assert_eq!(export["trading_authority"], false);
     assert_eq!(export["side_effects"], "none");
     let jobs_before_read = service.jobs.snapshot().len();
@@ -558,18 +565,18 @@ async fn deep_grid_proof_rejects_sha_valid_holdout_metrics_with_intact_train_win
 
     // The attacker has rehashed the complete immutable reference chain.
     // Training scores and the selected variant remain structurally valid.
-    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
-        &service.artifacts,
-        &forged,
-        0,
-    )
-    .is_ok());
+    assert!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &forged,
+            0,
+        )
+        .is_ok()
+    );
     let original_choice = report(&service, &original).1["selected"]["variant_id"].clone();
-    let forged_choice = super::graph_grid_selection::verify_grid_train_selection(
-        &service.artifacts,
-        &forged,
-    )
-    .unwrap();
+    let forged_choice =
+        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &forged)
+            .unwrap();
     assert_eq!(forged_choice["selected"]["variant_id"], original_choice);
     assert_eq!(
         super::graph_grid_deep_proof::verify_grid_semantics(
@@ -595,7 +602,10 @@ async fn deep_grid_proof_rejects_sha_valid_modified_trade_page() {
         .iter()
         .enumerate()
         .find_map(|(index, id)| {
-            let leaf: Value = service.artifacts.read_evidence_json(id.as_str().unwrap()).unwrap();
+            let leaf: Value = service
+                .artifacts
+                .read_evidence_json(id.as_str().unwrap())
+                .unwrap();
             leaf["trade_pages"]
                 .as_array()
                 .unwrap()
@@ -614,12 +624,14 @@ async fn deep_grid_proof_rejects_sha_valid_modified_trade_page() {
     let forged_trade_page = service.artifacts.publish_evidence(&trades).unwrap().0;
     leaf["trade_pages"][page_index] = json!(forged_trade_page);
     let forged = rebind_leaf(&service, &original, index, &leaf);
-    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
-        &service.artifacts,
-        &forged,
-        index,
-    )
-    .is_ok());
+    assert!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &forged,
+            index,
+        )
+        .is_ok()
+    );
     assert_eq!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,
@@ -645,16 +657,17 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
         .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
         .unwrap();
     experiment["code_version"] = json!("archived-causal-replay-v0");
-    leaf["experiment_artifact"] =
-        json!(service.artifacts.publish_evidence(&experiment).unwrap().0);
+    leaf["experiment_artifact"] = json!(service.artifacts.publish_evidence(&experiment).unwrap().0);
     leaf["code_version"] = json!("archived-causal-replay-v0");
     let archived = rebind_leaf(&service, &root, 0, &leaf);
-    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
-        &service.artifacts,
-        &archived,
-        0,
-    )
-    .is_ok());
+    assert!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &archived,
+            0,
+        )
+        .is_ok()
+    );
     assert!(matches!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,
