@@ -926,35 +926,23 @@ fn research_capabilities() -> Value {
     // established top-level manifest is intentionally broad; embedding the
     // multi-fold validation object directly exhausts serde_json's recursive
     // macro expansion limit during Windows Research compilation.
+    // Compact discovery fits the existing 12-KiB Edge response envelope.
+    // The precise executable shape, money assumptions and error codes live
+    // in the typed Edge schema and docs/research-portfolio-validation.md.
     let portfolio_backtest_capabilities = json!({
         "action":"portfolio_backtest",
         "version":okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION,
         "validation_version":portfolio_validation::ROOT_SCHEMA,
-        "input":"two_sha256_pinned_spot_ohlcv_exact_same_closed_grid_quote_currency",
-        "target":"two_boolean_graphs_to_nonlevered_bps_weights_plus_cash",
-        "execution":"one_shared_quote_decimal_ledger_changed_target_next_open",
-        "initial_capital_quote":"10000",
-        "max_bars_per_source":8192,
-        "max_combined_graph_cells":8000000,
-        "data_mode":"counterfactual",
-        "historical_publication_verified":false,
-        "default_oos":"fixed_70_30_independent_train_and_oos_cash",
         "validation":{
             "kind":"expanding_walk_forward",
-            "train_fraction_bps":{"min":5000,"max":9000},
-            "folds":{"min":2,"max":4},
-            "minimum_effective_train_bars":60,
-            "effective_train_bars_basis":"train_end_index_minus_native_graph_warmup_bars",
-            "candidates":{"min":2,"max":8,"base":"implicit_current_weights"},
-            "selection":"train_net_pnl_desc_drawdown_asc_id_asc",
-            "stress":"frozen_oos_fee_plus_5_slip_plus_5_joint_plus_10",
-            "test_fold_capital":"fresh_10000_each_no_compounding",
-            "statistical_significance":"not_evaluated",
+            "train_fraction_bps":[5000,9000],
+            "folds":[2,4],
+            "candidates":[2,8],
+            "train_min_bars":60,
+            "train_only":true,
             "full_semantic_export":true,
-            "available_result_views":["summary","trades","equity","export"],
         },
-        "available_result_views":["summary","trades","equity","export"],
-        "trading_authority":false,"side_effects":"none",
+        "trading_authority":false,
     });
     json!({
         "schema":"okx.research.capabilities/v1",
@@ -973,16 +961,7 @@ fn research_capabilities() -> Value {
             "oos":{"split":graph_oos_split,"selection":graph_oos_selection,
                 "train_hash_independent_of_holdout":true,"test_ledger":"fresh_on_holdout",
                 "holdout_causal_context":"closed_train_prefix_only"},
-            "grid_selection":"not_available_for_graph_backtest","trading_authority":false,
-            "example_graph_signal":{
-                "version":"okx.graph-signal/v1",
-                "graph":{"version":"okx.market.composition/v1","steps":[
-                    {"id":"returns","op":"returns_series","input":"close"},
-                    {"id":"positive","op":"greater_than","input":"returns","threshold":0}
-                ],"result_steps":["positive"]},
-                "signal_step":"positive","target_if_true":1,"target_if_false":0,
-                "missing":"hold"
-            }
+            "grid_selection":"not_available_for_graph_backtest","trading_authority":false
         },
         "graph_grid":{
             "action":"graph_grid","version":"okx.research.graph-grid/v2",

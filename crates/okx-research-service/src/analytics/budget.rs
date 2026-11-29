@@ -323,6 +323,7 @@ mod tests {
             primary: port.clone(),
             secondary: JointPinnedPort {
                 instrument: "ETH-USDT".into(),
+                artifact_id: format!("sha256:{}", "b".repeat(64)),
                 ..port
             },
             primary_graph: Box::new(graph.clone()),

@@ -86,12 +86,6 @@ fn generated_targets(
     Ok(targets)
 }
 
-fn decimal_field<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    value[field]
-        .as_str()
-        .ok_or_else(|| "PORTFOLIO_VALIDATION_EXACT_FIELD_MISSING".into())
-}
-
 fn exact_decimal(text: &str) -> Result<Decimal, String> {
     Decimal::from_str(text).map_err(|_| "PORTFOLIO_VALIDATION_EXACT_FIELD_INVALID".into())
 }

@@ -400,7 +400,7 @@ async fn native_warmup_cannot_consume_train_sample_and_is_rejected_before_sql() 
     if let ResearchRequest::PortfolioBacktest { primary_graph, .. } = &mut query {
         let mut graph = serde_json::to_value(primary_graph.as_ref()).unwrap();
         graph["graph"]["steps"][0]["period"] = json!(220);
-        *primary_graph = Box::new(serde_json::from_value(graph).unwrap());
+        **primary_graph = serde_json::from_value(graph).unwrap();
     }
     // Raw first train = 252, but 220 required warmup leaves only 32 scored
     // observations. This must fail before durable enqueue or source reads.

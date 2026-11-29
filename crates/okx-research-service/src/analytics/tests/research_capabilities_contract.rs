@@ -35,50 +35,15 @@ fn portfolio_capabilities_advertise_both_live_verified_and_opt_in_validation_mod
         caps["validation_version"],
         super::portfolio_validation::ROOT_SCHEMA
     );
-    assert_eq!(caps["max_bars_per_source"], 8192);
-    assert_eq!(caps["max_combined_graph_cells"], 8_000_000);
-    assert_eq!(caps["data_mode"], "counterfactual");
-    assert_eq!(caps["historical_publication_verified"], false);
     assert_eq!(caps["trading_authority"], false);
-    assert_eq!(caps["side_effects"], "none");
-    assert_eq!(
-        caps["available_result_views"],
-        json!(["summary", "trades", "equity", "export"])
-    );
     let validation = &caps["validation"];
     assert_eq!(validation["kind"], "expanding_walk_forward");
-    assert_eq!(
-        validation["train_fraction_bps"],
-        json!({"min":5000,"max":9000})
-    );
-    assert_eq!(validation["folds"], json!({"min":2,"max":4}));
-    assert_eq!(validation["minimum_effective_train_bars"], 60);
-    assert_eq!(
-        validation["effective_train_bars_basis"],
-        "train_end_index_minus_native_graph_warmup_bars"
-    );
-    assert_eq!(
-        validation["candidates"],
-        json!({"min":2,"max":8,"base":"implicit_current_weights"})
-    );
-    assert_eq!(
-        validation["selection"],
-        "train_net_pnl_desc_drawdown_asc_id_asc"
-    );
-    assert_eq!(
-        validation["stress"],
-        "frozen_oos_fee_plus_5_slip_plus_5_joint_plus_10"
-    );
-    assert_eq!(
-        validation["test_fold_capital"],
-        "fresh_10000_each_no_compounding"
-    );
-    assert_eq!(validation["statistical_significance"], "not_evaluated");
+    assert_eq!(validation["train_fraction_bps"], json!([5000, 9000]));
+    assert_eq!(validation["folds"], json!([2, 4]));
+    assert_eq!(validation["candidates"], json!([2, 8]));
+    assert_eq!(validation["train_min_bars"], 60);
+    assert_eq!(validation["train_only"], true);
     assert_eq!(validation["full_semantic_export"], true);
-    assert_eq!(
-        validation["available_result_views"],
-        json!(["summary", "trades", "equity", "export"])
-    );
 }
 
 #[test]
