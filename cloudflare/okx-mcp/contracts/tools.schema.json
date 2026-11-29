@@ -925,33 +925,20 @@
           "instruments": {
             "type": "array",
             "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
+              "$ref": "#/$defs/s"
             },
             "maxItems": 8,
             "uniqueItems": true,
             "minItems": 1
           },
           "timeframe_ms": {
-            "enum": [
-              60000,
-              180000,
-              300000,
-              900000,
-              1800000,
-              3600000,
-              14400000,
-              86400000
-            ]
+            "$ref": "#/$defs/f"
           },
           "start_ms": {
             "$ref": "#/$defs/i"
           },
           "end_ms": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
+            "$ref": "#/$defs/n"
           },
           "strategy_id": {
             "enum": [
@@ -1277,6 +1264,74 @@
           {
             "properties": {
               "action": {
+                "const": "graph_grid"
+              },
+              "idempotency_key": {},
+              "instruments": {},
+              "timeframe_ms": {},
+              "start_ms": {},
+              "end_ms": {},
+              "costs": {},
+              "data_mode": {
+                "enum": [
+                  "counterfactual"
+                ]
+              },
+              "seed": {},
+              "input": {
+                "type": "object"
+              },
+              "graph_signal": {
+                "type": "object"
+              },
+              "fragment": {
+                "type": "object"
+              },
+              "variants": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object"
+                }
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "instruments",
+              "timeframe_ms",
+              "start_ms",
+              "end_ms",
+              "costs",
+              "data_mode",
+              "input",
+              "graph_signal",
+              "variants"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "compare_results"
+              },
+              "results": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 8,
+                "items": {
+                  "type": "object"
+                }
+              }
+            },
+            "required": [
+              "results"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "joint_analysis"
               },
               "idempotency_key": {},
@@ -1372,9 +1427,7 @@
                         "const": "train_prefix_return_ols_v1"
                       },
                       "train_fraction_bps": {
-                        "type": "integer",
-                        "minimum": 5000,
-                        "maximum": 9000
+                        "$ref": "#/$defs/F"
                       }
                     },
                     "required": [
@@ -1390,9 +1443,7 @@
                         "const": "train_prefix_return_ols_diagnostics_v1"
                       },
                       "train_fraction_bps": {
-                        "type": "integer",
-                        "minimum": 5000,
-                        "maximum": 9000
+                        "$ref": "#/$defs/F"
                       }
                     },
                     "required": [
@@ -1408,9 +1459,7 @@
                         "const": "expanding_walk_forward_return_ols_v1"
                       },
                       "train_fraction_bps": {
-                        "type": "integer",
-                        "minimum": 5000,
-                        "maximum": 9000
+                        "$ref": "#/$defs/F"
                       },
                       "folds": {
                         "type": "integer",
@@ -1432,9 +1481,7 @@
                         "const": "sensitivity_walk_forward_v1"
                       },
                       "fraction_start_bps": {
-                        "type": "integer",
-                        "minimum": 5000,
-                        "maximum": 9000
+                        "$ref": "#/$defs/F"
                       },
                       "fraction_step_bps": {
                         "type": "integer",
@@ -1474,9 +1521,7 @@
                         "const": "lagged_return_ols_v1"
                       },
                       "train_fraction_bps": {
-                        "type": "integer",
-                        "minimum": 5000,
-                        "maximum": 9000
+                        "$ref": "#/$defs/F"
                       }
                     },
                     "required": [
@@ -1574,9 +1619,6 @@
                 "const": "capabilities"
               }
             },
-            "required": [
-              "action"
-            ],
             "additionalProperties": false
           },
           {
@@ -1590,9 +1632,7 @@
                   "type": "object",
                   "properties": {
                     "instrument": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 64
+                      "$ref": "#/$defs/s"
                     },
                     "product": {
                       "enum": [
@@ -1794,24 +1834,13 @@
                 "maxLength": 65
               },
               "timeframe_ms": {
-                "enum": [
-                  60000,
-                  180000,
-                  300000,
-                  900000,
-                  1800000,
-                  3600000,
-                  14400000,
-                  86400000
-                ]
+                "$ref": "#/$defs/f"
               },
               "start_ms": {
                 "$ref": "#/$defs/i"
               },
               "end_ms": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9007199254740991
+                "$ref": "#/$defs/n"
               },
               "artifact_id": {
                 "$ref": "#/$defs/a"
@@ -1848,8 +1877,7 @@
                       "type": "object",
                       "properties": {
                         "id": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9_]{1,32}$"
+                          "$ref": "#/$defs/x"
                         },
                         "op": {
                           "enum": [
@@ -1881,12 +1909,10 @@
                           ]
                         },
                         "input": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9_]{1,32}$"
+                          "$ref": "#/$defs/x"
                         },
                         "other": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9_]{1,32}$"
+                          "$ref": "#/$defs/x"
                         },
                         "period": {
                           "type": "integer",
@@ -1900,8 +1926,7 @@
                           "type": "number"
                         },
                         "when": {
-                          "type": "string",
-                          "pattern": "^[a-z0-9_]{1,32}$"
+                          "$ref": "#/$defs/x"
                         }
                       },
                       "required": [
@@ -1917,8 +1942,7 @@
                   "result_steps": {
                     "type": "array",
                     "items": {
-                      "type": "string",
-                      "pattern": "^[a-z0-9_]{1,32}$"
+                      "$ref": "#/$defs/x"
                     },
                     "minItems": 1,
                     "maxItems": 14
@@ -1932,8 +1956,7 @@
                 "additionalProperties": false
               },
               "signal_step": {
-                "type": "string",
-                "pattern": "^[a-z0-9_]{1,32}$"
+                "$ref": "#/$defs/x"
               },
               "target_if_true": {
                 "const": 1
@@ -1954,6 +1977,37 @@
               "missing"
             ],
             "additionalProperties": false
+          },
+          "F": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 9000
+          },
+          "x": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,32}$"
+          },
+          "f": {
+            "enum": [
+              60000,
+              180000,
+              300000,
+              900000,
+              1800000,
+              3600000,
+              14400000,
+              86400000
+            ]
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "s": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
           }
         }
       },

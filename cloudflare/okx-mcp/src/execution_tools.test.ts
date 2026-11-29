@@ -34,7 +34,36 @@ function sample(s:any):any{
  return null;
 }
 export const payloadFixtures:{tool:string;action:string;positive:any;negative:any[]}[]=[];
-for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of schemas){const good=sample(schema);if('start_ms'in good)good.end_ms=good.start_ms+100000;if(tool==='market'&&good.action==='screen'){good.instruments=['BTC-USDT-SWAP'];good.fields=[MARKET_OPERATORS[0]];}if(tool==='research'&&good.action==='backtest')good.parameters={fast:9,slow:21};if(tool==='research'&&good.action==='economics')good.cases=[{instrument:'BTC-USDT',product:'spot',side:'long',quantity:'2',entry_price:'100',exit_price:'110',fees:{currency:'USDT',amount:'0'},funding:{currency:'USDT',amount:'0'}}];if(tool==='portfolio'&&good.action==='scenario')good.correlations=[];if(tool==='trade'&&['execute','preview'].includes(good.action))good.protection={stop_distance_bps:50};if(tool==='diagnostics'&&good.action==='explain')good.reference='intent_fixture';if(good.order)good.order.type='fok';fail(validTool(tool,good),`positive ${tool}.${good.action}`);const badExtra={...good,raw_rpc:'forbidden'},badRequired={...good};delete badRequired.action;const badType={...good,action:12};for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});}
+for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of schemas){
+ const good=sample(schema);
+ if('start_ms'in good)good.end_ms=good.start_ms+100000;
+ if(tool==='market'&&good.action==='screen'){good.instruments=['BTC-USDT-SWAP'];good.fields=[MARKET_OPERATORS[0]];}
+ if(tool==='research'&&good.action==='backtest')good.parameters={fast:9,slow:21};
+ if(tool==='research'&&good.action==='graph_grid'){
+  good.instruments=['ETH-USDT'];good.timeframe_ms=60000;good.start_ms=0;good.end_ms=6000000;
+  good.input={kind:'pinned_dataset',artifact_id:'sha256:'+'a'.repeat(64)};
+  good.data_mode='counterfactual';good.costs={maker_fee_bps:0,taker_fee_bps:0,slippage_bps:0,funding_mode:'zero_assumption'};
+  good.graph_signal={version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',steps:[
+   {id:'average',op:'rolling_mean',input:'close',period:2},
+   {id:'above',op:'greater_than',input:'average',threshold:100},
+  ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
+  good.variants=[{id:'period3',overrides:[{step_id:'average',parameter:{kind:'period',value:3}}]}];
+ }
+ if(tool==='research'&&good.action==='compare_results')good.results=[
+  {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
+  {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
+ ];
+ if(tool==='research'&&good.action==='economics')good.cases=[{instrument:'BTC-USDT',product:'spot',side:'long',quantity:'2',entry_price:'100',exit_price:'110',fees:{currency:'USDT',amount:'0'},funding:{currency:'USDT',amount:'0'}}];
+ if(tool==='portfolio'&&good.action==='scenario')good.correlations=[];
+ if(tool==='trade'&&['execute','preview'].includes(good.action))good.protection={stop_distance_bps:50};
+ if(tool==='diagnostics'&&good.action==='explain')good.reference='intent_fixture';
+ if(good.order)good.order.type='fok';
+ fail(validTool(tool,good),`positive ${tool}.${good.action}`);
+ const badExtra={...good,raw_rpc:'forbidden'},badRequired={...good};delete badRequired.action;
+ const badType={...good,action:12};
+ for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);
+ payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});
+}
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const baseEconomic=economic.cases[0];
 fail(validTool('research',{...economic,cases:[{...baseEconomic,instrument:'BTC-USDT-SWAP',product:'linear_swap',contract_type:'linear',contract_value:'0.1',contract_value_currency:'BTC',settle_currency:'USDT'}]}),'T02/T09 explicit linear contract unit is accepted');
@@ -403,6 +432,68 @@ for(const bad of [
  {...pinnedGraph,costs:{...pinnedGraph.costs,funding_mode:'observed'}},
  {...pinnedGraph,data_mode:'historical_observed'},
 ])fail(!validTool('research',bad),'pinned graph rejects unverified or malformed source');
+const gridSeed=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid')!.positive;
+const hundredVariants=Array.from({length:100},(_,i)=>({id:'candidate_'+i,
+ overrides:[{step_id:'above',parameter:{kind:'threshold',value:i}}]}));
+const hundredGraphGrid={...gridSeed,variants:hundredVariants};
+fail(validTool('research',hundredGraphGrid),'100 finite typed graph variants accepted on one pinned source');
+fail(isExecutionMutation('research','graph_grid'),'GraphGrid persists a job and must be an execution mutation');
+fail(!isExecutionMutation('research','compare_results'),'comparing immutable results is strictly read-only');
+const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
+const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
+const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
+fail(publishedGraphGrid.required.includes('input')&&publishedGraphGrid.required.includes('variants')&&
+ publishedGraphGrid.properties.variants.type==='array'&&publishedGraphGrid.properties.variants.maxItems===100&&
+ publishedCompare.properties.results.type==='array'&&publishedCompare.properties.results.maxItems===8,
+ 'published finite Grid and comparison envelopes retain required source and count bounds');
+const fragmentStep=gridSeed.graph_signal.graph.steps[0];
+const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
+fail(validTool('research',{...gridSeed,fragment}),
+ 'versioned and source-compatible fragment can be used in a pinned graph grid');
+const malformedGraphGrid=[
+ {...gridSeed,input:undefined},
+ {...gridSeed,input:{kind:'live_closed_candles'}},
+ {...gridSeed,instruments:['ETH-USDT','BTC-USDT']},
+ {...gridSeed,data_mode:'historical_observed'},
+ {...gridSeed,costs:{...gridSeed.costs,funding_mode:'observed'}},
+ {...gridSeed,variants:[]},
+ {...hundredGraphGrid,variants:[...hundredVariants,hundredVariants[0]]},
+ {...gridSeed,variants:[{id:'duplicate',overrides:gridSeed.variants[0].overrides},
+   {id:'duplicate',overrides:[{step_id:'above',parameter:{kind:'threshold',value:1}}]}]},
+ {...gridSeed,variants:[{id:'second',overrides:gridSeed.variants[0].overrides},gridSeed.variants[0]]},
+ {...gridSeed,variants:[{id:'zero',overrides:[]}]},
+ {...gridSeed,variants:[{id:'too_many',overrides:Array.from({length:9},(_,i)=>({step_id:'above',parameter:{kind:'threshold',value:i}}))}]},
+ {...gridSeed,variants:[{id:'unknown_step',overrides:[{step_id:'missing',parameter:{kind:'period',value:3}}]}]},
+ {...gridSeed,variants:[{id:'wrong_field',overrides:[{step_id:'above',parameter:{kind:'period',value:3}}]}]},
+ {...gridSeed,variants:[{id:'forbidden',overrides:[{step_id:'average',parameter:{kind:'other',value:'close'}}]}]},
+ {...gridSeed,variants:[{id:'zero_period',overrides:[{step_id:'average',parameter:{kind:'period',value:0}}]}]},
+ {...gridSeed,variants:[{id:'str_threshold',overrides:[{step_id:'above',parameter:{kind:'threshold',value:'1'}}]}]},
+ {...gridSeed,variants:[{id:'unknown_json',overrides:[{step_id:'average',parameter:{kind:'period',value:3,raw_rpc:'forbidden'}}]}]},
+ {...gridSeed,variants:[{id:'twice',overrides:[{step_id:'average',parameter:{kind:'period',value:3}},
+   {step_id:'average',parameter:{kind:'period',value:4}}]}]},
+ {...gridSeed,graph_signal:{...gridSeed.graph_signal,graph:{...gridSeed.graph_signal.graph,
+  steps:[...gridSeed.graph_signal.graph.steps,{id:'future',op:'forward_return_label',input:'close',period:2,when:'above'}]}}},
+ {...gridSeed,fragment:{...fragment,version:'future'}},
+ {...gridSeed,fragment:{...fragment,content_sha256:'sha256:'+'F'.repeat(64)}},
+ {...gridSeed,fragment:{...fragment,steps:[{...fragmentStep,period:3}]}},
+ {...gridSeed,fragment:{...fragment,steps:[fragmentStep,fragmentStep]}},
+ {...hundredGraphGrid,end_ms:60000*1000000},
+ {...gridSeed,raw_rpc:'forbidden'},
+];
+for(const [i,bad] of malformedGraphGrid.entries())
+ fail(!validTool('research',bad),`pinned GraphGrid rejects malformed source/fragment/typed override case ${i}`);
+const compareSeed=payloadFixtures.find(x=>x.tool==='research'&&x.action==='compare_results')!.positive;
+fail(validTool('research',compareSeed),'two immutable results are comparable through strict MCP schema');
+for(const [i,bad] of [
+ {...compareSeed,results:[]},
+ {...compareSeed,results:compareSeed.results.slice(0,1)},
+ {...compareSeed,results:Array.from({length:9},(_,i)=>({job_id:String(i).repeat(64),result_id:'sha256:'+String(i).repeat(64)}))},
+ {...compareSeed,results:[compareSeed.results[0],compareSeed.results[0]]},
+ {...compareSeed,results:[{...compareSeed.results[0],job_id:'invalid'},compareSeed.results[1]]},
+ {...compareSeed,results:[{...compareSeed.results[0],result_id:'sha256:'+'F'.repeat(64)},compareSeed.results[1]]},
+ {...compareSeed,results:[{...compareSeed.results[0],account:'private'},compareSeed.results[1]]},
+ {...compareSeed,idempotency_key:'forbidden'},
+].entries())fail(!validTool('research',bad),`CompareResults rejects untyped or duplicate references ${i}`);
 const joint=payloadFixtures.find(x=>x.tool==='research'&&x.action==='joint_analysis')!.positive;
 fail(validTool('research',joint),'P1-A joint descriptive study is strictly typed');
 fail(isExecutionMutation('research','joint_analysis'),'durable joint study is a Research job');
@@ -770,14 +861,15 @@ for(const tool of PUBLIC_TOOLS as any[]){
     additionalProperties:false,
   })):tool.name==='research'?expanded.oneOf.map((branch:any)=>({
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
-      [field,field==='graph_signal'?
-        ACTION_SCHEMAS.research.find((s:any)=>s.properties.action.const==='graph_backtest')!.properties.graph_signal:
+      [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
+       (field==='results'&&branch.properties.action.const==='compare_results')?
+        ACTION_SCHEMAS.research.find((s:any)=>s.properties.action.const===branch.properties.action.const)!.properties[field]:
         (Object.keys(rule as object).length===0?expanded.properties[field]:rule)])),
-    // Restore the discriminator requirement factored to the public root;
-    // compare the reconstructed strict branch byte-for-byte to its source.
-    ...Object.fromEntries(Object.entries(branch).filter(([key])=>key!=='properties')
-      .map(([key,value])=>[key,key==='required'?
-        ['action',...(value as string[]).filter(field=>field!=='action')]:value])),
+    // Restore the discriminator required by the public root, including the
+    // action-only capabilities branch whose local `required` is omitted.
+    required:['action',...(branch.required??[]).filter((field:string)=>field!=='action')],
+    ...Object.fromEntries(Object.entries(branch).filter(([key])=>
+      key!=='properties'&&key!=='required')),
   })):expanded.oneOf;
   if(tool.name==='strategies')
     fail(expanded.type==='object' && expanded.unevaluatedProperties===false

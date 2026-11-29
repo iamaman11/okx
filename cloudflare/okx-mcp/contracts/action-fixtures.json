@@ -1192,6 +1192,318 @@
   },
   {
     "tool": "research",
+    "action": "graph_grid",
+    "positive": {
+      "action": "graph_grid",
+      "idempotency_key": "command_0001",
+      "instruments": [
+        "ETH-USDT"
+      ],
+      "timeframe_ms": 60000,
+      "start_ms": 0,
+      "end_ms": 6000000,
+      "costs": {
+        "maker_fee_bps": 0,
+        "taker_fee_bps": 0,
+        "slippage_bps": 0,
+        "funding_mode": "zero_assumption"
+      },
+      "data_mode": "counterfactual",
+      "input": {
+        "kind": "pinned_dataset",
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "graph_signal": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "average",
+              "op": "rolling_mean",
+              "input": "close",
+              "period": 2
+            },
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "average",
+              "threshold": 100
+            }
+          ],
+          "result_steps": [
+            "above"
+          ]
+        },
+        "signal_step": "above",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      },
+      "variants": [
+        {
+          "id": "period3",
+          "overrides": [
+            {
+              "step_id": "average",
+              "parameter": {
+                "kind": "period",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "graph_grid",
+        "idempotency_key": "command_0001",
+        "instruments": [
+          "ETH-USDT"
+        ],
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 6000000,
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 0,
+          "slippage_bps": 0,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual",
+        "input": {
+          "kind": "pinned_dataset",
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "graph_signal": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "close",
+                "period": 2
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "average",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "variants": [
+          {
+            "id": "period3",
+            "overrides": [
+              {
+                "step_id": "average",
+                "parameter": {
+                  "kind": "period",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ],
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "instruments": [
+          "ETH-USDT"
+        ],
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 6000000,
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 0,
+          "slippage_bps": 0,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual",
+        "input": {
+          "kind": "pinned_dataset",
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "graph_signal": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "close",
+                "period": 2
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "average",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "variants": [
+          {
+            "id": "period3",
+            "overrides": [
+              {
+                "step_id": "average",
+                "parameter": {
+                  "kind": "period",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "instruments": [
+          "ETH-USDT"
+        ],
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 6000000,
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 0,
+          "slippage_bps": 0,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual",
+        "input": {
+          "kind": "pinned_dataset",
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "graph_signal": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "close",
+                "period": 2
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "average",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "variants": [
+          {
+            "id": "period3",
+            "overrides": [
+              {
+                "step_id": "average",
+                "parameter": {
+                  "kind": "period",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "compare_results",
+    "positive": {
+      "action": "compare_results",
+      "results": [
+        {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "job_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "compare_results",
+        "results": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "job_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "raw_rpc": "forbidden"
+      },
+      {
+        "results": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "job_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      {
+        "action": 12,
+        "results": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "job_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "joint_analysis",
     "positive": {
       "action": "joint_analysis",
