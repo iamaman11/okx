@@ -37,6 +37,7 @@ fn record(job: &str, result: &str, previous: Option<&str>, hypothesis: &str) -> 
         job_id: job.into(),
         result_id: result.into(),
         expected_decision_id: previous.map(str::to_owned),
+        selection_artifact: None,
         name: "Experiment A".into(),
         hypothesis: hypothesis.into(),
         status: ResearchDecisionStatus::Deferred,

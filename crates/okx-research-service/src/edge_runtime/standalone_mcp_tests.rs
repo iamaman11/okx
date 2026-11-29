@@ -72,6 +72,7 @@ async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
         job_id: job.clone(),
         result_id: result.clone(),
         expected_decision_id: None,
+        selection_artifact: None,
         name: "Experiment A".into(),
         hypothesis: "Original hypothesis".into(),
         status: ResearchDecisionStatus::Deferred,

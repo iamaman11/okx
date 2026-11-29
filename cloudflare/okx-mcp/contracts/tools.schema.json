@@ -1045,6 +1045,9 @@
               "expected_decision_id": {
                 "$ref": "#/$defs/a"
               },
+              "selection_artifact": {
+                "$ref": "#/$defs/a"
+              },
               "name": {
                 "type": "string",
                 "minLength": 1,

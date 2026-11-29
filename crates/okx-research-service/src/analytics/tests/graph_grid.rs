@@ -234,7 +234,7 @@ async fn same_versioned_fragment_is_reused_in_two_distinct_graph_templates() {
     for artifact in [first_artifact, second_artifact] {
         let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
         assert_eq!(manifest["dataset_artifact"], source);
-        assert_eq!(manifest["schema"], "okx.research.graph-grid/v1");
+        assert_eq!(manifest["schema"], "okx.research.graph-grid/v2");
     }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(root, service).await;
@@ -274,7 +274,7 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
 
     let (job_id, result_id) = completed(&service, grid_request(&source, 100)).await;
     let manifest: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
-    assert_eq!(manifest["schema"], "okx.research.graph-grid/v1");
+    assert_eq!(manifest["schema"], "okx.research.graph-grid/v2");
     assert_eq!(manifest["dataset_artifact"], source);
     assert_eq!(manifest["variant_artifacts"].as_array().unwrap().len(), 100);
     assert!(manifest["row_pages"].as_array().is_some());

@@ -10,6 +10,7 @@ mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
 mod graph_grid_lineage;
+mod graph_grid_selection;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;
@@ -538,6 +539,8 @@ impl AnalyticsService {
             "experiment_artifact",
             "previous_decision_artifact",
             "graph_grid_input",
+            "grid_input_artifact",
+            "selection_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
                 self.artifact_graph(child, seen)?;
@@ -621,6 +624,10 @@ mod joint_graph_tests;
 #[cfg(test)]
 #[path = "tests/graph_grid.rs"]
 mod graph_grid_tests;
+
+#[cfg(test)]
+#[path = "tests/graph_grid_selection.rs"]
+mod graph_grid_selection_tests;
 
 #[cfg(test)]
 #[path = "tests/pair_residual.rs"]
@@ -792,7 +799,8 @@ fn research_capabilities() -> Value {
             }
         },
         "graph_grid":{
-            "action":"graph_grid","version":"okx.research.graph-grid/v1",
+            "action":"graph_grid","version":"okx.research.graph-grid/v2",
+            "prior_immutable_result_version":"okx.research.graph-grid/v1",
             "input":"single_sha256_pinned_spot_ohlcv_dataset",
             "graph":"same_checked_graph_signal_as_graph_backtest",
             "max_variants":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_VARIANTS,
@@ -801,7 +809,12 @@ fn research_capabilities() -> Value {
             "max_aggregate_graph_cells":okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS,
             "max_materialized_bar_variant_rows":okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS,
             "fragment":"versioned_inline_sha256_snapshot_no_named_catalog",
-            "oos":"fixed_train_70_holdout_30_each_variant_no_winner_selection",
+            "oos":"fixed_train_70_holdout_30_each_variant; selection_uses_only_separate_common_train_prefix",
+            "train_selection":{"policy":"sharpe_desc_turnover_asc_variant_id_asc",
+                "common_window":"max_graph_warmup_to_70pct_split",
+                "report_schema":"okx.research.graph-grid-train-selection/v1",
+                "no_selection_on_insufficient_data":true,
+                "manual_decision_remains_separate":true},
             "available_result_views":["summary","variants","export"],
             "batch_export_semantic_reexecution_verified":false,
             "leaf_export":"bounded_independent_reexecution_when_within_proof_budget",

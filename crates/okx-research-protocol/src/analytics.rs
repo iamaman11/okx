@@ -610,6 +610,10 @@ pub enum ResearchRequest {
         result_id: String,
         #[serde(default)]
         expected_decision_id: Option<String>,
+        /// Explicit opt-in to an immutable train-only Grid selection proof.
+        /// Without this, selecting a Grid leaf remains a manual annotation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection_artifact: Option<String>,
         name: String,
         hypothesis: String,
         status: ResearchDecisionStatus,
@@ -1460,6 +1464,7 @@ impl ResearchRequest {
                 job_id,
                 result_id,
                 expected_decision_id,
+                selection_artifact,
                 name,
                 hypothesis,
                 reason,
@@ -1468,6 +1473,7 @@ impl ResearchRequest {
                 valid_job(job_id)
                     && valid_artifact(result_id)
                     && expected_decision_id.as_deref().is_none_or(valid_artifact)
+                    && selection_artifact.as_deref().is_none_or(valid_artifact)
                     && valid_annotation(name, 128)
                     && valid_annotation(hypothesis, 4096)
                     && valid_annotation(reason, 2048)
@@ -2630,6 +2636,7 @@ mod research_decision_contract_tests {
             job_id: "a".repeat(64),
             result_id: format!("sha256:{}", "b".repeat(64)),
             expected_decision_id: None,
+            selection_artifact: None,
             name: "Experiment".into(),
             hypothesis: "A testable hypothesis".into(),
             status: ResearchDecisionStatus::Deferred,
@@ -2652,6 +2659,7 @@ mod research_decision_contract_tests {
             ("status", serde_json::json!("approved_to_trade")),
             ("result_id", serde_json::json!("b".repeat(64))),
             ("expected_decision_id", serde_json::json!("foreign")),
+            ("selection_artifact", serde_json::json!("not-an-artifact")),
         ] {
             let mut bad_value = value.clone();
             bad_value[key] = bad;
