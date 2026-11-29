@@ -7,6 +7,7 @@ pub mod graph_grid_oos_multi_period;
 pub mod graph_grid_oos_temporal;
 pub mod graph_signal;
 pub mod joint_graph;
+pub mod portfolio_replay;
 pub mod strategy_registry;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};

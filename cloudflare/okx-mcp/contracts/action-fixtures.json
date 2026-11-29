@@ -3369,6 +3369,332 @@
   },
   {
     "tool": "research",
+    "action": "portfolio_backtest",
+    "positive": {
+      "action": "portfolio_backtest",
+      "idempotency_key": "command_0001",
+      "primary": {
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 7200000,
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "secondary": {
+        "instrument": "ETH-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 7200000,
+        "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "primary_graph": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "close",
+              "threshold": 0
+            }
+          ],
+          "result_steps": [
+            "above"
+          ]
+        },
+        "signal_step": "above",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      },
+      "secondary_graph": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "close",
+              "threshold": 0
+            }
+          ],
+          "result_steps": [
+            "above"
+          ]
+        },
+        "signal_step": "above",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      },
+      "primary_weights": {
+        "on_true_bps": 4000,
+        "on_false_bps": 0
+      },
+      "secondary_weights": {
+        "on_true_bps": 3000,
+        "on_false_bps": 0
+      },
+      "rules": {
+        "primary_lot_size": "0.001",
+        "secondary_lot_size": "0.001",
+        "min_notional_quote": "1"
+      },
+      "costs": {
+        "maker_fee_bps": 0,
+        "taker_fee_bps": 5,
+        "slippage_bps": 2,
+        "funding_mode": "zero_assumption"
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "primary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "secondary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "primary_weights": {
+          "on_true_bps": 4000,
+          "on_false_bps": 0
+        },
+        "secondary_weights": {
+          "on_true_bps": 3000,
+          "on_false_bps": 0
+        },
+        "rules": {
+          "primary_lot_size": "0.001",
+          "secondary_lot_size": "0.001",
+          "min_notional_quote": "1"
+        },
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 5,
+          "slippage_bps": 2,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual",
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "primary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "secondary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "primary_weights": {
+          "on_true_bps": 4000,
+          "on_false_bps": 0
+        },
+        "secondary_weights": {
+          "on_true_bps": 3000,
+          "on_false_bps": 0
+        },
+        "rules": {
+          "primary_lot_size": "0.001",
+          "secondary_lot_size": "0.001",
+          "min_notional_quote": "1"
+        },
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 5,
+          "slippage_bps": 2,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "primary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "primary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "secondary_graph": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "primary_weights": {
+          "on_true_bps": 4000,
+          "on_false_bps": 0
+        },
+        "secondary_weights": {
+          "on_true_bps": 3000,
+          "on_false_bps": 0
+        },
+        "rules": {
+          "primary_lot_size": "0.001",
+          "secondary_lot_size": "0.001",
+          "min_notional_quote": "1"
+        },
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 5,
+          "slippage_bps": 2,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "pair_residual_study",
     "positive": {
       "action": "pair_residual_study",

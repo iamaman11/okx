@@ -9,7 +9,7 @@ state, change a live strategy, enter Engine/CONTROL, or submit an order.
 
 | Action | Code | CI | Installed | Live | Final |
 | --- | --- | --- | --- | --- | --- |
-| `research.graph_grid_anchor_transfer` | Pending CI | Pending CI | — | — | Pending CI |
+| `research.graph_grid_anchor_transfer` | [PR #715 merged](https://github.com/iamaman11/okx/pull/715) | [Ready CI #5504 PASS](https://github.com/iamaman11/okx/actions/runs/46309319845) | [CONTROL Research-only PASS](https://github.com/iamaman11/okx/issues/12#issuecomment-7262664815) | [Edge deploy PASS](https://github.com/iamaman11/okx/actions/runs/46311060467); [authenticated MCP PASS](https://github.com/iamaman11/okx/issues/537#issuecomment-7262824101) | **PASS for this Research-only action** |
 
 ## Public request and ownership
 
@@ -79,6 +79,29 @@ experiment, prospective execution or forward profitability.
 5. Research-only unit, protocol, Worker contract/fixture, real IPC and exact
    CI SHA/tree checks. Code evidence is not live deployment acceptance.
 
-**Status:** implementation and physical acceptance tracked by GitHub issue
-[#537](https://github.com/iamaman11/okx/issues/537). No CI or live result is
-asserted by this design note.
+## Accepted physical evidence — 30 November 2026
+
+The [dated #537 acceptance record](https://github.com/iamaman11/okx/issues/537#issuecomment-7262824101)
+confirms that PR #715 was merged into `main`, the exact-tree Research-only
+Windows/IPC/architecture/dependency CI passed, and CONTROL installed the
+verified Research component without reinstalling or restarting Engine. An
+independent Windows check confirmed the existing Engine process identity and
+executable digest remained unchanged. The subsequent Cloudflare Edge deployment
+and authenticated `diagnostics.explain(view=research,reference=deployment)`
+reported matching accepted Edge/Research versions and independent CONTROL
+process proof.
+
+The live `graph_grid_anchor_transfer` job reused two completed, SHA-bound
+BTC-USDT SPOT GraphGrid v2 jobs (17–22 and 22–27 November 2026, 120 hourly
+closed candles each, 36 OOS candles). It preserved the anchor's frozen `q75`
+choice, completed, exposed `summary`/`variants`/`export`, and returned the
+same job/artifact on idempotent retry. Strict Edge admission rejected an
+unknown economic field before enqueue. These are narrow, observed facts, not a
+general claim about GraphGrid portability.
+
+**Still unproven:** historical source publication time, prior registration of
+the two periods, statistical independence/significance, semantic replay of
+each source backtest inside this derived action, prospective performance, and
+live trading authority. The accepted export retains `quality=partial` and
+`trading_authority=false`. The governing [#537](https://github.com/iamaman11/okx/issues/537)
+remains open for its other acceptance criteria.

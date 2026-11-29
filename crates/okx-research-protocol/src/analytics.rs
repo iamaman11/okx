@@ -242,6 +242,42 @@ pub struct GraphGridCostScenario {
 pub const JOINT_ANALYSIS_VERSION: &str = "okx.research.joint-series/v1";
 pub const JOINT_GRAPH_STUDY_VERSION: &str = "okx.research.joint-graph-study/v1";
 pub const PAIR_RESIDUAL_STUDY_VERSION: &str = "okx.research.pair-residual-study/v1";
+pub const PORTFOLIO_BACKTEST_VERSION: &str = "okx.research.portfolio-backtest/v1";
+
+/// A Boolean/Event graph maps to a nonnegative share of one shared SPOT
+/// capital pool. Basis points make the public v1 intent exact and bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioSignalWeights {
+    pub on_true_bps: u16,
+    pub on_false_bps: u16,
+}
+
+/// Explicit counterfactual quote-denominated execution assumptions. These
+/// are not claims about historically available exchange trading rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioExecutionRules {
+    pub primary_lot_size: String,
+    pub secondary_lot_size: String,
+    pub min_notional_quote: String,
+}
+
+/// A target to be acted upon no earlier than the next candle's open.
+/// `NoTrade` preserves positions by intent; `Unknown` preserves them because
+/// the signal is unavailable. Neither means the target is zero or cash-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TargetExposureV1 {
+    SetWeights {
+        primary_bps: u16,
+        secondary_bps: u16,
+    },
+    NoTrade,
+    Unknown {
+        reason: String,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -769,6 +805,21 @@ pub enum ResearchRequest {
         primary_graph: GraphSignalSpec,
         secondary_graph: GraphSignalSpec,
         gate: JointBooleanGate,
+        data_mode: ResearchDataMode,
+    },
+    /// P1-B1: one counterfactual ledger shared by two SHA-pinned SPOT inputs
+    /// and a residual quote cash balance. There are no order permissions,
+    /// borrow, funding, margin, short positions or implicit FX conversions.
+    PortfolioBacktest {
+        idempotency_key: String,
+        primary: JointPinnedPort,
+        secondary: JointPinnedPort,
+        primary_graph: GraphSignalSpec,
+        secondary_graph: GraphSignalSpec,
+        primary_weights: PortfolioSignalWeights,
+        secondary_weights: PortfolioSignalWeights,
+        rules: PortfolioExecutionRules,
+        costs: ResearchCosts,
         data_mode: ResearchDataMode,
     },
     /// P1-A3: two explicitly bound SPOT sources of identical bar duration.
@@ -1340,6 +1391,130 @@ impl ResearchRequest {
         Ok(())
     }
 
+    /// Exact pre-admission constraints for the first two-asset ledger. The
+    /// native compiler remains the sole owner of graph unit/causality checks;
+    /// Research validates SHA-bound source bytes before computation.
+    pub fn validate_portfolio_backtest(&self) -> Result<(), String> {
+        let Self::PortfolioBacktest {
+            idempotency_key,
+            primary,
+            secondary,
+            primary_graph,
+            secondary_graph,
+            primary_weights,
+            secondary_weights,
+            rules,
+            costs,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        const SCOPE: &str = "research.portfolio_backtest";
+        validate_joint_ports(
+            "portfolio_backtest",
+            idempotency_key,
+            primary,
+            secondary,
+            &JointJoinPolicy::ExactClosed,
+            *data_mode,
+        )?;
+        if idempotency_key.len() < 8 {
+            return Err(format!("{SCOPE}.idempotency_key:INVALID"));
+        }
+        if primary.instrument == secondary.instrument
+            || primary.artifact_id == secondary.artifact_id
+        {
+            return Err(format!("{SCOPE}.sources:DUPLICATE"));
+        }
+        let primary_quote = primary.instrument.rsplit_once('-').map(|(_, quote)| quote);
+        let secondary_quote = secondary.instrument.rsplit_once('-').map(|(_, quote)| quote);
+        if primary_quote != secondary_quote {
+            return Err(format!("{SCOPE}.sources:QUOTE_CURRENCY_MISMATCH"));
+        }
+        if primary.start_ms != secondary.start_ms
+            || primary.end_ms != secondary.end_ms
+            || primary.timeframe_ms != secondary.timeframe_ms
+        {
+            return Err(format!("{SCOPE}.sources:EXACT_GRID_REQUIRED"));
+        }
+        if primary.end_ms > i64::MAX as u64 {
+            return Err(format!("{SCOPE}.sources:TIMESTAMP_OVERFLOW"));
+        }
+        let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
+        // All admitted v1 jobs must fit a bounded full semantic Export replay.
+        // This is intentionally narrower than the existing generic 1M-bar
+        // Research budget; it changes no legacy action's admission.
+        if count < 10 || count > 8_192 {
+            return Err(format!("{SCOPE}.sources:RESOURCE_LIMIT"));
+        }
+        for (field, weights) in [
+            ("primary_weights", primary_weights),
+            ("secondary_weights", secondary_weights),
+        ] {
+            if weights.on_true_bps > 10_000 || weights.on_false_bps > 10_000 {
+                return Err(format!("{SCOPE}.{field}:OUT_OF_RANGE"));
+            }
+        }
+        let max_first = primary_weights.on_true_bps.max(primary_weights.on_false_bps);
+        let max_second = secondary_weights.on_true_bps.max(secondary_weights.on_false_bps);
+        if u32::from(max_first) + u32::from(max_second) > 10_000 {
+            return Err(format!("{SCOPE}.weights:LEVERAGE_FORBIDDEN"));
+        }
+        for (field, value) in [
+            ("primary_lot_size", rules.primary_lot_size.as_str()),
+            ("secondary_lot_size", rules.secondary_lot_size.as_str()),
+            ("min_notional_quote", rules.min_notional_quote.as_str()),
+        ] {
+            if !is_positive_decimal(value) {
+                return Err(format!("{SCOPE}.rules.{field}:INVALID_DECIMAL"));
+            }
+        }
+        if costs.funding_mode != FundingMode::ZeroAssumption {
+            return Err(format!("{SCOPE}.costs.funding_mode:UNSUPPORTED"));
+        }
+        for (field, value) in [
+            ("maker_fee_bps", costs.maker_fee_bps),
+            ("taker_fee_bps", costs.taker_fee_bps),
+            ("slippage_bps", costs.slippage_bps),
+        ] {
+            let max = if field == "slippage_bps" { 9_999.0 } else { 10_000.0 };
+            if !value.is_finite() || !(0.0..=max).contains(&value) {
+                return Err(format!("{SCOPE}.costs.{field}:OUT_OF_RANGE"));
+            }
+        }
+        // The v1 model fills only market/taker orders at the next open.
+        // Reject a priced-but-ignored maker input before SQL admission.
+        if costs.maker_fee_bps != 0.0 {
+            return Err(format!("{SCOPE}.costs.maker_fee_bps:MAKER_FEE_UNSUPPORTED"));
+        }
+        let mut total_cells = 0u64;
+        for (field, graph) in [
+            ("primary_graph", primary_graph),
+            ("secondary_graph", secondary_graph),
+        ] {
+            graph
+                .validate_structure()
+                .map_err(|reason| format!("{SCOPE}.{field}:{reason}"))?;
+            if graph.target_if_true != 1
+                || graph.target_if_false != 0
+                || graph.missing != MissingSignalPolicy::Hold
+            {
+                return Err(format!("{SCOPE}.{field}:BOOLEAN_PROJECTION_REQUIRED"));
+            }
+            total_cells = total_cells
+                .checked_add(
+                    count.checked_mul(graph.graph.steps.len() as u64)
+                        .ok_or_else(|| format!("{SCOPE}:CELLS_OVERFLOW"))?,
+                )
+                .ok_or_else(|| format!("{SCOPE}:CELLS_OVERFLOW"))?;
+        }
+        if total_cells > 8_000_000 {
+            return Err(format!("{SCOPE}:CELLS_LIMIT"));
+        }
+        Ok(())
+    }
+
     /// Two explicitly pinned native SPOT histories are compared only at
     /// identical bar closes. Comparing 5m and 1h returns, silently filling a
     /// missing candle or inferring a currency conversion is not permitted.
@@ -1704,6 +1879,7 @@ impl ResearchRequest {
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
+            Self::PortfolioBacktest { .. } => self.validate_portfolio_backtest().is_ok(),
             Self::PairResidualStudy { .. } => self.validate_pair_residual_study().is_ok(),
             Self::Grid {
                 idempotency_key,
@@ -3940,5 +4116,179 @@ mod graph_grid_anchor_transfer_contract_tests {
         let mut nested = request();
         nested["targets"][0]["raw_rpc"] = json!("forbidden");
         assert!(serde_json::from_value::<ResearchRequest>(nested).is_err());
+    }
+}
+
+#[cfg(test)]
+mod portfolio_backtest_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    pub(super) fn request() -> Value {
+        let first = json!({
+            "instrument":"BTC-USDT","timeframe_ms":3_600_000,
+            "start_ms":0,"end_ms":3_600_000 * 20,
+            "artifact_id":format!("sha256:{}", "a".repeat(64))
+        });
+        let mut second = first.clone();
+        second["instrument"] = json!("ETH-USDT");
+        second["artifact_id"] = json!(format!("sha256:{}", "b".repeat(64)));
+        let graph = json!({
+            "version":"okx.graph-signal/v1",
+            "graph":{
+                "version":"okx.market.composition/v1",
+                "steps":[{"id":"positive","op":"greater_than","input":"close","threshold":0.0}],
+                "result_steps":["positive"]
+            },
+            "signal_step":"positive","target_if_true":1,"target_if_false":0,"missing":"hold"
+        });
+        json!({
+            "action":"portfolio_backtest",
+            "idempotency_key":"portfolio-001",
+            "primary":first,
+            "secondary":second,
+            "primary_graph":graph,
+            "secondary_graph":graph,
+            "primary_weights":{"on_true_bps":4_000,"on_false_bps":0},
+            "secondary_weights":{"on_true_bps":3_000,"on_false_bps":0},
+            "rules":{"primary_lot_size":"0.00001","secondary_lot_size":"0.0001",
+                     "min_notional_quote":"1"},
+            "costs":{"maker_fee_bps":0.0,"taker_fee_bps":10.0,
+                     "slippage_bps":2.0,"funding_mode":"zero_assumption"},
+            "data_mode":"counterfactual"
+        })
+    }
+
+    #[test]
+    fn typed_portfolio_request_roundtrips_and_exposure_states_are_distinct() {
+        let source = request();
+        let typed: ResearchRequest = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(typed.validate_portfolio_backtest(), Ok(()));
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(&typed).unwrap(), source);
+        for (exposure, kind) in [
+            (
+                TargetExposureV1::SetWeights {
+                    primary_bps: 4000,
+                    secondary_bps: 3000,
+                },
+                "set_weights",
+            ),
+            (TargetExposureV1::NoTrade, "no_trade"),
+            (
+                TargetExposureV1::Unknown {
+                    reason: "MISSING_BAR".into(),
+                },
+                "unknown",
+            ),
+        ] {
+            let value = serde_json::to_value(&exposure).unwrap();
+            assert_eq!(value["kind"], kind);
+            assert_eq!(serde_json::from_value::<TargetExposureV1>(value).unwrap(), exposure);
+        }
+        let unknown_extra = json!({"kind":"no_trade","primary_bps":0});
+        assert!(serde_json::from_value::<TargetExposureV1>(unknown_extra).is_err());
+    }
+
+    #[test]
+    fn portfolio_rejects_malformed_budgets_grid_currencies_or_future_data() {
+        let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+            (
+                "sources:EXACT_GRID_REQUIRED",
+                Box::new(|v| v["secondary"]["start_ms"] = json!(3_600_000)),
+            ),
+            (
+                "sources:QUOTE_CURRENCY_MISMATCH",
+                Box::new(|v| v["secondary"]["instrument"] = json!("ETH-USDC")),
+            ),
+            (
+                "sources:DUPLICATE",
+                Box::new(|v| v["secondary"]["instrument"] = json!("BTC-USDT")),
+            ),
+            (
+                "weights:LEVERAGE_FORBIDDEN",
+                Box::new(|v| v["secondary_weights"]["on_true_bps"] = json!(7000)),
+            ),
+            (
+                "primary_weights:OUT_OF_RANGE",
+                Box::new(|v| v["primary_weights"]["on_true_bps"] = json!(10001)),
+            ),
+            (
+                "rules.primary_lot_size:INVALID_DECIMAL",
+                Box::new(|v| v["rules"]["primary_lot_size"] = json!("1e-8")),
+            ),
+            (
+                "rules.secondary_lot_size:INVALID_DECIMAL",
+                Box::new(|v| v["rules"]["secondary_lot_size"] = json!("0")),
+            ),
+            (
+                "costs.taker_fee_bps:OUT_OF_RANGE",
+                Box::new(|v| v["costs"]["taker_fee_bps"] = json!(-0.01)),
+            ),
+            (
+                "costs.maker_fee_bps:MAKER_FEE_UNSUPPORTED",
+                Box::new(|v| v["costs"]["maker_fee_bps"] = json!(1.0)),
+            ),
+            (
+                "costs.slippage_bps:OUT_OF_RANGE",
+                Box::new(|v| v["costs"]["slippage_bps"] = json!(10_000)),
+            ),
+            (
+                "costs.slippage_bps:OUT_OF_RANGE",
+                Box::new(|v| v["costs"]["slippage_bps"] = json!(9_999.1)),
+            ),
+            (
+                "costs.funding_mode:UNSUPPORTED",
+                Box::new(|v| v["costs"]["funding_mode"] = json!("observed")),
+            ),
+            (
+                "data_mode:HISTORICAL_PUBLICATION_UNVERIFIED",
+                Box::new(|v| v["data_mode"] = json!("historical_observed")),
+            ),
+            (
+                "primary_graph:BOOLEAN_PROJECTION_REQUIRED",
+                Box::new(|v| v["primary_graph"]["target_if_false"] = json!(-1)),
+            ),
+            (
+                "secondary_graph:BOOLEAN_PROJECTION_REQUIRED",
+                Box::new(|v| v["secondary_graph"]["missing"] = json!("flat")),
+            ),
+            (
+                "sources:RESOURCE_LIMIT",
+                Box::new(|v| {
+                    let beyond = 8_193_u64 * 3_600_000;
+                    v["primary"]["end_ms"] = json!(beyond);
+                    v["secondary"]["end_ms"] = json!(beyond);
+                }),
+            ),
+        ];
+        for (expected, apply) in cases {
+            let mut source = request();
+            apply(&mut source);
+            let typed: ResearchRequest = serde_json::from_value(source).unwrap();
+            let reason = typed.validate_portfolio_backtest().unwrap_err();
+            assert!(reason.ends_with(expected), "{expected}: got {reason}");
+            assert!(!typed.valid());
+        }
+    }
+
+    #[test]
+    fn portfolio_schema_rejects_injected_authority_and_invalid_time_early() {
+        for (field, value) in [
+            ("account", json!("any")),
+            ("trade", json!({"action":"execute"})),
+            ("borrow", json!(true)),
+            ("funding", json!(true)),
+            ("margin", json!(1000)),
+            ("size_heuristic", json!("unsafe")),
+        ] {
+            let mut source = request();
+            source[field] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(source).is_err());
+        }
+        let mut source = request();
+        source["secondary"]["artifact_id"] = json!("external_url");
+        assert!(serde_json::from_value::<ResearchRequest>(source)
+            .unwrap().validate_portfolio_backtest().is_err());
     }
 }

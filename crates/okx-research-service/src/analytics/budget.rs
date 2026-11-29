@@ -53,6 +53,9 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     | ResearchRequest::JointGraphStudy {
         primary, secondary, ..
     }
+    | ResearchRequest::PortfolioBacktest {
+        primary, secondary, ..
+    }
     | ResearchRequest::PairResidualStudy {
         primary, secondary, ..
     } = request

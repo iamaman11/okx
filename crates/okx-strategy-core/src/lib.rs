@@ -12,4 +12,5 @@ pub mod pair_walk_forward;
 pub mod query_plan;
 mod statistics;
 pub mod stream;
+pub mod target_exposure;
 pub mod time_series;
