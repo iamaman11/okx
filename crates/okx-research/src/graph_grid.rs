@@ -144,7 +144,7 @@ pub struct GraphGridCandidateResult {
 
 /// One score obtained by replaying the train prefix only. Candidates with no
 /// observed execution remain visible but cannot win on a synthetic Sharpe=0.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GraphGridTrainCandidate {
     pub variant_id: String,
     pub graph_hash: String,
@@ -177,6 +177,111 @@ pub struct GraphGridResult {
     /// 70/30 split; train warmup remains explicitly variant-dependent.
     pub candidates: Vec<GraphGridCandidateResult>,
     pub selection: GraphGridTrainSelection,
+}
+
+/// A descriptive comparison of a variant's *common selection-train* score
+/// with its separately published holdout ledger. This is a transformation of
+/// recorded, SHA-bound summaries, not a new backtest or statistical test.
+/// The caller owns verification of the immutable inputs and their lineage.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct GraphGridOosComparison {
+    pub schema: &'static str,
+    pub evidence_scope: &'static str,
+    pub basis: &'static str,
+    pub common_train_scored_bars: usize,
+    pub holdout_scored_bars: usize,
+    pub train_sharpe: f64,
+    pub holdout_sharpe: f64,
+    pub sharpe_delta_holdout_minus_train: f64,
+    pub train_trades_per_1000_bars: f64,
+    pub holdout_trades_per_1000_bars: f64,
+    pub train_turnover_per_bar: f64,
+    pub holdout_turnover_per_bar: f64,
+    pub holdout_max_drawdown: f64,
+    pub train_rank: Option<usize>,
+    pub train_eligible: bool,
+    pub selection_uses_holdout: bool,
+    pub semantic_reexecution_verified: bool,
+    pub statistical_significance_verified: bool,
+    pub historical_publication_verified: bool,
+    pub trading_authority: bool,
+}
+
+/// Pure, versioned arithmetic over independently verified evidence. Holdout
+/// metrics may be compared descriptively, but never participate in selecting
+/// or ranking a strategy. The train score comes from the common selection
+/// window, NOT the variant-specific warmup interval of the OOS train ledger.
+pub fn describe_graph_grid_oos(
+    train: &GraphGridTrainCandidate,
+    holdout: &strategy_registry::Summary,
+    common_train_scored_bars: usize,
+    holdout_scored_bars: usize,
+) -> Result<GraphGridOosComparison, String> {
+    const INVALID: &str = "graph_grid.oos_comparison:INVALID_METRICS";
+    if !(2..=1_000_000).contains(&common_train_scored_bars)
+        || !(2..=1_000_000).contains(&holdout_scored_bars)
+    {
+        return Err("graph_grid.oos_comparison:INVALID_HORIZON".into());
+    }
+    let expected_eligible =
+        common_train_scored_bars >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS && train.trades > 0;
+    // The replay has a fixed initial NAV but no funding constraint. High
+    // counterfactual costs can make NAV negative and drawdown exceed 100%.
+    if train.eligible != expected_eligible
+        || train.rank.is_some() != train.eligible
+        || train
+            .rank
+            .is_some_and(|rank| rank == 0 || rank > MAX_GRAPH_GRID_VARIANTS)
+        || !train.sharpe.is_finite()
+        || !holdout.sharpe.is_finite()
+        || !train.turnover.is_finite()
+        || train.turnover < 0.0
+        || !holdout.turnover.is_finite()
+        || holdout.turnover < 0.0
+        || !holdout.max_drawdown.is_finite()
+        || holdout.max_drawdown < 0.0
+    {
+        return Err(INVALID.into());
+    }
+    let train_trade_units = train
+        .trades
+        .checked_mul(1_000)
+        .ok_or("graph_grid.oos_comparison:RATE_OVERFLOW")?;
+    let holdout_trade_units = holdout
+        .trades
+        .checked_mul(1_000)
+        .ok_or("graph_grid.oos_comparison:RATE_OVERFLOW")?;
+    let sharpe_delta = holdout.sharpe - train.sharpe;
+    let train_turnover_per_bar = train.turnover / common_train_scored_bars as f64;
+    let holdout_turnover_per_bar = holdout.turnover / holdout_scored_bars as f64;
+    if !sharpe_delta.is_finite()
+        || !train_turnover_per_bar.is_finite()
+        || !holdout_turnover_per_bar.is_finite()
+    {
+        return Err("graph_grid.oos_comparison:RATE_OVERFLOW".into());
+    }
+    Ok(GraphGridOosComparison {
+        schema: "okx.research.graph-grid-oos-comparison/v1",
+        evidence_scope: "sha_bound_recorded_summary",
+        basis: "common_selection_train_vs_holdout",
+        common_train_scored_bars,
+        holdout_scored_bars,
+        train_sharpe: train.sharpe,
+        holdout_sharpe: holdout.sharpe,
+        sharpe_delta_holdout_minus_train: sharpe_delta,
+        train_trades_per_1000_bars: train_trade_units as f64 / common_train_scored_bars as f64,
+        holdout_trades_per_1000_bars: holdout_trade_units as f64 / holdout_scored_bars as f64,
+        train_turnover_per_bar,
+        holdout_turnover_per_bar,
+        holdout_max_drawdown: holdout.max_drawdown,
+        train_rank: train.rank,
+        train_eligible: train.eligible,
+        selection_uses_holdout: false,
+        semantic_reexecution_verified: false,
+        statistical_significance_verified: false,
+        historical_publication_verified: false,
+        trading_authority: false,
+    })
 }
 
 /// Pure, bounded selection over *only* the training slice. The caller cannot
@@ -398,6 +503,137 @@ mod tests {
             stop_fraction: None,
             take_profit_fraction: None,
         }
+    }
+
+    fn comparison_train() -> GraphGridTrainCandidate {
+        GraphGridTrainCandidate {
+            variant_id: "ema_20".into(),
+            graph_hash: "sha256:recorded_graph".into(),
+            sharpe: 2.5,
+            turnover: 160.0,
+            trades: 8,
+            train_result_hash: "sha256:recorded_train".into(),
+            eligible: true,
+            rank: Some(1),
+        }
+    }
+
+    fn comparison_holdout() -> strategy_registry::Summary {
+        serde_json::from_value(json!({
+            "pnl": 125.0,
+            "pnl_exact": "125",
+            "fees_exact": "5",
+            "funding_exact": "0",
+            "max_drawdown": 0.2,
+            "sharpe": 1.2,
+            "trades": 4,
+            "turnover": 240.0,
+            "fees": 5.0,
+            "funding": 0.0,
+            "benchmark": 0.1,
+            "assumptions": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn oos_comparison_is_pure_descriptive_common_train_arithmetic() {
+        let train = comparison_train();
+        let holdout = comparison_holdout();
+        let compared = describe_graph_grid_oos(&train, &holdout, 80, 40).unwrap();
+        assert_eq!(compared.schema, "okx.research.graph-grid-oos-comparison/v1");
+        assert_eq!(compared.evidence_scope, "sha_bound_recorded_summary");
+        assert_eq!(compared.basis, "common_selection_train_vs_holdout");
+        assert_eq!(compared.common_train_scored_bars, 80);
+        assert_eq!(compared.holdout_scored_bars, 40);
+        assert_eq!(compared.train_sharpe, 2.5);
+        assert_eq!(compared.holdout_sharpe, 1.2);
+        assert!((compared.sharpe_delta_holdout_minus_train + 1.3).abs() < 1e-12);
+        assert_eq!(compared.train_trades_per_1000_bars, 100.0);
+        assert_eq!(compared.holdout_trades_per_1000_bars, 100.0);
+        assert_eq!(compared.train_turnover_per_bar, 2.0);
+        assert_eq!(compared.holdout_turnover_per_bar, 6.0);
+        assert_eq!(compared.holdout_max_drawdown, 0.2);
+        assert_eq!(compared.train_rank, Some(1));
+        assert!(compared.train_eligible);
+        assert!(!compared.selection_uses_holdout);
+        assert!(!compared.semantic_reexecution_verified);
+        assert!(!compared.statistical_significance_verified);
+        assert!(!compared.historical_publication_verified);
+        assert!(!compared.trading_authority);
+
+        // Holdout is descriptive only: even a dramatic revision cannot
+        // silently alter the already-frozen training rank or eligibility.
+        let mut worse = holdout;
+        worse.sharpe = -20.0;
+        let updated = describe_graph_grid_oos(&train, &worse, 80, 40).unwrap();
+        assert_eq!(updated.train_sharpe, compared.train_sharpe);
+        assert_eq!(updated.train_rank, compared.train_rank);
+        assert_eq!(updated.train_eligible, compared.train_eligible);
+        assert_eq!(updated.holdout_sharpe, -20.0);
+    }
+
+    #[test]
+    fn oos_comparison_accepts_unselected_and_rejects_invalid_horizons_or_scores() {
+        let mut train = comparison_train();
+        let mut holdout = comparison_holdout();
+        train.trades = 0;
+        train.eligible = false;
+        train.rank = None;
+        let compared = describe_graph_grid_oos(&train, &holdout, 19, 20).unwrap();
+        assert_eq!(compared.train_trades_per_1000_bars, 0.0);
+        assert!(!compared.train_eligible);
+        assert_eq!(compared.train_rank, None);
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 0, 20).unwrap_err(),
+            "graph_grid.oos_comparison:INVALID_HORIZON"
+        );
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 19, 1).unwrap_err(),
+            "graph_grid.oos_comparison:INVALID_HORIZON"
+        );
+        train.sharpe = f64::NAN;
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 19, 20).unwrap_err(),
+            "graph_grid.oos_comparison:INVALID_METRICS"
+        );
+        train.sharpe = 2.5;
+        train.eligible = true; // No recorded trades, hence no eligible rank.
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 19, 20).unwrap_err(),
+            "graph_grid.oos_comparison:INVALID_METRICS"
+        );
+        train.eligible = false;
+        holdout.max_drawdown = 1.1;
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 19, 20)
+                .unwrap()
+                .holdout_max_drawdown,
+            1.1
+        );
+        holdout.max_drawdown = -0.1;
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 19, 20).unwrap_err(),
+            "graph_grid.oos_comparison:INVALID_METRICS"
+        );
+    }
+
+    #[test]
+    fn oos_comparison_rejects_rate_and_delta_overflow() {
+        let mut train = comparison_train();
+        let mut holdout = comparison_holdout();
+        holdout.trades = usize::MAX;
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 80, 40).unwrap_err(),
+            "graph_grid.oos_comparison:RATE_OVERFLOW"
+        );
+        holdout.trades = 4;
+        train.sharpe = -f64::MAX;
+        holdout.sharpe = f64::MAX;
+        assert_eq!(
+            describe_graph_grid_oos(&train, &holdout, 80, 40).unwrap_err(),
+            "graph_grid.oos_comparison:RATE_OVERFLOW"
+        );
     }
 
     #[test]

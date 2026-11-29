@@ -11,6 +11,7 @@ mod graph_compare;
 mod graph_grid;
 mod graph_grid_deep_proof;
 mod graph_grid_lineage;
+mod graph_grid_oos_diagnostics;
 mod graph_grid_selection;
 pub mod jobs;
 mod joint_graph;
@@ -817,6 +818,12 @@ fn research_capabilities() -> Value {
                 "no_selection_on_insufficient_data":true,
                 "manual_decision_remains_separate":true},
             "available_result_views":["summary","variants","export"],
+            "variant_oos_comparison":{"schema":"okx.research.graph-grid-oos-comparison/v1",
+                "view":"variants","basis":"common_selection_train_vs_holdout",
+                "evidence_scope":"sha_bound_recorded_summary",
+                "selection_uses_holdout":false,
+                "semantic_reexecution":"separate_bounded_export_only",
+                "statistical_significance_verified":false},
             "batch_export_semantic_reexecution":"bounded_all_variants_on_export_or_explicit_not_performed",
             "leaf_export":"bounded_independent_reexecution_when_within_proof_budget",
             "historical_publication_verified":false,
