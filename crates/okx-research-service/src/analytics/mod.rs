@@ -9,6 +9,7 @@ mod decision;
 mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
+mod graph_grid_lineage;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;

@@ -1,9 +1,9 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, jobs, joint_graph_result, joint_result, pair_lagged_result,
-    pair_residual_result, pair_sensitivity_result, pair_walk_forward_result, pinned_dataset,
-    result_reexecution,
+    AnalyticsService, cursor, graph_grid_lineage, jobs, joint_graph_result, joint_result,
+    pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
+    pinned_dataset, result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -173,31 +173,11 @@ fn graph_grid_page(
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        // Read and hash-verify every bounded row page and every referenced
-        // replay root. This is structural proof, not 100 deep reexecutions.
+        // Verify every bounded row, its declaration in the original typed
+        // parameter grid, and the actual compiled graph and leaf experiment.
+        // This is structural lineage, not 100 deep semantic reexecutions.
         for index in 0..total {
-            let row = graph_grid_row(store, manifest, index)?;
-            let leaf_id = row["result_id"]
-                .as_str()
-                .ok_or("GRAPH_GRID_ROW_REFERENCE_MISMATCH")?;
-            let leaf: Value = read_verified_result(store, leaf_id)?;
-            if leaf["dataset_hash"] != manifest["dataset_hash"]
-                || leaf["summary"] != row["holdout"]["summary"]
-                || leaf["graph_oos"]["holdout_range"] != row["holdout"]["range"]
-                || !leaf["graph_signal"].is_object()
-            {
-                return Err("GRAPH_GRID_LEAF_REFERENCE_MISMATCH".into());
-            }
-            // The producer hashed a typed GraphSignalSpec. Recreate that same
-            // serialization, not generic map-ordered serde_json::Value bytes.
-            let signal: okx_research::graph_signal::GraphSignalSpec =
-                serde_json::from_value(leaf["graph_signal"].clone())
-                    .map_err(|_| "GRAPH_GRID_LEAF_REFERENCE_MISMATCH")?;
-            let hash = okx_research::canonical_sha256(&signal)
-                .map_err(|_| "GRAPH_GRID_LEAF_REFERENCE_MISMATCH")?;
-            if row["graph_hash"] != hash {
-                return Err("GRAPH_GRID_LEAF_REFERENCE_MISMATCH".into());
-            }
+            graph_grid_lineage::verify_graph_grid_variant_lineage(store, manifest, index)?;
         }
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
@@ -210,6 +190,8 @@ fn graph_grid_page(
                 "quality":"partial","checksums_verified":true,
                 "row_references_verified":true,
                 "referenced_replay_roots_verified":true,
+                "variant_lineage_verified":true,
+                "source_manifest_verified":true,
                 "semantic_reexecution_verified":false,
                 "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
                 "historical_publication_verified":false,

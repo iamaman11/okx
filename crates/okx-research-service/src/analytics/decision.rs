@@ -1,7 +1,9 @@
 //! Immutable researcher annotations. The existing catalog owns only the head;
 //! result artifacts and their scientific evidence are never changed.
 use super::{
-    AnalyticsService, jobs,
+    AnalyticsService,
+    graph_grid_lineage::verify_graph_grid_variant_lineage,
+    jobs,
     result::{read_verified_result, verify_export_manifest},
 };
 use okx_research_protocol::analytics::{ResearchDecisionStatus, ResearchRequest};
@@ -9,6 +11,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_REVISIONS: u64 = 256;
+const DECISION_V1: &str = "okx.research.decision/v1";
+const DECISION_V2: &str = "okx.research.decision/v2";
+
+/// The selected candidate is a leaf of the immutable GraphGrid job root.
+/// It is a manual annotation AFTER the caller has seen OOS results, not a
+/// train-only optimization, independent statistical selection or proof that
+/// the compared candidate was superior. It cannot authorize trading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GraphVariantSelectionBasis {
+    ManualPostOosAnnotation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphVariantDecision {
+    variant_id: String,
+    graph_hash: String,
+    leaf_result: String,
+    selection_basis: GraphVariantSelectionBasis,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +39,8 @@ struct Decision {
     schema: String,
     job_id: String,
     result_artifact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    graph_variant: Option<GraphVariantDecision>,
     experiment_artifact: String,
     previous_decision_artifact: Option<String>,
     revision: u64,
@@ -45,9 +70,35 @@ impl AnalyticsService {
             } => {
                 let job = self.jobs.get(&job_id)?;
                 jobs::Jobs::require_decision_result(&job)?;
-                if job.artifact.as_deref() != Some(&result_id) {
-                    return Err("DECISION_RESULT_MISMATCH".into());
-                }
+                let root_id = job.artifact.as_deref().ok_or("RESULT_NOT_READY")?;
+                let root: Value = read_verified_result(&self.artifacts, root_id)?;
+                let selected = if root["kind"] == "graph_grid" {
+                    // A GraphGrid decision selects one immutable candidate,
+                    // but the SQL CAS always pins the owning ROOT job. No
+                    // caller-supplied leaf may replace the root artifact.
+                    let variants = root["variant_artifacts"]
+                        .as_array()
+                        .ok_or("DECISION_GRAPH_GRID_INVALID")?;
+                    let index = variants
+                        .iter()
+                        .position(|candidate| candidate.as_str() == Some(result_id.as_str()))
+                        .ok_or("DECISION_RESULT_MISMATCH")?;
+                    let lineage = verify_graph_grid_variant_lineage(&self.artifacts, &root, index)?;
+                    if lineage.leaf_id != result_id {
+                        return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
+                    }
+                    Some(GraphVariantDecision {
+                        variant_id: lineage.variant_id,
+                        graph_hash: lineage.graph_hash,
+                        leaf_result: lineage.leaf_id,
+                        selection_basis: GraphVariantSelectionBasis::ManualPostOosAnnotation,
+                    })
+                } else {
+                    if root_id != result_id {
+                        return Err("DECISION_RESULT_MISMATCH".into());
+                    }
+                    None
+                };
                 let experiment = self.decision_provenance(&job)?;
                 let current = job
                     .decision_artifact
@@ -59,6 +110,7 @@ impl AnalyticsService {
                         && value.hypothesis == hypothesis
                         && value.status == status
                         && value.reason == reason
+                        && value.graph_variant == selected
                 };
                 let proposed = if current.as_ref().is_some_and(&same_payload) {
                     // Retry after a lost reply preserves server time and ID.
@@ -72,9 +124,15 @@ impl AnalyticsService {
                         return Err("DECISION_REVISION_LIMIT:256".into());
                     }
                     let record = Decision {
-                        schema: "okx.research.decision/v1".into(),
+                        schema: (if selected.is_some() {
+                            DECISION_V2
+                        } else {
+                            DECISION_V1
+                        })
+                        .into(),
                         job_id: job_id.clone(),
-                        result_artifact: result_id.clone(),
+                        result_artifact: root_id.to_owned(),
+                        graph_variant: selected.clone(),
                         experiment_artifact: experiment.clone(),
                         previous_decision_artifact: job.decision_artifact.clone(),
                         revision,
@@ -91,7 +149,7 @@ impl AnalyticsService {
                 };
                 let decision_id = match self.jobs.commit_decision(
                     &job_id,
-                    &result_id,
+                    root_id,
                     job.decision_artifact.as_deref(),
                     &proposed,
                 ) {
@@ -180,9 +238,26 @@ impl AnalyticsService {
             .get("experiment_artifact")
             .and_then(Value::as_str)
             .ok_or("DECISION_PROVENANCE_UNAVAILABLE")?;
-        // Reuse the result owner's complete page-count and SHA verification,
-        // including experiment↔dataset/code binding. No new export verifier.
-        verify_export_manifest(&self.artifacts, &manifest)?;
+        if manifest["kind"] == "graph_grid" {
+            // GraphGrid's full export has a different, bounded row-page shape
+            // than the historical 50-row replay and has no selection proof.
+            // Bind the experiment and dataset before reading source chunks;
+            // the *selected leaf* gets the shared typed lineage proof below.
+            let inputs: Value = read_verified_result(&self.artifacts, experiment)?;
+            if manifest["schema"] != "okx.research.graph-grid/v1"
+                || manifest["trading_authority"] != false
+                || inputs["schema"] != "okx.research.graph-grid-input/v1"
+                || inputs["dataset_artifact"] != manifest["dataset_artifact"]
+                || inputs["dataset_hash"] != manifest["dataset_hash"]
+                || manifest["variant_artifacts"].as_array().is_none()
+                || manifest["row_pages"].as_array().is_none()
+            {
+                return Err("DECISION_PROVENANCE_MISMATCH".into());
+            }
+        } else {
+            // Legacy decision chain preserves the complete existing verifier.
+            verify_export_manifest(&self.artifacts, &manifest)?;
+        }
         let dataset = manifest
             .get("dataset_artifact")
             .and_then(Value::as_str)
@@ -209,14 +284,38 @@ impl AnalyticsService {
         experiment: &str,
     ) -> Result<Decision, String> {
         let record: Decision = read_verified_result(&self.artifacts, id)?;
-        if record.schema != "okx.research.decision/v1"
-            || record.job_id != job.id
+        if record.job_id != job.id
             || Some(&record.result_artifact) != job.artifact.as_ref()
             || record.experiment_artifact != experiment
             || record.revision == 0
             || record.revision > MAX_REVISIONS
             || (record.revision == 1) != record.previous_decision_artifact.is_none()
         {
+            return Err("DECISION_PROVENANCE_MISMATCH".into());
+        }
+        let root: Value = read_verified_result(&self.artifacts, &record.result_artifact)?;
+        if root["kind"] == "graph_grid" {
+            let selected = record
+                .graph_variant
+                .as_ref()
+                .filter(|_| record.schema == DECISION_V2)
+                .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
+            let variants = root["variant_artifacts"]
+                .as_array()
+                .ok_or("DECISION_GRAPH_GRID_INVALID")?;
+            let index = variants
+                .iter()
+                .position(|candidate| candidate.as_str() == Some(selected.leaf_result.as_str()))
+                .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
+            let lineage = verify_graph_grid_variant_lineage(&self.artifacts, &root, index)?;
+            if selected.variant_id != lineage.variant_id
+                || selected.graph_hash != lineage.graph_hash
+                || selected.leaf_result != lineage.leaf_id
+                || selected.selection_basis != GraphVariantSelectionBasis::ManualPostOosAnnotation
+            {
+                return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
+            }
+        } else if record.schema != DECISION_V1 || record.graph_variant.is_some() {
             return Err("DECISION_PROVENANCE_MISMATCH".into());
         }
         Ok(record)

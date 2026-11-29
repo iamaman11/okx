@@ -356,6 +356,355 @@ fn compare(a_job: &str, a_result: &str, b_job: &str, b_result: &str) -> Research
     .unwrap()
 }
 
+fn decide_grid_variant(
+    job_id: &str,
+    leaf: &str,
+    expected_decision_id: Option<&str>,
+) -> ResearchRequest {
+    serde_json::from_value(json!({
+        "action":"record_decision",
+        "job_id":job_id,
+        "result_id":leaf,
+        "expected_decision_id":expected_decision_id,
+        "name":"Comparable graph candidate",
+        "hypothesis":"Immutable SHA-pinned causal graph",
+        "status":"accepted",
+        "reason":"Predeclared candidate selected after comparable holdout evidence"
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn decision_pins_selected_variant_with_versioned_cas_and_retention() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (job_id, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let manifest: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let leaves = manifest["variant_artifacts"].as_array().unwrap();
+    let first = leaves[0].as_str().unwrap().to_string();
+    let second = leaves[1].as_str().unwrap().to_string();
+
+    // Neither the aggregate grid root nor an artifact from a foreign job is
+    // a user-selected candidate. Refusals must not create decision metadata.
+    assert!(
+        service
+            .research(decide_grid_variant(&job_id, &result_id, None))
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .jobs
+            .get(&job_id)
+            .unwrap()
+            .decision_artifact
+            .is_none()
+    );
+    let mut foreign_grid = grid_request(&source, 3);
+    foreign_grid["idempotency_key"] = json!("graph_decision_foreign_job");
+    let (_, foreign_root) = completed(&service, foreign_grid).await;
+    let foreign_manifest: Value = service.artifacts.read_evidence_json(&foreign_root).unwrap();
+    let foreign_leaf = foreign_manifest["variant_artifacts"][0].as_str().unwrap();
+    assert!(
+        service
+            .research(decide_grid_variant(&job_id, foreign_leaf, None))
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .jobs
+            .get(&job_id)
+            .unwrap()
+            .decision_artifact
+            .is_none()
+    );
+
+    let first_decision = service
+        .research(decide_grid_variant(&job_id, &first, None))
+        .await
+        .unwrap();
+    let first_id = first_decision["decision_id"].as_str().unwrap().to_string();
+    assert_eq!(
+        first_decision["decision"]["schema"],
+        "okx.research.decision/v2"
+    );
+    assert_eq!(first_decision["decision"]["result_artifact"], result_id);
+    assert_eq!(
+        first_decision["decision"]["graph_variant"]["leaf_result"],
+        first
+    );
+    assert_eq!(
+        first_decision["decision"]["graph_variant"]["variant_id"],
+        "v000"
+    );
+    assert_eq!(
+        first_decision["decision"]["graph_variant"]["selection_basis"],
+        "manual_post_oos_annotation"
+    );
+    assert!(
+        first_decision["decision"]["graph_variant"]["graph_hash"]
+            .as_str()
+            .is_some()
+    );
+
+    let same = service
+        .research(decide_grid_variant(&job_id, &first, None))
+        .await
+        .unwrap();
+    assert_eq!(same["decision_id"], first_id);
+    assert_eq!(same["decision"]["revision"], 1);
+
+    // The selected leaf is part of the immutable decision identity. Keeping
+    // the prose identical must not silently alias a different candidate.
+    let second_decision = service
+        .research(decide_grid_variant(&job_id, &second, Some(&first_id)))
+        .await
+        .unwrap();
+    let second_id = second_decision["decision_id"].as_str().unwrap().to_string();
+    assert_ne!(first_id, second_id);
+    assert_eq!(second_decision["decision"]["revision"], 2);
+    assert_eq!(
+        second_decision["decision"]["graph_variant"]["leaf_result"],
+        second
+    );
+    assert_eq!(
+        second_decision["decision"]["graph_variant"]["variant_id"],
+        "v001"
+    );
+    assert!(
+        service
+            .research(decide_grid_variant(&job_id, &first, Some(&first_id)))
+            .await
+            .is_err()
+    );
+
+    let read = service
+        .research(ResearchRequest::Decision {
+            job_id: job_id.clone(),
+            decision_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(read["decision_id"], second_id);
+    assert_eq!(read["decision"]["graph_variant"]["leaf_result"], second);
+    let previous = service
+        .research(ResearchRequest::Decision {
+            job_id: job_id.clone(),
+            decision_id: Some(first_id),
+        })
+        .await
+        .unwrap();
+    assert_eq!(previous["decision"]["graph_variant"]["leaf_result"], first);
+
+    assert!(service.jobs.get(&job_id).unwrap().pinned);
+    let future = jiff::Timestamp::now().as_millisecond().max(0) as u64 + 8 * 86_400_000;
+    service.apply_retention(future).unwrap();
+    assert!(service.artifacts.read_evidence(&result_id).is_ok());
+    assert!(service.artifacts.read_evidence(&second).is_ok());
+    assert!(
+        service
+            .research(ResearchRequest::Decision {
+                job_id: job_id.clone(),
+                decision_id: None,
+            })
+            .await
+            .is_ok()
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+
+    service.pin_job(&job_id, false).unwrap();
+    service.apply_retention(future).unwrap();
+    assert!(
+        service
+            .research(ResearchRequest::Decision {
+                job_id,
+                decision_id: None,
+            })
+            .await
+            .is_err()
+    );
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn comparison_accepts_two_variants_of_one_grid_but_rejects_a_foreign_leaf() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (grid_job, grid_root) = completed(&service, grid_request(&source, 2)).await;
+    let root_manifest: Value = service.artifacts.read_evidence_json(&grid_root).unwrap();
+    let variants = root_manifest["variant_artifacts"].as_array().unwrap();
+    let first = variants[0].as_str().unwrap().to_string();
+    let second = variants[1].as_str().unwrap().to_string();
+    assert_ne!(first, second);
+
+    let before = service.jobs.snapshot().len();
+    let result = service
+        .research(compare(&grid_job, &first, &grid_job, &second))
+        .await
+        .unwrap();
+    assert_eq!(result["schema"], "okx.research.graph-comparison/v1");
+    assert_eq!(result["status"], "comparable");
+    assert_eq!(result["results"].as_array().unwrap().len(), 2);
+    assert_eq!(result["trading_authority"], false);
+    assert_eq!(service.jobs.snapshot().len(), before);
+    assert!(transport.routes.lock().unwrap().is_empty());
+
+    // A similar graph computed by a different job is not authorized as a
+    // child of this grid merely because it shares data and economic rules.
+    let mut other = grid_request(&source, 3);
+    other["idempotency_key"] = json!("graph_compare_foreign_grid");
+    let (_, other_root) = completed(&service, other).await;
+    let other_manifest: Value = service.artifacts.read_evidence_json(&other_root).unwrap();
+    let foreign = other_manifest["variant_artifacts"][0].as_str().unwrap();
+    assert_ne!(foreign, first);
+    assert_eq!(
+        service
+            .research(compare(&grid_job, &first, &grid_job, foreign))
+            .await
+            .unwrap_err(),
+        "COMPARISON_RESULT_ID_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn forged_valid_sha_page_with_swapped_variant_reference_fails_closed() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let page_id = original["row_pages"][0].as_str().unwrap();
+    let mut rows: Vec<Value> = service.artifacts.read_evidence_json(page_id).unwrap();
+    // Re-publish a structurally valid page with a fresh, correct SHA identity,
+    // but a row that points at another variant. A valid file hash is not a
+    // substitute for the immutable root's row-to-result binding.
+    rows[0]["result_id"] = original["variant_artifacts"][1].clone();
+    let changed_page = service.artifacts.publish_evidence(&rows).unwrap().0;
+    let mut forged_root = original;
+    forged_root["row_pages"][0] = json!(changed_page);
+    assert_eq!(
+        super::result::graph_grid_row(&service.artifacts, &forged_root, 0).unwrap_err(),
+        "GRAPH_GRID_ROW_REFERENCE_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let page_id = original["row_pages"][0].as_str().unwrap();
+    let original_rows: Vec<Value> = service.artifacts.read_evidence_json(page_id).unwrap();
+
+    let mut forged_rows = original_rows.clone();
+    forged_rows[0]["variant_id"] = json!("v001");
+    let changed_row_page = service.artifacts.publish_evidence(&forged_rows).unwrap().0;
+    let mut forged_root = original.clone();
+    forged_root["row_pages"][0] = json!(changed_row_page);
+    assert_eq!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &forged_root,
+            0,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH"
+    );
+
+    // The file checksums are deliberately valid in this forged chain: only
+    // typed experiment lineage can detect that a variant's replay is now
+    // linked to a different parent input than the owning GraphGrid job.
+    let leaf_id = original["variant_artifacts"][0].as_str().unwrap();
+    let mut leaf: Value = service.artifacts.read_evidence_json(leaf_id).unwrap();
+    let experiment_id = leaf["experiment_artifact"].as_str().unwrap();
+    let mut experiment: Value = service.artifacts.read_evidence_json(experiment_id).unwrap();
+    experiment["graph_grid_input"] = json!(source);
+    let forged_experiment = service.artifacts.publish_evidence(&experiment).unwrap().0;
+    leaf["experiment_artifact"] = json!(forged_experiment);
+    let forged_leaf = service.artifacts.publish_evidence(&leaf).unwrap().0;
+    let mut forged_rows = original_rows;
+    forged_rows[0]["result_id"] = json!(forged_leaf);
+    let forged_page = service.artifacts.publish_evidence(&forged_rows).unwrap().0;
+    let mut forged_root = original;
+    forged_root["row_pages"][0] = json!(forged_page);
+    forged_root["variant_artifacts"][0] = json!(forged_leaf);
+    assert_eq!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &forged_root,
+            0,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH"
+    );
+
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let valid = super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+        &service.artifacts,
+        &original,
+        0,
+    )
+    .unwrap();
+    let original_rows: Vec<Value> = service
+        .artifacts
+        .read_evidence_json(original["row_pages"][0].as_str().unwrap())
+        .unwrap();
+    let mut leaf = valid.leaf;
+    let mut experiment: Value = service
+        .artifacts
+        .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+
+    // Make an independently content-addressed archive-looking chain. Every
+    // immutable reference and time range is rewritten consistently, but the
+    // declared 70/30 split is forged to 160/240 instead of the required 168.
+    // Merely changing code_version cannot manufacture a different policy.
+    let forged_split = 160usize;
+    let forged_split_ms = START + forged_split as u64 * TF;
+    experiment["code_version"] = json!("legacy-replay-v0");
+    experiment["graph_oos_policy"]["split_index"] = json!(forged_split);
+    experiment["graph_oos_policy"]["test_score_start_index"] = json!(forged_split);
+    let forged_policy = experiment["graph_oos_policy"].clone();
+    let forged_experiment = service.artifacts.publish_evidence(&experiment).unwrap().0;
+
+    leaf["code_version"] = json!("legacy-replay-v0");
+    leaf["experiment_artifact"] = json!(forged_experiment);
+    leaf["graph_oos"]["policy"] = forged_policy;
+    leaf["graph_oos"]["train_range"]["end_ms"] = json!(forged_split_ms);
+    leaf["graph_oos"]["holdout_range"]["start_ms"] = json!(forged_split_ms);
+    let forged_leaf = service.artifacts.publish_evidence(&leaf).unwrap().0;
+
+    let mut rows = original_rows;
+    rows[0]["result_id"] = json!(forged_leaf);
+    rows[0]["train"]["range"]["end_ms"] = json!(forged_split_ms);
+    rows[0]["holdout"]["range"]["start_ms"] = json!(forged_split_ms);
+    let forged_page = service.artifacts.publish_evidence(&rows).unwrap().0;
+    let mut forged_root = original;
+    forged_root["row_pages"][0] = json!(forged_page);
+    forged_root["variant_artifacts"][0] = json!(forged_leaf);
+
+    assert_eq!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &forged_root,
+            0,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
 #[tokio::test]
 async fn comparison_is_read_only_and_fails_closed_on_different_economics() {
     let (root, service, transport, source) = pinned_source().await;
