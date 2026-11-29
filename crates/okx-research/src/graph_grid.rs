@@ -1,7 +1,8 @@
 //! Bounded Research-only batch of independently compiled causal hypotheses.
 //!
-//! The batch is not a strategy optimizer: all declared variants are evaluated
-//! in caller order, and no holdout metric is consulted to select a winner.
+//! The batch freezes a deterministic, comparable *train-only* selection before
+//! evaluating any holdout. All declared variants still retain their independent
+//! OOS reports; their holdout results never enter the selection calculation.
 //! Sources are loaded and pinned by Research Service before this pure engine
 //! receives the bars. Each candidate reuses the normal next-open replay.
 use crate::{
@@ -10,14 +11,18 @@ use crate::{
     strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, ReplayExecution},
 };
 use okx_analysis::query_plan::{GraphVariant, MAX_GRAPH_GRID_VARIANTS};
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 /// Aggregate admission, in addition to the single-graph compiler's budget.
-/// Two replay passes (train and full-prefix holdout) consume at most twice
-/// these declared graph cells; accounting is deliberately conservative.
+/// The v1 OOS replays plus a distinct, comparable train-only score replay
+/// consume at most three times these declared graph cells.
 pub const MAX_GRAPH_GRID_DECLARED_CELLS: u64 = 8_000_000;
 /// Bound materialized equity/trade rows before creating the batch job.
 pub const MAX_GRAPH_GRID_RESULT_BAR_VARIANTS: u64 = 1_000_000;
+/// A very short train ledger can yield a numerically defined but scientifically
+/// meaningless Sharpe. Such a grid still has its descriptive OOS rows, but no
+/// automatic winner is declared.
+pub const MIN_GRAPH_GRID_SELECTION_TRAIN_BARS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct GraphGridCandidate {
@@ -137,15 +142,153 @@ pub struct GraphGridCandidateResult {
     pub oos: GraphOosResult,
 }
 
+/// One score obtained by replaying the train prefix only. Candidates with no
+/// observed execution remain visible but cannot win on a synthetic Sharpe=0.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridTrainCandidate {
+    pub variant_id: String,
+    pub graph_hash: String,
+    pub sharpe: f64,
+    pub turnover: f64,
+    pub trades: usize,
+    pub train_result_hash: String,
+    pub eligible: bool,
+    /// One-based among eligible variants; `None` means no training selection.
+    pub rank: Option<usize>,
+}
+
+/// This value is calculated and frozen *before* any holdout replay. Every
+/// candidate sees precisely the same train start, split, source and economics.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridTrainSelection {
+    pub common_train_start: usize,
+    pub split_index: usize,
+    pub train_dataset_hash: String,
+    /// Eligible candidates first (Sharpe descending, turnover ascending,
+    /// variant ID ascending), then ineligible candidates by ID ascending.
+    pub ranked: Vec<GraphGridTrainCandidate>,
+    pub selected_variant_id: Option<String>,
+    pub no_selection_reason: Option<String>,
+}
+
 pub struct GraphGridResult {
     pub declared_cells: u64,
     /// Each entry has the same immutable source, execution assumptions and
     /// 70/30 split; train warmup remains explicitly variant-dependent.
     pub candidates: Vec<GraphGridCandidateResult>,
+    pub selection: GraphGridTrainSelection,
+}
+
+/// Pure, bounded selection over *only* the training slice. The caller cannot
+/// inject a holdout summary, and perturbing bars at/after the split cannot
+/// change this result. Only the existing checked causal graph replay is used.
+pub fn select_graph_grid_train(
+    bars: &[Bar],
+    execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    cancel: &impl Fn() -> bool,
+) -> Result<GraphGridTrainSelection, String> {
+    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
+        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
+    }
+    let split = bars.len() * 7 / 10;
+    let common_train_start = admission
+        .candidates
+        .iter()
+        .map(|candidate| candidate.warmup_bars)
+        .max()
+        .ok_or("graph_grid:EMPTY_ADMISSION")?;
+    if split < common_train_start.saturating_add(2) || bars.len() - split < 2 {
+        return Err("graph_grid:INSUFFICIENT_COMMON_TRAIN_BARS".into());
+    }
+    let meaningful_window = split - common_train_start >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS;
+    let mut candidates = Vec::with_capacity(admission.candidates.len());
+    let mut train_dataset_hash: Option<String> = None;
+    for candidate in admission.candidates() {
+        if cancel() {
+            return Err("CANCELLED".into());
+        }
+        let replay = strategy_registry::replay_graph(
+            &bars[..split],
+            &GraphReplaySpec {
+                graph: candidate.graph.clone(),
+                execution: execution.clone(),
+            },
+            common_train_start,
+            split,
+            cancel,
+        )?;
+        if !replay.summary.sharpe.is_finite()
+            || !replay.summary.turnover.is_finite()
+            || replay.summary.turnover < 0.0
+        {
+            return Err("graph_grid:NONFINITE_TRAIN_SCORE".into());
+        }
+        if train_dataset_hash
+            .as_ref()
+            .is_some_and(|previous| previous != &replay.dataset_hash)
+        {
+            return Err("graph_grid:TRAIN_DATASET_HASH_MISMATCH".into());
+        }
+        train_dataset_hash = Some(replay.dataset_hash);
+        candidates.push(GraphGridTrainCandidate {
+            variant_id: candidate.variant_id.clone(),
+            graph_hash: candidate.graph_hash.clone(),
+            sharpe: replay.summary.sharpe,
+            turnover: replay.summary.turnover,
+            trades: replay.summary.trades,
+            train_result_hash: replay.hash,
+            eligible: meaningful_window && replay.summary.trades > 0,
+            rank: None,
+        });
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .eligible
+            .cmp(&left.eligible)
+            .then_with(|| {
+                if left.eligible {
+                    right
+                        .sharpe
+                        .total_cmp(&left.sharpe)
+                        .then_with(|| left.turnover.total_cmp(&right.turnover))
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .then_with(|| left.variant_id.cmp(&right.variant_id))
+    });
+    let mut next_rank = 0;
+    for candidate in &mut candidates {
+        if candidate.eligible {
+            next_rank += 1;
+            candidate.rank = Some(next_rank);
+        }
+    }
+    let selected_variant_id = candidates
+        .first()
+        .filter(|candidate| candidate.eligible)
+        .map(|candidate| candidate.variant_id.clone());
+    let no_selection_reason = if !meaningful_window {
+        Some("INSUFFICIENT_COMMON_TRAIN_BARS".into())
+    } else if selected_variant_id.is_none() {
+        Some("NO_ELIGIBLE_EXECUTED_TRADES".into())
+    } else {
+        None
+    };
+    Ok(GraphGridTrainSelection {
+        common_train_start,
+        split_index: split,
+        train_dataset_hash: train_dataset_hash.ok_or("graph_grid:EMPTY_ADMISSION")?,
+        ranked: candidates,
+        selected_variant_id,
+        no_selection_reason,
+    })
 }
 
 /// Execute a previously admitted batch against one immutable pinned dataset.
-/// No source fetch, catalog write, model selection or financial operation.
+/// No source fetch, catalog write or financial operation. Selection consumes
+/// only train bars and is frozen before executing the OOS reports.
 pub fn run_graph_grid(
     bars: &[Bar],
     execution: &ReplayExecution,
@@ -155,6 +298,7 @@ pub fn run_graph_grid(
     if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
         return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
     }
+    let selection = select_graph_grid_train(bars, execution, admission, cancel)?;
     let mut results = Vec::with_capacity(admission.candidates.len());
     for candidate in admission.candidates() {
         if cancel() {
@@ -182,6 +326,7 @@ pub fn run_graph_grid(
     Ok(GraphGridResult {
         declared_cells: admission.declared_cells,
         candidates: results,
+        selection,
     })
 }
 
@@ -268,6 +413,11 @@ mod tests {
         assert_eq!(result.candidates.len(), 100);
         assert_eq!(result.candidates[0].id, "v0");
         assert_eq!(result.candidates[99].id, "v99");
+        assert_eq!(result.selection.common_train_start, 2);
+        assert_eq!(result.selection.split_index, 84);
+        assert!(result.selection.no_selection_reason.is_none());
+        assert_eq!(result.selection.ranked.len(), 100);
+        assert_eq!(result.selection.ranked[0].rank, Some(1));
         assert!(result.candidates.iter().all(|entry| {
             entry.oos.policy.split_index == 84
                 && entry.oos.policy.test_score_start_index == 84
@@ -284,10 +434,115 @@ mod tests {
             bar.low *= 1.05;
         }
         let second = run_graph_grid(&mutated, &execution(), &admission, &|| false).unwrap();
+        assert_eq!(
+            serde_json::to_value(&result.selection).unwrap(),
+            serde_json::to_value(&second.selection).unwrap(),
+            "a changed OOS suffix must not influence the train-only ranking"
+        );
         for (left, right) in result.candidates.iter().zip(second.candidates.iter()) {
             assert_eq!(left.oos.train.hash, right.oos.train.hash);
             assert_eq!(left.oos.train.dataset_hash, right.oos.train.dataset_hash);
         }
+    }
+
+    fn rolling_template() -> GraphSignalSpec {
+        serde_json::from_value(json!({
+            "version":GRAPH_SIGNAL_VERSION,
+            "graph": {
+                "version":"okx.market.composition/v1",
+                "steps":[
+                    {"id":"smooth","op":"rolling_mean","input":"close","period":3},
+                    {"id":"buy","op":"greater_than","input":"smooth","threshold":50.0}
+                ],
+                "result_steps":["buy"]
+            },
+            "signal_step":"buy","target_if_true":1,"target_if_false":0,"missing":"hold"
+        }))
+        .unwrap()
+    }
+
+    fn rolling_variant(id: &str, period: u16) -> GraphVariant {
+        serde_json::from_value(json!({
+            "id":id,
+            "overrides":[{"step_id":"smooth","parameter":{"kind":"period","value":period}}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn different_warmups_share_one_train_horizon_and_tie_break_ignores_request_order() {
+        let fast = rolling_variant("zzz_fast", 3);
+        let slow = rolling_variant("aaa_slow", 9);
+        let admission =
+            preflight_graph_grid(&rolling_template(), &[fast.clone(), slow.clone()], 120).unwrap();
+        let selected =
+            select_graph_grid_train(&bars(), &execution(), &admission, &|| false).unwrap();
+        assert_eq!(selected.common_train_start, 9);
+        assert_eq!(selected.split_index, 84);
+        assert_eq!(
+            selected
+                .ranked
+                .iter()
+                .map(|row| row.rank)
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(2)]
+        );
+        assert_eq!(selected.selected_variant_id.as_deref(), Some("aaa_slow"));
+        assert_eq!(selected.ranked[0].variant_id, "aaa_slow");
+        assert_eq!(selected.ranked[1].variant_id, "zzz_fast");
+
+        let reverse = preflight_graph_grid(&rolling_template(), &[slow, fast], 120).unwrap();
+        let reordered =
+            select_graph_grid_train(&bars(), &execution(), &reverse, &|| false).unwrap();
+        assert_eq!(
+            serde_json::to_value(selected).unwrap(),
+            serde_json::to_value(reordered).unwrap(),
+            "the selection proof is not sensitive to caller order"
+        );
+    }
+
+    #[test]
+    fn no_trades_and_short_common_train_never_manufacture_a_winner() {
+        let no_trade =
+            preflight_graph_grid(&template(), &[variant(1, 1.0), variant(2, 2.0)], 120).unwrap();
+        let no_trade_result =
+            select_graph_grid_train(&bars(), &execution(), &no_trade, &|| false).unwrap();
+        assert_eq!(no_trade_result.selected_variant_id, None);
+        assert_eq!(
+            no_trade_result.no_selection_reason.as_deref(),
+            Some("NO_ELIGIBLE_EXECUTED_TRADES")
+        );
+        assert!(
+            no_trade_result
+                .ranked
+                .iter()
+                .all(|candidate| !candidate.eligible && candidate.rank.is_none())
+        );
+
+        let short = preflight_graph_grid(
+            &rolling_template(),
+            &[rolling_variant("small", 3), rolling_variant("long", 65)],
+            120,
+        )
+        .unwrap();
+        let short_result =
+            select_graph_grid_train(&bars(), &execution(), &short, &|| false).unwrap();
+        assert_eq!(short_result.common_train_start, 65);
+        assert_eq!(
+            short_result.split_index - short_result.common_train_start,
+            19
+        );
+        assert!(
+            short_result
+                .ranked
+                .iter()
+                .all(|candidate| !candidate.eligible)
+        );
+        assert_eq!(short_result.selected_variant_id, None);
+        assert_eq!(
+            short_result.no_selection_reason.as_deref(),
+            Some("INSUFFICIENT_COMMON_TRAIN_BARS")
+        );
     }
 
     #[test]

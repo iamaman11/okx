@@ -11,7 +11,10 @@ use okx_research::{ResearchArtifactStore, graph_signal::GraphSignalSpec, strateg
 use okx_research_protocol::strategy_contract::{GraphFragment, GraphVariant};
 use serde_json::{Value, json};
 
-const GRID_INPUT_SCHEMA: &str = "okx.research.graph-grid-input/v1";
+const GRID_INPUT_V1: &str = "okx.research.graph-grid-input/v1";
+const GRID_INPUT_V2: &str = "okx.research.graph-grid-input/v2";
+const LEGACY_SELECTION: &str = "predeclared_unranked_variants_no_holdout_selection";
+const TRAIN_SELECTION: &str = "train_only_common_window_sharpe_v1";
 const LEAF_INPUT_SCHEMA: &str = "okx.research.experiment-inputs/v1";
 
 /// A SHA-verified selected leaf with its complete immutable graph provenance.
@@ -48,8 +51,13 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let row = graph_grid_row(store, root, index)?;
     let grid_input_id = require_str(root, "experiment_artifact")?;
     let grid_input: Value = read_verified_result(store, grid_input_id)?;
-    if grid_input["schema"] != GRID_INPUT_SCHEMA
-        || grid_input["selection"] != "predeclared_unranked_variants_no_holdout_selection"
+    let selection_contract = match root["schema"].as_str() {
+        Some("okx.research.graph-grid/v1") => (GRID_INPUT_V1, LEGACY_SELECTION),
+        Some("okx.research.graph-grid/v2") => (GRID_INPUT_V2, TRAIN_SELECTION),
+        _ => return Err(mismatch()),
+    };
+    if grid_input["schema"] != selection_contract.0
+        || grid_input["selection"] != selection_contract.1
         || grid_input["trading_authority"] != false
         || grid_input["historical_publication_time_verified"] != false
         || grid_input["dataset_artifact"] != root["dataset_artifact"]
@@ -112,7 +120,7 @@ pub(super) fn verify_graph_grid_variant_lineage(
         || declared_cells > okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS
         || materialized_bar_variants > okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS
         || root["summary"]["variants_completed"] != json!(count)
-        || root["summary"]["selection"] != "predeclared_unranked_variants_no_holdout_selection"
+        || root["summary"]["selection"] != selection_contract.1
     {
         return Err(mismatch());
     }

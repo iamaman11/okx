@@ -93,8 +93,10 @@ const GRAPH_GRID_MAX_VARIANTS: usize = 100;
 const GRAPH_GRID_MAX_RESPONSE_BYTES: usize = 10_240;
 
 fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), String> {
-    if manifest["schema"] != "okx.research.graph-grid/v1"
-        || manifest["kind"] != "graph_grid"
+    if !matches!(
+        manifest["schema"].as_str(),
+        Some("okx.research.graph-grid/v1" | "okx.research.graph-grid/v2")
+    ) || manifest["kind"] != "graph_grid"
         || manifest["trading_authority"] != false
     {
         return Err("GRAPH_GRID_MANIFEST_INVALID".into());
@@ -118,6 +120,10 @@ fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), St
         || manifest["dataset_artifact"].as_str().is_none()
         || manifest["experiment_artifact"].as_str().is_none()
         || manifest["dataset_hash"].as_str().is_none()
+        || (manifest["schema"] == "okx.research.graph-grid/v2"
+            && manifest["selection_artifact"].as_str().is_none())
+        || (manifest["schema"] == "okx.research.graph-grid/v1"
+            && !manifest["selection_artifact"].is_null())
     {
         return Err("GRAPH_GRID_MANIFEST_INVALID".into());
     }
@@ -179,18 +185,26 @@ fn graph_grid_page(
         for index in 0..total {
             graph_grid_lineage::verify_graph_grid_variant_lineage(store, manifest, index)?;
         }
+        let selection_verified = if manifest["schema"] == "okx.research.graph-grid/v2" {
+            super::graph_grid_selection::verify_grid_train_selection(store, manifest)?;
+            true
+        } else {
+            false
+        };
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
             "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
             "dataset_hash":manifest["dataset_hash"],
             "dataset_artifact":manifest["dataset_artifact"],
             "experiment_artifact":manifest["experiment_artifact"],
+            "selection_artifact":manifest["selection_artifact"],
             "total_rows":total,
             "integrity":{
                 "quality":"partial","checksums_verified":true,
                 "row_references_verified":true,
                 "referenced_replay_roots_verified":true,
                 "variant_lineage_verified":true,
+                "train_selection_lineage_verified":selection_verified,
                 "source_manifest_verified":true,
                 "semantic_reexecution_verified":false,
                 "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
@@ -225,7 +239,8 @@ fn graph_grid_page(
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
         "summary":manifest["summary"],"dataset_hash":manifest["dataset_hash"],
         "experiment_artifact":manifest["experiment_artifact"],
-        "selection":"predeclared_unranked_variants_no_holdout_selection",
+        "selection":manifest["summary"]["selection"],
+        "selection_artifact":manifest["selection_artifact"],
         "semantic_reexecution_verified":false,"trading_authority":false
     });
     while rows.len() > 1

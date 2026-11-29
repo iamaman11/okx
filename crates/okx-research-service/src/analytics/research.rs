@@ -157,8 +157,8 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/518.8.graph-single-oos-v1",
         ),
         ResearchRequest::GraphGrid { .. } => (
-            "analytics/537.graph-grid-pinned-v1",
-            "analytics/semantic/537.graph-grid-pinned-v1",
+            "analytics/537.graph-grid-train-selection-v2",
+            "analytics/semantic/537.graph-grid-common-train-only-v2",
         ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",

@@ -3,6 +3,7 @@
 use super::{
     AnalyticsService,
     graph_grid_lineage::verify_graph_grid_variant_lineage,
+    graph_grid_selection::verify_grid_train_selection,
     jobs,
     result::{read_verified_result, verify_export_manifest},
 };
@@ -13,15 +14,16 @@ use serde_json::{Value, json};
 const MAX_REVISIONS: u64 = 256;
 const DECISION_V1: &str = "okx.research.decision/v1";
 const DECISION_V2: &str = "okx.research.decision/v2";
+const DECISION_V3: &str = "okx.research.decision/v3";
 
 /// The selected candidate is a leaf of the immutable GraphGrid job root.
-/// It is a manual annotation AFTER the caller has seen OOS results, not a
-/// train-only optimization, independent statistical selection or proof that
-/// the compared candidate was superior. It cannot authorize trading.
+/// Manual annotations remain distinct from an explicit immutable train-only
+/// selection. Neither constitutes statistical significance or trading authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum GraphVariantSelectionBasis {
     ManualPostOosAnnotation,
+    TrainOnlyDeterministicSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,8 @@ struct GraphVariantDecision {
     graph_hash: String,
     leaf_result: String,
     selection_basis: GraphVariantSelectionBasis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection_artifact: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +67,7 @@ impl AnalyticsService {
                 job_id,
                 result_id,
                 expected_decision_id,
+                selection_artifact,
                 name,
                 hypothesis,
                 status,
@@ -87,14 +92,33 @@ impl AnalyticsService {
                     if lineage.leaf_id != result_id {
                         return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
                     }
+                    if let Some(proof_id) = selection_artifact.as_deref() {
+                        if root["schema"] != "okx.research.graph-grid/v2"
+                            || root["selection_artifact"] != proof_id
+                        {
+                            return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
+                        }
+                        let proof = verify_grid_train_selection(&self.artifacts, &root)?;
+                        if proof["selected"]["leaf_result"] != result_id
+                            || proof["selected"]["variant_id"] != lineage.variant_id
+                            || proof["selected"]["graph_hash"] != lineage.graph_hash
+                        {
+                            return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
+                        }
+                    }
                     Some(GraphVariantDecision {
                         variant_id: lineage.variant_id,
                         graph_hash: lineage.graph_hash,
                         leaf_result: lineage.leaf_id,
-                        selection_basis: GraphVariantSelectionBasis::ManualPostOosAnnotation,
+                        selection_basis: if selection_artifact.is_some() {
+                            GraphVariantSelectionBasis::TrainOnlyDeterministicSelection
+                        } else {
+                            GraphVariantSelectionBasis::ManualPostOosAnnotation
+                        },
+                        selection_artifact: selection_artifact.clone(),
                     })
                 } else {
-                    if root_id != result_id {
+                    if root_id != result_id || selection_artifact.is_some() {
                         return Err("DECISION_RESULT_MISMATCH".into());
                     }
                     None
@@ -124,10 +148,10 @@ impl AnalyticsService {
                         return Err("DECISION_REVISION_LIMIT:256".into());
                     }
                     let record = Decision {
-                        schema: (if selected.is_some() {
-                            DECISION_V2
-                        } else {
-                            DECISION_V1
+                        schema: (match selected.as_ref() {
+                            Some(value) if value.selection_artifact.is_some() => DECISION_V3,
+                            Some(_) => DECISION_V2,
+                            None => DECISION_V1,
                         })
                         .into(),
                         job_id: job_id.clone(),
@@ -240,13 +264,17 @@ impl AnalyticsService {
             .ok_or("DECISION_PROVENANCE_UNAVAILABLE")?;
         if manifest["kind"] == "graph_grid" {
             // GraphGrid's full export has a different, bounded row-page shape
-            // than the historical 50-row replay and has no selection proof.
+            // than the historical 50-row replay; v2 has a separate selection proof.
             // Bind the experiment and dataset before reading source chunks;
             // the *selected leaf* gets the shared typed lineage proof below.
             let inputs: Value = read_verified_result(&self.artifacts, experiment)?;
-            if manifest["schema"] != "okx.research.graph-grid/v1"
-                || manifest["trading_authority"] != false
-                || inputs["schema"] != "okx.research.graph-grid-input/v1"
+            let expected_input = match manifest["schema"].as_str() {
+                Some("okx.research.graph-grid/v1") => "okx.research.graph-grid-input/v1",
+                Some("okx.research.graph-grid/v2") => "okx.research.graph-grid-input/v2",
+                _ => return Err("DECISION_PROVENANCE_MISMATCH".into()),
+            };
+            if manifest["trading_authority"] != false
+                || inputs["schema"] != expected_input
                 || inputs["dataset_artifact"] != manifest["dataset_artifact"]
                 || inputs["dataset_hash"] != manifest["dataset_hash"]
                 || manifest["variant_artifacts"].as_array().is_none()
@@ -298,7 +326,13 @@ impl AnalyticsService {
             let selected = record
                 .graph_variant
                 .as_ref()
-                .filter(|_| record.schema == DECISION_V2)
+                .filter(|selected| {
+                    if selected.selection_artifact.is_some() {
+                        record.schema == DECISION_V3
+                    } else {
+                        record.schema == DECISION_V2
+                    }
+                })
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
             let variants = root["variant_artifacts"]
                 .as_array()
@@ -308,10 +342,29 @@ impl AnalyticsService {
                 .position(|candidate| candidate.as_str() == Some(selected.leaf_result.as_str()))
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
             let lineage = verify_graph_grid_variant_lineage(&self.artifacts, &root, index)?;
+            let selection_valid = match (
+                &selected.selection_basis,
+                selected.selection_artifact.as_deref(),
+            ) {
+                (GraphVariantSelectionBasis::ManualPostOosAnnotation, None) => true,
+                (GraphVariantSelectionBasis::TrainOnlyDeterministicSelection, Some(proof_id)) => {
+                    if root["schema"] != "okx.research.graph-grid/v2"
+                        || root["selection_artifact"] != proof_id
+                    {
+                        false
+                    } else {
+                        let proof = verify_grid_train_selection(&self.artifacts, &root)?;
+                        proof["selected"]["leaf_result"] == selected.leaf_result
+                            && proof["selected"]["variant_id"] == selected.variant_id
+                            && proof["selected"]["graph_hash"] == selected.graph_hash
+                    }
+                }
+                _ => false,
+            };
             if selected.variant_id != lineage.variant_id
                 || selected.graph_hash != lineage.graph_hash
                 || selected.leaf_result != lineage.leaf_id
-                || selected.selection_basis != GraphVariantSelectionBasis::ManualPostOosAnnotation
+                || !selection_valid
             {
                 return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
             }

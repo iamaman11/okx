@@ -812,6 +812,12 @@ console.log('strategy_capital_schema_strict_and_tools_factored PASS');
 
 const decisionFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='record_decision')!;
 const decision=decisionFixture.positive;
+const pinnedSelection='sha256:'+'f'.repeat(64);
+fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
+ 'train-only selection artifact is accepted as optional pinned proof');
+for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
+ fail(!validTool('research',{...decision,selection_artifact:invalid}),
+  'selection proof rejects malformed or noncanonical SHA references');
 for(const status of ['accepted','rejected','deferred'])fail(validTool('research',{...decision,status}),`research annotation ${status}`);
 for(const [field,max]of [['name',128],['hypothesis',4096],['reason',2048]]as const){
  const negative=[{...decision,[field]:' '},{...decision,[field]:'x'.repeat(max+1)},{...decision,[field]:'я'.repeat(max)}];

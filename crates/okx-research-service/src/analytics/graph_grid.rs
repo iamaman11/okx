@@ -2,7 +2,8 @@
 //!
 //! Each candidate is the existing causal graph replay, not a new evaluator.
 //! Its result and exact inputs are published as independently inspectable
-//! immutable artifacts; the parent job only indexes these results.
+//! immutable artifacts. A separately SHA-pinned, train-only selection report
+//! never consults the holdout summaries, nor changes trading authority.
 use super::*;
 
 impl AnalyticsService {
@@ -99,7 +100,7 @@ impl AnalyticsService {
                 )?;
                 let grid_input = store
                     .publish_evidence(&json!({
-                        "schema":"okx.research.graph-grid-input/v1",
+                        "schema":"okx.research.graph-grid-input/v2",
                         "dataset_artifact":dataset_id,
                         "instrument":instrument,
                         "timeframe_ms":timeframe_ms,
@@ -109,7 +110,7 @@ impl AnalyticsService {
                         "variants":variants,
                         "fragment":fragment,
                         "execution":execution,
-                        "selection":"predeclared_unranked_variants_no_holdout_selection",
+                        "selection":"train_only_common_window_sharpe_v1",
                         "historical_publication_time_verified":false,
                         "trading_authority":false,
                     }))
@@ -223,8 +224,70 @@ impl AnalyticsService {
                     store.publish_evidence(&chunk).map(|pair|pair.0)
                         .map_err(|error|error.to_string())
                 }).collect::<Result<Vec<_>,String>>()?;
+                // This is a DAG, not a cycle: the independent selection report
+                // binds the immutable grid inputs and every candidate leaf and
+                // row page; the root then references its content-addressed ID.
+                // Selection was frozen in the pure engine before any holdout
+                // replay. The persisted report deliberately has NO holdout
+                // metric, even though descriptive holdout rows are available.
+                let train = &result.selection;
+                if train.common_train_start >= train.split_index
+                    || train.split_index >= bars.len()
+                {
+                    return Err("GRAPH_GRID_TRAIN_SELECTION_INVALID".into());
+                }
+                let candidates = train.ranked.iter().map(|candidate| {
+                    let position = rows.iter().position(|row| {
+                        row["variant_id"].as_str() == Some(candidate.variant_id.as_str())
+                            && row["graph_hash"].as_str() == Some(candidate.graph_hash.as_str())
+                    }).ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")?;
+                    Ok(json!({
+                        "variant_id":candidate.variant_id,
+                        "graph_hash":candidate.graph_hash,
+                        "leaf_result":leaf_ids[position],
+                        "sharpe":candidate.sharpe,
+                        "turnover":candidate.turnover,
+                        "trades":candidate.trades,
+                        "train_result_hash":candidate.train_result_hash,
+                        "eligible":candidate.eligible,
+                        "rank":candidate.rank,
+                    }))
+                }).collect::<Result<Vec<_>,&str>>()?;
+                let selected = train.selected_variant_id.as_ref().map(|id| {
+                    candidates.iter().find(|candidate| candidate["variant_id"] == *id)
+                        .map(|candidate| json!({
+                            "variant_id":candidate["variant_id"],
+                            "graph_hash":candidate["graph_hash"],
+                            "leaf_result":candidate["leaf_result"],
+                        }))
+                        .ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")
+                }).transpose()?;
+                let selection_artifact = store.publish_evidence(&json!({
+                    "schema":"okx.research.graph-grid-train-selection/v1",
+                    "grid_input_artifact":grid_input,
+                    "dataset_artifact":dataset_id,
+                    "dataset_hash":dataset_hash,
+                    "row_pages":row_pages,
+                    "variant_artifacts":leaf_ids,
+                    "total_rows":rows.len(),
+                    "declared_graph_cells":result.declared_cells,
+                    "common_train":{
+                        "start_index":train.common_train_start,
+                        "start_ms":bars[train.common_train_start].time,
+                        "split_index":train.split_index,
+                        "end_ms":bars[train.split_index].time,
+                        "train_dataset_hash":train.train_dataset_hash,
+                        "score_policy":"sharpe_desc_turnover_asc_variant_id_asc",
+                    },
+                    "candidates":candidates,
+                    "selected":selected,
+                    "no_selection_reason":train.no_selection_reason,
+                    "no_holdout_inputs_used":true,
+                    "semantic_reexecution_verified":false,
+                    "trading_authority":false,
+                })).map_err(|error|error.to_string())?.0;
                 store.publish_evidence(&json!({
-                    "schema":"okx.research.graph-grid/v1",
+                    "schema":"okx.research.graph-grid/v2",
                     "kind":"graph_grid",
                     "producer":producer,
                     "experiment_artifact":grid_input,
@@ -232,11 +295,13 @@ impl AnalyticsService {
                     "dataset_hash":dataset_hash,
                     "row_pages":row_pages,
                     "variant_artifacts":leaf_ids,
+                    "selection_artifact":selection_artifact,
                     "total_rows":rows.len(),
                     "declared_graph_cells":result.declared_cells,
                     "summary":{
                         "variants_completed":rows.len(),
-                        "selection":"predeclared_unranked_variants_no_holdout_selection",
+                        "selection":"train_only_common_window_sharpe_v1",
+                        "selected_variant_id":train.selected_variant_id,
                         "selection_warning":"exploratory_multiple_comparisons_not_statistical_significance",
                         "train_oos":"fixed_70_30",
                         "cross_variant_pnl_total":null,
