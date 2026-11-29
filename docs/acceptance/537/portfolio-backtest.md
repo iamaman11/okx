@@ -8,13 +8,57 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 
 | Action | Code/PR | Research Ready CI | Windows installed | Edge/live MCP | Physical Engine isolation |
 | --- | --- | --- | --- | --- | --- |
-| `research.portfolio_backtest` | **PENDING** | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
+| `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 
-Do not fill these cells from a local test or from a prior GraphGrid release.
-Each requires evidence for this exact Git tree/component. Code merged into
-`main` alone is not operational acceptance. **The P1-B1 end-to-end suite and
-Windows/Edge physical acceptance remain pending** until independently observed
-and recorded against the accepted release.
+These cells refer to the **exact accepted P1-B1 source tree**
+`fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
+`29a528629134c75941a099b361990b22467a96c9`. They are supported by
+independent Windows CI, CONTROL Research-only installation, guarded production
+Edge deployment, authenticated live Research execution and Windows Engine
+process inspection. See the [dated physical evidence on #537](https://github.com/iamaman11/okx/issues/537#issuecomment-7263675303).
+
+### Physical canary — 2026-11-30
+
+- Exactly two distinct, SHA-pinned closed-bar SPOT sources with shared USDT
+  quote and matching 120-hour grid: BTC-USDT
+  `sha256:32b7b422a6f3d9250cf40c60acf14312648e5278d8f03202d32d05a9ad2aefa4`
+  and ETH-USDT
+  `sha256:dec28734e65b591fbaffb0d6c5afb65d9d1413bfc82aeb44452272b4f6e3249c`.
+  Both source checksums are verified. The ETH dataset was independently
+  captured and exported through live Research job
+  `6eecab635a5ea5cb1bb93f6caf902f71f8c7bfecd3f3480e63258f1238d10dfb`.
+- Authenticated `research.portfolio_backtest` job
+  `b1035cf6dccf302bbb1de8c6f3884396dce51e97b1c72e3fd10c9f32aefe1468`
+  completed with immutable result
+  `sha256:30a52fc1bac2015f7c707f759c780d98ed19cb465fa59840d3d887f80244e0d4`.
+  The two native rolling-quantile graphs targeted at most 60% BTC and 40%
+  ETH, with unassigned capital in USDT. Assumed taker fee was 5 bps and
+  adverse slippage 2 bps; each 70/30 train/OOS phase started with fresh
+  10,000 USDT.
+- Modelled train: 51 fills, 31 rebalances, net PnL
+  `-439.5362781815762` USDT (-4.3954%). Modelled OOS: 30 fills,
+  17 rebalances, net PnL `+74.5008443891103` USDT (+0.7450%),
+  joint close-to-close max drawdown 1.5956%. The OOS 50/50 buy-and-hold
+  baseline returned -3.1645%; the all-cash baseline returned 0%.
+  These are outputs of this **one historical counterfactual simulation**,
+  not a trading recommendation or profitability forecast.
+- `result(view="summary"|"trades"|"equity")` returned readable, paginated
+  results (81 total modelled trades). The full immutable
+  `result(view="export")` verified **both** source checksums and
+  `semantic_reexecution_verified=true`, with exactly **two** verified replay
+  windows. Its overall `status=partial` / `integrity.quality=partial` is
+  **expected and retained** because historical candle publication time is
+  *not* verified; `reason_code=null` and the replay itself is proven.
+  Nonzero maker fee failed at the typed Edge boundary, and an exact
+  idempotent retry reused the original job/result.
+- The independently inspected Engine process kept PID `13048`, start time
+  `2026-11-29T16:04:10.8018553+03:00`, and executable SHA-256
+  `1afb9370c64d2b2db68fe6aeebddcdfdb55a653e3f52e65ea2420e0750d06031`
+  before and after Research-only install and live canary. No real orders
+  were issued; the result asserts `trading_authority=false` and
+  `side_effects=none`. The independent measurement verifies Engine
+  **process/binary identity**; it is not a byte-for-byte financial-SQLite
+  attestation or proof of historical venue fills.
 
 ## User result and deliberately narrow scope
 
