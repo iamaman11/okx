@@ -177,6 +177,38 @@ async fn result(service: &AnalyticsService, job_id: &str, view: ResearchResultVi
         .unwrap()
 }
 
+/// MCP responses must fit under the actual 12,288-byte transport ceiling,
+/// with enough envelope headroom for the action/result wrapper.
+fn assert_compact_wire_view(value: &Value, label: &str) {
+    let bytes = serde_json::to_vec(value).unwrap().len();
+    assert!(
+        bytes <= 12_000,
+        "P1-C1 {label} is {bytes} bytes; MCP response limit is 12288 bytes",
+    );
+}
+
+fn assert_compact_fold_economics(value: &Value, folds: usize, candidates: usize) {
+    let rows = value["validation"]["folds"].as_array().unwrap();
+    assert_eq!(rows.len(), folds);
+    for (index, fold) in rows.iter().enumerate() {
+        assert_eq!(fold["fold_index"].as_u64(), Some(index as u64));
+        assert!(fold["selected_id"].as_str().is_some());
+        // This is enough to audit the exact train-only ordering, rather than
+        // projecting kilobytes of redundant full train-ledger summaries.
+        let scores = fold["candidates"].as_array().unwrap();
+        assert_eq!(scores.len(), candidates);
+        for row in scores {
+            assert!(row["id"].as_str().is_some());
+            Decimal::from_str(row["train_net_pnl_exact"].as_str().unwrap()).unwrap();
+        }
+        // The chosen frozen OOS economic outcome remains visible without
+        // requiring the caller to hydrate immutable full replay evidence.
+        Decimal::from_str(
+            fold["selected_oos_summary"]["net_pnl_exact"].as_str().unwrap(),
+        ).unwrap();
+    }
+}
+
 /// Numeric oracle independent of the portfolio replay's internal Money:
 /// sum executed quote cashflows and base inventory from immutable fills,
 /// then reconstruct each NAV from external source closes. This runs over
@@ -291,6 +323,8 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     }
     let summary = result(&service, &job_id, ResearchResultView::Summary).await;
     assert_eq!(summary["validation"]["fold_count"], 3);
+    assert_compact_wire_view(&summary, "three-fold summary");
+    assert_compact_fold_economics(&summary, 3, 3);
     // Prove the new root kind traverses the existing heavy/RAM export gate;
     // all 4096 shared RAM permits are held until this witness releases them.
     let all_memory = service
@@ -314,6 +348,8 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
         .await
         .unwrap()
         .unwrap();
+    assert_compact_wire_view(&export, "three-fold export");
+    assert_compact_fold_economics(&export, 3, 3);
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(
         export["integrity"]["semantic_reexecution_windows_verified"],
@@ -346,6 +382,45 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     for child in manifest["fold_artifacts"].as_array().unwrap() {
         assert!(reachable.contains(child.as_str().unwrap()));
     }
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn maximum_fold_candidate_projection_stays_below_mcp_response_limit() {
+    let transport = RecordedGet::new(vec![]);
+    let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+    // 420 closed bars = 294 initial train + 126 OOS, so all four OOS folds
+    // meet the 30-observation minimum. The eight candidates include `base`.
+    let first = source(&service, "BTC-USDT", &candle_series(420, 100.0));
+    let second = source(&service, "ETH-USDT", &candle_series(420, 50.0));
+    let mut query = request("p1c1-maximum-projection", first, second);
+    if let ResearchRequest::PortfolioBacktest {
+        validation: Some(PortfolioValidationSpec::ExpandingWalkForward {
+            folds, candidates, ..
+        }), ..
+    } = &mut query {
+        *folds = 4;
+        *candidates = (0..7).map(|index| {
+            candidate(
+                &format!("alternative_{index}"),
+                2_000 + index * 500,
+                2_500 - index * 100,
+            )
+        }).collect();
+    }
+    assert!(query.valid());
+    let (job_id, _) = completed(&service, query).await;
+    let summary = result(&service, &job_id, ResearchResultView::Summary).await;
+    assert_compact_wire_view(&summary, "four-fold eight-candidate summary");
+    assert_compact_fold_economics(&summary, 4, 8);
+    let export = result(&service, &job_id, ResearchResultView::Export).await;
+    assert_compact_wire_view(&export, "four-fold eight-candidate export");
+    assert_compact_fold_economics(&export, 4, 8);
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 4);
+    assert_eq!(export["integrity"]["source_checksums_verified"], true);
+    assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }

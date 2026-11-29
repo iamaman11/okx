@@ -18,6 +18,10 @@ const BAD_ECONOMICS: &str = "PORTFOLIO_VALIDATION_RESULT_ECONOMIC_MISMATCH";
 const BAD_REEXECUTION: &str = "PORTFOLIO_VALIDATION_RESULT_SEMANTIC_REEXECUTION_MISMATCH";
 const MAX_FOLDS: usize = 4;
 const MAX_PAGE: usize = 20;
+// Edge's normal MCP response budget is 12_288 bytes including its envelope.
+// Keep this read-only result substantially below it at the protocol maxima
+// (four folds, eight train candidates), leaving space for Edge framing.
+const MAX_COMPACT_RESPONSE_BYTES: usize = 11_000;
 
 fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
     let required = [
@@ -148,6 +152,128 @@ fn metadata(job_id: &str, root_id: &str, expires_at_ms: Option<u64>, root: &Valu
         "quality":"counterfactual_historical_publication_unverified",
         "trading_authority":false,
     })
+}
+
+fn checked_text<'a>(value: &'a Value, field: &str, max_len: usize) -> Result<&'a str, String> {
+    value[field]
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= max_len)
+        .ok_or_else(|| BAD_ROOT.into())
+}
+
+fn checked_number(value: &Value, field: &str) -> Result<f64, String> {
+    value[field]
+        .as_f64()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| BAD_ROOT.into())
+}
+
+/// Stable, deliberately small public projection. Full Decimal ledger evidence,
+/// all original candidate summaries and exact replay hashes remain in the
+/// immutable root/fold artifacts, and Export checks all of them in full.
+fn compact_economics(summary: &Value) -> Result<Value, String> {
+    Ok(json!({
+        "net_pnl_exact":checked_text(summary, "net_pnl_exact", 48)?,
+        "return_fraction":checked_number(summary, "return_fraction")?,
+        "max_drawdown_fraction":checked_number(summary, "max_drawdown_fraction")?,
+        "trades":summary["trades"].as_u64().ok_or(BAD_ROOT)?,
+    }))
+}
+
+fn compact_source(source: &Value) -> Result<Value, String> {
+    let basis = &source["economic_basis"];
+    Ok(json!({
+        "instrument":checked_text(source, "instrument", 128)?,
+        "timeframe_ms":source["timeframe_ms"].as_u64().ok_or(BAD_ROOT)?,
+        "start_ms":source["start_ms"].as_u64().ok_or(BAD_ROOT)?,
+        "end_ms":source["end_ms"].as_u64().ok_or(BAD_ROOT)?,
+        "dataset_artifact":checked_text(source, "dataset_artifact", 80)?,
+        "dataset_hash":checked_text(source, "dataset_hash", 80)?,
+        "economic_basis":{
+            "product":checked_text(basis, "product", 16)?,
+            "base_asset":checked_text(basis, "base_asset", 32)?,
+            "quote_currency":checked_text(basis, "quote_currency", 32)?,
+            "historical_rules_verified":basis["historical_rules_verified"].as_bool().ok_or(BAD_ROOT)?,
+            "historical_fees_verified":basis["historical_fees_verified"].as_bool().ok_or(BAD_ROOT)?,
+        },
+    }))
+}
+
+fn compact_validation(root: &Value) -> Result<Value, String> {
+    let computed = &root["computed"];
+    let fold_summaries = computed["folds"].as_array().ok_or(BAD_ROOT)?;
+    let candidate_count = computed["candidate_count"].as_u64().ok_or(BAD_ROOT)?;
+    if !(2..=MAX_FOLDS).contains(&fold_summaries.len()) || !(2..=8).contains(&candidate_count) {
+        return Err(BAD_ROOT.into());
+    }
+    let mut folds = Vec::with_capacity(fold_summaries.len());
+    for fold in fold_summaries {
+        let candidates = fold["candidates"].as_array().ok_or(BAD_ROOT)?;
+        let stress = fold["stress"].as_array().ok_or(BAD_ROOT)?;
+        if candidates.len() != candidate_count as usize || stress.len() != 3 {
+            return Err(BAD_ROOT.into());
+        }
+        let mut ranked = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            ranked.push(json!({
+                "id":checked_text(candidate, "id", 32)?,
+                "train_net_pnl_exact":checked_text(candidate, "train_net_pnl_exact", 48)?,
+                "train_max_drawdown_fraction":checked_number(candidate, "train_max_drawdown_fraction")?,
+            }));
+        }
+        let selected = checked_text(fold, "selected_id", 32)?;
+        if !candidates.iter().any(|candidate| candidate["id"] == selected) {
+            return Err(BAD_ROOT.into());
+        }
+        let mut scenarios = Vec::with_capacity(stress.len());
+        for scenario in stress {
+            scenarios.push(json!({
+                "id":checked_text(scenario, "id", 32)?,
+                "taker_fee_bps":checked_number(scenario, "taker_fee_bps")?,
+                "slippage_bps":checked_number(scenario, "slippage_bps")?,
+                "oos_summary":{
+                    "net_pnl_exact":checked_text(&scenario["oos_summary"], "net_pnl_exact", 48)?,
+                },
+            }));
+        }
+        folds.push(json!({
+            "fold_index":fold["fold_index"].as_u64().ok_or(BAD_ROOT)?,
+            "train_start_index":fold["train_start_index"].as_u64().ok_or(BAD_ROOT)?,
+            "train_end_index":fold["train_end_index"].as_u64().ok_or(BAD_ROOT)?,
+            "oos_start_index":fold["oos_start_index"].as_u64().ok_or(BAD_ROOT)?,
+            "oos_end_index":fold["oos_end_index"].as_u64().ok_or(BAD_ROOT)?,
+            "selected_id":selected,
+            "candidates":ranked,
+            "selected_oos_summary":compact_economics(&fold["selected_oos_summary"])?,
+            "buy_hold_oos_summary":compact_economics(&fold["buy_hold_oos_summary"])?,
+            "cash_oos_return_fraction":checked_number(fold, "cash_oos_return_fraction")?,
+            "stress":scenarios,
+            "selection_uses_holdout":fold["selection_uses_holdout"].as_bool().ok_or(BAD_ROOT)?,
+        }));
+    }
+    Ok(json!({
+        "projection":"okx.research.spot-portfolio-validation-compact/v1",
+        "mode":computed["mode"],
+        "train_selection":computed["train_selection"],
+        "fold_capital":computed["fold_capital"],
+        "quote_currency":checked_text(computed, "quote_currency", 32)?,
+        "fold_count":computed["fold_count"].as_u64().ok_or(BAD_ROOT)?,
+        "candidate_count":candidate_count,
+        "tested_candidate_count":computed["tested_candidate_count"].as_u64().ok_or(BAD_ROOT)?,
+        "positive_oos_folds":computed["positive_oos_folds"].as_u64().ok_or(BAD_ROOT)?,
+        "beat_buy_hold_folds":computed["beat_buy_hold_folds"].as_u64().ok_or(BAD_ROOT)?,
+        "statistical_significance":computed["statistical_significance"],
+        "historical_publication_verified":false,
+        "folds":folds,
+    }))
+}
+
+fn bounded_response(response: Value) -> Result<Value, String> {
+    let bytes = serde_json::to_vec(&response).map_err(|_| BAD_ROOT)?;
+    if bytes.len() > MAX_COMPACT_RESPONSE_BYTES {
+        return Err("PORTFOLIO_VALIDATION_RESULT_RESPONSE_LIMIT".into());
+    }
+    Ok(response)
 }
 
 fn phase_len(fold: &Value, phase: &str, view: ResearchResultView) -> Result<usize, String> {
@@ -311,12 +437,12 @@ pub(super) fn project(
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            Ok(json!({
+            bounded_response(json!({
                 "view":"summary",
                 "metadata":metadata,
-                "validation":root["computed"],
-                "primary":root["primary"],
-                "secondary":root["secondary"],
+                "validation":compact_validation(root)?,
+                "primary":compact_source(&root["primary"])?,
+                "secondary":compact_source(&root["secondary"])?,
                 "side_effects":"none",
                 "next_cursor":null,
             }))
@@ -341,10 +467,10 @@ pub(super) fn project(
                     return Err(BAD_REEXECUTION.into());
                 }
             }
-            Ok(json!({
+            bounded_response(json!({
                 "view":"export",
                 "metadata":metadata,
-                "validation":root["computed"],
+                "validation":compact_validation(root)?,
                 "integrity":{
                     "quality":"partial",
                     "primary_source":primary,
@@ -398,6 +524,112 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_projection_fits_edge_at_four_folds_eight_candidates() {
+        let decimal = "9".repeat(29);
+        let economics = json!({
+            "final_nav_exact":decimal,
+            "net_pnl_exact":decimal,
+            "fees_exact":decimal,
+            "return_fraction":999_999_999.1234567,
+            "max_drawdown_fraction":0.9999999999999999,
+            "trades":32_768,
+        });
+        let candidates = (0..8).map(|index| json!({
+            "id":if index == 0 { "base".to_owned() } else { format!("candidate_{index:022}") },
+            "train_net_pnl_exact":decimal,
+            "train_max_drawdown_fraction":0.9999999999999999,
+        })).collect::<Vec<_>>();
+        let stresses = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
+            .iter().map(|id| json!({
+                "id":id,
+                "taker_fee_bps":999_999_999.1234567,
+                "slippage_bps":999_999_999.1234567,
+                "oos_summary":economics,
+            })).collect::<Vec<_>>();
+        let folds = (0..4).map(|index| json!({
+            "fold_index":index,
+            "train_start_index":10,
+            "train_end_index":8_000,
+            "oos_start_index":8_000,
+            "oos_end_index":8_192,
+            "selected_id":"base",
+            "candidates":candidates,
+            "selected_train_summary":economics,
+            "selected_oos_summary":economics,
+            "buy_hold_oos_summary":economics,
+            "cash_oos_return_fraction":0.0,
+            "stress":stresses,
+            "selection_uses_holdout":false,
+        })).collect::<Vec<_>>();
+        let source = json!({
+            "instrument":"LONG-BASE-INSTRUMENT-QUOTE",
+            "timeframe_ms":60_000,
+            "start_ms":1_000_000_000_000,
+            "end_ms":1_000_491_520_000,
+            "dataset_artifact":format!("sha256:{}", "b".repeat(64)),
+            "dataset_hash":format!("sha256:{}", "c".repeat(64)),
+            "economic_basis":{
+                "product":"spot",
+                "base_asset":"BASEASSET",
+                "quote_currency":"QUOTEASSET",
+                "historical_rules_verified":false,
+                "historical_fees_verified":false,
+            },
+        });
+        let root = json!({
+            "primary":source,"secondary":source,
+            "computed":{
+                "mode":"expanding_walk_forward",
+                "train_selection":"prefix_only",
+                "fold_capital":"independent_10000_quote_each",
+                "quote_currency":"QUOTEASSET",
+                "fold_count":4,"candidate_count":8,"tested_candidate_count":8,
+                "positive_oos_folds":4,"beat_buy_hold_folds":4,
+                "statistical_significance":"not_evaluated",
+                "folds":folds,
+            },
+        });
+        let validation = compact_validation(&root).unwrap();
+        assert_eq!(validation["folds"].as_array().unwrap().len(), 4);
+        assert_eq!(validation["folds"][3]["candidates"].as_array().unwrap().len(), 8);
+        let summary = bounded_response(json!({
+            "view":"summary",
+            "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
+            "validation":validation,
+            "primary":compact_source(&root["primary"]).unwrap(),
+            "secondary":compact_source(&root["secondary"]).unwrap(),
+            "side_effects":"none","next_cursor":null,
+        })).unwrap();
+        let summary_bytes = serde_json::to_vec(&summary).unwrap().len();
+        assert!(summary_bytes <= 12_000, "worst P1-C1 summary is {summary_bytes} bytes");
+        let export = bounded_response(json!({
+            "view":"export",
+            "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
+            "validation":compact_validation(&root).unwrap(),
+            "integrity":{
+                "quality":"partial",
+                "primary_source":{"artifact":source["dataset_artifact"],"dataset_hash":source["dataset_hash"],
+                    "bar_count":8_192,"checksum_verified":true,"publication_time_verified":false},
+                "secondary_source":{"artifact":source["dataset_artifact"],"dataset_hash":source["dataset_hash"],
+                    "bar_count":8_192,"checksum_verified":true,"publication_time_verified":false},
+                "fold_result_artifacts":(0..4).map(|_| format!("sha256:{}", "d".repeat(64))).collect::<Vec<_>>(),
+                "semantic_reexecution_verified":true,
+                "semantic_reexecution_windows_verified":4,
+                "source_checksums_verified":true,
+                "train_only_candidate_selection_verified":true,
+                "all_candidate_scores_verified":true,
+                "frozen_oos_cost_stress_verified":true,
+                "historical_publication_verified":false,
+                "statistical_significance_verified":false,
+                "reason_code":null,
+            },
+            "side_effects":"none","trading_authority":false,
+        })).unwrap();
+        let export_bytes = serde_json::to_vec(&export).unwrap().len();
+        assert!(export_bytes <= 12_000, "worst P1-C1 export is {export_bytes} bytes");
+    }
 
     fn replay() -> Value {
         json!({
