@@ -1410,6 +1410,27 @@
           {
             "properties": {
               "action": {
+                "const": "graph_grid_oos_multi_period_robustness"
+              },
+              "idempotency_key": {},
+              "sources": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 8,
+                "items": {
+                  "type": "object"
+                }
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "sources"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "compare_results"
               },
               "results": {

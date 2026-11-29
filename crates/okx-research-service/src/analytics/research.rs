@@ -172,6 +172,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/537.graph-grid-oos-temporal-attribution-v1",
             "analytics/semantic/537.graph-grid-oos-temporal-continuous-ledger-v1",
         ),
+        ResearchRequest::GraphGridOosMultiPeriodRobustness { .. } => (
+            "analytics/537.graph-grid-oos-multi-period-v1",
+            "analytics/semantic/537.graph-grid-oos-disjoint-equal-horizon-descriptive-v1",
+        ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",
             "analytics/semantic/518.6.lossless-float-replay-inputs-v1",
@@ -489,6 +493,15 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGridOosMultiPeriodRobustness { sources, .. } = &request {
+            let service = self.clone();
+            let sources = sources.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_oos_multi_period_robustness(&sources)
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -514,6 +527,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGridOosTemporalAttribution {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGridOosMultiPeriodRobustness {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -628,6 +644,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::GraphGridOosTemporalAttribution { .. }) {
                         return this.execute_graph_grid_oos_temporal_attribution(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }) {
+                        return this.execute_graph_grid_oos_multi_period_robustness(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

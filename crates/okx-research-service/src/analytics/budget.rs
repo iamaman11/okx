@@ -33,6 +33,11 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // native cap bounds their total work, bars and scenario count.
         return Ok(1024);
     }
+    if matches!(request, ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }) {
+        // At most eight compact content-addressed reports and their bounded
+        // lineage manifests. No candle pages, ledger replay or input cache.
+        return Ok(256);
+    }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
     }

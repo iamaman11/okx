@@ -728,6 +728,13 @@ pub enum ResearchRequest {
         idempotency_key: String,
         source: CompareResultRef,
     },
+    /// Descriptive, source-only robustness across 2–8 completed temporal OOS
+    /// artifacts. Research validates common economics and non-overlap; the
+    /// caller cannot choose a winner, costs, weights, windows or trade action.
+    GraphGridOosMultiPeriodRobustness {
+        idempotency_key: String,
+        sources: Vec<CompareResultRef>,
+    },
     /// Compare only immutable completed Research results whose provenance,
     /// time boundaries, OOS policy and economic assumptions are compatible.
     CompareResults {
@@ -917,6 +924,50 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_graph_grid_oos_multi_period_robustness(&self) -> Result<(), String> {
+        let Self::GraphGridOosMultiPeriodRobustness {
+            idempotency_key,
+            sources,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(
+                "research.graph_grid_oos_multi_period_robustness.idempotency_key:INVALID".into(),
+            );
+        }
+        if !(2..=8).contains(&sources.len()) {
+            return Err("research.graph_grid_oos_multi_period_robustness.sources:INVALID_COUNT".into());
+        }
+        let mut jobs = std::collections::BTreeSet::new();
+        let mut artifacts = std::collections::BTreeSet::new();
+        for (index, source) in sources.iter().enumerate() {
+            if !valid_job(&source.job_id)
+                || !source
+                    .job_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || !valid_artifact(&source.result_id)
+                || !source.result_id[7..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(format!(
+                    "research.graph_grid_oos_multi_period_robustness.sources[{index}]:INVALID_REFERENCE"
+                ));
+            }
+            if !jobs.insert(&source.job_id) || !artifacts.insert(&source.result_id) {
+                return Err("research.graph_grid_oos_multi_period_robustness.sources:DUPLICATE".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid_oos_temporal_attribution(&self) -> Result<(), String> {
         let Self::GraphGridOosTemporalAttribution {
             idempotency_key,
@@ -1584,6 +1635,9 @@ impl ResearchRequest {
             }
             Self::GraphGridOosTemporalAttribution { .. } => {
                 self.validate_graph_grid_oos_temporal_attribution().is_ok()
+            }
+            Self::GraphGridOosMultiPeriodRobustness { .. } => {
+                self.validate_graph_grid_oos_multi_period_robustness().is_ok()
             }
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
@@ -3599,5 +3653,100 @@ mod graph_grid_oos_temporal_attribution_contract_tests {
         let mut extra = source_only_request();
         extra["source"]["raw_rpc"] = json!("forbidden");
         assert!(serde_json::from_value::<ResearchRequest>(extra).is_err());
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_oos_multi_period_robustness_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn source(job: char, artifact: char) -> Value {
+        json!({
+            "job_id":job.to_string().repeat(64),
+            "result_id":format!("sha256:{}",artifact.to_string().repeat(64))
+        })
+    }
+
+    fn request() -> Value {
+        json!({
+            "action":"graph_grid_oos_multi_period_robustness",
+            "idempotency_key":"oos_multi_01",
+            "sources":[source('a','b'),source('c','d')]
+        })
+    }
+
+    #[test]
+    fn exact_two_to_eight_sha_bound_temporal_source_refs() {
+        let wire = request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(typed.validate_graph_grid_oos_multi_period_robustness(), Ok(()));
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+        let mut eight = request();
+        eight["sources"] = json!((0..8).map(|i| source(
+            char::from(b'a' + i), char::from(b'1' + i)
+        )).collect::<Vec<_>>());
+        assert!(serde_json::from_value::<ResearchRequest>(eight).unwrap().valid());
+    }
+
+    #[test]
+    fn malformed_references_duplicates_and_count_fail_prequeue() {
+        let mut cases = Vec::new();
+        let mut no_sources = request();
+        no_sources["sources"] = json!([]);
+        cases.push((no_sources, "sources:INVALID_COUNT"));
+        let mut one = request();
+        one["sources"] = json!([source('a','b')]);
+        cases.push((one, "sources:INVALID_COUNT"));
+        let mut nine = request();
+        nine["sources"] = json!((0..9).map(|i| source(
+            char::from(b'a' + i), char::from(b'1' + i)
+        )).collect::<Vec<_>>());
+        cases.push((nine, "sources:INVALID_COUNT"));
+        let mut duplicate = request();
+        duplicate["sources"][1] = source('a','b');
+        cases.push((duplicate, "sources:DUPLICATE"));
+        let mut same_job = request();
+        same_job["sources"][1] = source('a','d');
+        cases.push((same_job, "sources:DUPLICATE"));
+        let mut same_artifact = request();
+        same_artifact["sources"][1] = source('c','b');
+        cases.push((same_artifact, "sources:DUPLICATE"));
+        let mut invalid_job = request();
+        invalid_job["sources"][0]["job_id"] = json!("A".repeat(64));
+        cases.push((invalid_job, "sources[0]:INVALID_REFERENCE"));
+        let mut invalid_artifact = request();
+        invalid_artifact["sources"][0]["result_id"] = json!(format!("sha256:{}", "B".repeat(64)));
+        cases.push((invalid_artifact, "sources[0]:INVALID_REFERENCE"));
+        let mut key = request();
+        key["idempotency_key"] = json!("short");
+        cases.push((key, "idempotency_key:INVALID"));
+        for (value, reason) in cases {
+            let typed: ResearchRequest = serde_json::from_value(value).unwrap();
+            assert!(!typed.valid());
+            assert!(typed.validate_graph_grid_oos_multi_period_robustness().unwrap_err().ends_with(reason));
+        }
+    }
+
+    #[test]
+    fn no_post_hoc_period_weights_selection_costs_or_account_controls() {
+        for (field, value) in [
+            ("weights", json!([0.9,0.1])),
+            ("range", json!({"start_ms":0,"end_ms":1})),
+            ("scenarios", json!([])),
+            ("selected_variant_id", json!("best_holdout")),
+            ("rank_policy", json!("highest_return")),
+            ("costs", json!({"taker_fee_bps":0})),
+            ("data_mode", json!("historical_observed")),
+            ("account", json!("private")),
+        ] {
+            let mut bad = request();
+            bad[field] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());
+        }
+        let mut nested = request();
+        nested["sources"][0]["raw_rpc"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(nested).is_err());
     }
 }
