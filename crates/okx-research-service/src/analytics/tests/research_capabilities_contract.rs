@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn research_capabilities_fit_the_public_edge_response_budget() {
+    // Edge limits normal MCP responses to 12_288 bytes, including the native
+    // response envelope. Reserve 288 bytes for that envelope and request ID.
+    let capabilities = research_capabilities();
+    let bytes = serde_json::to_vec(&capabilities).expect("capabilities serialize");
+    assert!(
+        bytes.len() <= 12_000,
+        "research.capabilities has {} bytes before the Edge response envelope (12_000 max)",
+        bytes.len()
+    );
+    assert_eq!(
+        capabilities["graph_grid"]["available_result_views"],
+        json!(["summary", "variants", "export"])
+    );
+    assert!(
+        capabilities["graph_grid"]["oos"]
+            .as_str()
+            .unwrap()
+            .contains("variants_sha_bound_oos_comparison")
+    );
+}
+
+#[test]
 fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims() {
     let caps = &research_capabilities()["pair_residual_study"];
     assert_eq!(caps["action"], "pair_residual_study");
