@@ -145,7 +145,7 @@ fn valid_source(value: &GraphGridAnchorTransferSource) -> Result<(), String> {
             .ok()
             .and_then(|bars| bars.checked_mul(value.timeframe_ms))
             != value.oos_end_ms.checked_sub(value.oos_start_ms)
-        || (value.dataset_end_ms - value.dataset_start_ms) % value.timeframe_ms != 0
+        || !(value.dataset_end_ms - value.dataset_start_ms).is_multiple_of(value.timeframe_ms)
         || value.replay_code_version.is_empty()
         || value.replay_code_version.len() > 128
         || value.anchor_variant_id.is_empty()
