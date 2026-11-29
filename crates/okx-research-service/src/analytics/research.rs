@@ -141,6 +141,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",
         ),
+        ResearchRequest::PortfolioBacktest { .. } => (
+            "analytics/684.p1b1.spot-portfolio-v1",
+            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v1",
+        ),
         ResearchRequest::JointAnalysis { .. } => (
             "analytics/684.p1a1.joint-pinned-v1",
             "analytics/semantic/684.p1a1.joint-pinned-v1",
@@ -214,6 +218,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::JointGraphStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::PortfolioBacktest {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::PairResidualStudy {
@@ -351,6 +358,59 @@ impl AnalyticsService {
                 return Err("JOINT_GRAPH_CELLS_LIMIT".into());
             }
         }
+        // The two-spot model is an explicitly bounded full-semantic-export
+        // slice. Compile both existing causal graphs before durable admission
+        // and bind only the actual checked candle source ports. No second
+        // graph evaluator, historical publication claim or venue fallback.
+        if let ResearchRequest::PortfolioBacktest {
+            primary,
+            secondary,
+            primary_graph,
+            secondary_graph,
+            ..
+        } = &request
+        {
+            let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
+            if count > 8192 {
+                return Err("PORTFOLIO_BARS_LIMIT:8192".into());
+            }
+            let range = okx_analysis::time_series::ClosedRange::strict(
+                primary.start_ms,
+                primary.end_ms,
+                primary.timeframe_ms,
+            )
+            .map_err(|_| "PORTFOLIO_RANGE_INVALID")?;
+            let mut warmup = 0;
+            let mut cells = 0_u64;
+            for (index, (port, graph)) in [(primary, primary_graph), (secondary, secondary_graph)]
+                .into_iter()
+                .enumerate()
+            {
+                let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+                    graph,
+                    range.expected_bars,
+                )?;
+                warmup = warmup.max(needed);
+                cells = cells
+                    .checked_add(
+                        range
+                            .expected_bars
+                            .checked_mul(graph.graph.steps.len() as u64)
+                            .ok_or("PORTFOLIO_GRAPH_CELLS_LIMIT")?,
+                    )
+                    .ok_or("PORTFOLIO_GRAPH_CELLS_LIMIT")?;
+                for source in sources {
+                    source.bind(&port.instrument, range, index)?;
+                }
+            }
+            if cells > 8_000_000 {
+                return Err("PORTFOLIO_GRAPH_CELLS_LIMIT".into());
+            }
+            replay::graph_oos_policy(
+                usize::try_from(count).map_err(|_| "PORTFOLIO_BARS_LIMIT")?,
+                warmup,
+            )?;
+        }
         // Estimate the complete batch before SQL admission or fetching candles.
         // Large requests are rejected before any allocation or source I/O.
         let memory_mib = budget::estimated_mib(&request)?;
@@ -361,6 +421,9 @@ impl AnalyticsService {
             primary, secondary, ..
         }
         | ResearchRequest::JointGraphStudy {
+            primary, secondary, ..
+        }
+        | ResearchRequest::PortfolioBacktest {
             primary, secondary, ..
         }
         | ResearchRequest::PairResidualStudy {
@@ -561,6 +624,9 @@ impl AnalyticsService {
             | ResearchRequest::JointGraphStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::PortfolioBacktest {
+                idempotency_key, ..
+            }
             | ResearchRequest::PairResidualStudy {
                 idempotency_key, ..
             }
@@ -649,6 +715,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
                         return this.execute_joint_graph_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
+                        return this.execute_portfolio_backtest(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;

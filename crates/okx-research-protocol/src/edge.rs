@@ -369,6 +369,59 @@ mod edge_lanes_tests {
         let envelope: ResearchRequestEnvelope = serde_json::from_value(duplicate).unwrap();
         assert!(ResearchCommand::try_from(envelope).is_err());
     }
+
+    #[test]
+    fn portfolio_backtest_is_research_work_with_no_account_or_trade_authority() {
+        let graph = serde_json::json!({
+            "version":"okx.graph-signal/v1",
+            "graph":{"version":"okx.market.composition/v1",
+                     "steps":[{"id":"positive","op":"greater_than","input":"close","threshold":0.0}],
+                     "result_steps":["positive"]},
+            "signal_step":"positive", "target_if_true":1,"target_if_false":0,"missing":"hold"
+        });
+        let source = serde_json::json!({
+            "schema":REQUEST_SCHEMA,"request_id":"portfolio_edge_request_01","account":null,
+            "operation":{"type":"research","request":{
+                "action":"portfolio_backtest","idempotency_key":"portfolio_request_01",
+                "primary":{"instrument":"BTC-USDT","timeframe_ms":3_600_000,"start_ms":0,
+                           "end_ms":72_000_000,"artifact_id":format!("sha256:{}", "a".repeat(64))},
+                "secondary":{"instrument":"ETH-USDT","timeframe_ms":3_600_000,"start_ms":0,
+                             "end_ms":72_000_000,"artifact_id":format!("sha256:{}", "b".repeat(64))},
+                "primary_graph":graph,"secondary_graph":graph,
+                "primary_weights":{"on_true_bps":4000,"on_false_bps":0},
+                "secondary_weights":{"on_true_bps":3000,"on_false_bps":0},
+                "rules":{"primary_lot_size":"0.0001","secondary_lot_size":"0.0001",
+                         "min_notional_quote":"1"},
+                "costs":{"maker_fee_bps":0.0,"taker_fee_bps":5.0,"slippage_bps":2.0,
+                         "funding_mode":"zero_assumption"},
+                "data_mode":"counterfactual"
+            }}
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(source.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::PortfolioBacktest { .. })
+        ));
+
+        let mut account = source.clone();
+        account["account"] = serde_json::json!("private");
+        assert!(
+            ResearchCommand::try_from(
+                serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
+            )
+            .is_err()
+        );
+        let mut unknown = source.clone();
+        unknown["operation"]["request"]["execute"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(unknown).is_err());
+        let mut underfunded = source;
+        underfunded["operation"]["request"]["secondary_weights"]["on_true_bps"] =
+            serde_json::json!(7000);
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(underfunded).unwrap();
+        assert!(ResearchCommand::try_from(envelope).is_err());
+    }
 }
 
 impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
@@ -388,6 +441,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::GraphBacktest { .. },
             } => {
                 request.validate_graph_backtest()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::PortfolioBacktest { .. },
+            } => {
+                request.validate_portfolio_backtest()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {

@@ -35,6 +35,7 @@ mod pair_walk_forward;
 mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
+mod portfolio_backtest;
 mod research;
 mod resource_gate;
 mod resource_observation;
@@ -241,6 +242,8 @@ impl AnalyticsService {
             request.validate_joint_analysis()?;
         } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
             request.validate_joint_graph_study()?;
+        } else if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
+            request.validate_portfolio_backtest()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
             request.validate_pair_residual_study()?;
         } else if !request.valid() {
@@ -379,6 +382,35 @@ impl AnalyticsService {
             } => {
                 if limit == 0 || limit > 50 {
                     return Err("RESULT_PAGE_LIMIT:1..50".into());
+                }
+                // P1-B1 Export replays both complete graph streams, two money
+                // windows and two baselines. It already uses our CPU worker,
+                // but must also share the SAME heavy/RAM admission with jobs.
+                // Only the new portfolio kind enters this path; existing
+                // Result views and older export contracts remain unchanged.
+                let full_portfolio_export = if view == ResearchResultView::Export {
+                    let service = self.clone();
+                    let lookup = job_id.clone();
+                    self.cpu
+                        .run(Default::default(), move |_| {
+                            portfolio_backtest::is_portfolio_job(&service, &lookup)
+                        })
+                        .await?
+                } else {
+                    false
+                };
+                if full_portfolio_export {
+                    let cancel = Arc::new(cpu_executor::Cancel::default());
+                    let _lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
+                    let service = self.clone();
+                    return self
+                        .cpu
+                        .run(cancel, move |_| {
+                            service.result_page(job_id, cursor, limit, view)
+                        })
+                        .await;
                 }
                 let service = self.clone();
                 self.cpu
@@ -567,6 +599,8 @@ impl AnalyticsService {
             "source_grid_artifact",
             "source_cost_stress_artifact",
             "source_oos_cost_stress_artifact",
+            "train_result_artifact",
+            "oos_result_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
                 self.artifact_graph(child, seen)?;
@@ -622,6 +656,7 @@ impl AnalyticsService {
         // side merely because the manifest keeps them under named ports.
         if value["kind"] == "joint_series"
             || value["kind"] == "joint_graph"
+            || value["kind"] == "portfolio_backtest"
             || value["kind"] == "pair_return_residual"
             || value["kind"] == "pair_return_walk_forward"
             || value["kind"] == "pair_return_sensitivity"
@@ -629,6 +664,7 @@ impl AnalyticsService {
         {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
+                Some("portfolio_backtest") => "PORTFOLIO_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
                 Some("pair_return_sensitivity") => "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
@@ -668,6 +704,10 @@ mod artifact_job_fixtures;
 #[cfg(test)]
 #[path = "tests/pinned_replay.rs"]
 mod pinned_replay;
+
+#[cfg(test)]
+#[path = "tests/portfolio_backtest.rs"]
+mod portfolio_backtest_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]

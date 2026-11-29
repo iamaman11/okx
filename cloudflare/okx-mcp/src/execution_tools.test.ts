@@ -50,6 +50,20 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
   good.variants=[{id:'period3',overrides:[{step_id:'average',parameter:{kind:'period',value:3}}]}];
  }
+ if(tool==='research'&&good.action==='portfolio_backtest'){
+  good.primary={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:7200000,
+   artifact_id:'sha256:'+'a'.repeat(64)};
+  good.secondary={...good.primary,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)};
+  const predicate={version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',
+   steps:[{id:'above',op:'greater_than',input:'close',threshold:0}],result_steps:['above']},
+   signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
+  good.primary_graph=predicate;good.secondary_graph=predicate;
+  good.primary_weights={on_true_bps:4000,on_false_bps:0};
+  good.secondary_weights={on_true_bps:3000,on_false_bps:0};
+  good.rules={primary_lot_size:'0.001',secondary_lot_size:'0.001',min_notional_quote:'1'};
+  good.costs={maker_fee_bps:0,taker_fee_bps:5,slippage_bps:2,funding_mode:'zero_assumption'};
+  good.data_mode='counterfactual';
+ }
  if(tool==='research'&&good.action==='graph_grid_cost_stress'){
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
   good.scenarios=[{id:'fee_up',taker_fee_delta_bps:10,slippage_delta_bps:0}];
@@ -861,6 +875,49 @@ for(const [index,bad] of badJointGraph.entries())
 jointStudyFixture.positive=jointGraphStudy;
 // The richer refusals run above; keep the golden fixture compact with its
 // three standard negative cases instead of serializing fourteen full graphs.
+// P1-B1 shares the pinned SPOT cash ledger and cannot silently borrow, short,
+// trade on an unknown signal, read future bars or spend OOS to fit weights.
+const portfolioFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='portfolio_backtest')!;
+const portfolioBacktest=portfolioFixture.positive;
+fail(validTool('research',portfolioBacktest),'P1-B1 two pinned sources and bounded quote-cash weights admitted');
+fail(isExecutionMutation('research','portfolio_backtest'),'P1-B1 enqueues a Research-only job');
+const fullPortfolio={...portfolioBacktest,
+ primary_weights:{on_true_bps:7000,on_false_bps:4000},
+ secondary_weights:{on_true_bps:3000,on_false_bps:3000}};
+fail(validTool('research',fullPortfolio),'P1-B1 permits exact fully allocated cash budget');
+fail(validTool('research',{...portfolioBacktest,costs:{...portfolioBacktest.costs,
+ maker_fee_bps:0,taker_fee_bps:10000,slippage_bps:9999}}),
+ 'P1-B1 permits checked positive sell price and bounded full-fee stress');
+for(const [index,bad] of [
+ {...portfolioBacktest,primary:portfolioBacktest.secondary},
+ {...portfolioBacktest,secondary:{...portfolioBacktest.secondary,instrument:'ETH-USDC'}},
+ {...portfolioBacktest,secondary:{...portfolioBacktest.secondary,instrument:'ETH-USDT-SWAP'}},
+ {...portfolioBacktest,secondary:{...portfolioBacktest.secondary,timeframe_ms:300000}},
+ {...portfolioBacktest,secondary:{...portfolioBacktest.secondary,start_ms:60000}},
+ {...portfolioBacktest,secondary:{...portfolioBacktest.secondary,end_ms:7140000}},
+ {...portfolioBacktest,primary:{...portfolioBacktest.primary,end_ms:8193*60000},
+  secondary:{...portfolioBacktest.secondary,end_ms:8193*60000}},
+ {...portfolioBacktest,primary_weights:{on_true_bps:7001,on_false_bps:0},
+  secondary_weights:{on_true_bps:3000,on_false_bps:0}},
+ {...portfolioBacktest,primary_weights:{on_true_bps:10001,on_false_bps:0}},
+ {...portfolioBacktest,secondary_weights:{on_true_bps:0,on_false_bps:-1}},
+ {...portfolioBacktest,primary_graph:{...portfolioBacktest.primary_graph,target_if_true:-1}},
+ {...portfolioBacktest,primary_graph:{...portfolioBacktest.primary_graph,missing:'flat'}},
+ {...portfolioBacktest,primary_graph:{...portfolioBacktest.primary_graph,graph:{...portfolioBacktest.primary_graph.graph,
+  steps:[{id:'future',op:'forward_return_label',input:'close',period:1,when:'above'}]}}},
+ {...portfolioBacktest,rules:{...portfolioBacktest.rules,primary_lot_size:'0'}},
+ {...portfolioBacktest,rules:{...portfolioBacktest.rules,min_notional_quote:'-1'}},
+ {...portfolioBacktest,rules:{...portfolioBacktest.rules,secondary_lot_size:'1e-3'}},
+ {...portfolioBacktest,rules:{...portfolioBacktest.rules,minimum_fee:'0.01'}},
+ {...portfolioBacktest,costs:{...portfolioBacktest.costs,funding_mode:'observed'}},
+ {...portfolioBacktest,costs:{...portfolioBacktest.costs,slippage_bps:10000}},
+ {...portfolioBacktest,costs:{...portfolioBacktest.costs,taker_fee_bps:10000.001}},
+ {...portfolioBacktest,costs:{...portfolioBacktest.costs,maker_fee_bps:1}},
+ {...portfolioBacktest,costs:{...portfolioBacktest.costs,maker_fee_bps:10001}},
+ {...portfolioBacktest,data_mode:'historical_observed'},
+ {...portfolioBacktest,account:'private'},
+ {...portfolioBacktest,real_order:true},
+].entries())fail(!validTool('research',bad),`P1-B1 strict model/source/weights/resources negative ${index}`);
 // P1-A3: a return residual is a descriptive dimensionless Ratio, not a BTC
 // price minus an ETH price, fitted OLS beta, or a tradable two-leg portfolio.
 const pairFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pair_residual_study')!;
@@ -1245,15 +1302,36 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'published joint mode cannot imply historical availability');
    const rawJointGraph=tool.inputSchema.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
    const jointGraph=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
-   const publishedPredicate=jointGraph.properties.primary_graph;
-   fail(rawJointGraph.properties.primary_graph.$ref==='#/$defs/G'&&
-      rawJointGraph.properties.secondary_graph.$ref==='#/$defs/G'&&
+   const rawPrimary=Object.keys(rawJointGraph.properties.primary_graph).length===0?
+     tool.inputSchema.properties.primary_graph:rawJointGraph.properties.primary_graph;
+   const rawSecondary=Object.keys(rawJointGraph.properties.secondary_graph).length===0?
+     tool.inputSchema.properties.secondary_graph:rawJointGraph.properties.secondary_graph;
+   const publishedPredicate=Object.keys(jointGraph.properties.primary_graph).length===0?
+     expanded.properties.primary_graph:jointGraph.properties.primary_graph;
+   fail(rawPrimary.$ref==='#/$defs/G'&&
+      rawSecondary.$ref==='#/$defs/G'&&
       publishedPredicate.properties.target_if_true.const===1&&
       publishedPredicate.properties.target_if_false.const===0&&
       publishedPredicate.properties.missing.const==='hold'&&
       !publishedPredicate.properties.graph.properties.steps.items.properties.op.enum.includes('forward_return_label')&&
       JSON.stringify(jointGraph.properties.gate.enum)===JSON.stringify(['and','or']),
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
+   const portfolio=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='portfolio_backtest')!;
+   const pw=portfolio.properties.primary_weights,sw=portfolio.properties.secondary_weights;
+   const rules=portfolio.properties.rules,pcosts=portfolio.properties.costs;
+   fail(portfolio.additionalProperties===false&&
+     ['primary','secondary','primary_graph','secondary_graph','primary_weights',
+      'secondary_weights','rules','costs','data_mode'].every(field=>portfolio.required.includes(field))&&
+     pw.additionalProperties===false&&sw.additionalProperties===false&&
+     pw.properties.on_true_bps.maximum===10000&&
+     sw.properties.on_false_bps.maximum===10000&&
+     rules.additionalProperties===false&&rules.required.includes('min_notional_quote')&&
+     pcosts.additionalProperties===false&&
+     pcosts.properties.funding_mode.const==='zero_assumption'&&
+     pcosts.properties.maker_fee_bps.const===0&&
+     pcosts.properties.slippage_bps.maximum===9999&&
+     pcosts.properties.taker_fee_bps.maximum===10000,
+     'P1-B1 public schema retains exact cash weights, lot size and positive-fill fee limits');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
    const [fixed,train,diagnostic,walkForward,sensitivity,lagged]=model.oneOf;
