@@ -272,6 +272,15 @@ strictly earlier. The frozen training mean remains the OOS baseline, and
 negative OOS skill must not be hidden. Neither feature values nor labels may
 be forward-filled or shifted across gaps.
 
+The `research.result` `summary` readback is a **bounded page** of the immutable
+holdout sample (at most the stored first 25 and last 25 rows), not an unbounded
+array. `limit` requests at most 1–50 rows; the native service may return fewer
+to stay within the Edge response budget. Read `returned_rows`, `total_rows`
+and the signed `next_cursor` to traverse the entire stored sample in order.
+Every page verifies the complete source manifests and stored sample before
+returning any subset. The `export` view remains a compact integrity report,
+not a second source of sampled rows.
+
 This proves **causal closed-bar ordering only**. It does not prove venue
 publication latency, point-in-time availability to a real subscriber, or a
 profitably executable signal. The result must report

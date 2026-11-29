@@ -1,12 +1,21 @@
 //! Bounded immutable lagged-return OLS readback and negative tamper checks.
 //! A sampled checksum is not semantic replay of all aggregate statistics.
-use super::{pair_lagged, result::read_verified_result, result_integrity};
+use super::{cursor, pair_lagged, result::read_verified_result, result_integrity};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde_json::{Value, json};
 
 const INVALID: &str = "PAIR_LAGGED_RESULT_MANIFEST_INVALID";
 const BAD_SAMPLE: &str = "PAIR_LAGGED_RESULT_SAMPLE_INVALID";
+// Leave ample room for the Edge request/quality envelope (12_288 bytes).
+const SUMMARY_PAGE_BYTES: usize = 9_000;
+
+pub(super) struct Page<'a> {
+    pub root_id: &'a str,
+    pub cursor: Option<&'a cursor::Cursor>,
+    pub limit: u16,
+    pub signing_key: &'a [u8],
+}
 
 fn finite_or_null(value: &Value) -> bool {
     value.is_null() || value.as_f64().is_some_and(f64::is_finite)
@@ -328,10 +337,10 @@ pub(super) fn project(
     result_id: &str,
     expires_at_ms: Option<u64>,
     root: &Value,
-    cursor: Option<&str>,
+    page: Page<'_>,
     view: ResearchResultView,
 ) -> Result<Value, String> {
-    if cursor.is_some() {
+    if page.cursor.is_some() && view != ResearchResultView::Summary {
         return Err("INVALID_CURSOR".into());
     }
     let (primary, secondary) = checked_root(root)?;
@@ -339,7 +348,21 @@ pub(super) fn project(
     let checked_secondary = result_integrity::checked_port(store, secondary)?;
     let rows = checked_sample(store, root)?;
     match view {
-        ResearchResultView::Summary => Ok(json!({
+        ResearchResultView::Summary => {
+            if !(1..=50).contains(&page.limit) {
+                return Err("INVALID_LIMIT".into());
+            }
+            let offset = page.cursor.map_or(0, |token| token.offset);
+            if page.cursor.is_some() && offset >= rows.len() {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            let mut selected = rows
+                .iter()
+                .skip(offset)
+                .take(page.limit as usize)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut response = json!({
             "view":"summary",
             "schema":root["schema"],
             "job_id":job_id,
@@ -350,11 +373,45 @@ pub(super) fn project(
             "primary":primary,
             "secondary":secondary,
             "quality":root["quality"],
-            "rows":rows,
+            "rows":[],
+            "returned_rows":0,
             "sample_scope":root["sample_scope"],
             "total_rows":root["sample_rows"],
             "next_cursor":null,
-        })),
+            });
+            loop {
+                response["rows"] = json!(&selected);
+                response["returned_rows"] = json!(selected.len());
+                let next_offset = offset + selected.len();
+                response["next_cursor"] = if next_offset < rows.len() {
+                    json!(
+                        cursor::Cursor::new(
+                            job_id,
+                            page.root_id,
+                            result_id,
+                            view,
+                            next_offset,
+                            None,
+                        )
+                        .encode(page.signing_key)?
+                    )
+                } else {
+                    Value::Null
+                };
+                if serde_json::to_vec(&response)
+                    .map_err(|error| error.to_string())?
+                    .len()
+                    <= SUMMARY_PAGE_BYTES
+                {
+                    break;
+                }
+                if selected.len() <= 1 {
+                    return Err("RESULT_ROW_TOO_LARGE".into());
+                }
+                selected.pop();
+            }
+            Ok(response)
+        }
         ResearchResultView::Export => Ok(json!({
             "view":"export",
             "schema":pair_lagged::EXPORT_SCHEMA,
