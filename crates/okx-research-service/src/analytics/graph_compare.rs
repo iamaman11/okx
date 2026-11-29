@@ -5,8 +5,8 @@
 //! bounded semantic reexecution. A hash-verified artifact is not automatically
 //! a semantically verified backtest.
 use super::{
-    AnalyticsService, jobs, pinned_dataset,
-    result::{graph_grid_row, read_verified_result, verify_export_manifest},
+    AnalyticsService, graph_grid_lineage, jobs, pinned_dataset,
+    result::{read_verified_result, verify_export_manifest},
 };
 use okx_research_protocol::analytics::CompareResultRef;
 use serde_json::{Value, json};
@@ -247,15 +247,15 @@ impl AnalyticsService {
                     .iter()
                     .position(|id| id.as_str() == Some(reference.result_id.as_str()))
                     .ok_or("COMPARISON_RESULT_ID_MISMATCH")?;
-                let row = graph_grid_row(&self.artifacts, &root, index)?;
-                let leaf: Value = read_verified_result(&self.artifacts, &reference.result_id)?;
-                if leaf["summary"] != row["holdout"]["summary"]
-                    || leaf["dataset_hash"] != row["dataset_hash"]
-                    || leaf["graph_oos"]["holdout_range"] != row["holdout"]["range"]
-                {
+                let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
+                    &self.artifacts,
+                    &root,
+                    index,
+                )?;
+                if lineage.leaf_id != reference.result_id {
                     return Err("COMPARISON_GRAPH_GRID_INVALID".into());
                 }
-                leaf
+                lineage.leaf
             } else if root["kind"] == "research_batch" {
                 if reference.result_id != root_id {
                     return Err("COMPARISON_RESULT_ID_MISMATCH".into());
