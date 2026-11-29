@@ -23,16 +23,16 @@ fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(invalid)
 }
 
-struct VerifiedTemporalSource {
-    source_job_id: String,
-    source_root_id: String,
-    oos: graph_grid_oos_cost_stress::VerifiedOosSource,
-    native_cases: Vec<GraphGridOosTemporalSourceCase>,
-    source_oos_result_hash: String,
+pub(super) struct VerifiedTemporalSource {
+    pub(super) source_job_id: String,
+    pub(super) source_root_id: String,
+    pub(super) oos: graph_grid_oos_cost_stress::VerifiedOosSource,
+    pub(super) native_cases: Vec<GraphGridOosTemporalSourceCase>,
+    pub(super) source_oos_result_hash: String,
 }
 
 impl AnalyticsService {
-    fn verified_graph_grid_oos_temporal_source(
+    pub(super) fn verified_graph_grid_oos_temporal_source(
         &self,
         reference: &CompareResultRef,
     ) -> Result<VerifiedTemporalSource, String> {

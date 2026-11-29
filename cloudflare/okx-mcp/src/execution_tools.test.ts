@@ -60,6 +60,12 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  if(tool==='research'&&good.action==='graph_grid_oos_temporal_attribution'){
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
  }
+ if(tool==='research'&&good.action==='graph_grid_oos_multi_period_robustness'){
+  good.sources=[
+   {job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
+   {job_id:'c'.repeat(64),result_id:'sha256:'+'d'.repeat(64)},
+  ];
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -103,6 +109,41 @@ for(const [index,bad] of [
 ].entries()){
  fail(!validTool('research',bad),`OOS attribution forbids mutable split/selection/cost/source ${index}`);
  temporalFixture.negative.push(bad);
+}
+const multiOosFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_multi_period_robustness')!;
+const multiOos=multiOosFixture.positive;
+fail(validTool('research',multiOos),'multi-period OOS robustness accepts immutable temporal source references');
+fail(isExecutionMutation('research','graph_grid_oos_multi_period_robustness'),
+ 'multi-period robustness persists a separate asynchronous Research job');
+const eightSources=Array.from({length:8},(_,i)=>({
+ job_id:String(i).repeat(64),result_id:'sha256:'+String(i).repeat(64),
+}));
+fail(validTool('research',{...multiOos,sources:eightSources}),
+ 'multi-period OOS accepts eight independent immutable source refs');
+for(const [index,bad] of [
+ {...multiOos,sources:[]},
+ {...multiOos,sources:multiOos.sources.slice(0,1)},
+ {...multiOos,sources:[...eightSources,eightSources[0]]},
+ {...multiOos,sources:[multiOos.sources[0],multiOos.sources[0]]},
+ {...multiOos,sources:[multiOos.sources[0],{...multiOos.sources[1],job_id:multiOos.sources[0].job_id}]},
+ {...multiOos,sources:[multiOos.sources[0],{...multiOos.sources[1],result_id:multiOos.sources[0].result_id}]},
+ {...multiOos,sources:[{...multiOos.sources[0],job_id:'bad'},multiOos.sources[1]]},
+ {...multiOos,sources:[{...multiOos.sources[0],job_id:'A'.repeat(64)},multiOos.sources[1]]},
+ {...multiOos,sources:[{...multiOos.sources[0],result_id:'sha256:'+'B'.repeat(64)},multiOos.sources[1]]},
+ {...multiOos,sources:[{...multiOos.sources[0],raw_rpc:'forbidden'},multiOos.sources[1]]},
+ {...multiOos,idempotency_key:'short'},
+ {...multiOos,idempotency_key:'invalid key'},
+ {...multiOos,weights:[0.5,0.5]},
+ {...multiOos,segments:[0,20]},
+ {...multiOos,variants:[]},
+ {...multiOos,scenarios:[{id:'retuned'}]},
+ {...multiOos,selected_variant_id:'oos_best'},
+ {...multiOos,costs:{taker_fee_bps:0}},
+ {...multiOos,data_mode:'historical_observed'},
+ {...multiOos,account:'private'},
+].entries()){
+ fail(!validTool('research',bad),`multi-period OOS rejects duplicated/malformed source and retrospective controls ${index}`);
+ multiOosFixture.negative.push(bad);
 }
 fail(validTool('research',oosCostStress),'OOS cost-stress accepts a canonical completed cost-stress result reference');
 fail(isExecutionMutation('research','graph_grid_oos_cost_stress'),
@@ -611,6 +652,7 @@ const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.prope
 const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
 const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
 const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution');
+const publishedMultiOos=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_multi_period_robustness');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -645,6 +687,18 @@ fail(publishedOosTemporal.required.includes('idempotency_key')&&
  !('costs' in publishedOosTemporal.properties)&&
  !('graph_signal' in publishedOosTemporal.properties),
  'published OOS temporal attribution has a fixed native policy and frozen source-only request');
+fail(publishedMultiOos.required.includes('idempotency_key')&&
+ publishedMultiOos.required.includes('sources')&&
+ publishedMultiOos.properties.sources.type==='array'&&
+ publishedMultiOos.properties.sources.minItems===2&&
+ publishedMultiOos.properties.sources.maxItems===8&&
+ !('weights' in publishedMultiOos.properties)&&
+ !('segments' in publishedMultiOos.properties)&&
+ !('variants' in publishedMultiOos.properties)&&
+ !('scenarios' in publishedMultiOos.properties)&&
+ !('costs' in publishedMultiOos.properties)&&
+ !('selected_variant_id' in publishedMultiOos.properties),
+ 'published OOS multi-period contract accepts only SHA-bound sources, no post-hoc optimisation');
 const fragmentStep=gridSeed.graph_signal.graph.steps[0];
 const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
 fail(validTool('research',{...gridSeed,fragment}),
@@ -1020,8 +1074,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.403',
- 'model-visible OOS temporal attribution requires a new MCP contract release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.404',
+ 'model-visible OOS multi-period robustness requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
@@ -1077,7 +1131,8 @@ for(const tool of PUBLIC_TOOLS as any[]){
   })):tool.name==='research'?expanded.oneOf.map((branch:any)=>({
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
       [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
-       (field==='results'&&branch.properties.action.const==='compare_results')?
+       (field==='results'&&branch.properties.action.const==='compare_results')||
+       (field==='sources'&&branch.properties.action.const==='graph_grid_oos_multi_period_robustness')?
         ACTION_SCHEMAS.research.find((s:any)=>s.properties.action.const===branch.properties.action.const)!.properties[field]:
         (Object.keys(rule as object).length===0?expanded.properties[field]:rule)])),
     // Restore the discriminator required by the public root, including the

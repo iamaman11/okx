@@ -2166,6 +2166,384 @@
   },
   {
     "tool": "research",
+    "action": "graph_grid_oos_multi_period_robustness",
+    "positive": {
+      "action": "graph_grid_oos_multi_period_robustness",
+      "idempotency_key": "command_0001",
+      "sources": [
+        {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": []
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "0000000000000000000000000000000000000000000000000000000000000000",
+            "result_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          {
+            "job_id": "1111111111111111111111111111111111111111111111111111111111111111",
+            "result_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          {
+            "job_id": "2222222222222222222222222222222222222222222222222222222222222222",
+            "result_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          {
+            "job_id": "3333333333333333333333333333333333333333333333333333333333333333",
+            "result_id": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+          },
+          {
+            "job_id": "4444444444444444444444444444444444444444444444444444444444444444",
+            "result_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+          },
+          {
+            "job_id": "5555555555555555555555555555555555555555555555555555555555555555",
+            "result_id": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+          },
+          {
+            "job_id": "6666666666666666666666666666666666666666666666666666666666666666",
+            "result_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          {
+            "job_id": "7777777777777777777777777777777777777777777777777777777777777777",
+            "result_id": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+          },
+          {
+            "job_id": "0000000000000000000000000000000000000000000000000000000000000000",
+            "result_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "bad",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "raw_rpc": "forbidden"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "short",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "invalid key",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "weights": [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "segments": [
+          0,
+          20
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "variants": []
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "scenarios": [
+          {
+            "id": "retuned"
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "selected_variant_id": "oos_best"
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "costs": {
+          "taker_fee_bps": 0
+        }
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "data_mode": "historical_observed"
+      },
+      {
+        "action": "graph_grid_oos_multi_period_robustness",
+        "idempotency_key": "command_0001",
+        "sources": [
+          {
+            "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "job_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "result_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        ],
+        "account": "private"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "compare_results",
     "positive": {
       "action": "compare_results",

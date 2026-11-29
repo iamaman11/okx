@@ -297,6 +297,41 @@ mod edge_lanes_tests {
         forbidden["operation"]["request"]["segment_count"] = serde_json::json!(2);
         assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
     }
+
+    #[test]
+    fn oos_multi_period_is_research_work_with_only_immutable_temporal_sources() {
+        let wire = serde_json::json!({
+            "schema":REQUEST_SCHEMA,
+            "request_id":"oos_multi_edge_01",
+            "account":null,
+            "operation":{
+                "type":"research",
+                "request":{
+                    "action":"graph_grid_oos_multi_period_robustness",
+                    "idempotency_key":"oos_multi_01",
+                    "sources":[
+                        {"job_id":"a".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))},
+                        {"job_id":"c".repeat(64),"result_id":format!("sha256:{}","d".repeat(64))}
+                    ]
+                }
+            }
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::GraphGridOosMultiPeriodRobustness { .. })
+        ));
+
+        let mut forbidden = wire.clone();
+        forbidden["operation"]["request"]["winner_id"] = serde_json::json!("oos_best");
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
+        let mut malformed = wire;
+        malformed["operation"]["request"]["sources"][0]["job_id"] = serde_json::json!("bad");
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(malformed).unwrap();
+        assert!(ResearchCommand::try_from(envelope).is_err());
+    }
 }
 
 impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
@@ -340,6 +375,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::GraphGridOosTemporalAttribution { .. },
             } => {
                 request.validate_graph_grid_oos_temporal_attribution()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGridOosMultiPeriodRobustness { .. },
+            } => {
+                request.validate_graph_grid_oos_multi_period_robustness()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {

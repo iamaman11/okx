@@ -14,6 +14,7 @@ mod graph_grid_deep_proof;
 mod graph_grid_lineage;
 mod graph_grid_oos_cost_stress;
 mod graph_grid_oos_diagnostics;
+mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 pub mod jobs;
@@ -226,6 +227,11 @@ impl AnalyticsService {
             ResearchRequest::GraphGridOosTemporalAttribution { .. }
         ) {
             request.validate_graph_grid_oos_temporal_attribution()?;
+        } else if matches!(
+            &request,
+            ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }
+        ) {
+            request.validate_graph_grid_oos_multi_period_robustness()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -578,6 +584,20 @@ impl AnalyticsService {
                 self.artifact_graph(child, seen)?;
             }
         }
+        // Multi-period descriptive reports own every SHA-bound temporal
+        // source and its full transitive GraphGrid/train/OOS provenance.
+        if value["kind"] == "graph_grid_oos_multi_period_robustness" {
+            let sources = value["sources"]
+                .as_array()
+                .filter(|rows| (2..=8).contains(&rows.len()))
+                .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
+            for source in sources {
+                let child = source["result_artifact"]
+                    .as_str()
+                    .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(child, seen)?;
+            }
+        }
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
@@ -653,6 +673,10 @@ mod graph_grid_oos_cost_stress_tests;
 #[cfg(test)]
 #[path = "tests/graph_grid_oos_temporal_attribution.rs"]
 mod graph_grid_oos_temporal_attribution_tests;
+
+#[cfg(test)]
+#[path = "tests/graph_grid_oos_multi_period.rs"]
+mod graph_grid_oos_multi_period_tests;
 
 #[cfg(test)]
 #[path = "tests/graph_grid_selection.rs"]
