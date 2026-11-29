@@ -212,8 +212,14 @@ async fn two_spot_shared_cash_oos_export_and_signed_paging_without_market_reads(
 
     let export = view(&service, &job_id, ResearchResultView::Export, None).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
-    assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 2);
-    assert_eq!(export["integrity"]["historical_publication_verified"], false);
+    assert_eq!(
+        export["integrity"]["semantic_reexecution_windows_verified"],
+        2
+    );
+    assert_eq!(
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
     assert!(transport.routes.lock().unwrap().is_empty());
     let (retry_id, retry_artifact) = completed(&service, request).await;
     assert_eq!(retry_id, job_id);
@@ -239,11 +245,7 @@ async fn future_suffix_changes_only_oos_and_bad_sha_is_rejected_before_sql() {
     changed[39] = 55.0;
     let (changed_eth, _) = publish(&service, "ETH-USDT", &bars(&changed));
     let (_, a) = completed(&service, request("portfolio-prefix-a", &btc, &eth)).await;
-    let (_, b) = completed(
-        &service,
-        request("portfolio-prefix-b", &btc, &changed_eth),
-    )
-    .await;
+    let (_, b) = completed(&service, request("portfolio-prefix-b", &btc, &changed_eth)).await;
     let a: Value = service.artifacts.read_evidence_json(&a).unwrap();
     let b: Value = service.artifacts.read_evidence_json(&b).unwrap();
     assert_eq!(a["train_hash"], b["train_hash"]);
@@ -255,7 +257,13 @@ async fn future_suffix_changes_only_oos_and_bad_sha_is_rejected_before_sql() {
     if let ResearchRequest::PortfolioBacktest { secondary, .. } = &mut invalid {
         secondary.timeframe_ms *= 5;
     }
-    assert!(service.research(invalid).await.unwrap_err().contains("EXACT_GRID_REQUIRED"));
+    assert!(
+        service
+            .research(invalid)
+            .await
+            .unwrap_err()
+            .contains("EXACT_GRID_REQUIRED")
+    );
     assert_eq!(service.jobs.snapshot().len(), before);
     std::fs::write(page, b"corrupted immutable source").unwrap();
     let error = service
@@ -278,18 +286,16 @@ async fn full_semantic_exports_share_existing_research_heavy_lease() {
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let (btc, _) = publish(&service, "BTC-USDT", &bars(&[100.0; 40]));
     let (eth, _) = publish(&service, "ETH-USDT", &bars(&[50.0; 40]));
-    let (id, _) = completed(
-        &service,
-        request("portfolio-export-bounded", &btc, &eth),
-    )
-    .await;
+    let (id, _) = completed(&service, request("portfolio-export-bounded", &btc, &eth)).await;
     // Two simulated heavy Research owners occupy BOTH existing permits.
     // Export must wait rather than becoming an unbounded parallel replay.
     let held = service.heavy.clone().acquire_many_owned(2).await.unwrap();
     let mut pending = Box::pin(view(&service, &id, ResearchResultView::Export, None));
-    assert!(tokio::time::timeout(Duration::from_millis(30), &mut pending)
-        .await
-        .is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut pending)
+            .await
+            .is_err()
+    );
     drop(held);
     let export = tokio::time::timeout(Duration::from_secs(10), pending)
         .await
@@ -302,7 +308,10 @@ async fn full_semantic_exports_share_existing_research_heavy_lease() {
     assert_eq!(a["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(b["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(service.heavy.available_permits(), 2);
-    assert_eq!(service.research_memory.available_permits(), budget::MEMORY_TOTAL_MIB as usize);
+    assert_eq!(
+        service.research_memory.available_permits(),
+        budget::MEMORY_TOTAL_MIB as usize
+    );
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
@@ -363,29 +372,52 @@ async fn retention_preserves_both_port_sources_and_full_export_across_restart() 
         .unwrap()
         .0;
     let old_id = "8".repeat(64);
-    service.jobs.enqueue("portfolio-old-shared".into(), old_id.clone()).unwrap();
     service
         .jobs
-        .update(&old_id, jobs::State::Completed, Some(shared_root.clone()), None)
+        .enqueue("portfolio-old-shared".into(), old_id.clone())
+        .unwrap();
+    service
+        .jobs
+        .update(
+            &old_id,
+            jobs::State::Completed,
+            Some(shared_root.clone()),
+            None,
+        )
         .unwrap();
     let future = jiff::Timestamp::now().as_millisecond().max(0) as u64 + 8 * 86_400_000;
     assert_eq!(service.apply_retention(future).unwrap(), 1);
     assert!(service.artifacts.read_evidence(&shared_root).is_err());
     assert!(service.artifacts.read_evidence(&btc.artifact_id).is_ok());
     assert!(service.artifacts.read_evidence(&eth.artifact_id).is_ok());
+    // Completed is persisted before the asynchronous Research owner drops its
+    // runner guard and final service clone. Drain that owner before reopening
+    // the same root; retaining the exclusive SQLite lock while it is alive
+    // is intentional production behavior, not a restart failure.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.begin_drain().await.unwrap().active_jobs != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     drop(service);
 
     let restarted = AnalyticsService::new(root.clone(), transport.client()).unwrap();
     let export = view(&restarted, &id, ResearchResultView::Export, None).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
-    assert!(restarted
-        .artifacts
-        .read_evidence(manifest["train_result_artifact"].as_str().unwrap())
-        .is_ok());
-    assert!(restarted
-        .artifacts
-        .read_evidence(manifest["oos_result_artifact"].as_str().unwrap())
-        .is_ok());
+    assert!(
+        restarted
+            .artifacts
+            .read_evidence(manifest["train_result_artifact"].as_str().unwrap())
+            .is_ok()
+    );
+    assert!(
+        restarted
+            .artifacts
+            .read_evidence(manifest["oos_result_artifact"].as_str().unwrap())
+            .is_ok()
+    );
     restarted.pin_job(&id, false).unwrap();
     assert_eq!(restarted.apply_retention(future).unwrap(), 1);
     for artifact in [manifest_id, btc.artifact_id, eth.artifact_id] {

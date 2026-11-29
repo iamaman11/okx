@@ -34,8 +34,8 @@ mod pair_sources;
 mod pair_walk_forward;
 mod pair_walk_forward_result;
 mod pinned_dataset;
-mod portfolio_backtest;
 pub mod planner;
+mod portfolio_backtest;
 mod research;
 mod resource_gate;
 mod resource_observation;
@@ -401,17 +401,15 @@ impl AnalyticsService {
                 };
                 if full_portfolio_export {
                     let cancel = Arc::new(cpu_executor::Cancel::default());
-                    let _lease = resource_gate::acquire(
-                        &self.heavy,
-                        &self.research_memory,
-                        256,
-                        &cancel,
-                    )
-                    .await?;
+                    let _lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
                     let service = self.clone();
                     return self
                         .cpu
-                        .run(cancel, move |_| service.result_page(job_id, cursor, limit, view))
+                        .run(cancel, move |_| {
+                            service.result_page(job_id, cursor, limit, view)
+                        })
                         .await;
                 }
                 let service = self.clone();

@@ -4,9 +4,10 @@
 //! the production ledger's arithmetic as their expected-value oracle).
 //! All fixture amounts below are closed-form values in quote currency.
 
-use okx_research::portfolio_replay::replay_portfolio;
+use okx_research::portfolio_replay::{
+    PortfolioReplayRules, PortfolioTargetExposure, replay_portfolio,
+};
 use okx_research::strategy_registry::Bar;
-use okx_research_protocol::analytics::{PortfolioExecutionRules, TargetExposureV1};
 use serde_json::{Value, to_value};
 
 const HOUR: u64 = 3_600_000;
@@ -23,16 +24,16 @@ fn bar(index: u64, open: f64, close: f64) -> Bar {
     }
 }
 
-fn rules(lot: &str, minimum: &str) -> PortfolioExecutionRules {
-    PortfolioExecutionRules {
+fn rules(lot: &str, minimum: &str) -> PortfolioReplayRules {
+    PortfolioReplayRules {
         primary_lot_size: lot.into(),
         secondary_lot_size: lot.into(),
         min_notional_quote: minimum.into(),
     }
 }
 
-fn weights(primary_bps: u16, secondary_bps: u16) -> TargetExposureV1 {
-    TargetExposureV1::SetWeights {
+fn weights(primary_bps: u16, secondary_bps: u16) -> PortfolioTargetExposure {
+    PortfolioTargetExposure::SetWeights {
         primary_bps,
         secondary_bps,
     }
@@ -42,7 +43,7 @@ fn weights(primary_bps: u16, secondary_bps: u16) -> TargetExposureV1 {
 fn replay(
     primary: &[Bar],
     secondary: &[Bar],
-    decisions: &[TargetExposureV1],
+    decisions: &[PortfolioTargetExposure],
     lot: &str,
     minimum: &str,
     fee_bps: f64,
@@ -77,7 +78,7 @@ fn two_assets_one_cash_ledger_next_open_numerical_oracle() {
     let result = replay(
         &btc,
         &eth,
-        &[weights(4000, 3000), TargetExposureV1::NoTrade],
+        &[weights(4000, 3000), PortfolioTargetExposure::NoTrade],
         "1",
         "1",
         0.0,
@@ -109,7 +110,7 @@ fn future_open_can_change_cash_limited_fill_but_not_past_quantity_intent() {
     // When only the *future* opening price is lowered to 50, a causal
     // implementation still buys 100 BTC and retains 5k cash. Recalculating
     // the target quantity from the future open would incorrectly buy 200.
-    let decision = [weights(10000, 0), TargetExposureV1::NoTrade];
+    let decision = [weights(10000, 0), PortfolioTargetExposure::NoTrade];
     let cheap_open = [bar(0, 100.0, 100.0), bar(1, 50.0, 50.0)];
     let expensive_open = [bar(0, 100.0, 100.0), bar(1, 200.0, 200.0)];
     let eth = [bar(0, 50.0, 50.0), bar(1, 50.0, 50.0)];
@@ -134,7 +135,7 @@ fn shared_cash_shortage_is_allocated_proportionally_without_asset_order_bias() {
     let equal = replay(
         &first,
         &second,
-        &[weights(5000, 5000), TargetExposureV1::NoTrade],
+        &[weights(5000, 5000), PortfolioTargetExposure::NoTrade],
         "1",
         "1",
         0.0,
@@ -154,7 +155,7 @@ fn shared_cash_shortage_is_allocated_proportionally_without_asset_order_bias() {
     let smaller_primary = replay(
         &first,
         &second,
-        &[weights(3000, 7000), TargetExposureV1::NoTrade],
+        &[weights(3000, 7000), PortfolioTargetExposure::NoTrade],
         "1",
         "1",
         0.0,
@@ -166,7 +167,7 @@ fn shared_cash_shortage_is_allocated_proportionally_without_asset_order_bias() {
     let smaller_secondary = replay(
         &second,
         &first,
-        &[weights(7000, 3000), TargetExposureV1::NoTrade],
+        &[weights(7000, 3000), PortfolioTargetExposure::NoTrade],
         "1",
         "1",
         0.0,
@@ -176,9 +177,18 @@ fn shared_cash_shortage_is_allocated_proportionally_without_asset_order_bias() {
     )
     .unwrap();
     assert_eq!(smaller_primary["summary"]["final_primary_base_exact"], "15");
-    assert_eq!(smaller_primary["summary"]["final_secondary_base_exact"], "35");
-    assert_eq!(smaller_secondary["summary"]["final_primary_base_exact"], "35");
-    assert_eq!(smaller_secondary["summary"]["final_secondary_base_exact"], "15");
+    assert_eq!(
+        smaller_primary["summary"]["final_secondary_base_exact"],
+        "35"
+    );
+    assert_eq!(
+        smaller_secondary["summary"]["final_primary_base_exact"],
+        "35"
+    );
+    assert_eq!(
+        smaller_secondary["summary"]["final_secondary_base_exact"],
+        "15"
+    );
     assert_eq!(smaller_primary["summary"]["final_cash_exact"], "0");
     assert_eq!(smaller_secondary["summary"]["final_cash_exact"], "0");
     assert_eq!(smaller_primary["summary"]["final_nav_exact"], "10000");
@@ -199,9 +209,8 @@ fn microlot_pro_rata_cash_fee_and_slippage_exact_oracle() {
     // finite decimal arithmetic and no asset receives a privileged fill.
     let btc = [bar(0, 100.0, 100.0), bar(1, 200.0, 200.0)];
     let eth = [bar(0, 100.0, 100.0), bar(1, 200.0, 200.0)];
-    let decision = [weights(5000, 5000), TargetExposureV1::NoTrade];
-    let result = replay(&btc, &eth, &decision, "0.001", "0.01", 37.0, 13.0, 1, 2)
-        .unwrap();
+    let decision = [weights(5000, 5000), PortfolioTargetExposure::NoTrade];
+    let result = replay(&btc, &eth, &decision, "0.001", "0.01", 37.0, 13.0, 1, 2).unwrap();
     assert_eq!(result["summary"]["final_primary_base_exact"], "24.875");
     assert_eq!(result["summary"]["final_secondary_base_exact"], "24.875");
     assert_eq!(result["summary"]["fees_exact"], "36.8628595");
@@ -216,8 +225,7 @@ fn microlot_pro_rata_cash_fee_and_slippage_exact_oracle() {
         assert_eq!(fill["fee_exact"], "18.43142975");
     }
 
-    let reversed = replay(&eth, &btc, &decision, "0.001", "0.01", 37.0, 13.0, 1, 2)
-        .unwrap();
+    let reversed = replay(&eth, &btc, &decision, "0.001", "0.01", 37.0, 13.0, 1, 2).unwrap();
     assert_eq!(reversed["summary"]["final_cash_exact"], "0.2021405");
     assert_eq!(reversed["summary"]["final_nav_exact"], "9950.2021405");
     assert_eq!(reversed["summary"]["fees_exact"], "36.8628595");
@@ -233,7 +241,7 @@ fn fees_consume_quote_cash_and_cannot_create_implicit_borrowing() {
     let result = replay(
         &btc,
         &eth,
-        &[weights(10000, 0), TargetExposureV1::NoTrade],
+        &[weights(10000, 0), PortfolioTargetExposure::NoTrade],
         "0.01",
         "1",
         100.0,
@@ -260,15 +268,15 @@ fn max_drawdown_uses_single_portfolio_nav_peak_not_component_peaks() {
         bar(1, 100.0, 110.0),
         bar(2, 110.0, 90.0),
     ];
-    let eth = [
-        bar(0, 50.0, 50.0),
-        bar(1, 50.0, 45.0),
-        bar(2, 45.0, 40.0),
-    ];
+    let eth = [bar(0, 50.0, 50.0), bar(1, 50.0, 45.0), bar(2, 45.0, 40.0)];
     let result = replay(
         &btc,
         &eth,
-        &[weights(4000, 3000), TargetExposureV1::NoTrade, TargetExposureV1::NoTrade],
+        &[
+            weights(4000, 3000),
+            PortfolioTargetExposure::NoTrade,
+            PortfolioTargetExposure::NoTrade,
+        ],
         "1",
         "1",
         0.0,
@@ -278,9 +286,7 @@ fn max_drawdown_uses_single_portfolio_nav_peak_not_component_peaks() {
     )
     .unwrap();
     assert_eq!(result["summary"]["final_nav_exact"], "9000");
-    let drawdown = result["summary"]["max_drawdown_fraction"]
-        .as_f64()
-        .unwrap();
+    let drawdown = result["summary"]["max_drawdown_fraction"].as_f64().unwrap();
     assert!((drawdown - 1100.0 / 10100.0).abs() < 1e-12);
 }
 
@@ -294,7 +300,7 @@ fn adverse_slippage_is_a_real_equity_cost_even_without_explicit_fee() {
     let result = replay(
         &btc,
         &eth,
-        &[weights(10000, 0), TargetExposureV1::NoTrade],
+        &[weights(10000, 0), PortfolioTargetExposure::NoTrade],
         "1",
         "1",
         0.0,
@@ -318,7 +324,7 @@ fn below_minimum_notional_cannot_be_an_unreported_fractional_fill() {
     let result = replay(
         &btc,
         &eth,
-        &[weights(1, 0), TargetExposureV1::NoTrade],
+        &[weights(1, 0), PortfolioTargetExposure::NoTrade],
         "0.001",
         "10",
         0.0,
@@ -342,15 +348,15 @@ fn moving_from_btc_to_eth_sells_before_buying_and_stays_cash_solvency() {
         bar(1, 100.0, 100.0),
         bar(2, 120.0, 120.0),
     ];
-    let eth = [
-        bar(0, 50.0, 50.0),
-        bar(1, 50.0, 50.0),
-        bar(2, 60.0, 60.0),
-    ];
+    let eth = [bar(0, 50.0, 50.0), bar(1, 50.0, 50.0), bar(2, 60.0, 60.0)];
     let result = replay(
         &btc,
         &eth,
-        &[weights(10000, 0), weights(0, 10000), TargetExposureV1::NoTrade],
+        &[
+            weights(10000, 0),
+            weights(0, 10000),
+            PortfolioTargetExposure::NoTrade,
+        ],
         "1",
         "1",
         0.0,
@@ -386,11 +392,11 @@ fn intentional_no_trade_and_unknown_do_not_mean_liquidate_to_cash() {
         &eth,
         &[
             weights(10000, 0),
-            TargetExposureV1::NoTrade,
-            TargetExposureV1::Unknown {
+            PortfolioTargetExposure::NoTrade,
+            PortfolioTargetExposure::Unknown {
                 reason: "NO_CLOSED_BAR".into(),
             },
-            TargetExposureV1::NoTrade,
+            PortfolioTargetExposure::NoTrade,
         ],
         "1",
         "1",
@@ -411,20 +417,16 @@ fn oos_starts_with_fresh_ten_thousand_even_after_train_wealth_changes() {
     // The train prefix can contain arbitrary earlier targets and prices.
     // The OOS replay starts with a fresh 10k, yet can consume the last train
     // close's *signal* as its first next-open target. No training cash leaks.
-    let btc = [
-        bar(0, 10.0, 10.0),
-        bar(1, 10.0, 10.0),
-        bar(2, 100.0, 110.0),
-    ];
-    let eth = [
-        bar(0, 5.0, 5.0),
-        bar(1, 5.0, 5.0),
-        bar(2, 50.0, 50.0),
-    ];
+    let btc = [bar(0, 10.0, 10.0), bar(1, 10.0, 10.0), bar(2, 100.0, 110.0)];
+    let eth = [bar(0, 5.0, 5.0), bar(1, 5.0, 5.0), bar(2, 50.0, 50.0)];
     let result = replay(
         &btc,
         &eth,
-        &[weights(0, 10000), weights(10000, 0), TargetExposureV1::NoTrade],
+        &[
+            weights(0, 10000),
+            weights(10000, 0),
+            PortfolioTargetExposure::NoTrade,
+        ],
         "1",
         "1",
         0.0,
@@ -459,10 +461,10 @@ fn changed_future_suffix_cannot_rewrite_train_money_or_result_identity() {
     ];
     let decisions = [
         weights(4000, 3000),
-        TargetExposureV1::NoTrade,
-        TargetExposureV1::NoTrade,
+        PortfolioTargetExposure::NoTrade,
+        PortfolioTargetExposure::NoTrade,
         weights(0, 10000),
-        TargetExposureV1::NoTrade,
+        PortfolioTargetExposure::NoTrade,
     ];
     let original = replay(&btc, &eth, &decisions, "1", "1", 0.0, 0.0, 1, 3).unwrap();
     let mut changed_btc = btc.clone();
@@ -497,7 +499,7 @@ fn malformed_cross_source_grid_or_excessive_weights_are_rejected() {
         replay(
             &btc,
             &eth,
-            &[weights(1000, 1000), TargetExposureV1::NoTrade],
+            &[weights(1000, 1000), PortfolioTargetExposure::NoTrade],
             "1",
             "1",
             0.0,
@@ -512,7 +514,7 @@ fn malformed_cross_source_grid_or_excessive_weights_are_rejected() {
         replay(
             &btc,
             &aligned_eth,
-            &[weights(10000, 10000), TargetExposureV1::NoTrade],
+            &[weights(10000, 10000), PortfolioTargetExposure::NoTrade],
             "1",
             "1",
             0.0,

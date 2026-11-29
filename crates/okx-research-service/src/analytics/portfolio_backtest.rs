@@ -86,6 +86,25 @@ fn checked_signal(signal: f64) -> Result<i8, String> {
     }
 }
 
+/// The public typed intent belongs to Strategy Core / Protocol. The pure
+/// financial kernel intentionally cannot depend on either of those crates;
+/// only this Research boundary translates the already checked decision.
+fn ledger_target(target: TargetExposureV1) -> portfolio_replay::PortfolioTargetExposure {
+    match target {
+        TargetExposureV1::SetWeights {
+            primary_bps,
+            secondary_bps,
+        } => portfolio_replay::PortfolioTargetExposure::SetWeights {
+            primary_bps,
+            secondary_bps,
+        },
+        TargetExposureV1::NoTrade => portfolio_replay::PortfolioTargetExposure::NoTrade,
+        TargetExposureV1::Unknown { reason } => {
+            portfolio_replay::PortfolioTargetExposure::Unknown { reason }
+        }
+    }
+}
+
 /// Presentation only; exact cash/base/NAV remain in each Rust Decimal ledger.
 /// These achieved shares make rounding and minimum-notional effects visible.
 fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
@@ -108,7 +127,9 @@ fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
     let primary = value("final_primary_base_exact")? * marks[0] / nav;
     let secondary = value("final_secondary_base_exact")? * marks[1] / nav;
     let cash = value("final_cash_exact")? / nav;
-    if [primary, secondary, cash].iter().any(|weight| !weight.is_finite())
+    if [primary, secondary, cash]
+        .iter()
+        .any(|weight| !weight.is_finite())
         || (primary + secondary + cash - 1.0).abs() > 1e-10
     {
         return Err("PORTFOLIO_ACHIEVED_WEIGHTS_MISMATCH".into());
@@ -158,10 +179,8 @@ fn compute(
         .into_iter()
         .enumerate()
     {
-        let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-            graph,
-            range.expected_bars,
-        )?;
+        let (needed, sources) =
+            okx_research::graph_signal::preflight_graph_sources_closed(graph, range.expected_bars)?;
         warmup_bars = warmup_bars.max(needed);
         total_cells = total_cells
             .checked_add(
@@ -239,15 +258,20 @@ fn compute(
             TargetExposureV1::NoTrade => no_trade_decisions += 1,
             TargetExposureV1::Unknown { .. } => unknown_decisions += 1,
         }
-        targets.push(target);
+        targets.push(ledger_target(target));
     }
+    let replay_rules = portfolio_replay::PortfolioReplayRules {
+        primary_lot_size: rules.primary_lot_size.clone(),
+        secondary_lot_size: rules.secondary_lot_size.clone(),
+        min_notional_quote: rules.min_notional_quote.clone(),
+    };
     let first = checked.primary.bars.as_ref().as_slice();
     let second = checked.secondary.bars.as_ref().as_slice();
     let train = portfolio_replay::replay_portfolio(
         first,
         second,
         &targets,
-        rules,
+        &replay_rules,
         costs.taker_fee_bps,
         costs.slippage_bps,
         primary.timeframe_ms,
@@ -262,7 +286,7 @@ fn compute(
         first,
         second,
         &targets,
-        rules,
+        &replay_rules,
         costs.taker_fee_bps,
         costs.slippage_bps,
         primary.timeframe_ms,
@@ -275,8 +299,10 @@ fn compute(
     // then held. This baseline shares fees, slippage and lot constraints.
     // It neither looks at OOS returns nor selects weights from OOS signals.
     let buy_hold = |start: usize, end: usize| -> Result<Value, String> {
-        let mut fixed = vec![TargetExposureV1::NoTrade; count];
-        fixed[start - 1] = TargetExposureV1::SetWeights {
+        let mut fixed = (0..count)
+            .map(|_| portfolio_replay::PortfolioTargetExposure::NoTrade)
+            .collect::<Vec<_>>();
+        fixed[start - 1] = portfolio_replay::PortfolioTargetExposure::SetWeights {
             primary_bps: 5_000,
             secondary_bps: 5_000,
         };
@@ -284,7 +310,7 @@ fn compute(
             first,
             second,
             &fixed,
-            rules,
+            &replay_rules,
             costs.taker_fee_bps,
             costs.slippage_bps,
             primary.timeframe_ms,
@@ -300,7 +326,10 @@ fn compute(
     let oos = serde_json::to_value(oos).map_err(|_| "PORTFOLIO_RESULT_SERIALIZATION_FAILED")?;
     let train_achieved_weights = achieved_weights(
         &train,
-        [first[policy.split_index - 1].close, second[policy.split_index - 1].close],
+        [
+            first[policy.split_index - 1].close,
+            second[policy.split_index - 1].close,
+        ],
     )?;
     let oos_achieved_weights =
         achieved_weights(&oos, [first[count - 1].close, second[count - 1].close])?;
@@ -406,8 +435,12 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         || root["split_index"].as_u64().is_none()
         || root["train_result_artifact"].as_str().is_none()
         || root["oos_result_artifact"].as_str().is_none()
-        || root["train_achieved_weights"]["primary_fraction"].as_f64().is_none()
-        || root["oos_achieved_weights"]["primary_fraction"].as_f64().is_none()
+        || root["train_achieved_weights"]["primary_fraction"]
+            .as_f64()
+            .is_none()
+        || root["oos_achieved_weights"]["primary_fraction"]
+            .as_f64()
+            .is_none()
         || root["baselines"]["all_cash"]["train_return_fraction"] != 0.0
         || root["baselines"]["all_cash"]["oos_return_fraction"] != 0.0
         || root["baselines"]["equal_weight_50_50_buy_and_hold"]["train"].is_null()
@@ -417,7 +450,9 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
     }
     let request: ResearchRequest =
         serde_json::from_value(root["request"].clone()).map_err(|_| BAD_ROOT)?;
-    request.validate_portfolio_backtest().map_err(|_| BAD_ROOT)?;
+    request
+        .validate_portfolio_backtest()
+        .map_err(|_| BAD_ROOT)?;
     let ResearchRequest::PortfolioBacktest {
         ref primary,
         ref secondary,
@@ -534,8 +569,7 @@ pub(super) fn project(
             // The 8,192-bar admission bound makes semantic proof total, not
             // conditional on an unadvertised runtime resource decision.
             let primary = result_integrity::checked_port(&service.artifacts, &root["primary"])?;
-            let secondary =
-                result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
+            let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
             let fresh = compute(&service.artifacts, &request, || false)?;
             if fresh.primary != root["primary"]
                 || fresh.secondary != root["secondary"]

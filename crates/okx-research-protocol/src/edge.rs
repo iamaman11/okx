@@ -407,9 +407,12 @@ mod edge_lanes_tests {
 
         let mut account = source.clone();
         account["account"] = serde_json::json!("private");
-        assert!(ResearchCommand::try_from(
-            serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
-        ).is_err());
+        assert!(
+            ResearchCommand::try_from(
+                serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
+            )
+            .is_err()
+        );
         let mut unknown = source.clone();
         unknown["operation"]["request"]["execute"] = serde_json::json!(true);
         assert!(serde_json::from_value::<ResearchRequestEnvelope>(unknown).is_err());

@@ -382,18 +382,14 @@ impl AnalyticsService {
             .map_err(|_| "PORTFOLIO_RANGE_INVALID")?;
             let mut warmup = 0;
             let mut cells = 0_u64;
-            for (index, (port, graph)) in [
-                (primary, primary_graph),
-                (secondary, secondary_graph),
-            ]
-            .into_iter()
-            .enumerate()
+            for (index, (port, graph)) in [(primary, primary_graph), (secondary, secondary_graph)]
+                .into_iter()
+                .enumerate()
             {
-                let (needed, sources) =
-                    okx_research::graph_signal::preflight_graph_sources_closed(
-                        graph,
-                        range.expected_bars,
-                    )?;
+                let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+                    graph,
+                    range.expected_bars,
+                )?;
                 warmup = warmup.max(needed);
                 cells = cells
                     .checked_add(

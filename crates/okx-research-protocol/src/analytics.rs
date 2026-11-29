@@ -1428,7 +1428,10 @@ impl ResearchRequest {
             return Err(format!("{SCOPE}.sources:DUPLICATE"));
         }
         let primary_quote = primary.instrument.rsplit_once('-').map(|(_, quote)| quote);
-        let secondary_quote = secondary.instrument.rsplit_once('-').map(|(_, quote)| quote);
+        let secondary_quote = secondary
+            .instrument
+            .rsplit_once('-')
+            .map(|(_, quote)| quote);
         if primary_quote != secondary_quote {
             return Err(format!("{SCOPE}.sources:QUOTE_CURRENCY_MISMATCH"));
         }
@@ -1456,8 +1459,12 @@ impl ResearchRequest {
                 return Err(format!("{SCOPE}.{field}:OUT_OF_RANGE"));
             }
         }
-        let max_first = primary_weights.on_true_bps.max(primary_weights.on_false_bps);
-        let max_second = secondary_weights.on_true_bps.max(secondary_weights.on_false_bps);
+        let max_first = primary_weights
+            .on_true_bps
+            .max(primary_weights.on_false_bps);
+        let max_second = secondary_weights
+            .on_true_bps
+            .max(secondary_weights.on_false_bps);
         if u32::from(max_first) + u32::from(max_second) > 10_000 {
             return Err(format!("{SCOPE}.weights:LEVERAGE_FORBIDDEN"));
         }
@@ -1478,7 +1485,11 @@ impl ResearchRequest {
             ("taker_fee_bps", costs.taker_fee_bps),
             ("slippage_bps", costs.slippage_bps),
         ] {
-            let max = if field == "slippage_bps" { 9_999.0 } else { 10_000.0 };
+            let max = if field == "slippage_bps" {
+                9_999.0
+            } else {
+                10_000.0
+            };
             if !value.is_finite() || !(0.0..=max).contains(&value) {
                 return Err(format!("{SCOPE}.costs.{field}:OUT_OF_RANGE"));
             }
@@ -1504,7 +1515,8 @@ impl ResearchRequest {
             }
             total_cells = total_cells
                 .checked_add(
-                    count.checked_mul(graph.graph.steps.len() as u64)
+                    count
+                        .checked_mul(graph.graph.steps.len() as u64)
                         .ok_or_else(|| format!("{SCOPE}:CELLS_OVERFLOW"))?,
                 )
                 .ok_or_else(|| format!("{SCOPE}:CELLS_OVERFLOW"))?;
@@ -4184,7 +4196,10 @@ mod portfolio_backtest_contract_tests {
         ] {
             let value = serde_json::to_value(&exposure).unwrap();
             assert_eq!(value["kind"], kind);
-            assert_eq!(serde_json::from_value::<TargetExposureV1>(value).unwrap(), exposure);
+            assert_eq!(
+                serde_json::from_value::<TargetExposureV1>(value).unwrap(),
+                exposure
+            );
         }
         let unknown_extra = json!({"kind":"no_trade","primary_bps":0});
         assert!(serde_json::from_value::<TargetExposureV1>(unknown_extra).is_err());
@@ -4288,7 +4303,11 @@ mod portfolio_backtest_contract_tests {
         }
         let mut source = request();
         source["secondary"]["artifact_id"] = json!("external_url");
-        assert!(serde_json::from_value::<ResearchRequest>(source)
-            .unwrap().validate_portfolio_backtest().is_err());
+        assert!(
+            serde_json::from_value::<ResearchRequest>(source)
+                .unwrap()
+                .validate_portfolio_backtest()
+                .is_err()
+        );
     }
 }

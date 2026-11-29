@@ -7,7 +7,6 @@
 //! floating-point inputs are converted at the economic boundary only.
 
 use crate::{canonical_sha256, strategy_registry::Bar};
-use okx_research_protocol::analytics::{PortfolioExecutionRules, TargetExposureV1};
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -17,6 +16,32 @@ pub const PORTFOLIO_REPLAY_VERSION: &str = "okx.research.portfolio-replay/v1";
 pub const MAX_PORTFOLIO_BARS: usize = 8_192;
 const BPS: i64 = 10_000;
 const INITIAL_CASH: i64 = 10_000;
+
+/// Pure ledger-side, quote-denominated execution assumptions. Service
+/// translates its versioned transport DTO at the architecture boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioReplayRules {
+    pub primary_lot_size: String,
+    pub secondary_lot_size: String,
+    pub min_notional_quote: String,
+}
+
+/// Core replay intent, deliberately independent from Research Protocol.
+/// `NoTrade` and `Unknown` both preserve existing holdings, for distinct
+/// audit reasons; a changed `SetWeights` executes only at the next open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PortfolioTargetExposure {
+    SetWeights {
+        primary_bps: u16,
+        secondary_bps: u16,
+    },
+    NoTrade,
+    Unknown {
+        reason: String,
+    },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -281,7 +306,7 @@ fn verified_costs(taker_fee_bps: f64, slippage_bps: f64) -> Result<VerifiedCosts
     })
 }
 
-fn verified_rules(rules: &PortfolioExecutionRules) -> Result<VerifiedRules, String> {
+fn verified_rules(rules: &PortfolioReplayRules) -> Result<VerifiedRules, String> {
     Ok(VerifiedRules {
         lot: [
             decimal_positive(&rules.primary_lot_size)?,
@@ -349,8 +374,8 @@ struct Counters {
 pub fn replay_portfolio(
     primary: &[Bar],
     secondary: &[Bar],
-    decisions: &[TargetExposureV1],
-    rules: &PortfolioExecutionRules,
+    decisions: &[PortfolioTargetExposure],
+    rules: &PortfolioReplayRules,
     taker_fee_bps: f64,
     slippage_bps: f64,
     timeframe_ms: u64,
@@ -371,17 +396,17 @@ pub fn replay_portfolio(
     let rules = verified_rules(rules)?;
     for decision in decisions {
         match decision {
-            TargetExposureV1::SetWeights {
+            PortfolioTargetExposure::SetWeights {
                 primary_bps,
                 secondary_bps,
             } if u32::from(*primary_bps) + u32::from(*secondary_bps) <= BPS as u32 => {}
-            TargetExposureV1::SetWeights { .. } => {
+            PortfolioTargetExposure::SetWeights { .. } => {
                 return Err("PORTFOLIO_EXPOSURE_LIMIT".into());
             }
-            TargetExposureV1::Unknown { reason } if reason.is_empty() || reason.len() > 128 => {
+            PortfolioTargetExposure::Unknown { reason } if !(1..=128).contains(&reason.len()) => {
                 return Err("PORTFOLIO_UNKNOWN_REASON_INVALID".into());
             }
-            TargetExposureV1::NoTrade | TargetExposureV1::Unknown { .. } => {}
+            PortfolioTargetExposure::NoTrade | PortfolioTargetExposure::Unknown { .. } => {}
         }
     }
     let (mut money, mut counters) = (Money::new(), Counters::default());
@@ -396,9 +421,12 @@ pub fn replay_portfolio(
         if index.is_multiple_of(1024) && cancel() {
             return Err("CANCELLED".into());
         }
-        let opens = [decimal_float(primary[index].open)?, decimal_float(secondary[index].open)?];
+        let opens = [
+            decimal_float(primary[index].open)?,
+            decimal_float(secondary[index].open)?,
+        ];
         match &decisions[index - 1] {
-            TargetExposureV1::SetWeights {
+            PortfolioTargetExposure::SetWeights {
                 primary_bps,
                 secondary_bps,
             } if previous_weights != Some((*primary_bps, *secondary_bps)) => {
@@ -418,7 +446,8 @@ pub fn replay_portfolio(
                         Decimal::from(BPS),
                     )?;
                     desired[asset] = floor_to_lot(
-                        checked_div(target_quote, decision_marks[asset])?, rules.lot[asset],
+                        checked_div(target_quote, decision_marks[asset])?,
+                        rules.lot[asset],
                     )?;
                 }
                 // Sell before buying. Both intended positions were sized at
@@ -426,7 +455,8 @@ pub fn replay_portfolio(
                 // today's not-yet-known open prices.
                 for asset in 0..2 {
                     if money.base[asset] > desired[asset] {
-                        let sell = floor_to_lot(money.base[asset] - desired[asset], rules.lot[asset])?;
+                        let sell =
+                            floor_to_lot(money.base[asset] - desired[asset], rules.lot[asset])?;
                         if sell > Decimal::ZERO {
                             let fill_price = checked_mul(
                                 opens[asset],
@@ -474,8 +504,7 @@ pub fn replay_portfolio(
                         counters.below_min_notional += 1;
                         continue;
                     }
-                    let payment =
-                        quote_payment(qty, buy_price[asset], costs.taker_rate)?.total;
+                    let payment = quote_payment(qty, buy_price[asset], costs.taker_rate)?.total;
                     required_cash = required_cash
                         .checked_add(payment)
                         .ok_or("PORTFOLIO_MONEY_OVERFLOW")?;
@@ -534,11 +563,12 @@ pub fn replay_portfolio(
                 counters.rebalances += 1;
                 previous_weights = Some((*primary_bps, *secondary_bps));
             }
-            TargetExposureV1::SetWeights { .. } => {} // No hidden every-bar rebalance.
-            TargetExposureV1::NoTrade => counters.no_trade_decisions += 1,
-            TargetExposureV1::Unknown { .. } => counters.unknown_decisions += 1,
+            PortfolioTargetExposure::SetWeights { .. } => {} // No hidden every-bar rebalance.
+            PortfolioTargetExposure::NoTrade => counters.no_trade_decisions += 1,
+            PortfolioTargetExposure::Unknown { .. } => counters.unknown_decisions += 1,
         }
-        if money.cash < Decimal::ZERO || money.base.iter().any(|quantity| *quantity < Decimal::ZERO) {
+        if money.cash < Decimal::ZERO || money.base.iter().any(|quantity| *quantity < Decimal::ZERO)
+        {
             return Err("PORTFOLIO_INVENTORY_INVALID".into());
         }
         let closes = [
@@ -590,9 +620,7 @@ pub fn replay_portfolio(
         fees_exact: exact(money.fees),
         turnover_exact: exact(money.turnover),
         return_fraction,
-        max_drawdown_fraction: max_drawdown
-            .to_f64()
-            .ok_or("PORTFOLIO_DECIMAL_INVALID")?,
+        max_drawdown_fraction: max_drawdown.to_f64().ok_or("PORTFOLIO_DECIMAL_INVALID")?,
         trades: trades.len(),
         rebalances: counters.rebalances,
         unknown_decisions: counters.unknown_decisions,
