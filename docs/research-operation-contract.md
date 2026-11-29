@@ -29,3 +29,21 @@ The contract version of `add_series` advances to `2` for same-unit algebra, whil
 Keep the existing `request_id → Research invocation → job_id → source/graph step → persisted result` identities. Preserve `reason_code`, `first_unproven_fact`, `quality`, `next_action`, owner and provenance where observed. A read-only explanation must not fetch market data, start a process or write financial state. Missing retained evidence stays `UNKNOWN` / `NOT_EVALUATED`, never a fabricated historical success.
 
 Readiness is reported independently as **CODE**, **INSTALLED**, **PHYSICAL** and **REAL**. Green unit tests never imply an accepted Windows release or a supported historical source.
+
+## GraphGrid v2 — bounded export verification
+
+`research.graph_grid` evaluates typed scalar overrides of one causal graph on a single immutable SHA-pinned OHLCV dataset. Its separate common train-prefix ranking selects a candidate without consulting holdout outcomes. A verified train selection **alone** does not establish the validity of every saved train/holdout leaf.
+
+When a completed GraphGrid v2 `research.result(view="export")` is read, Research first checks the immutable batch/leaf provenance and train-selection lineage, then may perform a **read-only bounded full semantic proof**. It reuses the existing native single-result export verifier for every published variant, independently replaying train and holdout, trade/equity pages, cashflow accounting and dataset hashes. No second GraphGrid calculator or financial state is introduced. The result reports:
+
+| Export field | Meaning |
+| --- | --- |
+| `integrity.train_selection_semantic_reexecution_verified` | Common train-only candidate selection recomputed; says nothing about untouched OOS results by itself. |
+| `integrity.semantic_reexecution_verified` | `true` only if the entire eligible GraphGrid v2 batch and **all** leaf replays verify. |
+| `integrity.semantic_reexecution_variants_verified` | Number of fully reexecuted leaves; zero when a full proof is not performed. |
+| `integrity.reason_code` | Explicit bounded proof unavailability (`GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED`, `GRAPH_GRID_REPLAY_CODE_VERSION_UNSUPPORTED`, etc.), or `null` on success. A SHA-valid but semantically forged result must fail, never become a successful `NotPerformed`. |
+| `integrity.historical_publication_verified` | Still `false`: SHA integrity and replay do **not** prove when an exchange observation became public. |
+
+Full-proof admission allows no more than 8,192 bars, 16 variants and 65,536 aggregate work units (`declared_graph_cells × 4`); it is intentionally stricter than valid grid execution. Budget and version admission precede expensive source-page reads. Over-budget or incompatible older results remain readable with an explicit **`NotPerformed`**, not a fabricated positive verification. The fast immutable `Decision/v3` write path does not trigger batch-wide heavy replay. None of these fields grants live trading authority or statistical significance.
+
+The dated [physical MCP evidence register](acceptance/537/mcp-action-evidence.md) distinguishes merged code, CI, installed Research, authenticated Edge/CONTROL checks and a retained two-variant live canary. Larger grids, historical publication timing and production load stability require separate evidence.
