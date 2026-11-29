@@ -11,8 +11,8 @@ remains governed by [the Engine contract](ARCHITECTURE_CONTRACT_V1.md).
 
 | Family | Code owner | Current composition boundary |
 | --- | --- | --- |
-| 21 `SeriesOp` variants | `okx-research-protocol/src/strategy_contract.rs` IDs; `okx-strategy-core/src/query_plan.rs` contracts and checked compiler | Finite versioned `CompositionRequest`; all 21 are representable in a Market graph |
-| 20 causal `SeriesOp` variants | `okx-strategy-core/src/stream.rs` | Bounded incremental `CausalGraphStream`; `forward_return_label` is an outcome **only**, never a signal input |
+| 26 `SeriesOp` variants | `okx-research-protocol/src/strategy_contract.rs` IDs; `okx-strategy-core/src/query_plan.rs` contracts and checked compiler | Finite versioned `CompositionRequest`; all 26 are representable in a Market graph |
+| 25 causal `SeriesOp` variants | `okx-strategy-core/src/stream.rs` | Bounded incremental `CausalGraphStream`; `forward_return_label` is an outcome **only**, never a signal input |
 | Seven typed series source ports | `okx-strategy-core::query_plan::SeriesSource` and `SeriesSourceContract`: `open`, `high`, `low`, `close`, `volume`, `open_interest`, `funding_rate` | One finite versioned source/unit/time/scope/alignment catalog consumed by `CheckedComposition`, `QueryPlan`, Market discovery and Research graph discovery; existence is **not** proof of venue publication time |
 | Graph research backtest | `okx-research/src/graph_signal.rs` and `strategy_registry.rs`, served by `okx-research-service` | Five closed-candle sources (`open/high/low/close/volume`) and supported causal operations; next-open replay through the existing Research accounting path. OI/funding remain unavailable without publication evidence |
 | 16 analytic `Operator` variants | `okx-strategy-core/src/operators.rs`, `query_plan.rs` | Separately registered Market scalar analytics. **Not** 16 additional arbitrary `SeriesStep` nodes |
@@ -39,7 +39,7 @@ ValueType = (shape, unit, instrument_scope, timeframe_and_range,
 ```
 
 - **Shape:** scalar, aligned series, boolean series, event series, or
-  outcome-only result. Currently the 21 `SeriesOp` outputs are series;
+  outcome-only result. Currently the 26 `SeriesOp` outputs are series;
   unit (`Boolean`, `Event`, `OutcomeRatio`) distinguishes their meaning.
 - **Unit:** use the existing closed `Unit` and `SeriesUnitRule` predicates.
   Prices, contract counts, native volumes, ratios and quote currency are
@@ -215,7 +215,7 @@ implementation and tests. Do not add a new use-case-specific executor.
 ## Current acceptance gap
 
 [#667](https://github.com/iamaman11/okx/issues/667) tracks completion of
-Level C. The 21-operation metadata registry, incremental causal parity and
+Level C. The 26-operation metadata registry, incremental causal parity and
 typed graph preflight, single-graph train/holdout OOS and bounded independent
 cross-artifact export/replay consistency have landed. Source-port binding now
 checks per-instrument product, quote currency, source denomination and closed

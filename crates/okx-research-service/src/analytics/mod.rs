@@ -7,6 +7,8 @@ pub mod cpu_executor;
 mod cursor;
 mod decision;
 mod economic_scenario;
+mod graph_compare;
+mod graph_grid;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;
@@ -206,6 +208,10 @@ impl AnalyticsService {
         // request admission and error contract.
         if matches!(&request, ResearchRequest::GraphBacktest { .. }) {
             request.validate_graph_backtest()?;
+        } else if matches!(&request, ResearchRequest::GraphGrid { .. }) {
+            request.validate_graph_grid()?;
+        } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
+            request.validate_compare_results()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
             request.validate_joint_analysis()?;
         } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
@@ -216,6 +222,14 @@ impl AnalyticsService {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
         match request {
+            ResearchRequest::CompareResults { results } => {
+                let service = self.clone();
+                self.cpu
+                    .run(Default::default(), move |_| {
+                        service.compare_graph_results(results)
+                    })
+                    .await
+            }
             request @ (ResearchRequest::RecordDecision { .. }
             | ResearchRequest::Decision { .. }) => {
                 let service = self.clone();
@@ -490,6 +504,7 @@ impl AnalyticsService {
             "chunks",
             "row_pages",
             "instrument_artifacts",
+            "variant_artifacts",
         ] {
             if let Some(ids) = value.get(key).and_then(Value::as_array) {
                 for child in ids.iter().filter_map(Value::as_str) {
@@ -521,6 +536,7 @@ impl AnalyticsService {
             "result_artifact",
             "experiment_artifact",
             "previous_decision_artifact",
+            "graph_grid_input",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
                 self.artifact_graph(child, seen)?;
@@ -600,6 +616,10 @@ mod joint_analysis_tests;
 #[cfg(test)]
 #[path = "tests/joint_graph.rs"]
 mod joint_graph_tests;
+
+#[cfg(test)]
+#[path = "tests/graph_grid.rs"]
+mod graph_grid_tests;
 
 #[cfg(test)]
 #[path = "tests/pair_residual.rs"]

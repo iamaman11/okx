@@ -67,6 +67,46 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             *timeframe_ms,
             variants.len(),
         ),
+        ResearchRequest::GraphGrid {
+            instruments,
+            start_ms,
+            end_ms,
+            timeframe_ms,
+            variants,
+            graph_signal,
+            ..
+        } => {
+            if instruments.len() != 1 || !(1..=100).contains(&variants.len()) {
+                return Err("LIMIT_EXCEEDED:GRAPH_GRID_VARIANTS".into());
+            }
+            let bars = end_ms
+                .checked_sub(*start_ms)
+                .and_then(|interval| interval.checked_div(*timeframe_ms))
+                .ok_or("LIMIT_EXCEEDED:GRAPH_GRID_RANGE")?;
+            if bars == 0 || bars > 1_000_000 {
+                return Err("LIMIT_EXCEEDED:RESEARCH_BARS".into());
+            }
+            // Current grid core retains all candidate replay results until
+            // immutable publication. Reserve conservative aggregate replay
+            // and equity/trade headroom, not just one source-series buffer.
+            // Reuse the same typed compiler/work count as execution.
+            let admission = okx_research::graph_grid::preflight_graph_grid(
+                graph_signal, variants, bars,
+            )?;
+            let aggregate_mib = admission
+                .declared_cells()
+                .checked_mul(256)
+                .ok_or("LIMIT_EXCEEDED:RESEARCH_MEMORY")?
+                .div_ceil(MIB);
+            let base = budget_for(1, bars, 1)? as u64;
+            let total = base
+                .checked_add(aggregate_mib)
+                .ok_or("LIMIT_EXCEEDED:RESEARCH_MEMORY")?;
+            if total > MEMORY_TOTAL_MIB as u64 {
+                return Err("LIMIT_EXCEEDED:RESEARCH_MEMORY".into());
+            }
+            return u32::try_from(total).map_err(|_| "LIMIT_EXCEEDED:RESEARCH_MEMORY".into());
+        }
         _ => return Err("RESOURCE_BUDGET_NOT_RESEARCH_JOB".into()),
     };
     if timeframe_ms == 0 || end_ms <= start_ms {

@@ -95,6 +95,9 @@ pub struct CompositionRequest {
 }
 
 pub const GRAPH_SIGNAL_VERSION: &str = "okx.graph-signal/v1";
+pub const GRAPH_FRAGMENT_VERSION: &str = "okx.graph-fragment/v1";
+pub const MAX_GRAPH_GRID_VARIANTS: usize = 100;
+pub const MAX_GRAPH_GRID_OVERRIDES: usize = 8;
 
 /// Research-only, versioned recipe for interpreting a causal graph as a
 /// desired position. The graph compiler and executor remain in their existing
@@ -108,6 +111,137 @@ pub struct GraphSignalSpec {
     pub target_if_true: i8,
     pub target_if_false: i8,
     pub missing: MissingSignalPolicy,
+}
+
+/// An inline, content-addressed and versioned reusable graph fragment. The
+/// caller carries the same immutable snapshot across independently submitted
+/// experiments: this does not create an unbounded server-side graph registry.
+/// Research verifies the digest of the canonical serialized `steps` before
+/// accepting work; structural validation additionally binds every step to the
+/// supplied graph template.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphFragment {
+    pub version: String,
+    pub content_sha256: String,
+    pub steps: Vec<SeriesStep>,
+}
+
+impl GraphFragment {
+    pub fn validate_structure(&self, template: &GraphSignalSpec) -> Result<(), String> {
+        if self.version != GRAPH_FRAGMENT_VERSION {
+            return Err("graph_fragment.version:UNSUPPORTED".into());
+        }
+        let Some(hex) = self.content_sha256.strip_prefix("sha256:") else {
+            return Err("graph_fragment.content_sha256:INVALID".into());
+        };
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            return Err("graph_fragment.content_sha256:INVALID".into());
+        }
+        if self.steps.is_empty() || self.steps.len() > template.graph.steps.len() {
+            return Err("graph_fragment.steps:INVALID_COUNT".into());
+        }
+        let mut indices = std::collections::BTreeSet::new();
+        for step in &self.steps {
+            let Some(index) = template.graph.steps.iter().position(|item| item == step) else {
+                return Err("graph_fragment.steps:TEMPLATE_MISMATCH".into());
+            };
+            if !indices.insert(index) {
+                return Err("graph_fragment.steps:DUPLICATE".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One finite, typed parameter substitution. The compiler retains ownership
+/// of all unit/type/work checks after a variant is instantiated.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphParameterValue {
+    Period { value: u16 },
+    Threshold { value: f64 },
+    Factor { value: f64 },
+}
+
+impl GraphParameterValue {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Period { .. } => "period",
+            Self::Threshold { .. } => "threshold",
+            Self::Factor { .. } => "factor",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphParameterOverride {
+    pub step_id: String,
+    pub parameter: GraphParameterValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphVariant {
+    pub id: String,
+    pub overrides: Vec<GraphParameterOverride>,
+}
+
+impl GraphVariant {
+    /// Only already-declared scalar parameters can vary. No operations, data
+    /// sources, dependencies, or signal semantics may be patched through the
+    /// request, and a malformed variant never becomes a partially valid graph.
+    pub fn instantiate(&self, template: &GraphSignalSpec) -> Result<GraphSignalSpec, String> {
+        if !valid_step_id(&self.id) {
+            return Err("graph_grid.variant.id:INVALID_ID".into());
+        }
+        if !(1..=MAX_GRAPH_GRID_OVERRIDES).contains(&self.overrides.len()) {
+            return Err("graph_grid.variant.overrides:INVALID_COUNT".into());
+        }
+        let mut graph = template.clone();
+        let mut changed = std::collections::BTreeSet::new();
+        for parameter in &self.overrides {
+            if !valid_step_id(&parameter.step_id) {
+                return Err("graph_grid.variant.override.step_id:INVALID_ID".into());
+            }
+            if !changed.insert((parameter.step_id.as_str(), parameter.parameter.field())) {
+                return Err("graph_grid.variant.override:DUPLICATE".into());
+            }
+            let Some(step) = graph
+                .graph
+                .steps
+                .iter_mut()
+                .find(|step| step.id == parameter.step_id)
+            else {
+                return Err("graph_grid.variant.override.step_id:UNKNOWN".into());
+            };
+            match parameter.parameter {
+                GraphParameterValue::Period { value } if step.period.is_some() => {
+                    step.period = Some(value);
+                }
+                GraphParameterValue::Threshold { value }
+                    if step.threshold.is_some() && value.is_finite() =>
+                {
+                    step.threshold = Some(value);
+                }
+                GraphParameterValue::Factor { value }
+                    if step.factor.is_some() && value.is_finite() =>
+                {
+                    step.factor = Some(value);
+                }
+                _ => return Err("graph_grid.variant.override:INCOMPATIBLE_PARAMETER".into()),
+            }
+        }
+        graph
+            .validate_structure()
+            .map_err(|reason| format!("graph_grid.variant:{reason}"))?;
+        Ok(graph)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

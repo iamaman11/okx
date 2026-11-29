@@ -156,6 +156,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/518.8.graph-single-oos-v1",
             "analytics/semantic/518.8.graph-single-oos-v1",
         ),
+        ResearchRequest::GraphGrid { .. } => (
+            "analytics/537.graph-grid-pinned-v1",
+            "analytics/semantic/537.graph-grid-pinned-v1",
+        ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",
             "analytics/semantic/518.6.lossless-float-replay-inputs-v1",
@@ -181,6 +185,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::GraphBacktest {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::GraphGrid {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::JointAnalysis {
@@ -234,6 +241,48 @@ impl AnalyticsService {
             for (index, instrument) in instruments.iter().enumerate() {
                 for source in &graph_sources {
                     source.bind(instrument, range, index)?;
+                }
+            }
+        }
+        if let ResearchRequest::GraphGrid {
+            graph_signal,
+            variants,
+            instruments,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+            fragment,
+            costs,
+            ..
+        } = &request
+        {
+            if instruments.len() != 1 || *timeframe_ms == 0 {
+                return Err("GRAPH_GRID_SINGLE_INSTRUMENT_REQUIRED".into());
+            }
+            if !matches!(costs.funding_mode, FundingMode::ZeroAssumption) {
+                return Err("GRAPH_GRID_FUNDING_SOURCE_UNAVAILABLE".into());
+            }
+            let range = okx_analysis::time_series::ClosedRange::strict(
+                *start_ms, *end_ms, *timeframe_ms,
+            )
+            .map_err(|reason| format!("graph_grid.range:{reason}"))?;
+            if let Some(fragment) = fragment {
+                if fragment.content_sha256
+                    != okx_research::canonical_sha256(&fragment.steps)
+                        .map_err(|_| "GRAPH_FRAGMENT_HASH_INVALID")?
+                {
+                    return Err("GRAPH_FRAGMENT_HASH_MISMATCH".into());
+                }
+            }
+            let admission = okx_research::graph_grid::preflight_graph_grid(
+                graph_signal, variants, range.expected_bars,
+            )?;
+            for candidate in admission.candidates() {
+                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+                    candidate.graph(), range.expected_bars,
+                )?;
+                for source in sources {
+                    source.bind(&instruments[0], range, 0)?;
                 }
             }
         }
@@ -368,6 +417,34 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGrid {
+            input: GraphBacktestInput::PinnedDataset { artifact_id },
+            instruments,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+            ..
+        } = &request
+        {
+            let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
+            let (timeframe_ms, start_ms, end_ms) = (*timeframe_ms, *start_ms, *end_ms);
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    pinned_dataset::verify_pinned_dataset(
+                        &store,
+                        &artifact_id,
+                        &pinned_dataset::PinnedExpected {
+                            instrument: &instrument,
+                            timeframe_ms,
+                            start_ms,
+                            end_ms,
+                        },
+                    )
+                    .map(|_| ())
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -381,6 +458,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphBacktest {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGrid {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -483,6 +563,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGrid { .. }) {
+                        return this.execute_graph_grid(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

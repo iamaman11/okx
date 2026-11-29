@@ -33,12 +33,14 @@ PR `CI` Actions artifact named `okx-research-component-<PR_HEAD_SHA>`, with
 exactly these three root files:
 
 - `Cargo.lock`
-- `manifest.json` (`okx.windows.research-component/v1`)
+- `manifest.json` (`okx.windows.research-component/v3` for new artifacts;
+  previously accepted `v1` archives retain their exact legacy verification policy)
 - `okx-research-service.exe`
 
-The strict manifest binds repository ID `1388071566`, exact tested head/tree,
+The strict v3 manifest binds repository ID `1388071566`, exact tested head/tree,
 Rust 1.100.0, complete Cargo.lock SHA-256, Research executable SHA-256 and
-length, protocol version 1 and storage version 1. Extra entries, absent files,
+length, protocol version 1, storage version 1 and the explicit
+`ci_status_policy: okx.github.actions.research-ready/v3`. Extra entries, absent files,
 unbounded bytes and unknown manifest fields fail closed. **No Agent, Engine,
 CONTROL or Launcher executable belongs in this component artifact.**
 

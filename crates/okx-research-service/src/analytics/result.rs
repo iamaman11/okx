@@ -83,6 +83,200 @@ pub(super) fn read_verified_result<T: DeserializeOwned>(
             other => other.to_string(),
         })
 }
+
+// GraphGrid stores exactly eight compact variant rows per artifact. Unlike
+// historical replay pages (capacity fifty), its offset and manifest shape
+// require a dedicated paginator. No grid result can fall through into the
+// ordinary trade-page or one-shot batch-summary presentation.
+const GRAPH_GRID_PAGE_CAPACITY: usize = 8;
+const GRAPH_GRID_MAX_VARIANTS: usize = 100;
+const GRAPH_GRID_MAX_RESPONSE_BYTES: usize = 10_240;
+
+fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), String> {
+    if manifest["schema"] != "okx.research.graph-grid/v1"
+        || manifest["kind"] != "graph_grid"
+        || manifest["trading_authority"] != false
+    {
+        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
+    }
+    let total = manifest["total_rows"]
+        .as_u64()
+        .and_then(|value| usize::try_from(value).ok())
+        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
+    let pages = manifest["row_pages"]
+        .as_array()
+        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
+    let variants = manifest["variant_artifacts"]
+        .as_array()
+        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
+    if total == 0
+        || total > GRAPH_GRID_MAX_VARIANTS
+        || variants.len() != total
+        || pages.len() != total.div_ceil(GRAPH_GRID_PAGE_CAPACITY)
+        || pages.iter().any(|page| page.as_str().is_none())
+        || variants.iter().any(|variant| variant.as_str().is_none())
+        || manifest["dataset_artifact"].as_str().is_none()
+        || manifest["experiment_artifact"].as_str().is_none()
+        || manifest["dataset_hash"].as_str().is_none()
+    {
+        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
+    }
+    Ok((pages, variants, total))
+}
+
+pub(super) fn graph_grid_row(
+    store: &ResearchArtifactStore,
+    manifest: &Value,
+    index: usize,
+) -> Result<Value, String> {
+    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
+    if index >= total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+    }
+    let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
+    let id = pages[page_index]
+        .as_str()
+        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
+    let rows: Vec<Value> = read_verified_result(store, id)?;
+    let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY)
+        .min(GRAPH_GRID_PAGE_CAPACITY);
+    if rows.len() != expected {
+        return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
+    }
+    let row = rows[index % GRAPH_GRID_PAGE_CAPACITY].clone();
+    if row["result_id"] != artifacts[index]
+        || row["dataset_hash"] != manifest["dataset_hash"]
+        || row["graph_hash"].as_str().is_none()
+        || row["variant_id"].as_str().is_none()
+        || row["holdout"]["summary"].is_null()
+        || row["holdout"]["range"].is_null()
+        || row["train"]["summary"].is_null()
+    {
+        return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+    }
+    Ok(row)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn graph_grid_page(
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    root: &str,
+    expires_at_ms: Option<u64>,
+    manifest: &Value,
+    signed: Option<&cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    signing_key: &[u8],
+) -> Result<Value, String> {
+    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
+    if matches!(view, ResearchResultView::Export) {
+        if signed.is_some() {
+            return Err("INVALID_CURSOR".into());
+        }
+        // Read and hash-verify every bounded row page and every referenced
+        // replay root. This is structural proof, not 100 deep reexecutions.
+        for index in 0..total {
+            let row = graph_grid_row(store, manifest, index)?;
+            let leaf_id = row["result_id"]
+                .as_str()
+                .ok_or("GRAPH_GRID_ROW_REFERENCE_MISMATCH")?;
+            let leaf: Value = read_verified_result(store, leaf_id)?;
+            if leaf["dataset_hash"] != manifest["dataset_hash"]
+                || leaf["summary"] != row["holdout"]["summary"]
+                || leaf["graph_oos"]["holdout_range"] != row["holdout"]["range"]
+                || !leaf["graph_signal"].is_object()
+            {
+                return Err("GRAPH_GRID_LEAF_REFERENCE_MISMATCH".into());
+            }
+            // The producer hashed a typed GraphSignalSpec. Recreate that same
+            // serialization, not generic map-ordered serde_json::Value bytes.
+            let signal: okx_research::graph_signal::GraphSignalSpec =
+                serde_json::from_value(leaf["graph_signal"].clone())
+                    .map_err(|_| "GRAPH_GRID_LEAF_REFERENCE_MISMATCH")?;
+            let hash = okx_research::canonical_sha256(&signal)
+                .map_err(|_| "GRAPH_GRID_LEAF_REFERENCE_MISMATCH")?;
+            if row["graph_hash"] != hash {
+                return Err("GRAPH_GRID_LEAF_REFERENCE_MISMATCH".into());
+            }
+        }
+        let exported = json!({
+            "view":"export","schema":"okx.research.graph-grid-export/v1",
+            "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
+            "dataset_hash":manifest["dataset_hash"],
+            "dataset_artifact":manifest["dataset_artifact"],
+            "experiment_artifact":manifest["experiment_artifact"],
+            "total_rows":total,
+            "integrity":{
+                "quality":"partial","checksums_verified":true,
+                "row_references_verified":true,
+                "referenced_replay_roots_verified":true,
+                "semantic_reexecution_verified":false,
+                "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
+                "historical_publication_verified":false,
+                "page_refs_sha256":okx_research::canonical_sha256(pages)
+                    .map_err(|e|e.to_string())?,
+                "variant_refs_sha256":okx_research::canonical_sha256(artifacts)
+                    .map_err(|e|e.to_string())?
+            },
+            "read_data_via":["summary","variants"],
+            "trading_authority":false,"side_effects":"none"
+        });
+        return Ok(exported);
+    }
+    if !matches!(view, ResearchResultView::Summary | ResearchResultView::Variants) {
+        return Err("GRAPH_GRID_VIEW_UNAVAILABLE".into());
+    }
+    let offset = signed.map_or(0, |token| token.offset);
+    if offset >= total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+    }
+    // A page contains at most eight rows; overlong rows shrink the response
+    // before issuing a signed cursor. No source or leaf execution happens.
+    let mut rows = Vec::new();
+    for index in offset..(offset + usize::from(limit).min(8)).min(total) {
+        rows.push(graph_grid_row(store, manifest, index)?);
+    }
+    let metadata = json!({
+        "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
+        "summary":manifest["summary"],"dataset_hash":manifest["dataset_hash"],
+        "experiment_artifact":manifest["experiment_artifact"],
+        "selection":"predeclared_unranked_variants_no_holdout_selection",
+        "semantic_reexecution_verified":false,"trading_authority":false
+    });
+    while rows.len() > 1
+        && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
+            .map_err(|e|e.to_string())?
+            .len() > 7_500
+    {
+        rows.pop();
+    }
+    if rows.len() == 1
+        && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
+            .map_err(|e|e.to_string())?
+            .len() > 7_500
+    {
+        return Err("RESULT_ROW_TOO_LARGE".into());
+    }
+    let next_cursor = if offset + rows.len() < total {
+        Some(cursor::Cursor::new(job_id, root, root, view, offset + rows.len(), None)
+            .encode(signing_key)?)
+    } else {
+        None
+    };
+    let response = json!({
+        "view":if matches!(view,ResearchResultView::Summary){"summary"}else{"variants"},
+        "metadata":metadata,"rows":rows,"returned_rows":rows.len(),
+        "total_rows":total,"next_cursor":next_cursor
+    });
+    if serde_json::to_vec(&response)
+        .map_err(|e|e.to_string())?
+        .len() > GRAPH_GRID_MAX_RESPONSE_BYTES
+    {
+        return Err("GRAPH_GRID_RESPONSE_LIMIT".into());
+    }
+    Ok(response)
+}
 /// Traverse all immutable pages, checking SHA and exact count without
 /// materializing the complete result. Row export uses the paged result view.
 fn verify_export_pages(
@@ -533,6 +727,28 @@ impl AnalyticsService {
             && value["kind"] != "pair_return_sensitivity"
         {
             return Err("INVALID_CURSOR".into());
+        }
+        if value["kind"] == "graph_grid" {
+            if cursor.is_some() && signed.is_none() {
+                return Err("INVALID_CURSOR".into());
+            }
+            if let Some(token) = &signed {
+                token.matches(&job_id, &artifact, &artifact, view)?;
+                if token.instrument.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+            }
+            return graph_grid_page(
+                &self.artifacts,
+                &job_id,
+                &artifact,
+                j.expires_at_ms,
+                &value,
+                signed.as_ref(),
+                limit,
+                view,
+                &signing_key,
+            );
         }
         if value["kind"] == "joint_series" {
             return joint_result::project(
