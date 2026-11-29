@@ -66,7 +66,9 @@ async fn complete(service: &AnalyticsService, value: Value) -> (String, String) 
     (job_id, artifact)
 }
 
-async fn fixture(flat: bool) -> (
+async fn fixture(
+    flat: bool,
+) -> (
     std::path::PathBuf,
     AnalyticsService,
     std::sync::Arc<RecordedGet>,
@@ -173,8 +175,14 @@ async fn oos_stress_replays_only_original_winner_and_preserves_all_sources() {
     let (directory, service, transport, dataset) = fixture(false).await;
     let ((grid_job, grid_artifact), (stress_job, stress_artifact)) =
         seed_stress(&service, &dataset, "oos_cost_stress_positive").await;
-    let original_grid: Value = service.artifacts.read_evidence_json(&grid_artifact).unwrap();
-    let original_stress: Value = service.artifacts.read_evidence_json(&stress_artifact).unwrap();
+    let original_grid: Value = service
+        .artifacts
+        .read_evidence_json(&grid_artifact)
+        .unwrap();
+    let original_stress: Value = service
+        .artifacts
+        .read_evidence_json(&stress_artifact)
+        .unwrap();
     let request = json!({
         "action":"graph_grid_oos_cost_stress",
         "idempotency_key":"oos_cost_stress_derived",
@@ -187,7 +195,10 @@ async fn oos_stress_replays_only_original_winner_and_preserves_all_sources() {
     assert_eq!(root["source_cost_stress_artifact"], stress_artifact);
     assert_eq!(root["source_grid_artifact"], grid_artifact);
     assert_eq!(root["dataset_artifact"], dataset);
-    assert_eq!(root["selection_artifact"], original_grid["selection_artifact"]);
+    assert_eq!(
+        root["selection_artifact"],
+        original_grid["selection_artifact"]
+    );
     let report = &root["report"];
     assert_eq!(report["original_grid_selection_unchanged"], true);
     assert_eq!(report["oos_ranking_performed"], false);
@@ -195,16 +206,30 @@ async fn oos_stress_replays_only_original_winner_and_preserves_all_sources() {
     assert_eq!(report["trading_authority"], false);
     assert_eq!(report["historical_publication_verified"], false);
     assert_eq!(report["statistical_significance_verified"], false);
-    assert_eq!(report["selected_original_oos_semantic_reexecution_verified"], true);
-    assert_eq!(report["full_original_grid_oos_semantic_reexecution_verified"], false);
+    assert_eq!(
+        report["selected_original_oos_semantic_reexecution_verified"],
+        true
+    );
+    assert_eq!(
+        report["full_original_grid_oos_semantic_reexecution_verified"],
+        false
+    );
     assert_eq!(report["scenarios"].as_array().unwrap().len(), 2);
-    assert!(report.get("ranked").is_none(), "holdout must not rank grid variants");
+    assert!(
+        report.get("ranked").is_none(),
+        "holdout must not rank grid variants"
+    );
     assert!(report.get("selected_from_oos").is_none());
     for case in report["scenarios"].as_array().unwrap() {
         assert!(case.get("ranked").is_none());
         assert!(case.get("scenario_top_ranked_variant_id").is_none());
         assert!(case["holdout_summary"].is_object());
-        assert!(case["scenario_hash"].as_str().unwrap().starts_with("sha256:"));
+        assert!(
+            case["scenario_hash"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:")
+        );
     }
     let selected = report["frozen_selected_variant_id"].as_str().unwrap();
     assert_eq!(
@@ -242,7 +267,10 @@ async fn oos_stress_replays_only_original_winner_and_preserves_all_sources() {
         original_grid["selection_artifact"].as_str().unwrap(),
         selection["selected"]["leaf_result"].as_str().unwrap(),
     ] {
-        assert!(ancestors.contains(expected), "missing retained ancestor: {expected}");
+        assert!(
+            ancestors.contains(expected),
+            "missing retained ancestor: {expected}"
+        );
     }
 
     let before_reads = service.jobs.list(50, None).unwrap();
@@ -295,28 +323,42 @@ async fn oos_stress_replays_only_original_winner_and_preserves_all_sources() {
         .unwrap();
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(export["integrity"]["quality"], "partial");
-    assert_eq!(export["integrity"]["semantic_reexecution_scope"],
-        "frozen_selected_graph_oos_cost_scenarios_only");
+    assert_eq!(
+        export["integrity"]["semantic_reexecution_scope"],
+        "frozen_selected_graph_oos_cost_scenarios_only"
+    );
     assert_eq!(
         export["integrity"]["full_original_grid_oos_semantic_reexecution_verified"],
         false
     );
     assert_eq!(export["trading_authority"], false);
     assert_eq!(service.jobs.list(50, None).unwrap(), before_reads);
-    let replayed = service.research(serde_json::from_value(request).unwrap()).await.unwrap();
+    let replayed = service
+        .research(serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
     assert_eq!(replayed["id"], job_id);
     assert_eq!(replayed["artifact"], artifact);
     assert!(transport.routes.lock().unwrap().is_empty());
     assert_eq!(
-        service.artifacts.read_evidence_json::<Value>(&grid_artifact).unwrap(),
+        service
+            .artifacts
+            .read_evidence_json::<Value>(&grid_artifact)
+            .unwrap(),
         original_grid
     );
     assert_eq!(
-        service.artifacts.read_evidence_json::<Value>(&stress_artifact).unwrap(),
+        service
+            .artifacts
+            .read_evidence_json::<Value>(&stress_artifact)
+            .unwrap(),
         original_stress
     );
     let original_job = service.jobs.get(&grid_job).unwrap();
-    assert_eq!(original_job.artifact.as_deref(), Some(grid_artifact.as_str()));
+    assert_eq!(
+        original_job.artifact.as_deref(),
+        Some(grid_artifact.as_str())
+    );
     cleanup(directory, service).await;
 }
 
@@ -327,7 +369,11 @@ async fn oos_stress_refuses_bad_source_and_no_selected_variant_before_queueing()
         let (_, (stress_job, stress_artifact)) = seed_stress(
             &service,
             &dataset,
-            if flat { "oos_cost_stress_no_winner" } else { "oos_cost_stress_bad_source" },
+            if flat {
+                "oos_cost_stress_no_winner"
+            } else {
+                "oos_cost_stress_bad_source"
+            },
         )
         .await;
         let catalog_before = service.jobs.list(50, None).unwrap();

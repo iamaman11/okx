@@ -260,7 +260,10 @@ mod edge_lanes_tests {
         let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
         let command = ResearchCommand::try_from(envelope).unwrap();
         assert_eq!(command.lane(), ResearchLane::Work);
-        assert!(matches!(command, ResearchCommand::Research(ResearchRequest::GraphGridOosCostStress { .. })));
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::GraphGridOosCostStress { .. })
+        ));
 
         let mut forbidden = wire;
         forbidden["operation"]["request"]["scenarios"] = serde_json::json!([{"id":"lookahead"}]);

@@ -3418,23 +3418,47 @@ mod graph_grid_oos_cost_stress_contract_tests {
     fn invalid_source_or_key_is_rejected_before_any_job_admission() {
         for (field, value, suffix) in [
             ("idempotency_key", json!("short"), "idempotency_key:INVALID"),
-            ("idempotency_key", json!("bad key"), "idempotency_key:INVALID"),
-            ("source", json!({"job_id":"bad","result_id":"sha256:bad"}), "source:INVALID_REFERENCE"),
-            ("source", json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}), "source:INVALID_REFERENCE"),
-            ("source", json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}","B".repeat(64))}), "source:INVALID_REFERENCE"),
+            (
+                "idempotency_key",
+                json!("bad key"),
+                "idempotency_key:INVALID",
+            ),
+            (
+                "source",
+                json!({"job_id":"bad","result_id":"sha256:bad"}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}","B".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
         ] {
             let mut bad = source_only_request();
             bad[field] = value;
             let typed: ResearchRequest = serde_json::from_value(bad).unwrap();
             assert!(!typed.valid());
-            assert!(typed.validate_graph_grid_oos_cost_stress().unwrap_err().ends_with(suffix));
+            assert!(
+                typed
+                    .validate_graph_grid_oos_cost_stress()
+                    .unwrap_err()
+                    .ends_with(suffix)
+            );
         }
     }
 
     #[test]
     fn oos_selection_and_cost_overrides_are_not_even_deserializable() {
         for (field, value) in [
-            ("scenarios", json!([{"id":"oos_tuned","taker_fee_delta_bps":1}])),
+            (
+                "scenarios",
+                json!([{"id":"oos_tuned","taker_fee_delta_bps":1}]),
+            ),
             ("variants", json!([])),
             ("costs", json!({"taker_fee_bps":0})),
             ("selected_variant_id", json!("new_winner")),

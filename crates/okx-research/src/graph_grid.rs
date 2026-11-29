@@ -819,9 +819,13 @@ pub fn preflight_graph_grid_oos_cost_stress(
         return Err(format!("{SCOPE}:INVALID_SCENARIO_COUNT"));
     }
     let winner = frozen_graph_grid_winner(admission, frozen)?;
-    let count = usize::try_from(admission.declared_bars)
-        .map_err(|_| format!("{SCOPE}:WORK_OVERFLOW"))?;
-    if frozen.split_index != count * 7 / 10
+    let count =
+        usize::try_from(admission.declared_bars).map_err(|_| format!("{SCOPE}:WORK_OVERFLOW"))?;
+    let expected_split = count
+        .checked_mul(7)
+        .ok_or_else(|| format!("{SCOPE}:WORK_OVERFLOW"))?
+        / 10;
+    if frozen.split_index != expected_split
         || frozen.common_train_start >= frozen.split_index
         || winner.warmup_bars > frozen.common_train_start
     {
@@ -900,7 +904,8 @@ pub fn run_graph_grid_oos_cost_stress(
         return Err("CANCELLED".into());
     }
     let selection = select_graph_grid_train(bars, baseline_execution, admission, cancel)?;
-    let selection_hash = canonical_sha256(&selection).map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
+    let selection_hash =
+        canonical_sha256(&selection).map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
     if selection_hash != canonical_sha256(frozen).map_err(|_| format!("{SCOPE}:HASH_FAILED"))? {
         return Err(format!("{SCOPE}:BASELINE_SELECTION_MISMATCH"));
     }
@@ -1538,7 +1543,10 @@ mod tests {
         .unwrap();
         assert_eq!(result.schema, "okx.research.graph-grid-oos-cost-stress/v1");
         assert_eq!(result.evidence_scope, "frozen_train_winner_holdout_replay");
-        assert_eq!(Some(result.frozen_selected_variant_id.as_str()), frozen.selected_variant_id.as_deref());
+        assert_eq!(
+            Some(result.frozen_selected_variant_id.as_str()),
+            frozen.selected_variant_id.as_deref()
+        );
         assert_eq!(result.baseline_holdout_result_hash, original_hash);
         assert_eq!(result.scenarios.len(), 3);
         assert!(result.original_grid_selection_unchanged);
@@ -1553,7 +1561,12 @@ mod tests {
         assert_eq!(result.scenarios[0].effective_taker_fee_bps, 6.0);
         assert_eq!(result.scenarios[1].effective_slippage_bps, 5.0);
         assert_eq!(result.result_hash.len(), 71);
-        assert!(result.scenarios.iter().all(|case| case.scenario_hash.len() == 71));
+        assert!(
+            result
+                .scenarios
+                .iter()
+                .all(|case| case.scenario_hash.len() == 71)
+        );
         assert!(result.scenarios.iter().all(|case| {
             case.holdout_dataset_hash == result.baseline_holdout_dataset_hash
                 && case.holdout_result_hash != result.baseline_holdout_result_hash
@@ -1572,7 +1585,10 @@ mod tests {
             &|| false,
         )
         .unwrap();
-        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::to_value(again).unwrap());
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(again).unwrap()
+        );
     }
 
     #[test]
@@ -1585,7 +1601,13 @@ mod tests {
         let original_hash = recorded_selected_oos_hash(&source, &execution, &admission, &frozen);
         let scenario = [stress("fee_plus_5", 5, 0)];
         let original = run_graph_grid_oos_cost_stress(
-            &source, &execution, &admission, &frozen, &original_hash, &scenario, &|| false,
+            &source,
+            &execution,
+            &admission,
+            &frozen,
+            &original_hash,
+            &scenario,
+            &|| false,
         )
         .unwrap();
         let mut altered = source.clone();
@@ -1597,12 +1619,27 @@ mod tests {
         }
         let changed_hash = recorded_selected_oos_hash(&altered, &execution, &admission, &frozen);
         let changed = run_graph_grid_oos_cost_stress(
-            &altered, &execution, &admission, &frozen, &changed_hash, &scenario, &|| false,
+            &altered,
+            &execution,
+            &admission,
+            &frozen,
+            &changed_hash,
+            &scenario,
+            &|| false,
         )
         .unwrap();
-        assert_eq!(original.frozen_selected_variant_id, changed.frozen_selected_variant_id);
-        assert_eq!(original.baseline_selection_hash, changed.baseline_selection_hash);
-        assert_ne!(original.baseline_holdout_result_hash, changed.baseline_holdout_result_hash);
+        assert_eq!(
+            original.frozen_selected_variant_id,
+            changed.frozen_selected_variant_id
+        );
+        assert_eq!(
+            original.baseline_selection_hash,
+            changed.baseline_selection_hash
+        );
+        assert_ne!(
+            original.baseline_holdout_result_hash,
+            changed.baseline_holdout_result_hash
+        );
         assert_ne!(original.result_hash, changed.result_hash);
         assert!(!changed.oos_ranking_performed);
     }
@@ -1629,26 +1666,44 @@ mod tests {
             .unwrap_err(),
             "graph_grid.oos_cost_stress:BASELINE_OOS_MISMATCH"
         );
-        let mut forged = select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        let mut forged =
+            select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
         forged.ranked[0].sharpe += 1.0;
         assert_eq!(
             run_graph_grid_oos_cost_stress(
-                &source, &execution, &admission, &forged, &original_hash, &scenario, &|| false,
+                &source,
+                &execution,
+                &admission,
+                &forged,
+                &original_hash,
+                &scenario,
+                &|| false,
             )
             .unwrap_err(),
             "graph_grid.oos_cost_stress:BASELINE_SELECTION_MISMATCH"
         );
         assert_eq!(
             run_graph_grid_oos_cost_stress(
-                &source, &execution, &admission, &frozen, &original_hash, &scenario, &|| true,
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &original_hash,
+                &scenario,
+                &|| true,
             )
             .unwrap_err(),
             "CANCELLED"
         );
         assert_eq!(
             run_graph_grid_oos_cost_stress(
-                &source, &execution, &admission, &frozen, &original_hash,
-                &[stress("zero", 0, 0)], &|| false,
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &original_hash,
+                &[stress("zero", 0, 0)],
+                &|| false,
             )
             .unwrap_err(),
             "graph_grid.oos_cost_stress:INVALID_SCENARIO"
@@ -1659,8 +1714,8 @@ mod tests {
     fn oos_cost_stress_denies_no_winner_and_aggregate_budget_abuse() {
         let admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 30).unwrap();
         let source = bars();
-        let frozen = select_graph_grid_train(&source[..30], &execution(), &admission, &|| false)
-            .unwrap();
+        let frozen =
+            select_graph_grid_train(&source[..30], &execution(), &admission, &|| false).unwrap();
         assert!(frozen.selected_variant_id.is_none());
         assert_eq!(
             preflight_graph_grid_oos_cost_stress(&admission, &frozen, 1).unwrap_err(),
