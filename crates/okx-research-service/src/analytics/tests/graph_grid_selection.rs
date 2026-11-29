@@ -211,7 +211,9 @@ async fn variant_page(
 }
 
 fn assert_close(actual: &Value, expected: f64, label: &str) {
-    let actual = actual.as_f64().unwrap_or_else(|| panic!("{label} must be f64"));
+    let actual = actual
+        .as_f64()
+        .unwrap_or_else(|| panic!("{label} must be f64"));
     let tolerance = 1e-10_f64.max(expected.abs() * 1e-12);
     assert!(
         actual.is_finite() && (actual - expected).abs() <= tolerance,
@@ -223,7 +225,10 @@ fn assert_close(actual: &Value, expected: f64, label: &str) {
 /// proof of significance, historical availability or trading authorization.
 fn assert_oos_comparison(row: &Value, selection: &Value) {
     let comparison = &row["oos_comparison"];
-    assert_eq!(comparison["schema"], "okx.research.graph-grid-oos-comparison/v1");
+    assert_eq!(
+        comparison["schema"],
+        "okx.research.graph-grid-oos-comparison/v1"
+    );
     assert_eq!(comparison["basis"], "common_selection_train_vs_holdout");
     assert_eq!(comparison["evidence_scope"], "sha_bound_recorded_summary");
     for field in [
@@ -243,7 +248,9 @@ fn assert_oos_comparison(row: &Value, selection: &Value) {
         .expect("every row must have one common train candidate");
     let scored_train = selection["common_train"]["split_index"].as_u64().unwrap()
         - selection["common_train"]["start_index"].as_u64().unwrap();
-    let scored_holdout = row["holdout"]["range"]["end_ms"].as_u64().unwrap()
+    let scored_holdout = row["holdout"]["range"]["end_ms"]
+        .as_u64()
+        .unwrap()
         .checked_sub(row["holdout"]["range"]["start_ms"].as_u64().unwrap())
         .unwrap()
         / TF;
@@ -256,7 +263,11 @@ fn assert_oos_comparison(row: &Value, selection: &Value) {
     let train_sharpe = candidate["sharpe"].as_f64().unwrap();
     let holdout_sharpe = row["holdout"]["summary"]["sharpe"].as_f64().unwrap();
     assert_close(&comparison["train_sharpe"], train_sharpe, "train_sharpe");
-    assert_close(&comparison["holdout_sharpe"], holdout_sharpe, "holdout_sharpe");
+    assert_close(
+        &comparison["holdout_sharpe"],
+        holdout_sharpe,
+        "holdout_sharpe",
+    );
     assert_close(
         &comparison["sharpe_delta_holdout_minus_train"],
         holdout_sharpe - train_sharpe,
@@ -269,8 +280,7 @@ fn assert_oos_comparison(row: &Value, selection: &Value) {
     );
     assert_close(
         &comparison["holdout_trades_per_1000_bars"],
-        row["holdout"]["summary"]["trades"].as_f64().unwrap() * 1000.0
-            / scored_holdout as f64,
+        row["holdout"]["summary"]["trades"].as_f64().unwrap() * 1000.0 / scored_holdout as f64,
         "holdout_trades_per_1000_bars",
     );
     assert_close(
@@ -280,8 +290,7 @@ fn assert_oos_comparison(row: &Value, selection: &Value) {
     );
     assert_close(
         &comparison["holdout_turnover_per_bar"],
-        row["holdout"]["summary"]["turnover"].as_f64().unwrap()
-            / scored_holdout as f64,
+        row["holdout"]["summary"]["turnover"].as_f64().unwrap() / scored_holdout as f64,
         "holdout_turnover_per_bar",
     );
     assert_close(
@@ -442,7 +451,11 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         .artifacts
         .read_evidence_json(first["row_pages"][0].as_str().unwrap())
         .unwrap();
-    assert!(stored_rows.iter().all(|row| row.get("oos_comparison").is_none()));
+    assert!(
+        stored_rows
+            .iter()
+            .all(|row| row.get("oos_comparison").is_none())
+    );
     let repeat = service
         .research(ResearchRequest::Result {
             job_id: first_job.clone(),
@@ -568,12 +581,9 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
                 "OOS contaminated the training diagnostic {train_field}"
             );
         }
-        changed_oos_comparison |= a_comparison["holdout_sharpe"]
-            != b_comparison["holdout_sharpe"]
-            || a_comparison["holdout_turnover_per_bar"]
-                != b_comparison["holdout_turnover_per_bar"]
-            || a_comparison["holdout_max_drawdown"]
-                != b_comparison["holdout_max_drawdown"];
+        changed_oos_comparison |= a_comparison["holdout_sharpe"] != b_comparison["holdout_sharpe"]
+            || a_comparison["holdout_turnover_per_bar"] != b_comparison["holdout_turnover_per_bar"]
+            || a_comparison["holdout_max_drawdown"] != b_comparison["holdout_max_drawdown"];
     }
     assert!(
         changed_oos_comparison,
@@ -596,7 +606,10 @@ async fn flat_graph_grid_describes_zero_trade_oos_without_inventing_selection_or
     let (job_id, root_id) = completed(&service, serde_json::from_value(request).unwrap()).await;
     let root: Value = service.artifacts.read_evidence_json(&root_id).unwrap();
     let (_, selection) = report(&service, &root);
-    assert_eq!(selection["no_selection_reason"], "NO_ELIGIBLE_EXECUTED_TRADES");
+    assert_eq!(
+        selection["no_selection_reason"],
+        "NO_ELIGIBLE_EXECUTED_TRADES"
+    );
     assert!(selection["selected"].is_null());
 
     let before_reads = service.jobs.snapshot().len();
@@ -607,7 +620,11 @@ async fn flat_graph_grid_describes_zero_trade_oos_without_inventing_selection_or
         let comparison = &row["oos_comparison"];
         assert_eq!(comparison["train_eligible"], false);
         assert!(comparison["train_rank"].is_null());
-        assert_close(&comparison["train_trades_per_1000_bars"], 0.0, "flat train trades");
+        assert_close(
+            &comparison["train_trades_per_1000_bars"],
+            0.0,
+            "flat train trades",
+        );
         assert_close(
             &comparison["holdout_trades_per_1000_bars"],
             0.0,
@@ -882,11 +899,9 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
     ));
     // An old replay version cannot gain semantic Verified, but its immutable
     // train/OOS summaries remain inspectable as descriptive evidence.
-    let selection = super::graph_grid_selection::verify_grid_train_selection(
-        &service.artifacts,
-        &archived,
-    )
-    .unwrap();
+    let selection =
+        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &archived)
+            .unwrap();
     let row = super::result::graph_grid_row(&service.artifacts, &archived, 0).unwrap();
     let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
         &service.artifacts,
@@ -896,7 +911,10 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
         &selection,
     )
     .unwrap();
-    assert_eq!(comparison["schema"], "okx.research.graph-grid-oos-comparison/v1");
+    assert_eq!(
+        comparison["schema"],
+        "okx.research.graph-grid-oos-comparison/v1"
+    );
     assert_eq!(comparison["semantic_reexecution_verified"], false);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;

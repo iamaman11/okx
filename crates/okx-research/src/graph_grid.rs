@@ -223,13 +223,15 @@ pub fn describe_graph_grid_oos(
     {
         return Err("graph_grid.oos_comparison:INVALID_HORIZON".into());
     }
-    let expected_eligible = common_train_scored_bars >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS
-        && train.trades > 0;
+    let expected_eligible =
+        common_train_scored_bars >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS && train.trades > 0;
     // The replay has a fixed initial NAV but no funding constraint. High
     // counterfactual costs can make NAV negative and drawdown exceed 100%.
     if train.eligible != expected_eligible
         || train.rank.is_some() != train.eligible
-        || train.rank.is_some_and(|rank| rank == 0 || rank > MAX_GRAPH_GRID_VARIANTS)
+        || train
+            .rank
+            .is_some_and(|rank| rank == 0 || rank > MAX_GRAPH_GRID_VARIANTS)
         || !train.sharpe.is_finite()
         || !holdout.sharpe.is_finite()
         || !train.turnover.is_finite()

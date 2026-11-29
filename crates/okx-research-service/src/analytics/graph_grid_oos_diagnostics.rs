@@ -4,10 +4,7 @@
 //! It checks SHA-bound lineage and the train-only selection report, but does
 //! not rerun a strategy or make a trading or statistical-significance claim.
 
-use super::{
-    graph_grid_lineage::verify_graph_grid_variant_lineage,
-    result::read_verified_result,
-};
+use super::{graph_grid_lineage::verify_graph_grid_variant_lineage, result::read_verified_result};
 use okx_research::{
     ResearchArtifactStore,
     graph_grid::{GraphGridTrainCandidate, describe_graph_grid_oos},
@@ -53,9 +50,7 @@ pub(super) fn describe_grid_row(
         .iter()
         .find(|candidate| candidate["variant_id"] == row["variant_id"])
         .ok_or_else(mismatch)?;
-    if scored["graph_hash"] != row["graph_hash"]
-        || scored["leaf_result"] != row["result_id"]
-    {
+    if scored["graph_hash"] != row["graph_hash"] || scored["leaf_result"] != row["result_id"] {
         return Err(mismatch());
     }
     let train: GraphGridTrainCandidate =
@@ -77,9 +72,7 @@ pub(super) fn describe_grid_row(
 
     // Lineage has already checked that this row's holdout window matches the
     // leaf's original typed experiment and its fixed 70/30 OOS policy.
-    let experiment_id = root["experiment_artifact"]
-        .as_str()
-        .ok_or_else(mismatch)?;
+    let experiment_id = root["experiment_artifact"].as_str().ok_or_else(mismatch)?;
     let input: Value = read_verified_result(store, experiment_id).map_err(|_| mismatch())?;
     let timeframe_ms = input["timeframe_ms"]
         .as_u64()
@@ -100,8 +93,7 @@ pub(super) fn describe_grid_row(
         return Err(mismatch());
     }
 
-    let comparison =
-        describe_graph_grid_oos(&train, &holdout, common_train_bars, holdout_bars)
-            .map_err(|_| mismatch())?;
+    let comparison = describe_graph_grid_oos(&train, &holdout, common_train_bars, holdout_bars)
+        .map_err(|_| mismatch())?;
     serde_json::to_value(comparison).map_err(|_| mismatch())
 }
