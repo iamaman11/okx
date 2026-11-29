@@ -814,8 +814,10 @@ pub enum ResearchRequest {
         idempotency_key: String,
         primary: JointPinnedPort,
         secondary: JointPinnedPort,
-        primary_graph: GraphSignalSpec,
-        secondary_graph: GraphSignalSpec,
+        // Heap-boxed to keep the overall ResearchRequest enum bounded;
+        // JSON wire shape and strict graph semantics remain unchanged.
+        primary_graph: Box<GraphSignalSpec>,
+        secondary_graph: Box<GraphSignalSpec>,
         primary_weights: PortfolioSignalWeights,
         secondary_weights: PortfolioSignalWeights,
         rules: PortfolioExecutionRules,
@@ -1448,7 +1450,7 @@ impl ResearchRequest {
         // All admitted v1 jobs must fit a bounded full semantic Export replay.
         // This is intentionally narrower than the existing generic 1M-bar
         // Research budget; it changes no legacy action's admission.
-        if count < 10 || count > 8_192 {
+        if !(10..=8_192).contains(&count) {
             return Err(format!("{SCOPE}.sources:RESOURCE_LIMIT"));
         }
         for (field, weights) in [

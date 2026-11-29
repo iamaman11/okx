@@ -101,8 +101,8 @@ fn request(key: &str, primary: &JointPinnedPort, secondary: &JointPinnedPort) ->
         idempotency_key: key.into(),
         primary: primary.clone(),
         secondary: secondary.clone(),
-        primary_graph: fixed_graph(),
-        secondary_graph: fixed_graph(),
+        primary_graph: Box::new(fixed_graph()),
+        secondary_graph: Box::new(fixed_graph()),
         primary_weights: PortfolioSignalWeights {
             on_true_bps: 4_000,
             on_false_bps: 0,
@@ -329,8 +329,8 @@ async fn warmup_emits_explicit_no_trade_distinct_from_false_cash_signal() {
         ..
     } = &mut spec
     {
-        *primary_graph = warmup_graph();
-        *secondary_graph = warmup_graph();
+        **primary_graph = warmup_graph();
+        **secondary_graph = warmup_graph();
     }
     let (id, artifact) = completed(&service, spec).await;
     let frozen: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
