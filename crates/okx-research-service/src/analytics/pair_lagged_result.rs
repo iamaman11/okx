@@ -322,53 +322,6 @@ fn checked_sample(store: &ResearchArtifactStore, root: &Value) -> Result<Vec<Val
     Ok(rows)
 }
 
-#[cfg(test)]
-mod strict_shape_tests {
-    use super::*;
-
-    fn row() -> Value {
-        json!({
-            "source_index": 210,
-            "segment": "holdout",
-            "decision_closed_ms": 63_300_000,
-            "predictor_closed_ms": 63_000_000,
-            "primary_return": 0.01,
-            "lagged_secondary_return": 0.02,
-            "residual_return": 0.0,
-            "unavailable_reason": null,
-            "secondary_source_gap": null,
-        })
-    }
-
-    #[test]
-    fn optional_reason_requires_json_null_or_string_never_scalar_or_object() {
-        assert_eq!(strict_optional_reason(&Value::Null), Some(None));
-        assert_eq!(
-            strict_optional_reason(&json!("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")),
-            Some(Some("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE"))
-        );
-        for unexpected in [json!(0), json!(false), json!([]), json!({"kind": "gap"})] {
-            assert_eq!(strict_optional_reason(&unexpected), None);
-        }
-    }
-
-    #[test]
-    fn lagged_sample_requires_exact_nine_typed_field_names() {
-        let valid = row();
-        assert!(exact_sample_keys(&valid));
-        let mut extra = valid.clone();
-        extra["account_id"] = json!("not_allowed");
-        assert!(!exact_sample_keys(&extra));
-        let mut missing = valid;
-        missing
-            .as_object_mut()
-            .unwrap()
-            .remove("secondary_source_gap");
-        assert!(!exact_sample_keys(&missing));
-        assert!(!exact_sample_keys(&json!([1, 2, 3])));
-    }
-}
-
 pub(super) fn project(
     store: &ResearchArtifactStore,
     job_id: &str,
@@ -424,5 +377,52 @@ pub(super) fn project(
             "side_effects":"none",
         })),
         _ => Err("PAIR_LAGGED_RESULT_VIEW_UNSUPPORTED".into()),
+    }
+}
+
+#[cfg(test)]
+mod strict_shape_tests {
+    use super::*;
+
+    fn row() -> Value {
+        json!({
+            "source_index": 210,
+            "segment": "holdout",
+            "decision_closed_ms": 63_300_000,
+            "predictor_closed_ms": 63_000_000,
+            "primary_return": 0.01,
+            "lagged_secondary_return": 0.02,
+            "residual_return": 0.0,
+            "unavailable_reason": null,
+            "secondary_source_gap": null,
+        })
+    }
+
+    #[test]
+    fn optional_reason_requires_json_null_or_string_never_scalar_or_object() {
+        assert_eq!(strict_optional_reason(&Value::Null), Some(None));
+        assert_eq!(
+            strict_optional_reason(&json!("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")),
+            Some(Some("PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE"))
+        );
+        for unexpected in [json!(0), json!(false), json!([]), json!({"kind": "gap"})] {
+            assert_eq!(strict_optional_reason(&unexpected), None);
+        }
+    }
+
+    #[test]
+    fn lagged_sample_requires_exact_nine_typed_field_names() {
+        let valid = row();
+        assert!(exact_sample_keys(&valid));
+        let mut extra = valid.clone();
+        extra["account_id"] = json!("not_allowed");
+        assert!(!exact_sample_keys(&extra));
+        let mut missing = valid;
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("secondary_source_gap");
+        assert!(!exact_sample_keys(&missing));
+        assert!(!exact_sample_keys(&json!([1, 2, 3])));
     }
 }
