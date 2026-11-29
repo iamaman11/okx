@@ -1,4 +1,6 @@
 //! Research owns jobs and artifacts; financial execution belongs to the host.
+// Bounded but broad typed Research capabilities manifest.
+#![recursion_limit = "256"]
 pub mod analytics;
 pub mod edge_credentials;
 pub mod edge_runtime;
