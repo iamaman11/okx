@@ -958,13 +958,27 @@ fn validate_joint_ports(
 impl ResearchRequest {
     pub fn validate_spot_portfolio_backtest(&self) -> Result<(), String> {
         let Self::SpotPortfolioBacktest {
-            idempotency_key, primary, secondary, initial_cash_exact,
-            taker_fee_bps, slippage_bps, targets, data_mode,
-        } = self else { return Err("INVALID_RESEARCH_REQUEST".into()); };
+            idempotency_key,
+            primary,
+            secondary,
+            initial_cash_exact,
+            taker_fee_bps,
+            slippage_bps,
+            targets,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
         const SCOPE: &str = "research.spot_portfolio_backtest";
-        validate_joint_ports("spot_portfolio_backtest",
-            idempotency_key, primary, secondary,
-            &JointJoinPolicy::ExactClosed, *data_mode)?;
+        validate_joint_ports(
+            "spot_portfolio_backtest",
+            idempotency_key,
+            primary,
+            secondary,
+            &JointJoinPolicy::ExactClosed,
+            *data_mode,
+        )?;
         if primary.instrument == secondary.instrument
             || primary.instrument.split_once('-').map(|(base, _)| base)
                 == secondary.instrument.split_once('-').map(|(base, _)| base)
@@ -977,21 +991,26 @@ impl ResearchRequest {
             return Err(format!("{SCOPE}.quote_currency:FX_REQUIRED"));
         }
         if primary.timeframe_ms != secondary.timeframe_ms
-            || primary.start_ms != secondary.start_ms || primary.end_ms != secondary.end_ms
+            || primary.start_ms != secondary.start_ms
+            || primary.end_ms != secondary.end_ms
         {
             return Err(format!("{SCOPE}.range:EXACT_ALIGNMENT_REQUIRED"));
         }
         let bars = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
-        if !(2..=20_000).contains(&bars)
-            || bars.checked_mul(2).is_none_or(|work| work > 40_000)
-        {
+        if !(2..=20_000).contains(&bars) || bars.checked_mul(2).is_none_or(|work| work > 40_000) {
             return Err(format!("{SCOPE}.range:RESOURCE_LIMIT"));
         }
-        let cash = initial_cash_exact.parse::<f64>().ok()
+        let cash = initial_cash_exact
+            .parse::<f64>()
+            .ok()
             .filter(|value| value.is_finite() && *value <= 1_000_000_000.0);
-        if !is_positive_decimal(initial_cash_exact) || initial_cash_exact.len() > 24
+        if !is_positive_decimal(initial_cash_exact)
+            || initial_cash_exact.len() > 24
             || cash.is_none()
-            || initial_cash_exact.split('.').nth(1).is_some_and(|digits| digits.len() > 12)
+            || initial_cash_exact
+                .split('.')
+                .nth(1)
+                .is_some_and(|digits| digits.len() > 12)
         {
             return Err(format!("{SCOPE}.initial_cash_exact:INVALID"));
         }
@@ -1001,15 +1020,20 @@ impl ResearchRequest {
         if !(1..=16).contains(&targets.len()) {
             return Err(format!("{SCOPE}.targets:INVALID_COUNT"));
         }
-        let first = primary.start_ms.checked_add(primary.timeframe_ms)
+        let first = primary
+            .start_ms
+            .checked_add(primary.timeframe_ms)
             .ok_or_else(|| format!("{SCOPE}.range:OVERFLOW"))?;
         for (index, target) in targets.iter().enumerate() {
             if u32::from(target.primary_bps) + u32::from(target.secondary_bps) > 10_000
-                || target.decision_ms < first || target.decision_ms >= primary.end_ms
+                || target.decision_ms < first
+                || target.decision_ms >= primary.end_ms
                 || (target.decision_ms - primary.start_ms) % primary.timeframe_ms != 0
                 || (index > 0 && target.decision_ms <= targets[index - 1].decision_ms)
             {
-                return Err(format!("{SCOPE}.targets[{index}]:INVALID_DECISION_OR_WEIGHTS"));
+                return Err(format!(
+                    "{SCOPE}.targets[{index}]:INVALID_DECISION_OR_WEIGHTS"
+                ));
             }
         }
         Ok(())
@@ -2771,16 +2795,52 @@ mod spot_portfolio_backtest_contract_tests {
         assert!(parsed.valid());
         parsed.validate_spot_portfolio_backtest().unwrap();
         let cases = [
-            ("/secondary/instrument", json!("ETH-EUR"), "quote_currency:FX_REQUIRED"),
-            ("/secondary/instrument", json!("BTC-USDT"), "instruments:DUPLICATE_BASE"),
-            ("/secondary/timeframe_ms", json!(300000), "secondary.range:NOT_ALIGNED_OR_EMPTY"),
-            ("/secondary/end_ms", json!(180000), "range:EXACT_ALIGNMENT_REQUIRED"),
-            ("/targets/0/decision_ms", json!(0), "targets[0]:INVALID_DECISION_OR_WEIGHTS"),
-            ("/targets/0/secondary_bps", json!(6001), "targets[0]:INVALID_DECISION_OR_WEIGHTS"),
-            ("/initial_cash_exact", json!("0"), "initial_cash_exact:INVALID"),
-            ("/initial_cash_exact", json!("1000000001"), "initial_cash_exact:INVALID"),
+            (
+                "/secondary/instrument",
+                json!("ETH-EUR"),
+                "quote_currency:FX_REQUIRED",
+            ),
+            (
+                "/secondary/instrument",
+                json!("BTC-USDT"),
+                "instruments:DUPLICATE_BASE",
+            ),
+            (
+                "/secondary/timeframe_ms",
+                json!(300000),
+                "secondary.range:NOT_ALIGNED_OR_EMPTY",
+            ),
+            (
+                "/secondary/end_ms",
+                json!(180000),
+                "range:EXACT_ALIGNMENT_REQUIRED",
+            ),
+            (
+                "/targets/0/decision_ms",
+                json!(0),
+                "targets[0]:INVALID_DECISION_OR_WEIGHTS",
+            ),
+            (
+                "/targets/0/secondary_bps",
+                json!(6001),
+                "targets[0]:INVALID_DECISION_OR_WEIGHTS",
+            ),
+            (
+                "/initial_cash_exact",
+                json!("0"),
+                "initial_cash_exact:INVALID",
+            ),
+            (
+                "/initial_cash_exact",
+                json!("1000000001"),
+                "initial_cash_exact:INVALID",
+            ),
             ("/taker_fee_bps", json!(1001), "costs:OUT_OF_RANGE"),
-            ("/data_mode", json!("historical_observed"), "data_mode:HISTORICAL_PUBLICATION_UNVERIFIED"),
+            (
+                "/data_mode",
+                json!("historical_observed"),
+                "data_mode:HISTORICAL_PUBLICATION_UNVERIFIED",
+            ),
         ];
         for (pointer, value, suffix) in cases {
             let mut payload = request();
@@ -2796,7 +2856,10 @@ mod spot_portfolio_backtest_contract_tests {
             json!({"trading_authority":true}),
         ] {
             let mut payload = request();
-            payload.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(bad.as_object().unwrap().clone());
             assert!(serde_json::from_value::<ResearchRequest>(payload).is_err());
         }
     }

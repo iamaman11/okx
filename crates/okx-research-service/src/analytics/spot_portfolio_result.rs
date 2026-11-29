@@ -37,7 +37,9 @@ fn checked_root(root: &Value) -> Result<(), String> {
         || root["primary"]["start_ms"] != root["secondary"]["start_ms"]
         || root["primary"]["end_ms"] != root["secondary"]["end_ms"]
         || root["spec"]["initial_cash_exact"] != root["summary"]["initial_cash_exact"]
-        || root["total_marks"].as_u64().is_none_or(|n| !(2..=20_000).contains(&n))
+        || root["total_marks"]
+            .as_u64()
+            .is_none_or(|n| !(2..=20_000).contains(&n))
         || root["total_fills"].as_u64().is_none_or(|n| n > 64)
         || root["equity_artifact"].as_str().is_none()
         || root["fills_artifact"].as_str().is_none()
@@ -47,8 +49,12 @@ fn checked_root(root: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn checked_rows(store: &ResearchArtifactStore, root: &Value, key: &str,
-    count: &str) -> Result<Vec<Value>, String> {
+fn checked_rows(
+    store: &ResearchArtifactStore,
+    root: &Value,
+    key: &str,
+    count: &str,
+) -> Result<Vec<Value>, String> {
     let id = root[key].as_str().ok_or(INVALID)?;
     let rows = read_verified_result(store, id)?;
     let rows = rows.as_array().ok_or(INVALID)?;
@@ -59,7 +65,9 @@ fn checked_rows(store: &ResearchArtifactStore, root: &Value, key: &str,
         let interval = root["primary"]["timeframe_ms"].as_u64().ok_or(INVALID)?;
         let start = root["primary"]["start_ms"].as_u64().ok_or(INVALID)?;
         let end = root["primary"]["end_ms"].as_u64().ok_or(INVALID)?;
-        if end.checked_sub(start).and_then(|span| span.checked_div(interval))
+        if end
+            .checked_sub(start)
+            .and_then(|span| span.checked_div(interval))
             != Some(rows.len() as u64)
             || rows.last().map(|row| &row["equity_exact"])
                 != Some(&root["summary"]["ending_equity_exact"])
@@ -68,10 +76,18 @@ fn checked_rows(store: &ResearchArtifactStore, root: &Value, key: &str,
         }
         for (index, row) in rows.iter().enumerate() {
             if row["reconciled"] != true
-                || row["closed_ms"].as_u64() != (index as u64 + 1)
-                    .checked_mul(interval).and_then(|n| start.checked_add(n))
-                || ["cash_exact", "primary_base_exact", "secondary_base_exact", "equity_exact"]
-                    .into_iter().any(|field| row[field].as_str().is_none())
+                || row["closed_ms"].as_u64()
+                    != (index as u64 + 1)
+                        .checked_mul(interval)
+                        .and_then(|n| start.checked_add(n))
+                || [
+                    "cash_exact",
+                    "primary_base_exact",
+                    "secondary_base_exact",
+                    "equity_exact",
+                ]
+                .into_iter()
+                .any(|field| row[field].as_str().is_none())
             {
                 return Err(INVALID.into());
             }
@@ -82,13 +98,20 @@ fn checked_rows(store: &ResearchArtifactStore, root: &Value, key: &str,
         let interval = root["primary"]["timeframe_ms"].as_u64().ok_or(INVALID)?;
         for row in rows {
             let time = row["execution_ms"].as_u64().ok_or(INVALID)?;
-            if time < start.saturating_add(interval) || time >= end
+            if time < start.saturating_add(interval)
+                || time >= end
                 || (time - start) % interval != 0
                 || !(row["side"] == "buy" || row["side"] == "sell")
                 || !(row["instrument"] == root["primary"]["instrument"]
                     || row["instrument"] == root["secondary"]["instrument"])
-                || ["quantity_exact", "execution_price_exact", "fee_exact", "slippage_cost_exact"]
-                    .into_iter().any(|field| row[field].as_str().is_none())
+                || [
+                    "quantity_exact",
+                    "execution_price_exact",
+                    "fee_exact",
+                    "slippage_cost_exact",
+                ]
+                .into_iter()
+                .any(|field| row[field].as_str().is_none())
             {
                 return Err(INVALID.into());
             }
@@ -98,14 +121,20 @@ fn checked_rows(store: &ResearchArtifactStore, root: &Value, key: &str,
 }
 
 pub(super) fn project(
-    store: &ResearchArtifactStore, job_id: &str, result_id: &str,
-    expires_at_ms: Option<u64>, root: &Value, page: Page<'_>,
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    result_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &Value,
+    page: Page<'_>,
     view: ResearchResultView,
 ) -> Result<Value, String> {
     checked_root(root)?;
     match view {
         ResearchResultView::Summary => {
-            if page.cursor.is_some() { return Err("INVALID_CURSOR".into()); }
+            if page.cursor.is_some() {
+                return Err("INVALID_CURSOR".into());
+            }
             Ok(json!({
                 "view":"summary", "schema":root["schema"], "job_id":job_id,
                 "result_id":result_id, "expires_at_ms":expires_at_ms,
@@ -128,9 +157,13 @@ pub(super) fn project(
             }
             let end = rows.len().min(offset.saturating_add(page.limit as usize));
             let next_cursor = if end < rows.len() {
-                Some(cursor::Cursor::new(job_id, page.root_id, result_id, view, end, None)
-                    .encode(page.signing_key)?)
-            } else { None };
+                Some(
+                    cursor::Cursor::new(job_id, page.root_id, result_id, view, end, None)
+                        .encode(page.signing_key)?,
+                )
+            } else {
+                None
+            };
             Ok(json!({
                 "view":if view == ResearchResultView::Trades {"trades"} else {"equity"},
                 "schema":root["schema"], "job_id":job_id, "result_id":result_id,
@@ -140,7 +173,9 @@ pub(super) fn project(
             }))
         }
         ResearchResultView::Export => {
-            if page.cursor.is_some() { return Err("INVALID_CURSOR".into()); }
+            if page.cursor.is_some() {
+                return Err("INVALID_CURSOR".into());
+            }
             let primary = result_integrity::checked_port(store, &root["primary"])?;
             let secondary = result_integrity::checked_port(store, &root["secondary"])?;
             // Both complete evidence trees are SHA re-read, not inferred from

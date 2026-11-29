@@ -95,16 +95,20 @@ fn parse_price(value: f64) -> Result<Decimal, String> {
 }
 
 fn add(a: Decimal, b: Decimal) -> Result<Decimal, String> {
-    a.checked_add(b).ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
+    a.checked_add(b)
+        .ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
 }
 fn sub(a: Decimal, b: Decimal) -> Result<Decimal, String> {
-    a.checked_sub(b).ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
+    a.checked_sub(b)
+        .ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
 }
 fn mul(a: Decimal, b: Decimal) -> Result<Decimal, String> {
-    a.checked_mul(b).ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
+    a.checked_mul(b)
+        .ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
 }
 fn div(a: Decimal, b: Decimal) -> Result<Decimal, String> {
-    a.checked_div(b).ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
+    a.checked_div(b)
+        .ok_or_else(|| "PORTFOLIO_MONEY_OVERFLOW".into())
 }
 fn exact(value: Decimal) -> String {
     value.normalize().to_string()
@@ -115,7 +119,11 @@ fn base_quantity(value: Decimal) -> Decimal {
     value.round_dp_with_strategy(12, RoundingStrategy::ToZero)
 }
 fn absolute(value: Decimal) -> Result<Decimal, String> {
-    if value < Decimal::ZERO { sub(Decimal::ZERO, value) } else { Ok(value) }
+    if value < Decimal::ZERO {
+        sub(Decimal::ZERO, value)
+    } else {
+        Ok(value)
+    }
 }
 fn nav(cash: Decimal, qty: &[Decimal; 2], prices: &[Decimal; 2]) -> Result<Decimal, String> {
     add(add(cash, mul(qty[0], prices[0])?)?, mul(qty[1], prices[1])?)
@@ -147,13 +155,21 @@ pub fn replay(
     }
     let initial = Decimal::from_str(&spec.initial_cash_exact)
         .map_err(|_| "PORTFOLIO_INITIAL_CASH_INVALID")?;
-    if initial <= Decimal::ZERO || initial.scale() > 12 || initial > Decimal::from(1_000_000_000_u64) {
+    if initial <= Decimal::ZERO
+        || initial.scale() > 12
+        || initial > Decimal::from(1_000_000_000_u64)
+    {
         return Err("PORTFOLIO_INITIAL_CASH_INVALID".into());
     }
-    if spec.taker_fee_bps > 1000 || spec.slippage_bps > 1000
-        || spec.targets.is_empty() || spec.targets.len() > 32
+    if spec.taker_fee_bps > 1000
+        || spec.slippage_bps > 1000
+        || spec.targets.is_empty()
+        || spec.targets.len() > 32
         || spec.targets.iter().any(|t| !t.valid())
-        || spec.targets.windows(2).any(|pair| pair[0].decision_ms >= pair[1].decision_ms)
+        || spec
+            .targets
+            .windows(2)
+            .any(|pair| pair[0].decision_ms >= pair[1].decision_ms)
     {
         return Err("PORTFOLIO_TARGET_OR_COST_INVALID".into());
     }
@@ -174,9 +190,17 @@ pub fn replay(
     let mut previous_close: Option<[Decimal; 2]> = None;
     let mut target_index = 0;
     for (index, (a, b)) in primary.iter().zip(secondary).enumerate() {
-        if cancelled() { return Err("CANCELLED".into()); }
-        if a.time != b.time || a.time % spec.timeframe_ms != 0
-            || (index > 0 && a.time != primary[index - 1].time.checked_add(spec.timeframe_ms).ok_or("PORTFOLIO_TIME_OVERFLOW")?)
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        if a.time != b.time
+            || a.time % spec.timeframe_ms != 0
+            || (index > 0
+                && a.time
+                    != primary[index - 1]
+                        .time
+                        .checked_add(spec.timeframe_ms)
+                        .ok_or("PORTFOLIO_TIME_OVERFLOW")?)
         {
             return Err("PORTFOLIO_SOURCES_NOT_EXACTLY_ALIGNED".into());
         }
@@ -184,24 +208,34 @@ pub fn replay(
         let close = [parse_price(a.close)?, parse_price(b.close)?];
         if let Some(previous) = previous_close {
             for leg in 0..2 {
-                price_pnl = add(price_pnl, mul(quantity[leg], sub(open[leg], previous[leg])?)?)?;
+                price_pnl = add(
+                    price_pnl,
+                    mul(quantity[leg], sub(open[leg], previous[leg])?)?,
+                )?;
             }
         }
         if target_index < spec.targets.len() && spec.targets[target_index].decision_ms == a.time {
-            if index == 0 { return Err("PORTFOLIO_DECISION_NOT_PREVIOUS_CLOSE".into()); }
+            if index == 0 {
+                return Err("PORTFOLIO_DECISION_NOT_PREVIOUS_CLOSE".into());
+            }
             let target = &spec.targets[target_index];
             let pretrade_nav = nav(cash, &quantity, &open)?;
             let weights = [target.primary_bps, target.secondary_bps];
             let mut desired = [Decimal::ZERO; 2];
             for leg in 0..2 {
                 desired[leg] = base_quantity(div(
-                    mul(pretrade_nav, div(Decimal::from(weights[leg]), Decimal::from(10_000))?)?,
+                    mul(
+                        pretrade_nav,
+                        div(Decimal::from(weights[leg]), Decimal::from(10_000))?,
+                    )?,
                     open[leg],
                 )?);
             }
             // Sell before buying: all proceeds remain in the same cash unit.
             for leg in 0..2 {
-                if quantity[leg] <= desired[leg] { continue; }
+                if quantity[leg] <= desired[leg] {
+                    continue;
+                }
                 let delta = sub(quantity[leg], desired[leg])?;
                 let execution_price = mul(open[leg], sub(Decimal::ONE, slip_rate)?)?;
                 let proceeds = mul(delta, execution_price)?;
@@ -211,50 +245,73 @@ pub fn replay(
                 fees = add(fees, fee)?;
                 let loss = mul(delta, sub(open[leg], execution_price)?)?;
                 slippage = add(slippage, loss)?;
-                fills.push(PortfolioFill { execution_ms: a.time,
+                fills.push(PortfolioFill {
+                    execution_ms: a.time,
                     instrument: [left.instrument.as_str(), right.instrument.as_str()][leg].into(),
-                    side: FillSide::Sell, quantity_exact: exact(delta),
-                    execution_price_exact: exact(execution_price), fee_exact: exact(fee),
-                    slippage_cost_exact: exact(loss) });
+                    side: FillSide::Sell,
+                    quantity_exact: exact(delta),
+                    execution_price_exact: exact(execution_price),
+                    fee_exact: exact(fee),
+                    slippage_cost_exact: exact(loss),
+                });
             }
             let mut buys = [Decimal::ZERO; 2];
             let mut required = Decimal::ZERO;
             for leg in 0..2 {
                 if desired[leg] > quantity[leg] {
                     buys[leg] = sub(desired[leg], quantity[leg])?;
-                    let effective = mul(mul(open[leg], add(Decimal::ONE, slip_rate)?)?, add(Decimal::ONE, fee_rate)?)?;
+                    let effective = mul(
+                        mul(open[leg], add(Decimal::ONE, slip_rate)?)?,
+                        add(Decimal::ONE, fee_rate)?,
+                    )?;
                     required = add(required, mul(buys[leg], effective)?)?;
                 }
             }
             if required > cash {
                 let factor = div(cash, required)?;
-                for buy in &mut buys { *buy = base_quantity(mul(*buy, factor)?); }
+                for buy in &mut buys {
+                    *buy = base_quantity(mul(*buy, factor)?);
+                }
                 bounded_cash_fills = true;
             }
             for leg in 0..2 {
-                if buys[leg] == Decimal::ZERO { continue; }
+                if buys[leg] == Decimal::ZERO {
+                    continue;
+                }
                 let execution_price = mul(open[leg], add(Decimal::ONE, slip_rate)?)?;
                 let unit_cost = mul(execution_price, add(Decimal::ONE, fee_rate)?)?;
                 let max_affordable = base_quantity(div(cash, unit_cost)?);
                 let delta = buys[leg].min(max_affordable);
-                if delta <= Decimal::ZERO { continue; }
-                if delta < buys[leg] { bounded_cash_fills = true; }
+                if delta <= Decimal::ZERO {
+                    continue;
+                }
+                if delta < buys[leg] {
+                    bounded_cash_fills = true;
+                }
                 let notional = mul(delta, execution_price)?;
                 let fee = mul(notional, fee_rate)?;
                 cash = sub(cash, add(notional, fee)?)?;
-                if cash < Decimal::ZERO { return Err("PORTFOLIO_NEGATIVE_CASH".into()); }
+                if cash < Decimal::ZERO {
+                    return Err("PORTFOLIO_NEGATIVE_CASH".into());
+                }
                 quantity[leg] = add(quantity[leg], delta)?;
                 fees = add(fees, fee)?;
                 let loss = mul(delta, sub(execution_price, open[leg])?)?;
                 slippage = add(slippage, loss)?;
-                fills.push(PortfolioFill { execution_ms: a.time,
+                fills.push(PortfolioFill {
+                    execution_ms: a.time,
                     instrument: [left.instrument.as_str(), right.instrument.as_str()][leg].into(),
-                    side: FillSide::Buy, quantity_exact: exact(delta),
-                    execution_price_exact: exact(execution_price), fee_exact: exact(fee),
-                    slippage_cost_exact: exact(loss) });
+                    side: FillSide::Buy,
+                    quantity_exact: exact(delta),
+                    execution_price_exact: exact(execution_price),
+                    fee_exact: exact(fee),
+                    slippage_cost_exact: exact(loss),
+                });
             }
             target_index += 1;
-        } else if target_index < spec.targets.len() && spec.targets[target_index].decision_ms < a.time {
+        } else if target_index < spec.targets.len()
+            && spec.targets[target_index].decision_ms < a.time
+        {
             return Err("PORTFOLIO_DECISION_NOT_PREVIOUS_CLOSE".into());
         }
         for leg in 0..2 {
@@ -265,32 +322,54 @@ pub fn replay(
         let dust = absolute(sub(balance, accounted)?)?;
         maximum_dust = maximum_dust.max(dust);
         let reconciled = dust <= tolerance;
-        if !reconciled { return Err("PORTFOLIO_LEDGER_NOT_RECONCILED".into()); }
-        if balance > peak { peak = balance; }
+        if !reconciled {
+            return Err("PORTFOLIO_LEDGER_NOT_RECONCILED".into());
+        }
+        if balance > peak {
+            peak = balance;
+        }
         if balance < peak {
             max_drawdown = max_drawdown.max(div(sub(peak, balance)?, peak)?);
         }
         equity.push(PortfolioMark {
-            closed_ms: a.time.checked_add(spec.timeframe_ms).ok_or("PORTFOLIO_TIME_OVERFLOW")?,
-            cash_exact: exact(cash), primary_base_exact: exact(quantity[0]),
-            secondary_base_exact: exact(quantity[1]), equity_exact: exact(balance),
-            reconciliation_dust_exact: exact(dust), reconciled,
+            closed_ms: a
+                .time
+                .checked_add(spec.timeframe_ms)
+                .ok_or("PORTFOLIO_TIME_OVERFLOW")?,
+            cash_exact: exact(cash),
+            primary_base_exact: exact(quantity[0]),
+            secondary_base_exact: exact(quantity[1]),
+            equity_exact: exact(balance),
+            reconciliation_dust_exact: exact(dust),
+            reconciled,
         });
         previous_close = Some(close);
     }
     if target_index != spec.targets.len() {
         return Err("PORTFOLIO_DECISION_OUTSIDE_DATASET".into());
     }
-    let ending = nav(cash, &quantity, &previous_close.ok_or("PORTFOLIO_EMPTY_SOURCE")?)?;
+    let ending = nav(
+        cash,
+        &quantity,
+        &previous_close.ok_or("PORTFOLIO_EMPTY_SOURCE")?,
+    )?;
     Ok(SpotPortfolioResult {
-        schema: SPOT_PORTFOLIO_VERSION.into(), quote_currency: left.quote_currency,
-        initial_cash_exact: exact(initial), ending_equity_exact: exact(ending),
-        net_pnl_exact: exact(sub(ending, initial)?), price_pnl_exact: exact(price_pnl),
-        fees_exact: exact(fees), slippage_cost_exact: exact(slippage),
+        schema: SPOT_PORTFOLIO_VERSION.into(),
+        quote_currency: left.quote_currency,
+        initial_cash_exact: exact(initial),
+        ending_equity_exact: exact(ending),
+        net_pnl_exact: exact(sub(ending, initial)?),
+        price_pnl_exact: exact(price_pnl),
+        fees_exact: exact(fees),
+        slippage_cost_exact: exact(slippage),
         max_reconciliation_dust_exact: exact(maximum_dust),
         max_drawdown_fraction_exact: exact(max_drawdown),
-        cash_conservation_verified: true, bounded_cash_fills,
-        trading_authority: false, historical_publication_verified: false, fills, equity,
+        cash_conservation_verified: true,
+        bounded_cash_fills,
+        trading_authority: false,
+        historical_publication_verified: false,
+        fills,
+        equity,
     })
 }
 
@@ -298,17 +377,32 @@ pub fn replay(
 mod tests {
     use super::*;
     fn bars(prices: &[(u64, f64)]) -> Vec<Bar> {
-        prices.iter().map(|&(time, price)| Bar {
-            time, open: price, high: price, low: price, close: price,
-            volume: 1.0, funding_rate: None,
-        }).collect()
+        prices
+            .iter()
+            .map(|&(time, price)| Bar {
+                time,
+                open: price,
+                high: price,
+                low: price,
+                close: price,
+                volume: 1.0,
+                funding_rate: None,
+            })
+            .collect()
     }
     fn spec() -> SpotPortfolioSpec {
         SpotPortfolioSpec {
-            primary_instrument: "BTC-USDT".into(), secondary_instrument: "ETH-USDT".into(),
-            timeframe_ms: 3_600_000, initial_cash_exact: "1000".into(),
-            taker_fee_bps: 0, slippage_bps: 0,
-            targets: vec![TargetExposure { decision_ms: 3_600_000, primary_bps: 5000, secondary_bps: 5000 }],
+            primary_instrument: "BTC-USDT".into(),
+            secondary_instrument: "ETH-USDT".into(),
+            timeframe_ms: 3_600_000,
+            initial_cash_exact: "1000".into(),
+            taker_fee_bps: 0,
+            slippage_bps: 0,
+            targets: vec![TargetExposure {
+                decision_ms: 3_600_000,
+                primary_bps: 5000,
+                secondary_bps: 5000,
+            }],
         }
     }
     #[test]
@@ -318,7 +412,12 @@ mod tests {
         let output = replay(&first, &second, &spec(), || false).unwrap();
         assert_eq!(output.equity[0].equity_exact, "1000");
         assert_eq!(output.fills.len(), 2);
-        assert!(output.fills.iter().all(|fill| fill.execution_ms == 3_600_000));
+        assert!(
+            output
+                .fills
+                .iter()
+                .all(|fill| fill.execution_ms == 3_600_000)
+        );
         assert_eq!(output.net_pnl_exact, "50");
         assert_eq!(output.price_pnl_exact, "50");
         assert!(output.equity.iter().all(|row| row.reconciled));
@@ -345,12 +444,26 @@ mod tests {
         assert!(replay(&first, &second, &invalid, || false).is_err());
         invalid = spec();
         invalid.secondary_instrument = "ETH-EUR".into();
-        assert_eq!(replay(&first, &second, &invalid, || false), Err("PORTFOLIO_FX_REQUIRED".into()));
+        assert_eq!(
+            replay(&first, &second, &invalid, || false),
+            Err("PORTFOLIO_FX_REQUIRED".into())
+        );
         invalid = spec();
         invalid.targets[0].decision_ms = 0;
-        assert_eq!(replay(&first, &second, &invalid, || false), Err("PORTFOLIO_DECISION_NOT_PREVIOUS_CLOSE".into()));
+        assert_eq!(
+            replay(&first, &second, &invalid, || false),
+            Err("PORTFOLIO_DECISION_NOT_PREVIOUS_CLOSE".into())
+        );
         invalid = spec();
-        assert_eq!(replay(&first, &bars(&[(0, 200.0), (7_200_000, 200.0)]), &invalid, || false), Err("PORTFOLIO_SOURCES_NOT_EXACTLY_ALIGNED".into()));
+        assert_eq!(
+            replay(
+                &first,
+                &bars(&[(0, 200.0), (7_200_000, 200.0)]),
+                &invalid,
+                || false
+            ),
+            Err("PORTFOLIO_SOURCES_NOT_EXACTLY_ALIGNED".into())
+        );
     }
     #[test]
     fn future_price_change_cannot_modify_previous_fills_or_marks() {
@@ -367,6 +480,9 @@ mod tests {
     fn cancellation_is_terminal_and_no_paper_fill_is_created() {
         let first = bars(&[(0, 100.0), (3_600_000, 100.0)]);
         let second = bars(&[(0, 200.0), (3_600_000, 200.0)]);
-        assert_eq!(replay(&first, &second, &spec(), || true), Err("CANCELLED".into()));
+        assert_eq!(
+            replay(&first, &second, &spec(), || true),
+            Err("CANCELLED".into())
+        );
     }
 }
