@@ -122,6 +122,37 @@ async fn pinned_source() -> (
     (root, service, transport, source)
 }
 
+/// The completed-job marker may briefly precede Windows releasing the last
+/// SQLite/artifact handle. Drain the runner, then retry bounded Windows
+/// sharing violations. Persistent failures remain hard test failures.
+async fn cleanup_fixture(root: std::path::PathBuf, service: AnalyticsService) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if service.begin_drain().await.unwrap().active_jobs == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Research runners did not drain before fixture cleanup");
+    drop(service);
+
+    for attempt in 0..20 {
+        match std::fs::remove_dir_all(&root) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error)
+                if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => panic!("could not remove Research fixture {}: {error}", root.display()),
+        }
+    }
+    unreachable!("last fixture cleanup attempt must return or panic")
+}
+
 #[tokio::test]
 async fn two_unregistered_graphs_share_one_immutable_source_and_reexecute() {
     let (root, service, transport, source) = pinned_source().await;
@@ -156,8 +187,7 @@ async fn two_unregistered_graphs_share_one_immutable_source_and_reexecute() {
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     }
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    cleanup_fixture(root, service).await;
 }
 
 fn grid_request(source: &str, count: usize) -> Value {
@@ -206,8 +236,7 @@ async fn same_versioned_fragment_is_reused_in_two_distinct_graph_templates() {
         assert_eq!(manifest["schema"], "okx.research.graph-grid/v1");
     }
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    cleanup_fixture(root, service).await;
 }
 
 #[tokio::test]
@@ -313,8 +342,7 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     assert_eq!(export["dataset_artifact"], source);
     assert!(transport.routes.lock().unwrap().is_empty());
 
-    drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    cleanup_fixture(root, service).await;
 }
 
 fn compare(a_job: &str, a_result: &str, b_job: &str, b_result: &str) -> ResearchRequest {
@@ -366,6 +394,5 @@ async fn comparison_is_read_only_and_fails_closed_on_different_economics() {
     assert_eq!(rejected["results"], json!([]));
     assert!(transport.routes.lock().unwrap().is_empty());
 
-    drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    cleanup_fixture(root, service).await;
 }

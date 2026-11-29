@@ -265,13 +265,12 @@ impl AnalyticsService {
             let range =
                 okx_analysis::time_series::ClosedRange::strict(*start_ms, *end_ms, *timeframe_ms)
                     .map_err(|reason| format!("graph_grid.range:{reason}"))?;
-            if let Some(fragment) = fragment {
-                if fragment.content_sha256
+            if let Some(fragment) = fragment
+                && fragment.content_sha256
                     != okx_research::canonical_sha256(&fragment.steps)
                         .map_err(|_| "GRAPH_FRAGMENT_HASH_INVALID")?
-                {
-                    return Err("GRAPH_FRAGMENT_HASH_MISMATCH".into());
-                }
+            {
+                return Err("GRAPH_FRAGMENT_HASH_MISMATCH".into());
             }
             let admission = okx_research::graph_grid::preflight_graph_grid(
                 graph_signal,
