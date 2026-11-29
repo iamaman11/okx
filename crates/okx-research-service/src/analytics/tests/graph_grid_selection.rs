@@ -193,6 +193,104 @@ fn report(service: &AnalyticsService, root: &Value) -> (String, Value) {
     (id, value)
 }
 
+async fn variant_page(
+    service: &AnalyticsService,
+    job_id: &str,
+    cursor: Option<String>,
+    limit: u16,
+) -> Value {
+    service
+        .research(ResearchRequest::Result {
+            job_id: job_id.to_owned(),
+            cursor,
+            limit,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap()
+}
+
+fn assert_close(actual: &Value, expected: f64, label: &str) {
+    let actual = actual.as_f64().unwrap_or_else(|| panic!("{label} must be f64"));
+    let tolerance = 1e-10_f64.max(expected.abs() * 1e-12);
+    assert!(
+        actual.is_finite() && (actual - expected).abs() <= tolerance,
+        "{label}: expected {expected}, observed {actual}"
+    );
+}
+
+/// These are diagnostic descriptions of SHA-pinned recorded summaries, not
+/// proof of significance, historical availability or trading authorization.
+fn assert_oos_comparison(row: &Value, selection: &Value) {
+    let comparison = &row["oos_comparison"];
+    assert_eq!(comparison["schema"], "okx.research.graph-grid-oos-comparison/v1");
+    assert_eq!(comparison["basis"], "common_selection_train_vs_holdout");
+    assert_eq!(comparison["evidence_scope"], "sha_bound_recorded_summary");
+    for field in [
+        "selection_uses_holdout",
+        "semantic_reexecution_verified",
+        "statistical_significance_verified",
+        "historical_publication_verified",
+        "trading_authority",
+    ] {
+        assert_eq!(comparison[field], false, "unproven claim {field}");
+    }
+    let candidate = selection["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["variant_id"] == row["variant_id"])
+        .expect("every row must have one common train candidate");
+    let scored_train = selection["common_train"]["split_index"].as_u64().unwrap()
+        - selection["common_train"]["start_index"].as_u64().unwrap();
+    let scored_holdout = row["holdout"]["range"]["end_ms"].as_u64().unwrap()
+        .checked_sub(row["holdout"]["range"]["start_ms"].as_u64().unwrap())
+        .unwrap()
+        / TF;
+    assert!(scored_train > 0 && scored_holdout > 0);
+    assert_eq!(comparison["common_train_scored_bars"], scored_train);
+    assert_eq!(comparison["holdout_scored_bars"], scored_holdout);
+    assert_eq!(comparison["train_rank"], candidate["rank"]);
+    assert_eq!(comparison["train_eligible"], candidate["eligible"]);
+
+    let train_sharpe = candidate["sharpe"].as_f64().unwrap();
+    let holdout_sharpe = row["holdout"]["summary"]["sharpe"].as_f64().unwrap();
+    assert_close(&comparison["train_sharpe"], train_sharpe, "train_sharpe");
+    assert_close(&comparison["holdout_sharpe"], holdout_sharpe, "holdout_sharpe");
+    assert_close(
+        &comparison["sharpe_delta_holdout_minus_train"],
+        holdout_sharpe - train_sharpe,
+        "holdout_minus_train_sharpe",
+    );
+    assert_close(
+        &comparison["train_trades_per_1000_bars"],
+        candidate["trades"].as_f64().unwrap() * 1000.0 / scored_train as f64,
+        "train_trades_per_1000_bars",
+    );
+    assert_close(
+        &comparison["holdout_trades_per_1000_bars"],
+        row["holdout"]["summary"]["trades"].as_f64().unwrap() * 1000.0
+            / scored_holdout as f64,
+        "holdout_trades_per_1000_bars",
+    );
+    assert_close(
+        &comparison["train_turnover_per_bar"],
+        candidate["turnover"].as_f64().unwrap() / scored_train as f64,
+        "train_turnover_per_bar",
+    );
+    assert_close(
+        &comparison["holdout_turnover_per_bar"],
+        row["holdout"]["summary"]["turnover"].as_f64().unwrap()
+            / scored_holdout as f64,
+        "holdout_turnover_per_bar",
+    );
+    assert_close(
+        &comparison["holdout_max_drawdown"],
+        row["holdout"]["summary"]["max_drawdown"].as_f64().unwrap(),
+        "holdout_max_drawdown",
+    );
+}
+
 /// Re-publish a self-consistent SHA-valid identity chain after editing one
 /// leaf. All immutable references and the separate selection envelope remain
 /// bound; the deep proof must detect false economic content, not a bad digest.
@@ -320,9 +418,34 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     assert_eq!(export["trading_authority"], false);
     assert_eq!(export["side_effects"], "none");
     let jobs_before_read = service.jobs.snapshot().len();
+    let variants = variant_page(&service, &first_job, None, 8).await;
+    assert_eq!(variants["total_rows"], 2);
+    assert_eq!(variants["returned_rows"], 2);
+    assert!(variants["next_cursor"].is_null());
+    assert_eq!(variants["metadata"]["trading_authority"], false);
+    for row in variants["rows"].as_array().unwrap() {
+        assert_oos_comparison(row, &first_report);
+    }
+    let summary = service
+        .research(ResearchRequest::Result {
+            job_id: first_job.clone(),
+            cursor: None,
+            limit: 8,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    for row in summary["rows"].as_array().unwrap() {
+        assert!(row.get("oos_comparison").is_none());
+    }
+    let stored_rows: Vec<Value> = service
+        .artifacts
+        .read_evidence_json(first["row_pages"][0].as_str().unwrap())
+        .unwrap();
+    assert!(stored_rows.iter().all(|row| row.get("oos_comparison").is_none()));
     let repeat = service
         .research(ResearchRequest::Result {
-            job_id: first_job,
+            job_id: first_job.clone(),
             cursor: None,
             limit: 50,
             view: ResearchResultView::Export,
@@ -330,6 +453,7 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         .await
         .unwrap();
     assert_eq!(repeat, export, "immutable read changed its own evidence");
+    assert_eq!(variant_page(&service, &first_job, None, 8).await, variants);
     assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
     assert_eq!(
         service
@@ -345,7 +469,7 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
 #[tokio::test]
 async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
     let (a_dir, a_service, a_transport, a_source) = source_fixture(false).await;
-    let (_, a_id) = completed(
+    let (a_job, a_id) = completed(
         &a_service,
         grid(&a_source, "graph_selection_unchanged", false),
     )
@@ -354,7 +478,7 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
     let (_, a_report) = report(&a_service, &a_root);
 
     let (b_dir, b_service, b_transport, b_source) = source_fixture(true).await;
-    let (_, b_id) = completed(
+    let (b_job, b_id) = completed(
         &b_service,
         grid(&b_source, "graph_selection_changed", false),
     )
@@ -415,10 +539,87 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
             assert_eq!(a[field], b[field], "holdout influenced train field {field}");
         }
     }
+    let a_page = variant_page(&a_service, &a_job, None, 8).await;
+    let b_page = variant_page(&b_service, &b_job, None, 8).await;
+    let a_rows = a_page["rows"].as_array().unwrap();
+    let b_rows = b_page["rows"].as_array().unwrap();
+    assert_eq!(a_rows.len(), 2);
+    assert_eq!(b_rows.len(), 2);
+    let mut changed_oos_comparison = false;
+    for a_row in a_rows {
+        let b_row = b_rows
+            .iter()
+            .find(|row| row["variant_id"] == a_row["variant_id"])
+            .unwrap();
+        assert_oos_comparison(a_row, &a_report);
+        assert_oos_comparison(b_row, &b_report);
+        let a_comparison = &a_row["oos_comparison"];
+        let b_comparison = &b_row["oos_comparison"];
+        for train_field in [
+            "common_train_scored_bars",
+            "train_sharpe",
+            "train_rank",
+            "train_eligible",
+            "train_trades_per_1000_bars",
+            "train_turnover_per_bar",
+        ] {
+            assert_eq!(
+                a_comparison[train_field], b_comparison[train_field],
+                "OOS contaminated the training diagnostic {train_field}"
+            );
+        }
+        changed_oos_comparison |= a_comparison["holdout_sharpe"]
+            != b_comparison["holdout_sharpe"]
+            || a_comparison["holdout_turnover_per_bar"]
+                != b_comparison["holdout_turnover_per_bar"]
+            || a_comparison["holdout_max_drawdown"]
+                != b_comparison["holdout_max_drawdown"];
+    }
+    assert!(
+        changed_oos_comparison,
+        "changed only OOS prices but recorded OOS diagnostics did not change"
+    );
     assert!(a_transport.routes.lock().unwrap().is_empty());
     assert!(b_transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(a_dir, a_service).await;
     cleanup_fixture(b_dir, b_service).await;
+}
+
+#[tokio::test]
+async fn flat_graph_grid_describes_zero_trade_oos_without_inventing_selection_or_significance() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let mut request = backtest(Some(&source), "graph_grid_zero_trade_oos_comparison");
+    request["action"] = json!("graph_grid");
+    request["variants"] = json!(variants());
+    request["graph_signal"]["target_if_true"] = json!(0);
+    request["graph_signal"]["target_if_false"] = json!(0);
+    let (job_id, root_id) = completed(&service, serde_json::from_value(request).unwrap()).await;
+    let root: Value = service.artifacts.read_evidence_json(&root_id).unwrap();
+    let (_, selection) = report(&service, &root);
+    assert_eq!(selection["no_selection_reason"], "NO_ELIGIBLE_EXECUTED_TRADES");
+    assert!(selection["selected"].is_null());
+
+    let before_reads = service.jobs.snapshot().len();
+    let page = variant_page(&service, &job_id, None, 8).await;
+    assert_eq!(page["total_rows"], 2);
+    for row in page["rows"].as_array().unwrap() {
+        assert_oos_comparison(row, &selection);
+        let comparison = &row["oos_comparison"];
+        assert_eq!(comparison["train_eligible"], false);
+        assert!(comparison["train_rank"].is_null());
+        assert_close(&comparison["train_trades_per_1000_bars"], 0.0, "flat train trades");
+        assert_close(
+            &comparison["holdout_trades_per_1000_bars"],
+            0.0,
+            "flat holdout trades",
+        );
+        assert_eq!(comparison["statistical_significance_verified"], false);
+        assert_eq!(row["holdout"]["summary"]["trades"], 0);
+    }
+    assert_eq!(variant_page(&service, &job_id, None, 8).await, page);
+    assert_eq!(service.jobs.snapshot().len(), before_reads);
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
 }
 
 #[tokio::test]
@@ -679,6 +880,24 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
             "GRAPH_GRID_REPLAY_CODE_VERSION_UNSUPPORTED"
         )
     ));
+    // An old replay version cannot gain semantic Verified, but its immutable
+    // train/OOS summaries remain inspectable as descriptive evidence.
+    let selection = super::graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &archived,
+    )
+    .unwrap();
+    let row = super::result::graph_grid_row(&service.artifacts, &archived, 0).unwrap();
+    let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
+        &service.artifacts,
+        &archived,
+        0,
+        &row,
+        &selection,
+    )
+    .unwrap();
+    assert_eq!(comparison["schema"], "okx.research.graph-grid-oos-comparison/v1");
+    assert_eq!(comparison["semantic_reexecution_verified"], false);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }
@@ -692,7 +911,7 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
     let jobs_before_read = service.jobs.snapshot().len();
     let export = service
         .research(ResearchRequest::Result {
-            job_id,
+            job_id: job_id.clone(),
             cursor: None,
             limit: 8,
             view: ResearchResultView::Export,
@@ -707,6 +926,29 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
     );
     assert_eq!(export["trading_authority"], false);
     assert_eq!(export["side_effects"], "none");
+    let (_, selection) = report(&service, &root);
+    let mut cursor = None;
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        let page = variant_page(&service, &job_id, cursor, 17).await;
+        assert_eq!(page["total_rows"], 100);
+        assert!(
+            serde_json::to_vec(&page).unwrap().len() <= 10_240,
+            "GraphGrid diagnostic page exceeded the established Edge limit"
+        );
+        let rows = page["rows"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.len() <= 8);
+        for row in rows {
+            assert_oos_comparison(row, &selection);
+            assert!(seen.insert(row["variant_id"].as_str().unwrap().to_owned()));
+        }
+        cursor = page["next_cursor"].as_str().map(ToOwned::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+        assert!(seen.len() < 100, "pagination did not advance");
+    }
+    assert_eq!(seen.len(), 100);
     assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;

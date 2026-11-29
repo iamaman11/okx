@@ -262,11 +262,36 @@ fn graph_grid_page(
     if offset >= total {
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
+    // Verify the common train ranking once per page (not once per row), so a
+    // 100-candidate grid remains bounded and the source-free view has O(N)
+    // immutable metadata reads per request rather than O(N^2).
+    let selection_report = if matches!(view, ResearchResultView::Variants)
+        && manifest["schema"] == "okx.research.graph-grid/v2"
+    {
+        Some(super::graph_grid_selection::verify_grid_train_selection(
+            store, manifest,
+        )?)
+    } else {
+        None
+    };
     // A page contains at most eight rows; overlong rows shrink the response
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
     for index in offset..(offset + usize::from(limit).min(8)).min(total) {
-        rows.push(graph_grid_row(store, manifest, index)?);
+        let mut row = graph_grid_row(store, manifest, index)?;
+        // A descriptive comparison of already recorded, SHA-bound scores.
+        // The common train score is from the train-only selection report, not
+        // the variant-specific warmup window in row.train.summary. No result
+        // artifact is rewritten and no heavy replay runs on this paged route.
+        if let Some(report) = &selection_report {
+            let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
+                store, manifest, index, &row, report,
+            )?;
+            row.as_object_mut()
+                .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?
+                .insert("oos_comparison".into(), comparison);
+        }
+        rows.push(row);
     }
     let metadata = json!({
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
