@@ -212,6 +212,22 @@ fn assert_compact_fold_economics(value: &Value, folds: usize, candidates: usize)
     }
 }
 
+// On Windows a completed Research worker can release its final SQLite/file
+// handle just after the service is dropped.  A bounded retry protects the
+// test's own temporary fixture cleanup without hiding persistent IO failures.
+fn remove_fixture_root(root: std::path::PathBuf) {
+    for retry in 0..=20 {
+        match std::fs::remove_dir_all(&root) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if error.raw_os_error() == Some(32) && retry < 20 => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => panic!("fixture cleanup failed after {retry} retries: {error}"),
+        }
+    }
+}
+
 /// Numeric oracle independent of the portfolio replay's internal Money:
 /// sum executed quote cashflows and base inventory from immutable fills,
 /// then reconstruct each NAV from external source closes. This runs over
@@ -386,7 +402,7 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
         assert!(reachable.contains(child.as_str().unwrap()));
     }
     drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_fixture_root(root);
 }
 
 #[tokio::test]
@@ -433,7 +449,7 @@ async fn maximum_fold_candidate_projection_stays_below_mcp_response_limit() {
     assert_eq!(export["integrity"]["source_checksums_verified"], true);
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_fixture_root(root);
 }
 
 #[tokio::test]
@@ -473,7 +489,7 @@ async fn future_suffix_poison_cannot_change_initial_train_selection_or_hash() {
     );
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_fixture_root(root);
 }
 
 #[tokio::test]
@@ -499,5 +515,5 @@ async fn native_warmup_cannot_consume_train_sample_and_is_rejected_before_sql() 
     assert_eq!(service.jobs.snapshot().len(), before);
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
-    std::fs::remove_dir_all(root).unwrap();
+    remove_fixture_root(root);
 }
