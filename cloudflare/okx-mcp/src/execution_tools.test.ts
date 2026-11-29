@@ -54,6 +54,9 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
   good.scenarios=[{id:'fee_up',taker_fee_delta_bps:10,slippage_delta_bps:0}];
  }
+ if(tool==='research'&&good.action==='graph_grid_oos_cost_stress'){
+  good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -73,6 +76,27 @@ const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economic
 const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
 const costStress=costStressFixture.positive;
 const costStressScenario=costStress.scenarios[0];
+const oosCostStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_cost_stress')!;
+const oosCostStress=oosCostStressFixture.positive;
+fail(validTool('research',oosCostStress),'OOS cost-stress accepts a canonical completed cost-stress result reference');
+fail(isExecutionMutation('research','graph_grid_oos_cost_stress'),
+ 'derived OOS replay remains an independent async Research job');
+for(const [index,bad] of [
+ {...oosCostStress,source:{...oosCostStress.source,job_id:'bad'}},
+ {...oosCostStress,source:{...oosCostStress.source,job_id:'A'.repeat(64)}},
+ {...oosCostStress,source:{...oosCostStress.source,result_id:'sha256:'+'B'.repeat(64)}},
+ {...oosCostStress,source:{...oosCostStress.source,raw_rpc:'forbidden'}},
+ {...oosCostStress,idempotency_key:'short'},
+ {...oosCostStress,idempotency_key:'invalid key'},
+ {...oosCostStress,scenarios:[{id:'chosen_on_oos',taker_fee_delta_bps:1,slippage_delta_bps:0}]},
+ {...oosCostStress,variants:[]},
+ {...oosCostStress,costs:{maker_fee_bps:0,taker_fee_bps:0,slippage_bps:0}},
+ {...oosCostStress,graph_signal:{}},
+ {...oosCostStress,selected_variant_id:'arbitrary'},
+].entries()){
+ fail(!validTool('research',bad),`OOS cost-stress forbids mutable scenario/winner/source fields ${index}`);
+ oosCostStressFixture.negative.push(bad);
+}
 fail(validTool('research',{...costStress,scenarios:[
  {id:'max_fee',taker_fee_delta_bps:1000,slippage_delta_bps:0},
  {id:'max_slip',taker_fee_delta_bps:0,slippage_delta_bps:1000},
@@ -559,6 +583,7 @@ fail(!isExecutionMutation('research','compare_results'),'comparing immutable res
 const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
 const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
+const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -578,6 +603,12 @@ fail(publishedCostStress.required.includes('idempotency_key')&&
  publishedCostStress.properties.scenarios.minItems===1&&
  publishedCostStress.properties.scenarios.maxItems===4,
  'published cost-stress request requires immutable source and four-scenario maximum');
+fail(publishedOosCostStress.required.includes('idempotency_key')&&
+ publishedOosCostStress.required.includes('source')&&
+ !('scenarios' in publishedOosCostStress.properties)&&
+ !('variants' in publishedOosCostStress.properties)&&
+ !('costs' in publishedOosCostStress.properties),
+ 'published OOS cost-stress source-only request cannot tune holdout or costs');
 const fragmentStep=gridSeed.graph_signal.graph.steps[0];
 const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
 fail(validTool('research',{...gridSeed,fragment}),
@@ -953,7 +984,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.401',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.402',
  'model-visible selection proof requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
@@ -1030,7 +1061,10 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'research shared types preserve action-specific closed objects');
   if(tool.name==='research'){
    const stress=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress')!;
-   const source=stress.properties.source;
+   // With two derived GraphGrid actions the public compiler may factor the
+   // identical source object to the Research root instead of duplicating it.
+   const source=Object.keys(stress.properties.source).length===0?
+    expanded.properties.source:stress.properties.source;
    const scenario=stress.properties.scenarios.items;
    fail(stress.additionalProperties===false&&source.type==='object'&&
      source.additionalProperties===false&&

@@ -86,19 +86,19 @@ fn frozen_selection(report: &Value) -> Result<GraphGridTrainSelection, String> {
     })
 }
 
-struct VerifiedSource {
-    source_job_id: String,
-    source_root_id: String,
-    grid_input_id: String,
-    dataset_id: String,
-    selection_id: String,
-    execution: replay::ReplayExecution,
-    frozen: GraphGridTrainSelection,
-    admission: GraphGridAdmission,
-    instrument: String,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
+pub(super) struct VerifiedSource {
+    pub(super) source_job_id: String,
+    pub(super) source_root_id: String,
+    pub(super) grid_input_id: String,
+    pub(super) dataset_id: String,
+    pub(super) selection_id: String,
+    pub(super) execution: replay::ReplayExecution,
+    pub(super) frozen: GraphGridTrainSelection,
+    pub(super) admission: GraphGridAdmission,
+    pub(super) instrument: String,
+    pub(super) timeframe_ms: u64,
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
 }
 
 /// Historical stress evidence stays readable after a future native replay
@@ -145,7 +145,7 @@ fn verify_archived_stress_source(
 }
 
 impl AnalyticsService {
-    fn verified_grid_stress_source(
+    pub(super) fn verified_grid_stress_source(
         &self,
         source: &CompareResultRef,
         scenarios: &[GraphGridCostScenario],

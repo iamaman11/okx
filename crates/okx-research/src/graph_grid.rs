@@ -253,6 +253,56 @@ pub struct GraphGridCostStressResult {
     pub trading_authority: bool,
 }
 
+/// A bounded replay of *one* already-frozen train winner on the original
+/// holdout. These are cost counterfactuals, never a new cross-variant OOS
+/// ranking. The original winner's saved holdout hash is independently
+/// reexecuted and checked before any adverse OOS scenario is described.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridOosCostStressScenarioResult {
+    pub id: String,
+    pub taker_fee_delta_bps: u16,
+    pub slippage_delta_bps: u16,
+    pub effective_taker_fee_bps: f64,
+    pub effective_slippage_bps: f64,
+    pub holdout_result_hash: String,
+    pub holdout_dataset_hash: String,
+    pub holdout_summary: strategy_registry::Summary,
+    pub pnl_delta_from_baseline: f64,
+    pub sharpe_delta_from_baseline: f64,
+    pub max_drawdown_delta_from_baseline: f64,
+    pub trades_delta_from_baseline: i64,
+    pub scenario_hash: String,
+}
+
+/// Native SHA-bound evidence for sensitivity of the *selected* variant's OOS
+/// ledger to the same adverse costs that have already been applied on train.
+/// The containing Research artifact binds the prior completed cost-stress
+/// result, original Grid v2 and source dataset; none can be overwritten.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridOosCostStressResult {
+    pub schema: &'static str,
+    pub evidence_scope: &'static str,
+    pub replay_code_version: &'static str,
+    pub split_index: usize,
+    pub baseline_selection_hash: String,
+    pub frozen_selected_variant_id: String,
+    pub frozen_selected_graph_hash: String,
+    pub baseline_holdout_result_hash: String,
+    pub baseline_holdout_dataset_hash: String,
+    pub baseline_holdout_summary: strategy_registry::Summary,
+    pub scenarios: Vec<GraphGridOosCostStressScenarioResult>,
+    pub result_hash: String,
+    pub original_grid_selection_unchanged: bool,
+    pub oos_ranking_performed: bool,
+    pub selection_uses_holdout: bool,
+    pub selected_original_oos_semantic_reexecution_verified: bool,
+    pub full_original_grid_oos_semantic_reexecution_verified: bool,
+    pub semantic_reexecution_verified: bool,
+    pub statistical_significance_verified: bool,
+    pub historical_publication_verified: bool,
+    pub trading_authority: bool,
+}
+
 /// A descriptive comparison of a variant's *common selection-train* score
 /// with its separately published holdout ledger. This is a transformation of
 /// recorded, SHA-bound summaries, not a new backtest or statistical test.
@@ -540,22 +590,10 @@ pub fn preflight_graph_grid_cost_stress(
     Ok(())
 }
 
-/// Reevaluate a bounded matrix of explicit higher execution costs on the
-/// *same, common train prefix* as the immutable original GraphGrid selection.
-/// First independently reexecute that baseline with the original economics;
-/// a SHA-valid but semantically inconsistent frozen score is rejected. Neither
-/// baseline nor scenario replay reads a holdout candle, and the baseline
-/// selected variant is never replaced by a hypothetical scenario winner.
-pub fn run_graph_grid_cost_stress(
-    bars: &[Bar],
-    baseline_execution: &ReplayExecution,
-    admission: &GraphGridAdmission,
-    frozen_baseline: &GraphGridTrainSelection,
+fn valid_cost_stress_scenarios(
     scenarios: &[GraphGridCostScenario],
-    cancel: &impl Fn() -> bool,
-) -> Result<GraphGridCostStressResult, String> {
-    preflight_graph_grid_cost_stress(admission, scenarios.len())?;
-    const INVALID: &str = "graph_grid.cost_stress:INVALID_SCENARIO";
+    scope: &str,
+) -> Result<(), String> {
     let mut ids = BTreeSet::new();
     let mut unique_costs = BTreeSet::new();
     for scenario in scenarios {
@@ -570,9 +608,17 @@ pub fn run_graph_grid_cost_stress(
             || !ids.insert(scenario.id.as_str())
             || !unique_costs.insert((scenario.taker_fee_delta_bps, scenario.slippage_delta_bps))
         {
-            return Err(INVALID.into());
+            return Err(format!("{scope}:INVALID_SCENARIO"));
         }
     }
+    Ok(())
+}
+
+fn valid_cost_stress_execution(
+    baseline_execution: &ReplayExecution,
+    scenarios: &[GraphGridCostScenario],
+    scope: &str,
+) -> Result<(), String> {
     if !matches!(&baseline_execution.mechanics, Mechanics::Spot)
         || baseline_execution.historical_observed
         || baseline_execution.historical_rules
@@ -594,8 +640,28 @@ pub fn run_graph_grid_cost_stress(
                     > 10_000.0
         })
     {
-        return Err("graph_grid.cost_stress:INVALID_EXECUTION_COSTS".into());
+        return Err(format!("{scope}:INVALID_EXECUTION_COSTS"));
     }
+    Ok(())
+}
+
+/// Reevaluate a bounded matrix of explicit higher execution costs on the
+/// *same, common train prefix* as the immutable original GraphGrid selection.
+/// First independently reexecute that baseline with the original economics;
+/// a SHA-valid but semantically inconsistent frozen score is rejected. Neither
+/// baseline nor scenario replay reads a holdout candle, and the baseline
+/// selected variant is never replaced by a hypothetical scenario winner.
+pub fn run_graph_grid_cost_stress(
+    bars: &[Bar],
+    baseline_execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    frozen_baseline: &GraphGridTrainSelection,
+    scenarios: &[GraphGridCostScenario],
+    cancel: &impl Fn() -> bool,
+) -> Result<GraphGridCostStressResult, String> {
+    preflight_graph_grid_cost_stress(admission, scenarios.len())?;
+    valid_cost_stress_scenarios(scenarios, "graph_grid.cost_stress")?;
+    valid_cost_stress_execution(baseline_execution, scenarios, "graph_grid.cost_stress")?;
     if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
         return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
     }
@@ -707,6 +773,280 @@ pub fn run_graph_grid_cost_stress(
         result_hash,
         no_holdout_inputs_used: true,
         selection_uses_holdout: false,
+        semantic_reexecution_verified: false,
+        statistical_significance_verified: false,
+        historical_publication_verified: false,
+        trading_authority: false,
+    })
+}
+
+fn frozen_graph_grid_winner<'a>(
+    admission: &'a GraphGridAdmission,
+    frozen: &GraphGridTrainSelection,
+) -> Result<&'a GraphGridCandidate, String> {
+    let selected_id = frozen
+        .selected_variant_id
+        .as_deref()
+        .ok_or("graph_grid.oos_cost_stress:NO_SELECTED_VARIANT")?;
+    let candidate = admission
+        .candidates()
+        .iter()
+        .find(|candidate| candidate.variant_id == selected_id)
+        .ok_or("graph_grid.oos_cost_stress:SELECTED_VARIANT_MISMATCH")?;
+    if frozen.ranked.first().is_none_or(|ranked| {
+        ranked.variant_id != selected_id
+            || ranked.graph_hash != candidate.graph_hash
+            || !ranked.eligible
+            || ranked.rank != Some(1)
+    }) {
+        return Err("graph_grid.oos_cost_stress:SELECTED_VARIANT_MISMATCH".into());
+    }
+    Ok(candidate)
+}
+
+/// Reserve the original all-variant train-selection verification plus the
+/// baseline and each counterfactual *selected graph* OOS replay. The causal
+/// graph evaluator sees the entire pinned bar sequence for warmup, so budget
+/// estimates conservatively charge the full declared bar count per replay.
+/// Neither this admission nor the runner creates an OOS variant ranking.
+pub fn preflight_graph_grid_oos_cost_stress(
+    admission: &GraphGridAdmission,
+    frozen: &GraphGridTrainSelection,
+    scenario_count: usize,
+) -> Result<(), String> {
+    const SCOPE: &str = "graph_grid.oos_cost_stress";
+    if !(1..=4).contains(&scenario_count) {
+        return Err(format!("{SCOPE}:INVALID_SCENARIO_COUNT"));
+    }
+    let winner = frozen_graph_grid_winner(admission, frozen)?;
+    let count =
+        usize::try_from(admission.declared_bars).map_err(|_| format!("{SCOPE}:WORK_OVERFLOW"))?;
+    let expected_split = count
+        .checked_mul(7)
+        .ok_or_else(|| format!("{SCOPE}:WORK_OVERFLOW"))?
+        / 10;
+    if frozen.split_index != expected_split
+        || frozen.common_train_start >= frozen.split_index
+        || winner.warmup_bars > frozen.common_train_start
+    {
+        return Err(format!("{SCOPE}:INVALID_FROZEN_TRAIN_HORIZON"));
+    }
+    let factor = u64::try_from(scenario_count)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or_else(|| format!("{SCOPE}:WORK_OVERFLOW"))?;
+    let selected_composition =
+        CheckedComposition::compile(winner.graph.graph.clone(), admission.declared_bars)
+            .map_err(|reason| format!("{SCOPE}:{reason}"))?;
+    let per_replay_work = selected_composition
+        .estimated_work_units(admission.declared_bars)
+        .map_err(|reason| format!("{SCOPE}:{reason}"))?;
+    let aggregate_work = per_replay_work
+        .checked_mul(factor)
+        .and_then(|n| n.checked_add(admission.declared_work_units))
+        .ok_or_else(|| format!("{SCOPE}:WORK_OVERFLOW"))?;
+    if aggregate_work > MAX_GRAPH_GRID_DECLARED_WORK_UNITS {
+        return Err(format!("{SCOPE}:CPU_WORK_BUDGET_EXCEEDED"));
+    }
+    let aggregate_cells = admission
+        .declared_bars
+        .checked_mul(winner.graph.graph.steps.len() as u64)
+        .and_then(|n| n.checked_mul(factor))
+        .and_then(|n| n.checked_add(admission.declared_cells))
+        .ok_or_else(|| format!("{SCOPE}:WORK_OVERFLOW"))?;
+    if aggregate_cells > MAX_GRAPH_GRID_DECLARED_CELLS {
+        return Err(format!("{SCOPE}:CELLS_BUDGET_EXCEEDED"));
+    }
+    let result_rows = u64::try_from(admission.candidates.len())
+        .ok()
+        .and_then(|n| n.checked_add(factor))
+        .and_then(|n| n.checked_mul(admission.declared_bars))
+        .ok_or_else(|| format!("{SCOPE}:ROWS_OVERFLOW"))?;
+    if result_rows > MAX_GRAPH_GRID_RESULT_BAR_VARIANTS {
+        return Err(format!("{SCOPE}:RESULT_ROWS_BUDGET_EXCEEDED"));
+    }
+    Ok(())
+}
+
+/// Descriptive OOS sensitivity of the original common-train winner. First
+/// repeat the *entire* original train selection and compare frozen semantic
+/// SHA; then independently replay that winner's original OOS ledger against
+/// the exact result hash bound into the immutable source Grid leaf. Only
+/// after both baselines agree, replay higher-cost scenarios on the same OOS
+/// window. No scenario changes the selected variant, and no OOS ranking or
+/// model fitting is performed.
+#[allow(clippy::too_many_arguments)]
+pub fn run_graph_grid_oos_cost_stress(
+    bars: &[Bar],
+    baseline_execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    frozen: &GraphGridTrainSelection,
+    recorded_baseline_oos_hash: &str,
+    scenarios: &[GraphGridCostScenario],
+    cancel: &impl Fn() -> bool,
+) -> Result<GraphGridOosCostStressResult, String> {
+    const SCOPE: &str = "graph_grid.oos_cost_stress";
+    preflight_graph_grid_oos_cost_stress(admission, frozen, scenarios.len())?;
+    valid_cost_stress_scenarios(scenarios, SCOPE)?;
+    valid_cost_stress_execution(baseline_execution, scenarios, SCOPE)?;
+    if recorded_baseline_oos_hash.len() != 71
+        || !recorded_baseline_oos_hash.starts_with("sha256:")
+        || !recorded_baseline_oos_hash[7..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(format!("{SCOPE}:INVALID_BASELINE_OOS_HASH"));
+    }
+    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
+        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
+    }
+    if cancel() {
+        return Err("CANCELLED".into());
+    }
+    let selection = select_graph_grid_train(bars, baseline_execution, admission, cancel)?;
+    let selection_hash =
+        canonical_sha256(&selection).map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
+    if selection_hash != canonical_sha256(frozen).map_err(|_| format!("{SCOPE}:HASH_FAILED"))? {
+        return Err(format!("{SCOPE}:BASELINE_SELECTION_MISMATCH"));
+    }
+    let winner = frozen_graph_grid_winner(admission, &selection)?;
+    let graph = winner.graph.clone();
+    let baseline = strategy_registry::replay_graph(
+        bars,
+        &GraphReplaySpec {
+            graph: graph.clone(),
+            execution: baseline_execution.clone(),
+        },
+        selection.split_index,
+        bars.len(),
+        cancel,
+    )?;
+    if baseline.hash != recorded_baseline_oos_hash {
+        return Err(format!("{SCOPE}:BASELINE_OOS_MISMATCH"));
+    }
+    fn finite_summary(summary: &strategy_registry::Summary) -> bool {
+        [
+            summary.pnl,
+            summary.sharpe,
+            summary.max_drawdown,
+            summary.turnover,
+            summary.fees,
+            summary.funding,
+            summary.benchmark,
+        ]
+        .iter()
+        .all(|number| number.is_finite())
+            && summary.max_drawdown >= 0.0
+            && summary.turnover >= 0.0
+            && summary.fees >= 0.0
+    }
+    if !finite_summary(&baseline.summary) {
+        return Err(format!("{SCOPE}:NONFINITE_OOS_SUMMARY"));
+    }
+    let mut outputs = Vec::with_capacity(scenarios.len());
+    for scenario in scenarios {
+        if cancel() {
+            return Err("CANCELLED".into());
+        }
+        let mut execution = baseline_execution.clone();
+        execution.costs.taker_fee_bps += f64::from(scenario.taker_fee_delta_bps);
+        execution.costs.slippage_bps += f64::from(scenario.slippage_delta_bps);
+        let holdout = strategy_registry::replay_graph(
+            bars,
+            &GraphReplaySpec {
+                graph: graph.clone(),
+                execution: execution.clone(),
+            },
+            selection.split_index,
+            bars.len(),
+            cancel,
+        )?;
+        if holdout.dataset_hash != baseline.dataset_hash {
+            return Err(format!("{SCOPE}:OOS_DATASET_HASH_MISMATCH"));
+        }
+        if !finite_summary(&holdout.summary) {
+            return Err(format!("{SCOPE}:NONFINITE_OOS_SUMMARY"));
+        }
+        let pnl_delta = holdout.summary.pnl - baseline.summary.pnl;
+        let sharpe_delta = holdout.summary.sharpe - baseline.summary.sharpe;
+        let max_drawdown_delta = holdout.summary.max_drawdown - baseline.summary.max_drawdown;
+        let trades_delta = i64::try_from(holdout.summary.trades)
+            .ok()
+            .zip(i64::try_from(baseline.summary.trades).ok())
+            .and_then(|(test, original)| test.checked_sub(original))
+            .ok_or_else(|| format!("{SCOPE}:TRADES_OVERFLOW"))?;
+        if !pnl_delta.is_finite() || !sharpe_delta.is_finite() || !max_drawdown_delta.is_finite() {
+            return Err(format!("{SCOPE}:NONFINITE_OOS_DELTA"));
+        }
+        let scenario_hash = canonical_sha256(&(
+            "okx.research.graph-grid-oos-cost-stress-scenario/v1",
+            strategy_registry::CAUSAL_REPLAY_VERSION,
+            &selection_hash,
+            &winner.variant_id,
+            recorded_baseline_oos_hash,
+            &scenario.id,
+            scenario.taker_fee_delta_bps,
+            scenario.slippage_delta_bps,
+            execution.costs.taker_fee_bps,
+            execution.costs.slippage_bps,
+            (
+                &holdout.dataset_hash,
+                &holdout.hash,
+                &holdout.summary,
+                pnl_delta,
+                sharpe_delta,
+                max_drawdown_delta,
+                trades_delta,
+            ),
+        ))
+        .map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
+        outputs.push(GraphGridOosCostStressScenarioResult {
+            id: scenario.id.clone(),
+            taker_fee_delta_bps: scenario.taker_fee_delta_bps,
+            slippage_delta_bps: scenario.slippage_delta_bps,
+            effective_taker_fee_bps: execution.costs.taker_fee_bps,
+            effective_slippage_bps: execution.costs.slippage_bps,
+            holdout_result_hash: holdout.hash,
+            holdout_dataset_hash: holdout.dataset_hash,
+            holdout_summary: holdout.summary,
+            pnl_delta_from_baseline: pnl_delta,
+            sharpe_delta_from_baseline: sharpe_delta,
+            max_drawdown_delta_from_baseline: max_drawdown_delta,
+            trades_delta_from_baseline: trades_delta,
+            scenario_hash,
+        });
+    }
+    let result_hash = canonical_sha256(&(
+        "okx.research.graph-grid-oos-cost-stress/v1",
+        strategy_registry::CAUSAL_REPLAY_VERSION,
+        &selection_hash,
+        &winner.variant_id,
+        &winner.graph_hash,
+        selection.split_index,
+        recorded_baseline_oos_hash,
+        &baseline.dataset_hash,
+        &baseline.summary,
+        &outputs,
+    ))
+    .map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
+    Ok(GraphGridOosCostStressResult {
+        schema: "okx.research.graph-grid-oos-cost-stress/v1",
+        evidence_scope: "frozen_train_winner_holdout_replay",
+        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION,
+        split_index: selection.split_index,
+        baseline_selection_hash: selection_hash,
+        frozen_selected_variant_id: winner.variant_id.clone(),
+        frozen_selected_graph_hash: winner.graph_hash.clone(),
+        baseline_holdout_result_hash: baseline.hash,
+        baseline_holdout_dataset_hash: baseline.dataset_hash,
+        baseline_holdout_summary: baseline.summary,
+        scenarios: outputs,
+        result_hash,
+        original_grid_selection_unchanged: true,
+        oos_ranking_performed: false,
+        selection_uses_holdout: false,
+        selected_original_oos_semantic_reexecution_verified: true,
+        full_original_grid_oos_semantic_reexecution_verified: false,
         semantic_reexecution_verified: false,
         statistical_significance_verified: false,
         historical_publication_verified: false,
@@ -1154,6 +1494,257 @@ mod tests {
             preflight_graph_grid_cost_stress(&admission, 1).unwrap_err(),
             "graph_grid.cost_stress:WORK_OVERFLOW"
         );
+    }
+
+    fn recorded_selected_oos_hash(
+        source: &[Bar],
+        execution: &ReplayExecution,
+        admission: &GraphGridAdmission,
+        frozen: &GraphGridTrainSelection,
+    ) -> String {
+        let winner = frozen_graph_grid_winner(admission, frozen).unwrap();
+        strategy_registry::replay_graph(
+            source,
+            &GraphReplaySpec {
+                graph: winner.graph.clone(),
+                execution: execution.clone(),
+            },
+            frozen.split_index,
+            source.len(),
+            &|| false,
+        )
+        .unwrap()
+        .hash
+    }
+
+    #[test]
+    fn oos_cost_stress_replays_only_frozen_train_winner_with_native_economics() {
+        let variants = [variant(0, -0.05), variant(1, 0.01)];
+        let admission = preflight_graph_grid(&template(), &variants, 120).unwrap();
+        let source = bars();
+        let execution = execution();
+        let frozen = select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        assert!(frozen.selected_variant_id.is_some());
+        let original_hash = recorded_selected_oos_hash(&source, &execution, &admission, &frozen);
+        let scenarios = [
+            stress("fee_plus_5", 5, 0),
+            stress("slippage_plus_5", 0, 5),
+            stress("joint_plus_5", 5, 5),
+        ];
+        let result = run_graph_grid_oos_cost_stress(
+            &source,
+            &execution,
+            &admission,
+            &frozen,
+            &original_hash,
+            &scenarios,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(result.schema, "okx.research.graph-grid-oos-cost-stress/v1");
+        assert_eq!(result.evidence_scope, "frozen_train_winner_holdout_replay");
+        assert_eq!(
+            Some(result.frozen_selected_variant_id.as_str()),
+            frozen.selected_variant_id.as_deref()
+        );
+        assert_eq!(result.baseline_holdout_result_hash, original_hash);
+        assert_eq!(result.scenarios.len(), 3);
+        assert!(result.original_grid_selection_unchanged);
+        assert!(result.selected_original_oos_semantic_reexecution_verified);
+        assert!(!result.full_original_grid_oos_semantic_reexecution_verified);
+        assert!(!result.oos_ranking_performed);
+        assert!(!result.selection_uses_holdout);
+        assert!(!result.semantic_reexecution_verified);
+        assert!(!result.statistical_significance_verified);
+        assert!(!result.historical_publication_verified);
+        assert!(!result.trading_authority);
+        assert_eq!(result.scenarios[0].effective_taker_fee_bps, 6.0);
+        assert_eq!(result.scenarios[1].effective_slippage_bps, 5.0);
+        assert_eq!(result.result_hash.len(), 71);
+        assert!(
+            result
+                .scenarios
+                .iter()
+                .all(|case| case.scenario_hash.len() == 71)
+        );
+        assert!(result.scenarios.iter().all(|case| {
+            case.holdout_dataset_hash == result.baseline_holdout_dataset_hash
+                && case.holdout_result_hash != result.baseline_holdout_result_hash
+        }));
+        // The exact next-open economics are reexecuted; no PnL penalty is
+        // inferred by subtracting a theoretical fee from the saved summary.
+        assert!(result.scenarios[0].holdout_summary.fees > result.baseline_holdout_summary.fees);
+        assert_ne!(result.scenarios[0].pnl_delta_from_baseline, 0.0);
+        let again = run_graph_grid_oos_cost_stress(
+            &source,
+            &execution,
+            &admission,
+            &frozen,
+            &original_hash,
+            &scenarios,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(again).unwrap()
+        );
+    }
+
+    #[test]
+    fn oos_cost_stress_responds_to_holdout_only_changes_without_reselecting_winner() {
+        let variants = [variant(0, -0.05), variant(1, 0.01)];
+        let admission = preflight_graph_grid(&template(), &variants, 120).unwrap();
+        let source = bars();
+        let execution = execution();
+        let frozen = select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        let original_hash = recorded_selected_oos_hash(&source, &execution, &admission, &frozen);
+        let scenario = [stress("fee_plus_5", 5, 0)];
+        let original = run_graph_grid_oos_cost_stress(
+            &source,
+            &execution,
+            &admission,
+            &frozen,
+            &original_hash,
+            &scenario,
+            &|| false,
+        )
+        .unwrap();
+        let mut altered = source.clone();
+        for bar in &mut altered[frozen.split_index..] {
+            bar.open *= 1.4;
+            bar.high *= 1.4;
+            bar.low *= 1.4;
+            bar.close *= 1.4;
+        }
+        let changed_hash = recorded_selected_oos_hash(&altered, &execution, &admission, &frozen);
+        let changed = run_graph_grid_oos_cost_stress(
+            &altered,
+            &execution,
+            &admission,
+            &frozen,
+            &changed_hash,
+            &scenario,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            original.frozen_selected_variant_id,
+            changed.frozen_selected_variant_id
+        );
+        assert_eq!(
+            original.baseline_selection_hash,
+            changed.baseline_selection_hash
+        );
+        assert_ne!(
+            original.baseline_holdout_result_hash,
+            changed.baseline_holdout_result_hash
+        );
+        assert_ne!(original.result_hash, changed.result_hash);
+        assert!(!changed.oos_ranking_performed);
+    }
+
+    #[test]
+    fn oos_cost_stress_rejects_sha_valid_forged_baseline_and_cancellation() {
+        let variants = [variant(0, -0.05), variant(1, 0.01)];
+        let admission = preflight_graph_grid(&template(), &variants, 120).unwrap();
+        let source = bars();
+        let execution = execution();
+        let frozen = select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        let original_hash = recorded_selected_oos_hash(&source, &execution, &admission, &frozen);
+        let scenario = [stress("fee_plus_5", 5, 0)];
+        assert_eq!(
+            run_graph_grid_oos_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &format!("sha256:{}", "a".repeat(64)),
+                &scenario,
+                &|| false,
+            )
+            .unwrap_err(),
+            "graph_grid.oos_cost_stress:BASELINE_OOS_MISMATCH"
+        );
+        let mut forged =
+            select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        forged.ranked[0].sharpe += 1.0;
+        assert_eq!(
+            run_graph_grid_oos_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &forged,
+                &original_hash,
+                &scenario,
+                &|| false,
+            )
+            .unwrap_err(),
+            "graph_grid.oos_cost_stress:BASELINE_SELECTION_MISMATCH"
+        );
+        assert_eq!(
+            run_graph_grid_oos_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &original_hash,
+                &scenario,
+                &|| true,
+            )
+            .unwrap_err(),
+            "CANCELLED"
+        );
+        assert_eq!(
+            run_graph_grid_oos_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &original_hash,
+                &[stress("zero", 0, 0)],
+                &|| false,
+            )
+            .unwrap_err(),
+            "graph_grid.oos_cost_stress:INVALID_SCENARIO"
+        );
+    }
+
+    #[test]
+    fn oos_cost_stress_denies_no_winner_and_aggregate_budget_abuse() {
+        let admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 30).unwrap();
+        let source = bars();
+        let frozen =
+            select_graph_grid_train(&source[..30], &execution(), &admission, &|| false).unwrap();
+        assert!(frozen.selected_variant_id.is_none());
+        assert_eq!(
+            preflight_graph_grid_oos_cost_stress(&admission, &frozen, 1).unwrap_err(),
+            "graph_grid.oos_cost_stress:NO_SELECTED_VARIANT"
+        );
+        let admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 120).unwrap();
+        let frozen = select_graph_grid_train(&source, &execution(), &admission, &|| false).unwrap();
+        assert!(preflight_graph_grid_oos_cost_stress(&admission, &frozen, 1).is_ok());
+        for invalid in [0, 5] {
+            assert_eq!(
+                preflight_graph_grid_oos_cost_stress(&admission, &frozen, invalid).unwrap_err(),
+                "graph_grid.oos_cost_stress:INVALID_SCENARIO_COUNT"
+            );
+        }
+        let mut large = admission.clone();
+        large.declared_cells = MAX_GRAPH_GRID_DECLARED_CELLS;
+        assert_eq!(
+            preflight_graph_grid_oos_cost_stress(&large, &frozen, 1).unwrap_err(),
+            "graph_grid.oos_cost_stress:CELLS_BUDGET_EXCEEDED"
+        );
+        let mut large = admission.clone();
+        large.declared_work_units = MAX_GRAPH_GRID_DECLARED_WORK_UNITS;
+        assert_eq!(
+            preflight_graph_grid_oos_cost_stress(&large, &frozen, 1).unwrap_err(),
+            "graph_grid.oos_cost_stress:CPU_WORK_BUDGET_EXCEEDED"
+        );
+        let mut large = admission.clone();
+        large.declared_bars = u64::MAX;
+        assert!(preflight_graph_grid_oos_cost_stress(&large, &frozen, 1).is_err());
     }
 
     #[test]

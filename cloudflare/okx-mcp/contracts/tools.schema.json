@@ -992,6 +992,22 @@
           "parameters": {
             "$ref": "#/$defs/q"
           },
+          "source": {
+            "type": "object",
+            "properties": {
+              "job_id": {
+                "$ref": "#/$defs/j"
+              },
+              "result_id": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "required": [
+              "job_id",
+              "result_id"
+            ],
+            "additionalProperties": false
+          },
           "primary": {
             "$ref": "#/$defs/P"
           },
@@ -1325,22 +1341,7 @@
                 "const": "graph_grid_cost_stress"
               },
               "idempotency_key": {},
-              "source": {
-                "type": "object",
-                "properties": {
-                  "job_id": {
-                    "$ref": "#/$defs/j"
-                  },
-                  "result_id": {
-                    "$ref": "#/$defs/a"
-                  }
-                },
-                "required": [
-                  "job_id",
-                  "result_id"
-                ],
-                "additionalProperties": false
-              },
+              "source": {},
               "scenarios": {
                 "type": "array",
                 "items": {
@@ -1375,6 +1376,20 @@
               "idempotency_key",
               "source",
               "scenarios"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "graph_grid_oos_cost_stress"
+              },
+              "idempotency_key": {},
+              "source": {}
+            },
+            "required": [
+              "idempotency_key",
+              "source"
             ],
             "additionalProperties": false
           },

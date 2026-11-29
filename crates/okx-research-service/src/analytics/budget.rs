@@ -20,6 +20,11 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // Its native admission independently caps bars, variants and CPU.
         return Ok(1024);
     }
+    if matches!(request, ResearchRequest::GraphGridOosCostStress { .. }) {
+        // One pinned source, baseline selection check and a single selected
+        // graph's compact OOS replay; never retain full equity/trade ledgers.
+        return Ok(1024);
+    }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
     }
