@@ -73,7 +73,10 @@ pub fn expanding_portfolio_folds(
             oos_end_index: end,
         });
     }
-    if result.last().is_none_or(|fold| fold.oos_end_index != total_bars) {
+    if result
+        .last()
+        .is_none_or(|fold| fold.oos_end_index != total_bars)
+    {
         return Err("PORTFOLIO_VALIDATION_GRID_OVERFLOW");
     }
     Ok(result)
@@ -125,10 +128,7 @@ fn decimal_parts(value: &str) -> Result<DecimalParts<'_>, &'static str> {
 
 /// Exact comparison of normalized or unnormalized finite decimal *strings*.
 /// No money operation is performed in Strategy Core and no precision is lost.
-pub fn compare_exact_portfolio_pnl(
-    left: &str,
-    right: &str,
-) -> Result<Ordering, &'static str> {
+pub fn compare_exact_portfolio_pnl(left: &str, right: &str) -> Result<Ordering, &'static str> {
     let a = decimal_parts(left)?;
     let b = decimal_parts(right)?;
     if a.negative != b.negative {
@@ -170,22 +170,19 @@ pub fn selected_portfolio_index(
     for (index, score) in scores.iter().enumerate() {
         if score.id.is_empty()
             || score.id.len() > 32
-            || !score
-                .id
-                .bytes()
-                .all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || byte == b'_'
-                        || byte == b'-'
-                })
+            || !score.id.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+            })
             || !score.train_max_drawdown_fraction.is_finite()
             || !(0.0..=1.0).contains(&score.train_max_drawdown_fraction)
         {
             return Err("PORTFOLIO_VALIDATION_SCORE_INVALID");
         }
         decimal_parts(score.train_pnl_exact)?;
-        if scores[..index].iter().any(|previous| previous.id == score.id) {
+        if scores[..index]
+            .iter()
+            .any(|previous| previous.id == score.id)
+        {
             return Err("PORTFOLIO_VALIDATION_DUPLICATE_CANDIDATE");
         }
         let leader = &scores[best];

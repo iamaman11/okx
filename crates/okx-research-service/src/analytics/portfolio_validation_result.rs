@@ -7,8 +7,7 @@
 //! original source bytes under Research's existing heavy resource lease.
 
 use super::{
-    AnalyticsService, cursor, portfolio_validation, result::read_verified_result,
-    result_integrity,
+    AnalyticsService, cursor, portfolio_validation, result::read_verified_result, result_integrity,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{ResearchRequest, ResearchResultView};
@@ -57,7 +56,9 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         serde_json::from_value(root["producer"].clone()).map_err(|_| BAD_ROOT)?;
     let request: ResearchRequest =
         serde_json::from_value(root["request"].clone()).map_err(|_| BAD_ROOT)?;
-    request.validate_portfolio_backtest().map_err(|_| BAD_ROOT)?;
+    request
+        .validate_portfolio_backtest()
+        .map_err(|_| BAD_ROOT)?;
     let ResearchRequest::PortfolioBacktest {
         ref primary,
         ref secondary,
@@ -167,8 +168,7 @@ fn phase_len(fold: &Value, phase: &str, view: ResearchResultView) -> Result<usiz
             };
             let start = fold[start_key].as_u64().ok_or(BAD_ROOT)?;
             let end = fold[end_key].as_u64().ok_or(BAD_ROOT)?;
-            usize::try_from(end.checked_sub(start).ok_or(BAD_ROOT)?)
-                .map_err(|_| BAD_ROOT)?
+            usize::try_from(end.checked_sub(start).ok_or(BAD_ROOT)?).map_err(|_| BAD_ROOT)?
         }
         _ => return Err("PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED".into()),
     };
@@ -444,9 +444,18 @@ mod tests {
             "selected_train_summary":{"trades":1},
             "selected_oos_summary":{"trades":2},
         });
-        assert_eq!(phase_len(&fold, "selected_train", ResearchResultView::Equity), Ok(2));
-        assert_eq!(phase_len(&fold, "selected_oos", ResearchResultView::Equity), Ok(1));
-        assert_eq!(phase_len(&fold, "selected_oos", ResearchResultView::Trades), Ok(2));
+        assert_eq!(
+            phase_len(&fold, "selected_train", ResearchResultView::Equity),
+            Ok(2)
+        );
+        assert_eq!(
+            phase_len(&fold, "selected_oos", ResearchResultView::Equity),
+            Ok(1)
+        );
+        assert_eq!(
+            phase_len(&fold, "selected_oos", ResearchResultView::Trades),
+            Ok(2)
+        );
         assert_eq!(
             phase_len(&fold, "selected_oos", ResearchResultView::Variants).unwrap_err(),
             "PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED"
@@ -472,9 +481,10 @@ mod tests {
             })
         };
         let folds = (0..2).map(make_fold).collect::<Vec<_>>();
-        let ids = folds.iter().map(|fold| {
-            store.publish_evidence(fold).unwrap().0
-        }).collect::<Vec<_>>();
+        let ids = folds
+            .iter()
+            .map(|fold| store.publish_evidence(fold).unwrap().0)
+            .collect::<Vec<_>>();
         let summaries = (0..2).map(|index| json!({
             "fold_index":index,"selected_id":"base",
             "train_start_index":1,"train_end_index":2,
@@ -497,19 +507,27 @@ mod tests {
             paged_rows(&store, &root, ResearchResultView::Trades, 0, 1).unwrap();
         assert_eq!((first_page.len(), first_total), (1, 4));
         assert_eq!(first_page[0]["phase"], "selected_train");
-        let token = cursor::Cursor::new(
-            "job", "root", "root", ResearchResultView::Trades, 1, None,
-        ).encode(&signing_key).unwrap();
+        let token = cursor::Cursor::new("job", "root", "root", ResearchResultView::Trades, 1, None)
+            .encode(&signing_key)
+            .unwrap();
         let decoded = cursor::Cursor::decode(&token, &signing_key).unwrap();
-        decoded.matches("job", "root", "root", ResearchResultView::Trades).unwrap();
+        decoded
+            .matches("job", "root", "root", ResearchResultView::Trades)
+            .unwrap();
         assert_eq!(decoded.offset, 1);
         assert_eq!(
-            decoded.matches("job", "root", "root", ResearchResultView::Equity).unwrap_err(),
+            decoded
+                .matches("job", "root", "root", ResearchResultView::Equity)
+                .unwrap_err(),
             "CURSOR_MISMATCH",
         );
         let signature_start = token.rfind('.').unwrap() + 1;
         let mut forged = token.into_bytes();
-        forged[signature_start] = if forged[signature_start] == b'A' { b'B' } else { b'A' };
+        forged[signature_start] = if forged[signature_start] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
         assert_eq!(
             cursor::Cursor::decode(std::str::from_utf8(&forged).unwrap(), &signing_key)
                 .unwrap_err(),
@@ -544,7 +562,9 @@ mod tests {
         // The cheap logical first page never accesses the broken second fold.
         assert_eq!(
             paged_rows(&store, &root, ResearchResultView::Trades, 0, 1)
-                .unwrap().0.len(),
+                .unwrap()
+                .0
+                .len(),
             1,
         );
         root["fold_artifacts"][1] = saved;

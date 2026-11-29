@@ -37,29 +37,32 @@ fn source(
     let mut digest = ChunkedDataHash::new(observations.len());
     digest.update(observations).unwrap();
     let (base, quote) = instrument.split_once('-').unwrap();
-    let (artifact_id, _) = service.artifacts.publish_evidence(&json!({
-        "schema":pinned_dataset::DATASET_SCHEMA,
-        "instrument":instrument,
-        "timeframe_ms":TF,"start_ms":0,
-        "end_ms":observations.len() as u64 * TF,
-        "bar_count":observations.len(),"dataset_hash":digest.finish().unwrap(),
-        "chunks":[page],"bar_time_basis":"utc_open_ms",
-        "volume_unit":"base_asset",
-        "source":{
-            "venue":"okx","kind":pinned_dataset::SOURCE_KIND,
-            "version":pinned_dataset::SOURCE_VERSION,
-            "availability":pinned_dataset::SOURCE_AVAILABILITY,
-        },
-        "economic_basis":{
-            "product":"spot","instrument":instrument,
-            "base_asset":base,"quote_currency":quote,
-            "quantity_unit":"base_asset","price_unit":"quote_currency_per_base_asset",
-            "reference_time_basis":"pair_name_only_no_reference_capture",
-            "replay_arithmetic":"f64_approximation",
-            "historical_rules_verified":false,
-            "historical_fees_verified":false,
-        }
-    })).unwrap();
+    let (artifact_id, _) = service
+        .artifacts
+        .publish_evidence(&json!({
+            "schema":pinned_dataset::DATASET_SCHEMA,
+            "instrument":instrument,
+            "timeframe_ms":TF,"start_ms":0,
+            "end_ms":observations.len() as u64 * TF,
+            "bar_count":observations.len(),"dataset_hash":digest.finish().unwrap(),
+            "chunks":[page],"bar_time_basis":"utc_open_ms",
+            "volume_unit":"base_asset",
+            "source":{
+                "venue":"okx","kind":pinned_dataset::SOURCE_KIND,
+                "version":pinned_dataset::SOURCE_VERSION,
+                "availability":pinned_dataset::SOURCE_AVAILABILITY,
+            },
+            "economic_basis":{
+                "product":"spot","instrument":instrument,
+                "base_asset":base,"quote_currency":quote,
+                "quantity_unit":"base_asset","price_unit":"quote_currency_per_base_asset",
+                "reference_time_basis":"pair_name_only_no_reference_capture",
+                "replay_arithmetic":"f64_approximation",
+                "historical_rules_verified":false,
+                "historical_fees_verified":false,
+            }
+        }))
+        .unwrap();
     JointPinnedPort {
         instrument: instrument.into(),
         timeframe_ms: TF,
@@ -84,7 +87,8 @@ fn native_graph() -> GraphSignalSpec {
         "signal_step":"up",
         "target_if_true":1,"target_if_false":0,
         "missing":"hold"
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 fn candidate(id: &str, primary_bps: u16, secondary_bps: u16) -> PortfolioWeightCandidate {
@@ -101,11 +105,7 @@ fn candidate(id: &str, primary_bps: u16, secondary_bps: u16) -> PortfolioWeightC
     }
 }
 
-fn request(
-    key: &str,
-    first: JointPinnedPort,
-    second: JointPinnedPort,
-) -> ResearchRequest {
+fn request(key: &str, first: JointPinnedPort, second: JointPinnedPort) -> ResearchRequest {
     ResearchRequest::PortfolioBacktest {
         idempotency_key: key.into(),
         primary: first,
@@ -113,10 +113,12 @@ fn request(
         primary_graph: Box::new(native_graph()),
         secondary_graph: Box::new(native_graph()),
         primary_weights: PortfolioSignalWeights {
-            on_true_bps: 4000, on_false_bps: 0,
+            on_true_bps: 4000,
+            on_false_bps: 0,
         },
         secondary_weights: PortfolioSignalWeights {
-            on_true_bps: 3000, on_false_bps: 0,
+            on_true_bps: 3000,
+            on_false_bps: 0,
         },
         rules: PortfolioExecutionRules {
             primary_lot_size: "0.0001".into(),
@@ -143,7 +145,9 @@ fn request(
 
 async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (String, String) {
     let job_id = service.research(request).await.unwrap()["id"]
-        .as_str().unwrap().to_owned();
+        .as_str()
+        .unwrap()
+        .to_owned();
     let result_id = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let job = service.jobs.get(&job_id).unwrap();
@@ -155,17 +159,22 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (Str
                 _ => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     (job_id, result_id)
 }
 
 async fn result(service: &AnalyticsService, job_id: &str, view: ResearchResultView) -> Value {
-    service.research(ResearchRequest::Result {
-        job_id: job_id.into(),
-        cursor: None,
-        limit: 10,
-        view,
-    }).await.unwrap()
+    service
+        .research(ResearchRequest::Result {
+            job_id: job_id.into(),
+            cursor: None,
+            limit: 10,
+            view,
+        })
+        .await
+        .unwrap()
 }
 
 /// Numeric oracle independent of the portfolio replay's internal Money:
@@ -184,7 +193,10 @@ fn assert_replay_accounting(ledger: &Value, btc: &[replay::Bar], eth: &[replay::
     let mut cursor = 0;
     for index in first..end {
         let time_ms = btc[index].time;
-        while let Some(trade) = trades.get(cursor).filter(|row| row["time_ms"].as_u64() == Some(time_ms)) {
+        while let Some(trade) = trades
+            .get(cursor)
+            .filter(|row| row["time_ms"].as_u64() == Some(time_ms))
+        {
             let asset = trade["asset_index"].as_u64().unwrap() as usize;
             let quantity = parse(&trade["quantity_exact"]);
             let fee = parse(&trade["fee_exact"]);
@@ -208,15 +220,22 @@ fn assert_replay_accounting(ledger: &Value, btc: &[replay::Bar], eth: &[replay::
         assert_eq!(parse(&row["secondary_base_exact"]), balances[1]);
         let btc_mark = Decimal::from_str(&btc[index].close.to_string()).unwrap();
         let eth_mark = Decimal::from_str(&eth[index].close.to_string()).unwrap();
-        assert_eq!(parse(&row["nav_exact"]), cash + balances[0] * btc_mark + balances[1] * eth_mark);
+        assert_eq!(
+            parse(&row["nav_exact"]),
+            cash + balances[0] * btc_mark + balances[1] * eth_mark
+        );
         assert!(cash >= Decimal::ZERO);
         assert!(balances.iter().all(|value| *value >= Decimal::ZERO));
     }
     assert_eq!(cursor, trades.len());
-    assert_eq!(parse(&ledger["summary"]["final_nav_exact"]),
-        parse(&equity.last().unwrap()["nav_exact"]));
-    assert_eq!(parse(&ledger["summary"]["net_pnl_exact"]),
-        parse(&ledger["summary"]["final_nav_exact"]) - Decimal::from(10_000));
+    assert_eq!(
+        parse(&ledger["summary"]["final_nav_exact"]),
+        parse(&equity.last().unwrap()["nav_exact"])
+    );
+    assert_eq!(
+        parse(&ledger["summary"]["net_pnl_exact"]),
+        parse(&ledger["summary"]["final_nav_exact"]) - Decimal::from(10_000)
+    );
 }
 
 #[tokio::test]
@@ -238,7 +257,12 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     assert_eq!(manifest["computed"]["fold_count"], 3);
     assert_eq!(manifest["historical_publication_verified"], false);
     assert_eq!(manifest["trading_authority"], false);
-    for (i, fold) in manifest["computed"]["folds"].as_array().unwrap().iter().enumerate() {
+    for (i, fold) in manifest["computed"]["folds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
         let selected = fold["selected_id"].as_str().unwrap();
         assert!(["base", "btc_bias", "eth_bias"].contains(&selected));
         assert_eq!(fold["fold_index"], i as u64);
@@ -248,7 +272,7 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
         assert_eq!(fold["cash_oos_return_fraction"], 0.0);
         let end = fold["oos_end_index"].as_u64().unwrap();
         let start = fold["oos_start_index"].as_u64().unwrap();
-        assert_eq!(end-start, 36);
+        assert_eq!(end - start, 36);
         let id = manifest["fold_artifacts"][i].as_str().unwrap();
         let evidence: Value = service.artifacts.read_evidence_json(id).unwrap();
         assert_eq!(evidence["selected_id"], selected);
@@ -269,24 +293,39 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     assert_eq!(summary["validation"]["fold_count"], 3);
     // Prove the new root kind traverses the existing heavy/RAM export gate;
     // all 4096 shared RAM permits are held until this witness releases them.
-    let all_memory = service.research_memory.clone()
-        .acquire_many_owned(budget::MEMORY_TOTAL_MIB).await.unwrap();
+    let all_memory = service
+        .research_memory
+        .clone()
+        .acquire_many_owned(budget::MEMORY_TOTAL_MIB)
+        .await
+        .unwrap();
     let export_service = service.clone();
     let export_job = job_id.clone();
     let inflight_export = tokio::spawn(async move {
         result(&export_service, &export_job, ResearchResultView::Export).await
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!inflight_export.is_finished(), "validation Export bypassed RAM lease");
+    assert!(
+        !inflight_export.is_finished(),
+        "validation Export bypassed RAM lease"
+    );
     drop(all_memory);
     let export = tokio::time::timeout(Duration::from_secs(20), inflight_export)
-        .await.unwrap().unwrap();
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
-    assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 3);
+    assert_eq!(
+        export["integrity"]["semantic_reexecution_windows_verified"],
+        3
+    );
     assert_eq!(export["integrity"]["source_checksums_verified"], true);
     assert_eq!(export["integrity"]["all_candidate_scores_verified"], true);
     assert_eq!(export["integrity"]["frozen_oos_cost_stress_verified"], true);
-    assert_eq!(export["integrity"]["historical_publication_verified"], false);
+    assert_eq!(
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
     let equity = result(&service, &job_id, ResearchResultView::Equity).await;
     assert_eq!(equity["view"], "equity");
     assert_eq!(equity["returned_rows"], 10);

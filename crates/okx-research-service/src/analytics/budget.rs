@@ -50,9 +50,12 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     if let ResearchRequest::PortfolioBacktest {
         primary,
         secondary,
-        validation: Some(okx_research_protocol::analytics::PortfolioValidationSpec::ExpandingWalkForward {
-            folds, candidates, ..
-        }),
+        validation:
+            Some(okx_research_protocol::analytics::PortfolioValidationSpec::ExpandingWalkForward {
+                folds,
+                candidates,
+                ..
+            }),
         ..
     } = request
     {
@@ -60,7 +63,8 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             .into_iter()
             .try_fold(0_u64, |count, port| {
                 count.checked_add(
-                    port.end_ms.checked_sub(port.start_ms)?
+                    port.end_ms
+                        .checked_sub(port.start_ms)?
                         .checked_div(port.timeframe_ms)?,
                 )
             })
@@ -308,46 +312,55 @@ mod tests {
             },
             "signal_step":"up","target_if_true":1,"target_if_false":0,
             "missing":"hold"
-        })).unwrap();
+        }))
+        .unwrap();
         let weights = PortfolioSignalWeights {
-            on_true_bps: 5000, on_false_bps: 0,
+            on_true_bps: 5000,
+            on_false_bps: 0,
         };
         let mut request = ResearchRequest::PortfolioBacktest {
             idempotency_key: "p1c1-budget".into(),
             primary: port.clone(),
-            secondary: JointPinnedPort { instrument: "ETH-USDT".into(), ..port },
+            secondary: JointPinnedPort {
+                instrument: "ETH-USDT".into(),
+                ..port
+            },
             primary_graph: Box::new(graph.clone()),
             secondary_graph: Box::new(graph),
             primary_weights: weights,
             secondary_weights: weights,
             rules: PortfolioExecutionRules {
-                primary_lot_size:"0.0001".into(),
-                secondary_lot_size:"0.0001".into(),
-                min_notional_quote:"1".into(),
+                primary_lot_size: "0.0001".into(),
+                secondary_lot_size: "0.0001".into(),
+                min_notional_quote: "1".into(),
             },
             costs: ResearchCosts {
-                maker_fee_bps:0.0, taker_fee_bps:5.0,
-                slippage_bps:2.0, funding_mode:FundingMode::ZeroAssumption,
+                maker_fee_bps: 0.0,
+                taker_fee_bps: 5.0,
+                slippage_bps: 2.0,
+                funding_mode: FundingMode::ZeroAssumption,
             },
-            data_mode:ResearchDataMode::Counterfactual,
-            validation:None,
+            data_mode: ResearchDataMode::Counterfactual,
+            validation: None,
         };
         let old_mib = estimated_mib(&request).unwrap();
         if let ResearchRequest::PortfolioBacktest { validation, .. } = &mut request {
             *validation = Some(PortfolioValidationSpec::ExpandingWalkForward {
-                train_fraction_bps:7000,
-                folds:4,
-                candidates:(0..7).map(|index| PortfolioWeightCandidate {
-                    id:format!("alternative_{index}"),
-                    primary_weights:PortfolioSignalWeights {
-                        on_true_bps: 3000 + index * 100,
-                        on_false_bps:0,
-                    },
-                    secondary_weights:PortfolioSignalWeights {
-                        on_true_bps:3000,
-                        on_false_bps:0,
-                    },
-                }).collect(),
+                train_fraction_bps: 7000,
+                folds: 4,
+                candidates: (0..7)
+                    .map(|index| PortfolioWeightCandidate {
+                        id: format!("alternative_{index}"),
+                        primary_weights: PortfolioSignalWeights {
+                            on_true_bps: 3000 + index * 100,
+                            on_false_bps: 0,
+                        },
+                        secondary_weights: PortfolioSignalWeights {
+                            on_true_bps: 3000,
+                            on_false_bps: 0,
+                        },
+                    })
+                    .collect(),
             });
         }
         assert!(request.valid());

@@ -408,13 +408,20 @@ impl AnalyticsService {
                     // resource gate, never a separate worker or executor.
                     let lookup = job_id.clone();
                     let service = self.clone();
-                    let is_validation = self.cpu.run(Default::default(), move |_| {
-                        portfolio_validation::is_validation_job(&service, &lookup)
-                    }).await?;
+                    let is_validation = self
+                        .cpu
+                        .run(Default::default(), move |_| {
+                            portfolio_validation::is_validation_job(&service, &lookup)
+                        })
+                        .await?;
                     let export_mib = if is_validation { 2304 } else { 256 };
-                    let _lease =
-                        resource_gate::acquire(&self.heavy, &self.research_memory, export_mib, &cancel)
-                            .await?;
+                    let _lease = resource_gate::acquire(
+                        &self.heavy,
+                        &self.research_memory,
+                        export_mib,
+                        &cancel,
+                    )
+                    .await?;
                     let service = self.clone();
                     return self
                         .cpu
@@ -698,7 +705,8 @@ impl AnalyticsService {
                 .filter(|rows| (2..=4).contains(&rows.len()))
                 .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
             for child in children {
-                let id = child.as_str()
+                let id = child
+                    .as_str()
                     .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph(id, seen)?;
             }
@@ -914,6 +922,40 @@ fn research_capabilities() -> Value {
         .collect::<Vec<_>>();
     let graph_oos_split = replay::GraphOosSplit::Train70Holdout30;
     let graph_oos_selection = replay::GraphOosSelection::FixedGraphNoModelFitting;
+    // Keep the capability catalogue in bounded json! expansions. The
+    // established top-level manifest is intentionally broad; embedding the
+    // multi-fold validation object directly exhausts serde_json's recursive
+    // macro expansion limit during Windows Research compilation.
+    let portfolio_backtest_capabilities = json!({
+        "action":"portfolio_backtest",
+        "version":okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION,
+        "validation_version":portfolio_validation::ROOT_SCHEMA,
+        "input":"two_sha256_pinned_spot_ohlcv_exact_same_closed_grid_quote_currency",
+        "target":"two_boolean_graphs_to_nonlevered_bps_weights_plus_cash",
+        "execution":"one_shared_quote_decimal_ledger_changed_target_next_open",
+        "initial_capital_quote":"10000",
+        "max_bars_per_source":8192,
+        "max_combined_graph_cells":8000000,
+        "data_mode":"counterfactual",
+        "historical_publication_verified":false,
+        "default_oos":"fixed_70_30_independent_train_and_oos_cash",
+        "validation":{
+            "kind":"expanding_walk_forward",
+            "train_fraction_bps":{"min":5000,"max":9000},
+            "folds":{"min":2,"max":4},
+            "minimum_effective_train_bars":60,
+            "effective_train_bars_basis":"train_end_index_minus_native_graph_warmup_bars",
+            "candidates":{"min":2,"max":8,"base":"implicit_current_weights"},
+            "selection":"train_net_pnl_desc_drawdown_asc_id_asc",
+            "stress":"frozen_oos_fee_plus_5_slip_plus_5_joint_plus_10",
+            "test_fold_capital":"fresh_10000_each_no_compounding",
+            "statistical_significance":"not_evaluated",
+            "full_semantic_export":true,
+            "available_result_views":["summary","trades","equity","export"],
+        },
+        "available_result_views":["summary","trades","equity","export"],
+        "trading_authority":false,"side_effects":"none",
+    });
     json!({
         "schema":"okx.research.capabilities/v1",
         "quality":"fresh",
@@ -1019,36 +1061,7 @@ fn research_capabilities() -> Value {
             "model_next_open_replay":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
-        "portfolio_backtest":{
-            "action":"portfolio_backtest",
-            "version":okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION,
-            "validation_version":portfolio_validation::ROOT_SCHEMA,
-            "input":"two_sha256_pinned_spot_ohlcv_exact_same_closed_grid_quote_currency",
-            "target":"two_boolean_graphs_to_nonlevered_bps_weights_plus_cash",
-            "execution":"one_shared_quote_decimal_ledger_changed_target_next_open",
-            "initial_capital_quote":"10000",
-            "max_bars_per_source":8192,
-            "max_combined_graph_cells":8000000,
-            "data_mode":"counterfactual",
-            "historical_publication_verified":false,
-            "default_oos":"fixed_70_30_independent_train_and_oos_cash",
-            "validation":{
-                "kind":"expanding_walk_forward",
-                "train_fraction_bps":{"min":5000,"max":9000},
-                "folds":{"min":2,"max":4},
-                "minimum_effective_train_bars":60,
-                "effective_train_bars_basis":"train_end_index_minus_native_graph_warmup_bars",
-                "candidates":{"min":2,"max":8,"base":"implicit_current_weights"},
-                "selection":"train_net_pnl_desc_drawdown_asc_id_asc",
-                "stress":"frozen_oos_fee_plus_5_slip_plus_5_joint_plus_10",
-                "test_fold_capital":"fresh_10000_each_no_compounding",
-                "statistical_significance":"not_evaluated",
-                "full_semantic_export":true,
-                "available_result_views":["summary","trades","equity","export"],
-            },
-            "available_result_views":["summary","trades","equity","export"],
-            "trading_authority":false,"side_effects":"none",
-        },
+        "portfolio_backtest":portfolio_backtest_capabilities,
         "pair_residual_study":{
             "action":"pair_residual_study",
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,

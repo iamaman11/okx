@@ -3,8 +3,7 @@
 //! replayed with the same Decimal ledger as P1-B1; no trading path exists.
 
 use super::{
-    AnalyticsService, cpu_executor, pair_sources, portfolio_backtest,
-    result::read_verified_result,
+    AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, result::read_verified_result,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
@@ -18,7 +17,10 @@ use okx_strategy_core::{
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use std::{str::FromStr, sync::{Arc, atomic::Ordering}};
+use std::{
+    str::FromStr,
+    sync::{Arc, atomic::Ordering},
+};
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.spot-portfolio-validation/v1";
 const MAX_PORTFOLIO_BARS: usize = portfolio_replay::MAX_PORTFOLIO_BARS;
@@ -31,10 +33,7 @@ pub(super) struct ValidationComputed {
     pub fold_evidence: Vec<Value>,
 }
 
-pub(super) fn is_validation_job(
-    service: &AnalyticsService,
-    job_id: &str,
-) -> Result<bool, String> {
+pub(super) fn is_validation_job(service: &AnalyticsService, job_id: &str) -> Result<bool, String> {
     let job = service.jobs.get(job_id)?;
     let Some(root_id) = job.artifact.as_deref() else {
         return Ok(false);
@@ -57,7 +56,8 @@ fn target_from_signals(
             primary_bps,
             secondary_bps,
         } => portfolio_replay::PortfolioTargetExposure::SetWeights {
-            primary_bps, secondary_bps,
+            primary_bps,
+            secondary_bps,
         },
         TargetExposureV1::NoTrade => portfolio_replay::PortfolioTargetExposure::NoTrade,
         TargetExposureV1::Unknown { reason } => {
@@ -112,8 +112,16 @@ fn replay_window(
     cancelled: &impl Fn() -> bool,
 ) -> Result<portfolio_replay::PortfolioReplayResult, String> {
     portfolio_replay::replay_portfolio(
-        first, second, targets, rules, taker_fee_bps,
-        slippage_bps, timeframe_ms, start, end, cancelled,
+        first,
+        second,
+        targets,
+        rules,
+        taker_fee_bps,
+        slippage_bps,
+        timeframe_ms,
+        start,
+        end,
+        cancelled,
     )
 }
 
@@ -126,39 +134,51 @@ pub(super) fn recompute(
     cancelled: impl Fn() -> bool,
 ) -> Result<ValidationComputed, String> {
     let ResearchRequest::PortfolioBacktest {
-        primary, secondary, primary_graph, secondary_graph,
-        primary_weights, secondary_weights, rules, costs,
-        validation: Some(validation), ..
-    } = request else {
+        primary,
+        secondary,
+        primary_graph,
+        secondary_graph,
+        primary_weights,
+        secondary_weights,
+        rules,
+        costs,
+        validation: Some(validation),
+        ..
+    } = request
+    else {
         return Err("PORTFOLIO_VALIDATION_REQUEST_KIND_MISMATCH".into());
     };
     request.validate_portfolio_backtest()?;
     let PortfolioValidationSpec::ExpandingWalkForward {
-        train_fraction_bps, folds, candidates,
+        train_fraction_bps,
+        folds,
+        candidates,
     } = validation;
-    let declared = usize::try_from(
-        (primary.end_ms - primary.start_ms) / primary.timeframe_ms,
-    )
-    .map_err(|_| "PORTFOLIO_VALIDATION_BARS_LIMIT")?;
+    let declared = usize::try_from((primary.end_ms - primary.start_ms) / primary.timeframe_ms)
+        .map_err(|_| "PORTFOLIO_VALIDATION_BARS_LIMIT")?;
     let range = okx_analysis::time_series::ClosedRange::strict(
-        primary.start_ms, primary.end_ms, primary.timeframe_ms,
+        primary.start_ms,
+        primary.end_ms,
+        primary.timeframe_ms,
     )
     .map_err(|_| "PORTFOLIO_VALIDATION_RANGE_INVALID")?;
     let mut warmup_bars = 0usize;
     let mut graph_cells = 0u64;
-    for (index, (port, graph)) in [
-        (primary, primary_graph), (secondary, secondary_graph),
-    ].into_iter().enumerate() {
+    for (index, (port, graph)) in [(primary, primary_graph), (secondary, secondary_graph)]
+        .into_iter()
+        .enumerate()
+    {
         let (needed, sources) =
-            okx_research::graph_signal::preflight_graph_sources_closed(
-                graph, range.expected_bars,
-            )?;
+            okx_research::graph_signal::preflight_graph_sources_closed(graph, range.expected_bars)?;
         warmup_bars = warmup_bars.max(needed);
-        graph_cells = graph_cells.checked_add(
-            range.expected_bars
-                .checked_mul(graph.graph.steps.len() as u64)
-                .ok_or("PORTFOLIO_VALIDATION_CELLS_LIMIT")?,
-        ).ok_or("PORTFOLIO_VALIDATION_CELLS_LIMIT")?;
+        graph_cells = graph_cells
+            .checked_add(
+                range
+                    .expected_bars
+                    .checked_mul(graph.graph.steps.len() as u64)
+                    .ok_or("PORTFOLIO_VALIDATION_CELLS_LIMIT")?,
+            )
+            .ok_or("PORTFOLIO_VALIDATION_CELLS_LIMIT")?;
         for source in sources {
             source.bind(&port.instrument, range, index)?;
         }
@@ -166,17 +186,22 @@ pub(super) fn recompute(
     if graph_cells > 8_000_000 {
         return Err("PORTFOLIO_VALIDATION_CELLS_LIMIT".into());
     }
-    let fold_plan = expanding_portfolio_folds(
-        declared, *train_fraction_bps, *folds,
-    ).map_err(str::to_owned)?;
-    if fold_plan.first().is_none_or(|fold| fold.train_end_index.saturating_sub(warmup_bars) < 60) {
+    let fold_plan =
+        expanding_portfolio_folds(declared, *train_fraction_bps, *folds).map_err(str::to_owned)?;
+    if fold_plan
+        .first()
+        .is_none_or(|fold| fold.train_end_index.saturating_sub(warmup_bars) < 60)
+    {
         return Err("PORTFOLIO_VALIDATION_INSUFFICIENT_TRAIN".into());
     }
     if cancelled() {
         return Err("CANCELLED".into());
     }
     let pair = pair_sources::load_pinned_spot_pair(
-        store, primary, secondary, &cancelled,
+        store,
+        primary,
+        secondary,
+        &cancelled,
         pair_sources::PairStudyKind::JointGraph,
     )?;
     if pair.primary_range != pair.secondary_range
@@ -206,21 +231,28 @@ pub(super) fn recompute(
     for row in native.rows {
         signals.push((
             row.primary_signal
-                .map(portfolio_backtest::checked_signal).transpose()?,
+                .map(portfolio_backtest::checked_signal)
+                .transpose()?,
             row.secondary_signal
-                .map(portfolio_backtest::checked_signal).transpose()?,
+                .map(portfolio_backtest::checked_signal)
+                .transpose()?,
         ));
     }
     let mut variants = Vec::with_capacity(candidates.len() + 1);
     variants.push(("base".to_owned(), [*primary_weights, *secondary_weights]));
-    variants.extend(candidates.iter().map(|candidate| (
-        candidate.id.clone(),
-        [candidate.primary_weights, candidate.secondary_weights],
-    )));
+    variants.extend(candidates.iter().map(|candidate| {
+        (
+            candidate.id.clone(),
+            [candidate.primary_weights, candidate.secondary_weights],
+        )
+    }));
     let mut candidate_targets = Vec::with_capacity(variants.len());
     for (_, weights) in &variants {
         candidate_targets.push(generated_targets(
-            &signals, *weights, warmup_bars, &cancelled,
+            &signals,
+            *weights,
+            warmup_bars,
+            &cancelled,
         )?);
     }
     let replay_rules = portfolio_replay::PortfolioReplayRules {
@@ -240,35 +272,59 @@ pub(super) fn recompute(
         let mut evaluated = Vec::with_capacity(variants.len());
         for (id, targets) in variants.iter().map(|v| &v.0).zip(&candidate_targets) {
             let train = replay_window(
-                first, second, targets, &replay_rules,
-                primary.timeframe_ms, warmup_bars, fold.train_end_index,
-                costs.taker_fee_bps, costs.slippage_bps, &cancelled,
+                first,
+                second,
+                targets,
+                &replay_rules,
+                primary.timeframe_ms,
+                warmup_bars,
+                fold.train_end_index,
+                costs.taker_fee_bps,
+                costs.slippage_bps,
+                &cancelled,
             )?;
             evaluated.push((id.clone(), train));
         }
-        let ranking = evaluated.iter().map(|(id, train)| PortfolioCandidateScore {
-            id,
-            train_pnl_exact: &train.summary.net_pnl_exact,
-            train_max_drawdown_fraction: train.summary.max_drawdown_fraction,
-        }).collect::<Vec<_>>();
+        let ranking = evaluated
+            .iter()
+            .map(|(id, train)| PortfolioCandidateScore {
+                id,
+                train_pnl_exact: &train.summary.net_pnl_exact,
+                train_max_drawdown_fraction: train.summary.max_drawdown_fraction,
+            })
+            .collect::<Vec<_>>();
         let selected = selected_portfolio_index(&ranking).map_err(str::to_owned)?;
         let selected_id = &variants[selected].0;
         let selected_train = &evaluated[selected].1;
         let selected_targets = &candidate_targets[selected];
         let selected_oos = replay_window(
-            first, second, selected_targets, &replay_rules,
-            primary.timeframe_ms, fold.oos_start_index, fold.oos_end_index,
-            costs.taker_fee_bps, costs.slippage_bps, &cancelled,
+            first,
+            second,
+            selected_targets,
+            &replay_rules,
+            primary.timeframe_ms,
+            fold.oos_start_index,
+            fold.oos_end_index,
+            costs.taker_fee_bps,
+            costs.slippage_bps,
+            &cancelled,
         )?;
         let mut fixed = vec![portfolio_replay::PortfolioTargetExposure::NoTrade; declared];
-        fixed[fold.oos_start_index - 1] =
-            portfolio_replay::PortfolioTargetExposure::SetWeights {
-                primary_bps: 5_000, secondary_bps: 5_000,
-            };
+        fixed[fold.oos_start_index - 1] = portfolio_replay::PortfolioTargetExposure::SetWeights {
+            primary_bps: 5_000,
+            secondary_bps: 5_000,
+        };
         let buy_hold = replay_window(
-            first, second, &fixed, &replay_rules,
-            primary.timeframe_ms, fold.oos_start_index, fold.oos_end_index,
-            costs.taker_fee_bps, costs.slippage_bps, &cancelled,
+            first,
+            second,
+            &fixed,
+            &replay_rules,
+            primary.timeframe_ms,
+            fold.oos_start_index,
+            fold.oos_end_index,
+            costs.taker_fee_bps,
+            costs.slippage_bps,
+            &cancelled,
         )?;
         if exact_decimal(&selected_oos.summary.net_pnl_exact)? > Decimal::ZERO {
             positive_oos_folds += 1;
@@ -283,15 +339,26 @@ pub(super) fn recompute(
         let scenarios = [
             ("fee_plus_5", costs.taker_fee_bps + 5.0, costs.slippage_bps),
             ("slip_plus_5", costs.taker_fee_bps, costs.slippage_bps + 5.0),
-            ("joint_plus_10", costs.taker_fee_bps + 10.0, costs.slippage_bps + 10.0),
+            (
+                "joint_plus_10",
+                costs.taker_fee_bps + 10.0,
+                costs.slippage_bps + 10.0,
+            ),
         ];
         let mut stress_summary = Vec::with_capacity(scenarios.len());
         let mut stress_evidence = Vec::with_capacity(scenarios.len());
         for (id, taker, slippage) in scenarios {
             let stressed = replay_window(
-                first, second, selected_targets, &replay_rules,
-                primary.timeframe_ms, fold.oos_start_index, fold.oos_end_index,
-                taker, slippage, &cancelled,
+                first,
+                second,
+                selected_targets,
+                &replay_rules,
+                primary.timeframe_ms,
+                fold.oos_start_index,
+                fold.oos_end_index,
+                taker,
+                slippage,
+                &cancelled,
             )?;
             stress_summary.push(json!({
                 "id":id, "taker_fee_bps":taker, "slippage_bps":slippage,
@@ -299,13 +366,18 @@ pub(super) fn recompute(
             }));
             stress_evidence.push(json!({"id":id, "result":stressed}));
         }
-        let score_summaries = evaluated.iter().map(|(id, train)| json!({
-            "id":id,
-            "train_net_pnl_exact":train.summary.net_pnl_exact,
-            "train_max_drawdown_fraction":train.summary.max_drawdown_fraction,
-            "train_hash":train.hash,
-            "train_summary":train.summary,
-        })).collect::<Vec<_>>();
+        let score_summaries = evaluated
+            .iter()
+            .map(|(id, train)| {
+                json!({
+                    "id":id,
+                    "train_net_pnl_exact":train.summary.net_pnl_exact,
+                    "train_max_drawdown_fraction":train.summary.max_drawdown_fraction,
+                    "train_hash":train.hash,
+                    "train_summary":train.summary,
+                })
+            })
+            .collect::<Vec<_>>();
         fold_summaries.push(json!({
             "fold_index":fold.fold_index,
             "train_start_index":warmup_bars,
@@ -334,11 +406,13 @@ pub(super) fn recompute(
             "stress":stress_evidence,
         }));
     }
-    let quote_currency = primary.instrument
-        .rsplit_once('-').map(|(_, quote)| quote)
+    let quote_currency = primary
+        .instrument
+        .rsplit_once('-')
+        .map(|(_, quote)| quote)
         .ok_or("PORTFOLIO_VALIDATION_QUOTE_CURRENCY_INVALID")?;
     Ok(ValidationComputed {
-        summary:json!({
+        summary: json!({
             "schema":"okx.research.spot-portfolio-validation-computed/v1",
             "primary":portfolio_backtest::source_manifest(primary, &pair.primary),
             "secondary":portfolio_backtest::source_manifest(secondary, &pair.secondary),
@@ -370,36 +444,39 @@ impl AnalyticsService {
     ) -> Result<String, String> {
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
-        self.cpu.run(cancel, move |token| {
-            let cancelled = || token.load(Ordering::Acquire);
-            let computed = recompute(&store, &request, cancelled)?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            let mut fold_artifacts = Vec::with_capacity(computed.fold_evidence.len());
-            for fold in &computed.fold_evidence {
+        self.cpu
+            .run(cancel, move |token| {
+                let cancelled = || token.load(Ordering::Acquire);
+                let computed = recompute(&store, &request, cancelled)?;
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                fold_artifacts.push(
-                    store.publish_evidence(fold).map_err(|e| e.to_string())?.0,
-                );
-            }
-            store.publish_evidence(&json!({
-                "kind":"portfolio_validation",
-                "schema":ROOT_SCHEMA,
-                "producer":producer,
-                "request":request,
-                "primary":computed.summary["primary"],
-                "secondary":computed.summary["secondary"],
-                "computed":computed.summary,
-                "fold_artifacts":fold_artifacts,
-                "data_mode":"counterfactual",
-                "historical_publication_verified":false,
-                "semantic_reexecution_supported":true,
-                "trading_authority":false,
-                "side_effects":"none",
-            })).map_err(|e| e.to_string()).map(|(id, _)| id)
-        }).await
+                let mut fold_artifacts = Vec::with_capacity(computed.fold_evidence.len());
+                for fold in &computed.fold_evidence {
+                    if cancelled() {
+                        return Err("CANCELLED".into());
+                    }
+                    fold_artifacts.push(store.publish_evidence(fold).map_err(|e| e.to_string())?.0);
+                }
+                store
+                    .publish_evidence(&json!({
+                        "kind":"portfolio_validation",
+                        "schema":ROOT_SCHEMA,
+                        "producer":producer,
+                        "request":request,
+                        "primary":computed.summary["primary"],
+                        "secondary":computed.summary["secondary"],
+                        "computed":computed.summary,
+                        "fold_artifacts":fold_artifacts,
+                        "data_mode":"counterfactual",
+                        "historical_publication_verified":false,
+                        "semantic_reexecution_supported":true,
+                        "trading_authority":false,
+                        "side_effects":"none",
+                    }))
+                    .map_err(|e| e.to_string())
+                    .map(|(id, _)| id)
+            })
+            .await
     }
 }

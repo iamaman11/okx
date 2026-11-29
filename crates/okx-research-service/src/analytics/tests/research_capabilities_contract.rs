@@ -53,7 +53,10 @@ fn portfolio_capabilities_advertise_both_live_verified_and_opt_in_validation_mod
     );
     assert_eq!(validation["folds"], json!({"min":2,"max":4}));
     assert_eq!(validation["minimum_effective_train_bars"], 60);
-    assert_eq!(validation["effective_train_bars_basis"], "train_end_index_minus_native_graph_warmup_bars");
+    assert_eq!(
+        validation["effective_train_bars_basis"],
+        "train_end_index_minus_native_graph_warmup_bars"
+    );
     assert_eq!(
         validation["candidates"],
         json!({"min":2,"max":8,"base":"implicit_current_weights"})
@@ -72,7 +75,10 @@ fn portfolio_capabilities_advertise_both_live_verified_and_opt_in_validation_mod
     );
     assert_eq!(validation["statistical_significance"], "not_evaluated");
     assert_eq!(validation["full_semantic_export"], true);
-    assert_eq!(validation["available_result_views"], json!(["summary", "trades", "equity", "export"]));
+    assert_eq!(
+        validation["available_result_views"],
+        json!(["summary", "trades", "equity", "export"])
+    );
 }
 
 #[test]

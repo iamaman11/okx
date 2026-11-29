@@ -4341,7 +4341,10 @@ mod portfolio_backtest_contract_tests {
         assert_eq!(serde_json::to_value(&legacy_typed).unwrap(), legacy);
         assert!(matches!(
             legacy_typed,
-            ResearchRequest::PortfolioBacktest { validation: None, .. }
+            ResearchRequest::PortfolioBacktest {
+                validation: None,
+                ..
+            }
         ));
 
         let wire = walk_forward_request();
@@ -4380,8 +4383,7 @@ mod portfolio_backtest_contract_tests {
         invalid_id["validation"]["candidates"][0]["id"] = json!("Unsafe.Name");
         cases.push(("CANDIDATE_ID_INVALID", invalid_id));
         let mut over_weight = walk_forward_request();
-        over_weight["validation"]["candidates"][0]["primary_weights"]["on_true_bps"] =
-            json!(9_000);
+        over_weight["validation"]["candidates"][0]["primary_weights"]["on_true_bps"] = json!(9_000);
         over_weight["validation"]["candidates"][0]["secondary_weights"]["on_true_bps"] =
             json!(2_000);
         cases.push(("CANDIDATE_LEVERAGE_FORBIDDEN", over_weight));
@@ -4403,7 +4405,9 @@ mod portfolio_backtest_contract_tests {
         cases.push(("INSUFFICIENT_FOLD_GRID", small));
         let mut too_many = walk_forward_request();
         too_many["validation"]["candidates"] = json!(
-            (0..8).map(|i| candidate(&format!("alt{i}"))).collect::<Vec<_>>()
+            (0..8)
+                .map(|i| candidate(&format!("alt{i}")))
+                .collect::<Vec<_>>()
         );
         cases.push(("CANDIDATES_LIMIT", too_many));
         let mut excessive_work = walk_forward_request();
@@ -4411,11 +4415,13 @@ mod portfolio_backtest_contract_tests {
         excessive_work["secondary"]["end_ms"] = json!(8_192_u64 * 3_600_000);
         excessive_work["validation"]["folds"] = json!(4);
         excessive_work["validation"]["candidates"] = json!(
-            (0..7).map(|i| {
-                let mut value = candidate(&format!("alt{i}"));
-                value["primary_weights"]["on_true_bps"] = json!(5_000 + i);
-                value
-            }).collect::<Vec<_>>()
+            (0..7)
+                .map(|i| {
+                    let mut value = candidate(&format!("alt{i}"));
+                    value["primary_weights"]["on_true_bps"] = json!(5_000 + i);
+                    value
+                })
+                .collect::<Vec<_>>()
         );
         cases.push(("WORK_LIMIT", excessive_work));
         let mut fee_overflow = walk_forward_request();

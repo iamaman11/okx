@@ -66,7 +66,10 @@ pub(super) fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>
         .collect()
 }
 
-pub(super) fn source_manifest(port: &JointPinnedPort, dataset: &pinned_dataset::PinnedDataset) -> Value {
+pub(super) fn source_manifest(
+    port: &JointPinnedPort,
+    dataset: &pinned_dataset::PinnedDataset,
+) -> Value {
     json!({
         "instrument":port.instrument,
         "timeframe_ms":port.timeframe_ms,
