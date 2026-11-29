@@ -460,16 +460,21 @@ async fn lagged_120_bar_summary_is_bounded_replayable_and_cursor_authenticated()
     assert_eq!(stored_rows.len(), 36);
 
     let wide_pages = lagged_summary_pages(&service, &job_id, 50).await;
-    assert!(wide_pages.len() > 1, "36 rows must not overflow one MCP page");
+    assert!(
+        wide_pages.len() > 1,
+        "36 rows must not overflow one MCP page"
+    );
     assert_eq!(lagged_page_rows(&wide_pages), stored_rows);
     assert!(wide_pages.iter().all(|page| page["total_rows"] == 36));
 
     let single_row_pages = lagged_summary_pages(&service, &job_id, 1).await;
     assert_eq!(single_row_pages.len(), 36);
     assert_eq!(lagged_page_rows(&single_row_pages), stored_rows);
-    assert!(single_row_pages
-        .iter()
-        .all(|page| page["returned_rows"] == 1));
+    assert!(
+        single_row_pages
+            .iter()
+            .all(|page| page["returned_rows"] == 1)
+    );
 
     let signed = wide_pages[0]["next_cursor"].as_str().unwrap().to_owned();
     let read_page = |cursor: Option<String>, view| ResearchRequest::Result {
@@ -486,7 +491,11 @@ async fn lagged_120_bar_summary_is_bounded_replayable_and_cursor_authenticated()
 
     let mut corrupted = signed.as_bytes().to_vec();
     let change = signed.find('.').unwrap() + 2;
-    corrupted[change] = if corrupted[change] == b'A' { b'B' } else { b'A' };
+    corrupted[change] = if corrupted[change] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
     assert_eq!(
         service
             .research(read_page(
@@ -551,7 +560,10 @@ async fn lagged_120_bar_summary_is_bounded_replayable_and_cursor_authenticated()
     let exported = view(&service, &job_id, ResearchResultView::Export).await;
     assert_eq!(exported["integrity"]["sample_rows_checksum_verified"], true);
     assert_eq!(exported["integrity"]["sample_rows"], 36);
-    assert_eq!(exported["integrity"]["semantic_reexecution_verified"], false);
+    assert_eq!(
+        exported["integrity"]["semantic_reexecution_verified"],
+        false
+    );
     assert_eq!(exported["side_effects"], "none");
 }
 
