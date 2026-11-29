@@ -416,6 +416,31 @@ mod edge_lanes_tests {
         let mut unknown = source.clone();
         unknown["operation"]["request"]["execute"] = serde_json::json!(true);
         assert!(serde_json::from_value::<ResearchRequestEnvelope>(unknown).is_err());
+        let mut validation = source.clone();
+        validation["operation"]["request"]["primary"]["end_ms"] =
+            serde_json::json!(400_u64 * 3_600_000);
+        validation["operation"]["request"]["secondary"]["end_ms"] =
+            serde_json::json!(400_u64 * 3_600_000);
+        validation["operation"]["request"]["validation"] = serde_json::json!({
+            "kind":"expanding_walk_forward",
+            "train_fraction_bps":7000,
+            "folds":3,
+            "candidates":[{
+                "id":"balanced",
+                "primary_weights":{"on_true_bps":5000,"on_false_bps":0},
+                "secondary_weights":{"on_true_bps":4000,"on_false_bps":0}
+            }]
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(validation).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::PortfolioBacktest {
+                validation: Some(_),
+                ..
+            })
+        ));
         let mut underfunded = source;
         underfunded["operation"]["request"]["secondary_weights"]["on_true_bps"] =
             serde_json::json!(7000);

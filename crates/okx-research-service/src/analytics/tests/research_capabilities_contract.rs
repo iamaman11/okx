@@ -24,6 +24,29 @@ fn research_capabilities_fit_the_public_edge_response_budget() {
 }
 
 #[test]
+fn portfolio_capabilities_advertise_both_live_verified_and_opt_in_validation_modes() {
+    let caps = &research_capabilities()["portfolio_backtest"];
+    assert_eq!(caps["action"], "portfolio_backtest");
+    assert_eq!(
+        caps["version"],
+        okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION
+    );
+    assert_eq!(
+        caps["validation_version"],
+        super::portfolio_validation::ROOT_SCHEMA
+    );
+    assert_eq!(caps["trading_authority"], false);
+    let validation = &caps["validation"];
+    assert_eq!(validation["kind"], "expanding_walk_forward");
+    assert_eq!(validation["train_fraction_bps"], json!([5000, 9000]));
+    assert_eq!(validation["folds"], json!([2, 4]));
+    assert_eq!(validation["candidates"], json!([2, 8]));
+    assert_eq!(validation["train_min_bars"], 60);
+    assert_eq!(validation["train_only"], true);
+    assert_eq!(validation["full_semantic_export"], true);
+}
+
+#[test]
 fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims() {
     let caps = &research_capabilities()["pair_residual_study"];
     assert_eq!(caps["action"], "pair_residual_study");

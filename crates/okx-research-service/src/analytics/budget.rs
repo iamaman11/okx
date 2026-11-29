@@ -47,6 +47,47 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // variant's leaf is projected, with no candle or ledger replay.
         return Ok(256);
     }
+    if let ResearchRequest::PortfolioBacktest {
+        primary,
+        secondary,
+        validation:
+            Some(okx_research_protocol::analytics::PortfolioValidationSpec::ExpandingWalkForward {
+                folds,
+                candidates,
+                ..
+            }),
+        ..
+    } = request
+    {
+        let bars = [primary, secondary]
+            .into_iter()
+            .try_fold(0_u64, |count, port| {
+                count.checked_add(
+                    port.end_ms
+                        .checked_sub(port.start_ms)?
+                        .checked_div(port.timeframe_ms)?,
+                )
+            })
+            .ok_or("LIMIT_EXCEEDED:PORTFOLIO_VALIDATION_BARS")?;
+        let base = budget_for(2, bars, 1)?;
+        // Replays are sequential, but each selected fold's train/OOS,
+        // buy/hold, three cost stresses and source/evidence staging remain
+        // live until the immutable result is published. Reserve an extra
+        // 64 MiB for each variant/fold pair; at the worst accepted 8 x 4
+        // this is 2 GiB in our existing shared 4 GiB admission gate.
+        let extra = (candidates.len() as u64 + 1)
+            .checked_mul(u64::from(*folds))
+            .and_then(|count| count.checked_mul(64))
+            .ok_or("LIMIT_EXCEEDED:PORTFOLIO_VALIDATION_MEMORY")?;
+        let total = u64::from(base)
+            .checked_add(extra)
+            .ok_or("LIMIT_EXCEEDED:PORTFOLIO_VALIDATION_MEMORY")?;
+        if total > MEMORY_TOTAL_MIB as u64 {
+            return Err("LIMIT_EXCEEDED:PORTFOLIO_VALIDATION_MEMORY".into());
+        }
+        return u32::try_from(total)
+            .map_err(|_| "LIMIT_EXCEEDED:PORTFOLIO_VALIDATION_MEMORY".into());
+    }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
     }
@@ -179,6 +220,8 @@ fn budget_for(instruments: usize, bars: u64, variant_count: usize) -> Result<u32
 mod tests {
     use super::*;
     use okx_research_protocol::analytics::*;
+    use okx_research_protocol::strategy_contract::GraphSignalSpec;
+    use serde_json::json;
     fn job(instruments: usize, bars: u64, variants: usize) -> ResearchRequest {
         ResearchRequest::Grid {
             idempotency_key: "k9-test".into(),
@@ -250,6 +293,81 @@ mod tests {
         assert!(request.valid());
         let estimate = estimated_mib(&request).unwrap();
         assert!((64..=MEMORY_TOTAL_MIB).contains(&estimate));
+    }
+    #[test]
+    fn portfolio_validation_reserves_all_fold_candidate_retained_ledgers() {
+        let port = JointPinnedPort {
+            instrument: "BTC-USDT".into(),
+            timeframe_ms: 60_000,
+            start_ms: 0,
+            end_ms: 7800 * 60_000,
+            artifact_id: format!("sha256:{}", "a".repeat(64)),
+        };
+        let graph: GraphSignalSpec = serde_json::from_value(json!({
+            "version":"okx.graph-signal/v1",
+            "graph":{
+                "version":"okx.market.composition/v1",
+                "steps":[{"id":"up","op":"greater_than","input":"close","threshold":0.0}],
+                "result_steps":["up"]
+            },
+            "signal_step":"up","target_if_true":1,"target_if_false":0,
+            "missing":"hold"
+        }))
+        .unwrap();
+        let weights = PortfolioSignalWeights {
+            on_true_bps: 5000,
+            on_false_bps: 0,
+        };
+        let mut request = ResearchRequest::PortfolioBacktest {
+            idempotency_key: "p1c1-budget".into(),
+            primary: port.clone(),
+            secondary: JointPinnedPort {
+                instrument: "ETH-USDT".into(),
+                artifact_id: format!("sha256:{}", "b".repeat(64)),
+                ..port
+            },
+            primary_graph: Box::new(graph.clone()),
+            secondary_graph: Box::new(graph),
+            primary_weights: weights,
+            secondary_weights: weights,
+            rules: PortfolioExecutionRules {
+                primary_lot_size: "0.0001".into(),
+                secondary_lot_size: "0.0001".into(),
+                min_notional_quote: "1".into(),
+            },
+            costs: ResearchCosts {
+                maker_fee_bps: 0.0,
+                taker_fee_bps: 5.0,
+                slippage_bps: 2.0,
+                funding_mode: FundingMode::ZeroAssumption,
+            },
+            data_mode: ResearchDataMode::Counterfactual,
+            validation: None,
+        };
+        let old_mib = estimated_mib(&request).unwrap();
+        if let ResearchRequest::PortfolioBacktest { validation, .. } = &mut request {
+            *validation = Some(PortfolioValidationSpec::ExpandingWalkForward {
+                train_fraction_bps: 7000,
+                folds: 4,
+                candidates: (0..7)
+                    .map(|index| PortfolioWeightCandidate {
+                        id: format!("alternative_{index}"),
+                        primary_weights: PortfolioSignalWeights {
+                            on_true_bps: 3000 + index * 100,
+                            on_false_bps: 0,
+                        },
+                        secondary_weights: PortfolioSignalWeights {
+                            on_true_bps: 3000,
+                            on_false_bps: 0,
+                        },
+                    })
+                    .collect(),
+            });
+        }
+        assert!(request.valid());
+        let new_mib = estimated_mib(&request).unwrap();
+        assert!(new_mib > old_mib + 2000);
+        assert!(new_mib <= MEMORY_TOTAL_MIB);
     }
     #[test]
     fn t10_breakout_grid_reuses_existing_pre_source_resource_fences() {

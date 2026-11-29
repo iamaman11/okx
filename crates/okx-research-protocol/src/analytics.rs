@@ -253,6 +253,31 @@ pub struct PortfolioSignalWeights {
     pub on_false_bps: u16,
 }
 
+/// One bounded train-only alternative to the existing request weights, which
+/// remain the implicit `base` candidate. The graph and market assumptions are
+/// shared between all candidates; this does not introduce a graph optimizer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioWeightCandidate {
+    pub id: String,
+    pub primary_weights: PortfolioSignalWeights,
+    pub secondary_weights: PortfolioSignalWeights,
+}
+
+/// Opt-in P1-C1 validation. The original P1-B1 wire remains byte-stable when
+/// this field is omitted. Every fold's allocation winner is chosen exclusively
+/// on its preceding train prefix and frozen for the following OOS interval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PortfolioValidationSpec {
+    ExpandingWalkForward {
+        train_fraction_bps: u16,
+        folds: u8,
+        /// One to seven alternatives plus the existing implicit `base`.
+        candidates: Vec<PortfolioWeightCandidate>,
+    },
+}
+
 /// Explicit counterfactual quote-denominated execution assumptions. These
 /// are not claims about historically available exchange trading rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -823,6 +848,8 @@ pub enum ResearchRequest {
         rules: PortfolioExecutionRules,
         costs: ResearchCosts,
         data_mode: ResearchDataMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        validation: Option<PortfolioValidationSpec>,
     },
     /// P1-A3: two explicitly bound SPOT sources of identical bar duration.
     /// Only adjacent, exact-closed simple returns are composable across the
@@ -1408,6 +1435,7 @@ impl ResearchRequest {
             rules,
             costs,
             data_mode,
+            validation,
         } = self
         else {
             return Err("INVALID_RESEARCH_REQUEST".into());
@@ -1525,6 +1553,80 @@ impl ResearchRequest {
         }
         if total_cells > 8_000_000 {
             return Err(format!("{SCOPE}:CELLS_LIMIT"));
+        }
+
+        if let Some(PortfolioValidationSpec::ExpandingWalkForward {
+            train_fraction_bps,
+            folds,
+            candidates,
+        }) = validation
+        {
+            // The opt-in validation always replays the same frozen winner
+            // under fee +5, slippage +5 and both +10 bps. Refuse an impossible
+            // stress assumption at admission, never mid-Export.
+            if costs.taker_fee_bps + 10.0 > 10_000.0 || costs.slippage_bps + 10.0 >= 10_000.0 {
+                return Err(format!("{SCOPE}.validation:STRESS_COST_LIMIT"));
+            }
+            if !(5_000..=9_000).contains(train_fraction_bps) {
+                return Err(format!("{SCOPE}.validation:TRAIN_FRACTION_INVALID"));
+            }
+            if !(2..=4).contains(folds) {
+                return Err(format!("{SCOPE}.validation:FOLDS_INVALID"));
+            }
+            if !(1..=7).contains(&candidates.len()) {
+                return Err(format!("{SCOPE}.validation:CANDIDATES_LIMIT"));
+            }
+            let initial_train = count * u64::from(*train_fraction_bps) / 10_000;
+            let remaining = count - initial_train;
+            if initial_train < 60 || remaining < 30 * u64::from(*folds) {
+                return Err(format!("{SCOPE}.validation:INSUFFICIENT_FOLD_GRID"));
+            }
+            // Conservative upper bound for candidate train replay, selected
+            // OOS, baseline/stress windows and a mandatory full Export replay.
+            // Admit only jobs that can be reproduced under one bounded lease.
+            let work = count
+                .checked_mul(u64::from(*folds))
+                .and_then(|v| v.checked_mul((candidates.len() + 1) as u64))
+                .and_then(|v| v.checked_mul(4))
+                .ok_or_else(|| format!("{SCOPE}.validation:WORK_LIMIT"))?;
+            if work > 1_000_000 {
+                return Err(format!("{SCOPE}.validation:WORK_LIMIT"));
+            }
+            let mut names = std::collections::BTreeSet::new();
+            let mut seen_weights = vec![(*primary_weights, *secondary_weights)];
+            for candidate in candidates {
+                if !(1..=32).contains(&candidate.id.len())
+                    || candidate.id == "base"
+                    || !candidate.id.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || byte == b'_'
+                            || byte == b'-'
+                    })
+                    || !names.insert(candidate.id.as_str())
+                {
+                    return Err(format!("{SCOPE}.validation:CANDIDATE_ID_INVALID"));
+                }
+                let first = candidate
+                    .primary_weights
+                    .on_true_bps
+                    .max(candidate.primary_weights.on_false_bps);
+                let second = candidate
+                    .secondary_weights
+                    .on_true_bps
+                    .max(candidate.secondary_weights.on_false_bps);
+                if first > 10_000
+                    || second > 10_000
+                    || u32::from(first) + u32::from(second) > 10_000
+                {
+                    return Err(format!("{SCOPE}.validation:CANDIDATE_LEVERAGE_FORBIDDEN"));
+                }
+                let weights = (candidate.primary_weights, candidate.secondary_weights);
+                if seen_weights.contains(&weights) {
+                    return Err(format!("{SCOPE}.validation:CANDIDATE_DUPLICATE_WEIGHTS"));
+                }
+                seen_weights.push(weights);
+            }
         }
         Ok(())
     }
@@ -4138,6 +4240,30 @@ mod portfolio_backtest_contract_tests {
     use super::*;
     use serde_json::{Value, json};
 
+    fn candidate(id: &str) -> Value {
+        json!({
+            "id":id,
+            "primary_weights":{"on_true_bps":5_000,"on_false_bps":0},
+            "secondary_weights":{"on_true_bps":4_000,"on_false_bps":0}
+        })
+    }
+
+    fn walk_forward_request() -> Value {
+        let mut source = request();
+        // 400 native hourly bars = 280 train, three 40-bar holdout folds.
+        source["primary"]["end_ms"] = json!(400_u64 * 3_600_000);
+        source["secondary"]["end_ms"] = json!(400_u64 * 3_600_000);
+        source["validation"] = json!({
+            "kind":"expanding_walk_forward",
+            "train_fraction_bps":7_000,
+            "folds":3,
+            "candidates":[candidate("balanced"),candidate("rotation")]
+        });
+        source["validation"]["candidates"][1]["primary_weights"]["on_true_bps"] = json!(6_000);
+        source["validation"]["candidates"][1]["secondary_weights"]["on_true_bps"] = json!(3_000);
+        source
+    }
+
     pub(super) fn request() -> Value {
         let first = json!({
             "instrument":"BTC-USDT","timeframe_ms":3_600_000,
@@ -4205,6 +4331,127 @@ mod portfolio_backtest_contract_tests {
         }
         let unknown_extra = json!({"kind":"no_trade","primary_bps":0});
         assert!(serde_json::from_value::<TargetExposureV1>(unknown_extra).is_err());
+    }
+
+    #[test]
+    fn walk_forward_is_opt_in_and_preserves_legacy_request_serialization() {
+        let legacy = request();
+        let legacy_typed: ResearchRequest = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(legacy_typed.valid());
+        assert_eq!(serde_json::to_value(&legacy_typed).unwrap(), legacy);
+        assert!(matches!(
+            legacy_typed,
+            ResearchRequest::PortfolioBacktest {
+                validation: None,
+                ..
+            }
+        ));
+
+        let wire = walk_forward_request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(typed.validate_portfolio_backtest(), Ok(()));
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+        assert!(matches!(
+            typed,
+            ResearchRequest::PortfolioBacktest {
+                validation: Some(PortfolioValidationSpec::ExpandingWalkForward { .. }),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn walk_forward_rejects_impossible_folds_candidate_overrides_and_budget() {
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+        let mut invalid_fraction = walk_forward_request();
+        invalid_fraction["validation"]["train_fraction_bps"] = json!(4_999);
+        cases.push(("TRAIN_FRACTION_INVALID", invalid_fraction));
+        let mut invalid_folds = walk_forward_request();
+        invalid_folds["validation"]["folds"] = json!(5);
+        cases.push(("FOLDS_INVALID", invalid_folds));
+        let mut empty = walk_forward_request();
+        empty["validation"]["candidates"] = json!([]);
+        cases.push(("CANDIDATES_LIMIT", empty));
+        let mut duplicate = walk_forward_request();
+        duplicate["validation"]["candidates"][1]["id"] = json!("balanced");
+        cases.push(("CANDIDATE_ID_INVALID", duplicate));
+        let mut reserved = walk_forward_request();
+        reserved["validation"]["candidates"][0]["id"] = json!("base");
+        cases.push(("CANDIDATE_ID_INVALID", reserved));
+        let mut invalid_id = walk_forward_request();
+        invalid_id["validation"]["candidates"][0]["id"] = json!("Unsafe.Name");
+        cases.push(("CANDIDATE_ID_INVALID", invalid_id));
+        let mut over_weight = walk_forward_request();
+        over_weight["validation"]["candidates"][0]["primary_weights"]["on_true_bps"] = json!(9_000);
+        over_weight["validation"]["candidates"][0]["secondary_weights"]["on_true_bps"] =
+            json!(2_000);
+        cases.push(("CANDIDATE_LEVERAGE_FORBIDDEN", over_weight));
+        let mut duplicate_weights = walk_forward_request();
+        duplicate_weights["validation"]["candidates"][1]["primary_weights"]["on_true_bps"] =
+            json!(5_000);
+        duplicate_weights["validation"]["candidates"][1]["secondary_weights"]["on_true_bps"] =
+            json!(4_000);
+        cases.push(("CANDIDATE_DUPLICATE_WEIGHTS", duplicate_weights));
+        let mut same_as_base = walk_forward_request();
+        same_as_base["validation"]["candidates"][0]["primary_weights"]["on_true_bps"] =
+            json!(4_000);
+        same_as_base["validation"]["candidates"][0]["secondary_weights"]["on_true_bps"] =
+            json!(3_000);
+        cases.push(("CANDIDATE_DUPLICATE_WEIGHTS", same_as_base));
+        let mut small = walk_forward_request();
+        small["primary"]["end_ms"] = json!(120_u64 * 3_600_000);
+        small["secondary"]["end_ms"] = json!(120_u64 * 3_600_000);
+        cases.push(("INSUFFICIENT_FOLD_GRID", small));
+        let mut too_many = walk_forward_request();
+        too_many["validation"]["candidates"] = json!(
+            (0..8)
+                .map(|i| candidate(&format!("alt{i}")))
+                .collect::<Vec<_>>()
+        );
+        cases.push(("CANDIDATES_LIMIT", too_many));
+        let mut excessive_work = walk_forward_request();
+        excessive_work["primary"]["end_ms"] = json!(8_192_u64 * 3_600_000);
+        excessive_work["secondary"]["end_ms"] = json!(8_192_u64 * 3_600_000);
+        excessive_work["validation"]["folds"] = json!(4);
+        excessive_work["validation"]["candidates"] = json!(
+            (0..7)
+                .map(|i| {
+                    let mut value = candidate(&format!("alt{i}"));
+                    value["primary_weights"]["on_true_bps"] = json!(5_000 + i);
+                    value
+                })
+                .collect::<Vec<_>>()
+        );
+        cases.push(("WORK_LIMIT", excessive_work));
+        let mut fee_overflow = walk_forward_request();
+        fee_overflow["costs"]["taker_fee_bps"] = json!(9_995.0);
+        cases.push(("STRESS_COST_LIMIT", fee_overflow));
+        let mut slippage_overflow = walk_forward_request();
+        slippage_overflow["costs"]["slippage_bps"] = json!(9_990.0);
+        cases.push(("STRESS_COST_LIMIT", slippage_overflow));
+
+        for (expected, wire) in cases {
+            let typed: ResearchRequest = serde_json::from_value(wire).unwrap();
+            let err = typed.validate_portfolio_backtest().unwrap_err();
+            assert!(err.ends_with(expected), "expected {expected}, got {err}");
+            assert!(!typed.valid());
+        }
+    }
+
+    #[test]
+    fn walk_forward_schema_rejects_injected_metadata_at_every_level() {
+        let mut root = walk_forward_request();
+        root["validation"]["selection_on_oos"] = json!(true);
+        assert!(serde_json::from_value::<ResearchRequest>(root).is_err());
+
+        let mut candidate = walk_forward_request();
+        candidate["validation"]["candidates"][0]["target_orders"] = json!(["buy"]);
+        assert!(serde_json::from_value::<ResearchRequest>(candidate).is_err());
+
+        let mut invalid_kind = walk_forward_request();
+        invalid_kind["validation"]["kind"] = json!("trade_live");
+        assert!(serde_json::from_value::<ResearchRequest>(invalid_kind).is_err());
     }
 
     #[test]

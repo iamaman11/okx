@@ -1612,6 +1612,91 @@
                 "enum": [
                   "counterfactual"
                 ]
+              },
+              "validation": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "const": "expanding_walk_forward"
+                  },
+                  "train_fraction_bps": {
+                    "$ref": "#/$defs/F"
+                  },
+                  "folds": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4
+                  },
+                  "candidates": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 7,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9_-]{1,32}$",
+                          "minLength": 1,
+                          "maxLength": 32
+                        },
+                        "primary_weights": {
+                          "type": "object",
+                          "properties": {
+                            "on_true_bps": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "on_false_bps": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 10000
+                            }
+                          },
+                          "required": [
+                            "on_true_bps",
+                            "on_false_bps"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "secondary_weights": {
+                          "type": "object",
+                          "properties": {
+                            "on_true_bps": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "on_false_bps": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 10000
+                            }
+                          },
+                          "required": [
+                            "on_true_bps",
+                            "on_false_bps"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "primary_weights",
+                        "secondary_weights"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "kind",
+                  "train_fraction_bps",
+                  "folds",
+                  "candidates"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [

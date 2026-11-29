@@ -918,6 +918,70 @@ for(const [index,bad] of [
  {...portfolioBacktest,account:'private'},
  {...portfolioBacktest,real_order:true},
 ].entries())fail(!validTool('research',bad),`P1-B1 strict model/source/weights/resources negative ${index}`);
+// P1-C1 is an opt-in expanding validation of exactly the same immutable
+// two-source SPOT ledger. The original request remains valid unchanged;
+// candidates vary only target weights, not sources, causal graph or costs.
+const portfolioValidation={...portfolioBacktest,
+ primary:{...portfolioBacktest.primary,end_ms:300*60000},
+ secondary:{...portfolioBacktest.secondary,end_ms:300*60000},
+ validation:{kind:'expanding_walk_forward',train_fraction_bps:7000,folds:3,
+  candidates:[{id:'eth-bias',primary_weights:{on_true_bps:3000,on_false_bps:0},
+   secondary_weights:{on_true_bps:6000,on_false_bps:0}}]}};
+fail(validTool('research',portfolioValidation),'P1-C1 native weight-selection plus chronological folds admitted');
+fail(validTool('research',{...portfolioValidation,validation:{...portfolioValidation.validation,
+ candidates:[{id:'balanced',primary_weights:{on_true_bps:5000,on_false_bps:0},
+ secondary_weights:{on_true_bps:5000,on_false_bps:0}}]}}),
+ 'P1-C1 accepts an exactly 100% allocated candidate');
+const otherCandidate={id:'cash-more',primary_weights:{on_true_bps:2000,on_false_bps:0},
+ secondary_weights:{on_true_bps:2000,on_false_bps:0}};
+const validationNegative=[
+ {...portfolioValidation,validation:{...portfolioValidation.validation,kind:'rolling_in_sample'}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,train_fraction_bps:4999}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,train_fraction_bps:9001}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,folds:1}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,folds:5}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,candidates:[]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:Array(8).fill(otherCandidate)}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,id:'base'}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,id:'Uppercase'}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[otherCandidate,{...otherCandidate}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[otherCandidate,{...otherCandidate,id:'same-weights'}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,id:'same-as-base',
+   primary_weights:portfolioValidation.primary_weights,
+   secondary_weights:portfolioValidation.secondary_weights}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,primary_weights:{on_true_bps:9000,on_false_bps:0},
+   secondary_weights:{on_true_bps:9000,on_false_bps:0}}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,primary_weights:{on_true_bps:10001,on_false_bps:0}}]}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,account:'forbidden'}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[{...otherCandidate,trade:true}]}},
+ {...portfolioValidation,primary:{...portfolioValidation.primary,end_ms:120*60000},
+  secondary:{...portfolioValidation.secondary,end_ms:120*60000}},
+ {...portfolioValidation,costs:{...portfolioValidation.costs,taker_fee_bps:9995}},
+ {...portfolioValidation,costs:{...portfolioValidation.costs,slippage_bps:9995}},
+ {...portfolioValidation,validation:{...portfolioValidation.validation,
+  candidates:[otherCandidate],future_label_horizon_bars:2}},
+];
+for(const [index,bad] of validationNegative.entries())
+ fail(!validTool('research',bad),`P1-C1 rejects lookahead, selection abuse, duplicate or unsafe budget ${index}`);
+payloadFixtures.push({tool:'research',action:'portfolio_backtest_expanding_walk_forward',
+ positive:portfolioValidation,negative:[validationNegative[0],validationNegative[9],validationNegative[16]]});
+// Edge admits the raw chronological grid at the minimum; Research then checks
+// that at least 60 *effective* training bars survive native graph warmup and
+// returns a typed semantic error if they do not. That distinction is intentional.
+fail(validTool('research',{...portfolioValidation,
+ primary:{...portfolioValidation.primary,end_ms:120*60000},
+ secondary:{...portfolioValidation.secondary,end_ms:120*60000},
+ validation:{...portfolioValidation.validation,train_fraction_bps:5000,folds:2}}),
+ 'P1-C1 Edge syntax admits 60 raw train bars; native graph warmup is checked separately');
 // P1-A3: a return residual is a descriptive dimensionless Ratio, not a BTC
 // price minus an ETH price, fitted OLS beta, or a tradable two-leg portfolio.
 const pairFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pair_residual_study')!;
@@ -1322,6 +1386,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
    fail(portfolio.additionalProperties===false&&
      ['primary','secondary','primary_graph','secondary_graph','primary_weights',
       'secondary_weights','rules','costs','data_mode'].every(field=>portfolio.required.includes(field))&&
+     !portfolio.required.includes('validation')&&
      pw.additionalProperties===false&&sw.additionalProperties===false&&
      pw.properties.on_true_bps.maximum===10000&&
      sw.properties.on_false_bps.maximum===10000&&
@@ -1332,6 +1397,18 @@ for(const tool of PUBLIC_TOOLS as any[]){
      pcosts.properties.slippage_bps.maximum===9999&&
      pcosts.properties.taker_fee_bps.maximum===10000,
      'P1-B1 public schema retains exact cash weights, lot size and positive-fill fee limits');
+   const validation=portfolio.properties.validation;
+   const candidate=validation.properties.candidates.items;
+   fail(validation.additionalProperties===false&&validation.properties.kind.const==='expanding_walk_forward'&&
+      validation.properties.train_fraction_bps.minimum===5000&&
+      validation.properties.train_fraction_bps.maximum===9000&&
+      validation.properties.folds.minimum===2&&validation.properties.folds.maximum===4&&
+      validation.properties.candidates.minItems===1&&
+      validation.properties.candidates.maxItems===7&&
+      candidate.additionalProperties===false&&
+      candidate.required.includes('id')&&
+      candidate.properties.primary_weights.additionalProperties===false,
+      'P1-C1 public schema advertises bounded candidate weights and opt-in causal folds');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
    const [fixed,train,diagnostic,walkForward,sensitivity,lagged]=model.oneOf;

@@ -36,6 +36,8 @@ mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
 mod portfolio_backtest;
+mod portfolio_validation;
+mod portfolio_validation_result;
 mod research;
 mod resource_gate;
 mod resource_observation;
@@ -401,9 +403,25 @@ impl AnalyticsService {
                 };
                 if full_portfolio_export {
                     let cancel = Arc::new(cpu_executor::Cancel::default());
-                    let _lease =
-                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
-                            .await?;
+                    // The P1-C1 fold/candidate replay retains more bounded
+                    // evidence than P1-B1. Both use the *same* heavy/RAM
+                    // resource gate, never a separate worker or executor.
+                    let lookup = job_id.clone();
+                    let service = self.clone();
+                    let is_validation = self
+                        .cpu
+                        .run(Default::default(), move |_| {
+                            portfolio_validation::is_validation_job(&service, &lookup)
+                        })
+                        .await?;
+                    let export_mib = if is_validation { 2304 } else { 256 };
+                    let _lease = resource_gate::acquire(
+                        &self.heavy,
+                        &self.research_memory,
+                        export_mib,
+                        &cancel,
+                    )
+                    .await?;
                     let service = self.clone();
                     return self
                         .cpu
@@ -657,6 +675,7 @@ impl AnalyticsService {
         if value["kind"] == "joint_series"
             || value["kind"] == "joint_graph"
             || value["kind"] == "portfolio_backtest"
+            || value["kind"] == "portfolio_validation"
             || value["kind"] == "pair_return_residual"
             || value["kind"] == "pair_return_walk_forward"
             || value["kind"] == "pair_return_sensitivity"
@@ -665,6 +684,7 @@ impl AnalyticsService {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("portfolio_backtest") => "PORTFOLIO_RESULT_MANIFEST_INVALID",
+                Some("portfolio_validation") => "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
                 Some("pair_return_sensitivity") => "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
@@ -677,6 +697,18 @@ impl AnalyticsService {
                     .and_then(Value::as_str)
                     .ok_or(missing_port_reason)?;
                 self.artifact_graph(child, seen)?;
+            }
+        }
+        if value["kind"] == "portfolio_validation" {
+            let children = value["fold_artifacts"]
+                .as_array()
+                .filter(|rows| (2..=4).contains(&rows.len()))
+                .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
+            for child in children {
+                let id = child
+                    .as_str()
+                    .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(id, seen)?;
             }
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
@@ -708,6 +740,10 @@ mod pinned_replay;
 #[cfg(test)]
 #[path = "tests/portfolio_backtest.rs"]
 mod portfolio_backtest_tests;
+
+#[cfg(test)]
+#[path = "tests/portfolio_validation.rs"]
+mod portfolio_validation_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]
@@ -886,6 +922,28 @@ fn research_capabilities() -> Value {
         .collect::<Vec<_>>();
     let graph_oos_split = replay::GraphOosSplit::Train70Holdout30;
     let graph_oos_selection = replay::GraphOosSelection::FixedGraphNoModelFitting;
+    // Keep the capability catalogue in bounded json! expansions. The
+    // established top-level manifest is intentionally broad; embedding the
+    // multi-fold validation object directly exhausts serde_json's recursive
+    // macro expansion limit during Windows Research compilation.
+    // Compact discovery fits the existing 12-KiB Edge response envelope.
+    // The precise executable shape, money assumptions and error codes live
+    // in the typed Edge schema and docs/research-portfolio-validation.md.
+    let portfolio_backtest_capabilities = json!({
+        "action":"portfolio_backtest",
+        "version":okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION,
+        "validation_version":portfolio_validation::ROOT_SCHEMA,
+        "validation":{
+            "kind":"expanding_walk_forward",
+            "train_fraction_bps":[5000,9000],
+            "folds":[2,4],
+            "candidates":[2,8],
+            "train_min_bars":60,
+            "train_only":true,
+            "full_semantic_export":true,
+        },
+        "trading_authority":false,
+    });
     json!({
         "schema":"okx.research.capabilities/v1",
         "quality":"fresh",
@@ -903,16 +961,7 @@ fn research_capabilities() -> Value {
             "oos":{"split":graph_oos_split,"selection":graph_oos_selection,
                 "train_hash_independent_of_holdout":true,"test_ledger":"fresh_on_holdout",
                 "holdout_causal_context":"closed_train_prefix_only"},
-            "grid_selection":"not_available_for_graph_backtest","trading_authority":false,
-            "example_graph_signal":{
-                "version":"okx.graph-signal/v1",
-                "graph":{"version":"okx.market.composition/v1","steps":[
-                    {"id":"returns","op":"returns_series","input":"close"},
-                    {"id":"positive","op":"greater_than","input":"returns","threshold":0}
-                ],"result_steps":["positive"]},
-                "signal_step":"positive","target_if_true":1,"target_if_false":0,
-                "missing":"hold"
-            }
+            "grid_selection":"not_available_for_graph_backtest","trading_authority":false
         },
         "graph_grid":{
             "action":"graph_grid","version":"okx.research.graph-grid/v2",
@@ -991,6 +1040,7 @@ fn research_capabilities() -> Value {
             "model_next_open_replay":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
+        "portfolio_backtest":portfolio_backtest_capabilities,
         "pair_residual_study":{
             "action":"pair_residual_study",
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,

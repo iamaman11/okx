@@ -9,6 +9,7 @@ pub mod pair_lagged;
 pub mod pair_models;
 pub mod pair_sensitivity;
 pub mod pair_walk_forward;
+pub mod portfolio_validation;
 pub mod query_plan;
 mod statistics;
 pub mod stream;
