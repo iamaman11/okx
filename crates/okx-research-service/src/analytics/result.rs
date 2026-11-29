@@ -93,8 +93,10 @@ const GRAPH_GRID_MAX_VARIANTS: usize = 100;
 const GRAPH_GRID_MAX_RESPONSE_BYTES: usize = 10_240;
 
 fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), String> {
-    if !matches!(manifest["schema"].as_str(), Some("okx.research.graph-grid/v1" | "okx.research.graph-grid/v2"))
-        || manifest["kind"] != "graph_grid"
+    if !matches!(
+        manifest["schema"].as_str(),
+        Some("okx.research.graph-grid/v1" | "okx.research.graph-grid/v2")
+    ) || manifest["kind"] != "graph_grid"
         || manifest["trading_authority"] != false
     {
         return Err("GRAPH_GRID_MANIFEST_INVALID".into());

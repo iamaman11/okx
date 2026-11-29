@@ -138,7 +138,10 @@ async fn source_fixture(
         serde_json::from_value(backtest(None, "graph_selection_pinned_source")).unwrap(),
     )
     .await;
-    let backtest: Value = service.artifacts.read_evidence_json(&backtest_root).unwrap();
+    let backtest: Value = service
+        .artifacts
+        .read_evidence_json(&backtest_root)
+        .unwrap();
     let source = backtest["dataset_artifact"].as_str().unwrap().to_owned();
     assert!(transport.routes.lock().unwrap().is_empty());
     (directory, service, transport, source)
@@ -184,14 +187,23 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     assert_eq!(first["schema"], "okx.research.graph-grid/v2");
     let (first_report_id, first_report) = report(&service, &first);
     let (_, reverse_report) = report(&service, &reverse);
-    assert_eq!(first_report["schema"], "okx.research.graph-grid-train-selection/v1");
+    assert_eq!(
+        first_report["schema"],
+        "okx.research.graph-grid-train-selection/v1"
+    );
     assert_eq!(first_report["trading_authority"], false);
     assert_eq!(first_report["no_holdout_inputs_used"], true);
     assert_eq!(first_report["semantic_reexecution_verified"], false);
     assert_eq!(first_report["dataset_hash"], first["dataset_hash"]);
-    assert_eq!(first_report["grid_input_artifact"], first["experiment_artifact"]);
+    assert_eq!(
+        first_report["grid_input_artifact"],
+        first["experiment_artifact"]
+    );
     assert_eq!(first_report["row_pages"], first["row_pages"]);
-    assert_eq!(first_report["variant_artifacts"], first["variant_artifacts"]);
+    assert_eq!(
+        first_report["variant_artifacts"],
+        first["variant_artifacts"]
+    );
     assert_eq!(first_report["total_rows"], 2);
     assert_eq!(first_report["common_train"]["split_index"], 168);
     assert_eq!(first_report["common_train"]["start_index"], 20);
@@ -199,7 +211,10 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         first_report["common_train"]["score_policy"],
         "sharpe_desc_turnover_asc_variant_id_asc"
     );
-    assert_eq!(first_report["selected"]["variant_id"], reverse_report["selected"]["variant_id"]);
+    assert_eq!(
+        first_report["selected"]["variant_id"],
+        reverse_report["selected"]["variant_id"]
+    );
     assert!(first_report["selected"]["leaf_result"].as_str().is_some());
     assert_eq!(first_report["candidates"].as_array().unwrap().len(), 2);
     assert_eq!(
@@ -208,7 +223,10 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         first_report
     );
     assert_eq!(
-        service.artifacts.read_evidence_json::<Value>(&first_report_id).unwrap(),
+        service
+            .artifacts
+            .read_evidence_json::<Value>(&first_report_id)
+            .unwrap(),
         first_report
     );
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -218,25 +236,46 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
 #[tokio::test]
 async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
     let (a_dir, a_service, a_transport, a_source) = source_fixture(false).await;
-    let (_, a_id) = completed(&a_service, grid(&a_source, "graph_selection_unchanged", false)).await;
+    let (_, a_id) = completed(
+        &a_service,
+        grid(&a_source, "graph_selection_unchanged", false),
+    )
+    .await;
     let a_root: Value = a_service.artifacts.read_evidence_json(&a_id).unwrap();
     let (_, a_report) = report(&a_service, &a_root);
 
     let (b_dir, b_service, b_transport, b_source) = source_fixture(true).await;
-    let (_, b_id) = completed(&b_service, grid(&b_source, "graph_selection_changed", false)).await;
+    let (_, b_id) = completed(
+        &b_service,
+        grid(&b_source, "graph_selection_changed", false),
+    )
+    .await;
     let b_root: Value = b_service.artifacts.read_evidence_json(&b_id).unwrap();
     let (_, b_report) = report(&b_service, &b_root);
     assert_ne!(a_root["dataset_hash"], b_root["dataset_hash"]);
-    assert_eq!(a_report["selected"]["variant_id"], b_report["selected"]["variant_id"]);
+    assert_eq!(
+        a_report["selected"]["variant_id"],
+        b_report["selected"]["variant_id"]
+    );
     assert_eq!(
         a_report["common_train"]["train_dataset_hash"],
         b_report["common_train"]["train_dataset_hash"]
     );
-    for (a, b) in a_report["candidates"].as_array().unwrap().iter().zip(
-        b_report["candidates"].as_array().unwrap(),
-    ) {
+    for (a, b) in a_report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(b_report["candidates"].as_array().unwrap())
+    {
         assert_eq!(a["variant_id"], b["variant_id"]);
-        for field in ["sharpe", "turnover", "trades", "train_result_hash", "eligible", "rank"] {
+        for field in [
+            "sharpe",
+            "turnover",
+            "trades",
+            "train_result_hash",
+            "eligible",
+            "rank",
+        ] {
             assert_eq!(a[field], b[field], "holdout influenced train field {field}");
         }
     }
@@ -272,8 +311,11 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     let mut contaminated_root = original.clone();
     contaminated_root["selection_artifact"] = json!(contaminated_id);
     assert_eq!(
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &contaminated_root)
-            .unwrap_err(),
+        super::graph_grid_selection::verify_grid_train_selection(
+            &service.artifacts,
+            &contaminated_root
+        )
+        .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
     );
     // A self-consistent timestamp rewrite cannot move the common score
@@ -296,13 +338,21 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
 #[tokio::test]
 async fn manual_v2_and_train_only_v3_decisions_keep_distinct_cas_and_retention() {
     let (directory, service, transport, source) = source_fixture(false).await;
-    let (job_id, root_id) = completed(&service, grid(&source, "graph_selection_decision", false)).await;
+    let (job_id, root_id) =
+        completed(&service, grid(&source, "graph_selection_decision", false)).await;
     let root: Value = service.artifacts.read_evidence_json(&root_id).unwrap();
     let (selection_id, proof) = report(&service, &root);
-    let selected = proof["selected"]["leaf_result"].as_str().unwrap().to_owned();
-    let different = root["variant_artifacts"].as_array().unwrap().iter()
+    let selected = proof["selected"]["leaf_result"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let different = root["variant_artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find_map(|leaf| leaf.as_str().filter(|leaf| *leaf != selected))
-        .unwrap().to_owned();
+        .unwrap()
+        .to_owned();
     let make_decision = |leaf: &str, expected: Option<&str>, selection: Option<&str>| {
         serde_json::from_value::<ResearchRequest>(json!({
             "action":"record_decision","job_id":job_id,"result_id":leaf,
@@ -314,27 +364,64 @@ async fn manual_v2_and_train_only_v3_decisions_keep_distinct_cas_and_retention()
     };
 
     // Existing v2 manual annotations are not silently upgraded to automatic.
-    let manual = service.research(make_decision(&different, None, None)).await.unwrap();
+    let manual = service
+        .research(make_decision(&different, None, None))
+        .await
+        .unwrap();
     let manual_id = manual["decision_id"].as_str().unwrap().to_owned();
     assert_eq!(manual["decision"]["schema"], "okx.research.decision/v2");
-    assert_eq!(manual["decision"]["graph_variant"]["selection_basis"], "manual_post_oos_annotation");
+    assert_eq!(
+        manual["decision"]["graph_variant"]["selection_basis"],
+        "manual_post_oos_annotation"
+    );
 
     // A train-only proof cannot authorize any other leaf, even if the caller
     // supplies a syntactically valid SHA ID and the current revision.
-    assert!(service.research(make_decision(&different, Some(&manual_id), Some(&selection_id))).await.is_err());
-    assert_eq!(service.jobs.get(&job_id).unwrap().decision_artifact.as_deref(), Some(manual_id.as_str()));
+    assert!(
+        service
+            .research(make_decision(
+                &different,
+                Some(&manual_id),
+                Some(&selection_id)
+            ))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        service
+            .jobs
+            .get(&job_id)
+            .unwrap()
+            .decision_artifact
+            .as_deref(),
+        Some(manual_id.as_str())
+    );
 
     let automatic_request = make_decision(&selected, Some(&manual_id), Some(&selection_id));
     let automatic = service.research(automatic_request.clone()).await.unwrap();
     let automatic_id = automatic["decision_id"].as_str().unwrap().to_owned();
     assert_eq!(automatic["decision"]["schema"], "okx.research.decision/v3");
-    assert_eq!(automatic["decision"]["graph_variant"]["selection_basis"], "train_only_deterministic_selection");
-    assert_eq!(automatic["decision"]["graph_variant"]["selection_artifact"], selection_id);
-    assert_eq!(automatic["decision"]["result_artifact"], root_id);
-    assert_eq!(service.research(automatic_request).await.unwrap()["decision_id"], automatic_id);
     assert_eq!(
-        service.research(ResearchRequest::Decision {job_id:job_id.clone(),decision_id:Some(manual_id)})
-            .await.unwrap()["decision"]["schema"],
+        automatic["decision"]["graph_variant"]["selection_basis"],
+        "train_only_deterministic_selection"
+    );
+    assert_eq!(
+        automatic["decision"]["graph_variant"]["selection_artifact"],
+        selection_id
+    );
+    assert_eq!(automatic["decision"]["result_artifact"], root_id);
+    assert_eq!(
+        service.research(automatic_request).await.unwrap()["decision_id"],
+        automatic_id
+    );
+    assert_eq!(
+        service
+            .research(ResearchRequest::Decision {
+                job_id: job_id.clone(),
+                decision_id: Some(manual_id)
+            })
+            .await
+            .unwrap()["decision"]["schema"],
         "okx.research.decision/v2"
     );
 

@@ -457,14 +457,16 @@ mod tests {
                 "result_steps":["buy"]
             },
             "signal_step":"buy","target_if_true":1,"target_if_false":0,"missing":"hold"
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn rolling_variant(id: &str, period: u16) -> GraphVariant {
         serde_json::from_value(json!({
             "id":id,
             "overrides":[{"step_id":"smooth","parameter":{"kind":"period","value":period}}]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -478,7 +480,11 @@ mod tests {
         assert_eq!(selected.common_train_start, 9);
         assert_eq!(selected.split_index, 84);
         assert_eq!(
-            selected.ranked.iter().map(|row| row.rank).collect::<Vec<_>>(),
+            selected
+                .ranked
+                .iter()
+                .map(|row| row.rank)
+                .collect::<Vec<_>>(),
             vec![Some(1), Some(2)]
         );
         assert_eq!(selected.selected_variant_id.as_deref(), Some("aaa_slow"));
@@ -497,14 +503,10 @@ mod tests {
 
     #[test]
     fn no_trades_and_short_common_train_never_manufacture_a_winner() {
-        let no_trade = preflight_graph_grid(
-            &template(),
-            &[variant(1, 1.0), variant(2, 2.0)],
-            120,
-        )
-        .unwrap();
-        let no_trade_result = select_graph_grid_train(&bars(), &execution(), &no_trade, &|| false)
-            .unwrap();
+        let no_trade =
+            preflight_graph_grid(&template(), &[variant(1, 1.0), variant(2, 2.0)], 120).unwrap();
+        let no_trade_result =
+            select_graph_grid_train(&bars(), &execution(), &no_trade, &|| false).unwrap();
         assert_eq!(no_trade_result.selected_variant_id, None);
         assert_eq!(
             no_trade_result.no_selection_reason.as_deref(),
@@ -526,8 +528,16 @@ mod tests {
         let short_result =
             select_graph_grid_train(&bars(), &execution(), &short, &|| false).unwrap();
         assert_eq!(short_result.common_train_start, 65);
-        assert_eq!(short_result.split_index - short_result.common_train_start, 19);
-        assert!(short_result.ranked.iter().all(|candidate| !candidate.eligible));
+        assert_eq!(
+            short_result.split_index - short_result.common_train_start,
+            19
+        );
+        assert!(
+            short_result
+                .ranked
+                .iter()
+                .all(|candidate| !candidate.eligible)
+        );
         assert_eq!(short_result.selected_variant_id, None);
         assert_eq!(
             short_result.no_selection_reason.as_deref(),

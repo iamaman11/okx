@@ -4,8 +4,13 @@
 //! DAG and re-derives the deterministic rank. It does NOT rerun the economic
 //! replay or assert venue publication-time integrity: source semantics are a
 //! separate, explicitly bounded proof stage.
-use super::{pinned_dataset, result::{graph_grid_row, read_verified_result}};
-use okx_research::{ResearchArtifactStore, graph_grid::preflight_graph_grid, graph_signal::GraphSignalSpec};
+use super::{
+    pinned_dataset,
+    result::{graph_grid_row, read_verified_result},
+};
+use okx_research::{
+    ResearchArtifactStore, graph_grid::preflight_graph_grid, graph_signal::GraphSignalSpec,
+};
 use okx_research_protocol::strategy_contract::GraphVariant;
 use serde_json::{Value, json};
 use std::{cmp::Ordering, collections::BTreeSet};
@@ -29,7 +34,10 @@ fn digest(value: &Value) -> bool {
 }
 
 fn required_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
-    value[name].as_str().filter(|s| !s.is_empty()).ok_or_else(mismatch)
+    value[name]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(mismatch)
 }
 
 #[derive(Clone)]
@@ -63,16 +71,28 @@ pub(super) fn verify_grid_train_selection(
     // A future field must get a new schema, otherwise an OOS metric could be
     // smuggled into what is advertised as a train-only selection report.
     let report_fields = [
-        "schema", "grid_input_artifact", "dataset_artifact", "dataset_hash",
-        "row_pages", "variant_artifacts", "total_rows", "declared_graph_cells",
-        "common_train", "candidates", "selected", "no_selection_reason",
-        "no_holdout_inputs_used", "semantic_reexecution_verified", "trading_authority",
+        "schema",
+        "grid_input_artifact",
+        "dataset_artifact",
+        "dataset_hash",
+        "row_pages",
+        "variant_artifacts",
+        "total_rows",
+        "declared_graph_cells",
+        "common_train",
+        "candidates",
+        "selected",
+        "no_selection_reason",
+        "no_holdout_inputs_used",
+        "semantic_reexecution_verified",
+        "trading_authority",
     ];
     if report.as_object().is_none_or(|fields| {
         fields.len() != report_fields.len()
-            || report_fields.iter().any(|field| !fields.contains_key(*field))
-    })
-        || report["schema"] != SELECTION
+            || report_fields
+                .iter()
+                .any(|field| !fields.contains_key(*field))
+    }) || report["schema"] != SELECTION
         || report["grid_input_artifact"] != root["experiment_artifact"]
         || report["dataset_artifact"] != root["dataset_artifact"]
         || report["dataset_hash"] != root["dataset_hash"]
@@ -99,15 +119,24 @@ pub(super) fn verify_grid_train_selection(
     let times = &report["common_train"];
     let first = times["start_index"].as_u64().ok_or_else(mismatch)?;
     let split = times["split_index"].as_u64().ok_or_else(mismatch)?;
-    let elapsed = input["range"]["end_ms"].as_u64().ok_or_else(mismatch)?
+    let elapsed = input["range"]["end_ms"]
+        .as_u64()
+        .ok_or_else(mismatch)?
         .checked_sub(input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?)
         .ok_or_else(mismatch)?;
     let start_ms = input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?;
-    let step = input["timeframe_ms"].as_u64().filter(|step| *step > 0).ok_or_else(mismatch)?;
+    let step = input["timeframe_ms"]
+        .as_u64()
+        .filter(|step| *step > 0)
+        .ok_or_else(mismatch)?;
     let total = elapsed / step;
     let dataset: Value = read_verified_result(store, required_str(root, "dataset_artifact")?)?;
-    let expected_first_ms = first.checked_mul(step).and_then(|ms| ms.checked_add(start_ms));
-    let expected_split_ms = split.checked_mul(step).and_then(|ms| ms.checked_add(start_ms));
+    let expected_first_ms = first
+        .checked_mul(step)
+        .and_then(|ms| ms.checked_add(start_ms));
+    let expected_split_ms = split
+        .checked_mul(step)
+        .and_then(|ms| ms.checked_add(start_ms));
     if count == 0
         || count > 100
         || total == 0
@@ -138,9 +167,12 @@ pub(super) fn verify_grid_train_selection(
     let variants: Vec<GraphVariant> =
         serde_json::from_value(input["variants"].clone()).map_err(|_| mismatch())?;
     let admission = preflight_graph_grid(&template, &variants, total).map_err(|_| mismatch())?;
-    let actual_max_warmup = admission.candidates().iter()
+    let actual_max_warmup = admission
+        .candidates()
+        .iter()
         .map(|candidate| candidate.warmup_bars() as u64)
-        .max().ok_or_else(mismatch)?;
+        .max()
+        .ok_or_else(mismatch)?;
     if actual_max_warmup != first
         || count != admission.candidates().len()
         || root["declared_graph_cells"] != json!(admission.declared_cells())
@@ -157,8 +189,12 @@ pub(super) fn verify_grid_train_selection(
         rows.push(graph_grid_row(store, root, index)?);
     }
     for (index, row) in rows.iter().enumerate() {
-        let row_start = row["train"]["range"]["start_ms"].as_u64().ok_or_else(mismatch)?;
-        let row_end = row["train"]["range"]["end_ms"].as_u64().ok_or_else(mismatch)?;
+        let row_start = row["train"]["range"]["start_ms"]
+            .as_u64()
+            .ok_or_else(mismatch)?;
+        let row_end = row["train"]["range"]["end_ms"]
+            .as_u64()
+            .ok_or_else(mismatch)?;
         let offset = row_start.checked_sub(start_ms).ok_or_else(mismatch)?;
         if offset % step != 0
             || row_end != expected_split_ms.ok_or_else(mismatch)?
@@ -176,8 +212,15 @@ pub(super) fn verify_grid_train_selection(
         let keys = candidate.as_object().ok_or_else(mismatch)?;
         if keys.len() != 9
             || ![
-                "variant_id", "graph_hash", "leaf_result", "sharpe", "turnover",
-                "trades", "train_result_hash", "eligible", "rank",
+                "variant_id",
+                "graph_hash",
+                "leaf_result",
+                "sharpe",
+                "turnover",
+                "trades",
+                "train_result_hash",
+                "eligible",
+                "rank",
             ]
             .iter()
             .all(|key| keys.contains_key(*key))
@@ -192,25 +235,36 @@ pub(super) fn verify_grid_train_selection(
             || !digest(&candidate["leaf_result"])
             || !digest(&candidate["train_result_hash"])
             || !rows.iter().any(|row| {
-                row["variant_id"] == id
-                    && row["graph_hash"] == hash
-                    && row["result_id"] == leaf
+                row["variant_id"] == id && row["graph_hash"] == hash && row["result_id"] == leaf
             })
         {
             return Err(mismatch());
         }
-        let sharpe = candidate["sharpe"].as_f64().filter(|x| x.is_finite()).ok_or_else(mismatch)?;
-        let turnover = candidate["turnover"].as_f64().filter(|x| x.is_finite()).ok_or_else(mismatch)?;
+        let sharpe = candidate["sharpe"]
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(mismatch)?;
+        let turnover = candidate["turnover"]
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(mismatch)?;
         let trades = candidate["trades"].as_u64().ok_or_else(mismatch)?;
         let eligible = candidate["eligible"].as_bool().ok_or_else(mismatch)?;
         if turnover < 0.0 || eligible != (enough && trades > 0) {
             return Err(mismatch());
         }
-        scores.push(Score { id, sharpe, turnover, eligible });
+        scores.push(Score {
+            id,
+            sharpe,
+            turnover,
+            eligible,
+        });
     }
     let mut expected = scores.clone();
     expected.sort_by(|a, b| match (a.eligible, b.eligible) {
-        (true, true) => b.sharpe.total_cmp(&a.sharpe)
+        (true, true) => b
+            .sharpe
+            .total_cmp(&a.sharpe)
             .then_with(|| a.turnover.total_cmp(&b.turnover))
             .then_with(|| a.id.cmp(b.id)),
         (true, false) => Ordering::Less,
@@ -236,10 +290,12 @@ pub(super) fn verify_grid_train_selection(
     let selected = &report["selected"];
     let reason = &report["no_selection_reason"];
     if let Some(first_eligible) = candidates.iter().find(|c| c["eligible"] == true) {
-        if selected.as_object().is_none_or(|fields| fields.len() != 3
-            || !["variant_id", "graph_hash", "leaf_result"]
-                .iter().all(|key| fields.contains_key(*key)))
-            || selected["variant_id"] != first_eligible["variant_id"]
+        if selected.as_object().is_none_or(|fields| {
+            fields.len() != 3
+                || !["variant_id", "graph_hash", "leaf_result"]
+                    .iter()
+                    .all(|key| fields.contains_key(*key))
+        }) || selected["variant_id"] != first_eligible["variant_id"]
             || selected["graph_hash"] != first_eligible["graph_hash"]
             || selected["leaf_result"] != first_eligible["leaf_result"]
             || !reason.is_null()
@@ -249,7 +305,12 @@ pub(super) fn verify_grid_train_selection(
         }
     } else if !selected.is_null()
         || root["summary"]["selected_variant_id"] != Value::Null
-        || reason != if enough { "NO_ELIGIBLE_EXECUTED_TRADES" } else { "INSUFFICIENT_COMMON_TRAIN_BARS" }
+        || reason
+            != if enough {
+                "NO_ELIGIBLE_EXECUTED_TRADES"
+            } else {
+                "INSUFFICIENT_COMMON_TRAIN_BARS"
+            }
     {
         return Err(mismatch());
     }

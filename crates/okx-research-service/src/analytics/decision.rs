@@ -342,7 +342,10 @@ impl AnalyticsService {
                 .position(|candidate| candidate.as_str() == Some(selected.leaf_result.as_str()))
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
             let lineage = verify_graph_grid_variant_lineage(&self.artifacts, &root, index)?;
-            let selection_valid = match (&selected.selection_basis, selected.selection_artifact.as_deref()) {
+            let selection_valid = match (
+                &selected.selection_basis,
+                selected.selection_artifact.as_deref(),
+            ) {
                 (GraphVariantSelectionBasis::ManualPostOosAnnotation, None) => true,
                 (GraphVariantSelectionBasis::TrainOnlyDeterministicSelection, Some(proof_id)) => {
                     if root["schema"] != "okx.research.graph-grid/v2"
