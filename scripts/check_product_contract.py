@@ -60,18 +60,30 @@ def check(root):
     # MCP tools/list is standard cursor-paginated. Check actual page envelopes,
     # not an artificial all-tools response which this server never emits.
     # The complete allowlist is still checked above; no schema is truncated.
-    first=[t for t in tools if not t['name'].startswith('trade.')]
-    second=[t for t in tools if t['name'].startswith('trade.')]
-    cursor='okx.mcp.tools.v1:trade'
-    pages=[{'tools':first,'nextCursor':cursor},{'tools':second}]
-    if len(first)!=len(CORE_TOOLS) or len(second)!=len(TRADE_ACTIONS):
-        errors.append('tools/list pagination lost a core or trade tool')
+    first_names=('accounts','strategies','market')
+    second_names=('research','portfolio','diagnostics')
+    first=[t for t in tools if t['name'] in first_names]
+    second=[t for t in tools if t['name'] in second_names]
+    third=[t for t in tools if t['name'].startswith('trade.')]
+    pages=[{'tools':first,'nextCursor':'v2:p2'},
+           {'tools':second,'nextCursor':'v2:p3'},
+           {'tools':third}]
+    if ([t['name'] for t in first]!=list(first_names) or
+        [t['name'] for t in second]!=list(second_names) or
+        [t['name'] for t in third]!=['trade.'+action for action in TRADE_ACTIONS]):
+        errors.append('tools/list pagination lost, reordered, or duplicated a public tool')
     for page in pages:
         response={'jsonrpc':'2.0','id':1,'result':page}
-        if len(json.dumps(response,ensure_ascii=False,separators=(',',':')).encode())>24576:
-            errors.append('tools/list page exceeds 24 KiB')
+        if len(json.dumps(response,ensure_ascii=False,separators=(',',':')).encode())>24576-512:
+            errors.append('tools/list page exceeds 24 KiB minus 512-byte reserve')
     mcp_source=(root/'cloudflare/okx-mcp/src/mcp.ts').read_text(encoding='utf-8-sig')
-    if cursor not in mcp_source or 'nextCursor:cursor' not in mcp_source:
+    if (not all(token in mcp_source for token in (
+        "secondCursor='v2:p2'", "thirdCursor='v2:p3'",
+        'nextCursor:secondCursor', 'nextCursor:thirdCursor',
+        "name==='accounts'", "name==='strategies'", "name==='market'",
+        "name==='research'", "name==='portfolio'", "name==='diagnostics'",
+        "name.startsWith('trade.')")) or
+        'okx.mcp.tools.v1:trade' in mcp_source):
         errors.append('tools/list cursor contract missing from actual transport')
     for tool in tools:
         name=tool['name']

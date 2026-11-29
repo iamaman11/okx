@@ -404,18 +404,25 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
  if(rpc.method==='initialize')return jsonRpc(id,{protocolVersion:MCP_PROTOCOL_VERSION,capabilities:{tools:{}},serverInfo:{name:'okx-cloudflare-mcp',version:MCP_SERVER_VERSION}});
  if(rpc.method==='ping')return jsonRpc(id,{});
  if(rpc.method==='tools/list'){
-  // MCP tools/list supports an opaque cursor. Separate the six read/research
-  // families from the seven explicit trade tools so each strict schema page
-  // stays within the transport's 24 KiB response budget.
-  const cursor='okx.mcp.tools.v1:trade';
+  // Fixed, stateless catalog pages keep every strict input schema below the
+  // existing 24 KiB response budget. Cursors are opaque and versioned; an
+  // unknown or retired cursor is rejected so clients can restart the listing.
+  const secondCursor='v2:p2',thirdCursor='v2:p3';
   const params=rpc.params;
   if(params!==undefined&&(!isObject(params)||
     Object.keys(params).some(key=>key!=='cursor')||
-    ('cursor'in params&&params.cursor!==cursor)))
+    ('cursor'in params&&params.cursor!==secondCursor&&params.cursor!==thirdCursor)))
    return jsonRpcError(id,-32602,'invalid tools/list cursor');
-  const tradePage=isObject(params)&&params.cursor===cursor;
-  const tools=PUBLIC_TOOLS.filter(tool=>String((tool as any).name).startsWith('trade.')===tradePage);
-  return jsonRpc(id,tradePage?{tools}:{tools,nextCursor:cursor});
+  const cursor=isObject(params)?params.cursor:undefined;
+  const page=cursor===secondCursor?2:cursor===thirdCursor?3:1;
+  const tools=PUBLIC_TOOLS.filter(tool=>{
+   const name=String((tool as any).name);
+   if(page===1)return name==='accounts'||name==='strategies'||name==='market';
+   if(page===2)return name==='research'||name==='portfolio'||name==='diagnostics';
+   return name.startsWith('trade.');
+  });
+  return jsonRpc(id,page===1?{tools,nextCursor:secondCursor}:
+    page===2?{tools,nextCursor:thirdCursor}:{tools});
  }
  if(rpc.method!=='tools/call')return jsonRpcError(id,-32601,'method not found');
  if(!isObject(rpc.params))return jsonRpcError(id,-32602,'invalid params');

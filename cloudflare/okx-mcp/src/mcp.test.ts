@@ -1,4 +1,5 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
+import {PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
 import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
@@ -230,28 +231,39 @@ const oversizedRequest=await mcpApi.fetch(new Request('https://fixture/mcp',{met
 if(oversizedRequest.status!==413)throw Error('oversized MCP request was buffered or parsed');
 console.log('mcp_bounded_input_and_strict_jsonrpc PASS');
 const firstPage:any=await(await call('tools/list')).json();
-if(firstPage.error||typeof firstPage.result?.nextCursor!=='string')
- throw Error('tools/list must publish an opaque continuation cursor');
+if(firstPage.error||firstPage.result?.nextCursor!=='v2:p2')
+ throw Error('tools/list must publish the fixed second-page cursor');
 const secondPage:any=await(await call('tools/list',{cursor:firstPage.result.nextCursor})).json();
-if(secondPage.error||secondPage.result?.nextCursor!==undefined)
+if(secondPage.error||secondPage.result?.nextCursor!=='v2:p3')
+ throw Error('tools/list must publish the fixed third-page cursor');
+const thirdPage:any=await(await call('tools/list',{cursor:secondPage.result.nextCursor})).json();
+if(thirdPage.error||thirdPage.result?.nextCursor!==undefined)
  throw Error('last tools/list page must terminate without a cursor');
 const firstBytes=new TextEncoder().encode(JSON.stringify(firstPage)).byteLength;
 const secondBytes=new TextEncoder().encode(JSON.stringify(secondPage)).byteLength;
-const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools;
-if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||
- firstTools.length!==6||secondTools.length!==7||
- firstTools.some((tool:any)=>tool.name.startsWith('trade.'))||
- secondTools.some((tool:any)=>!tool.name.startsWith('trade.')))
- throw Error('tools/list pagination must separate Research from explicit trade tools');
-const body:any={result:{tools:[...firstTools,...secondTools]}};
-if(new Set(body.result.tools.map((tool:any)=>tool.name)).size!==13)
- throw Error('tools/list pagination lost or duplicated a strict public tool');
-const replay:any=await(await call('tools/list',{cursor:firstPage.result.nextCursor})).json();
-if(JSON.stringify(replay.result)!==JSON.stringify(secondPage.result))
- throw Error('tools/list cursor replay must be deterministic and idempotent');
+const thirdBytes=new TextEncoder().encode(JSON.stringify(thirdPage)).byteLength;
+const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
+ thirdTools=thirdPage.result.tools;
+if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
+ JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
+ JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research','portfolio','diagnostics'])||
+ thirdTools.length!==7||thirdTools.some((tool:any)=>!tool.name.startsWith('trade.')))
+ throw Error('tools/list pagination must preserve three fixed owner partitions');
+const body:any={result:{tools:[...firstTools,...secondTools,...thirdTools]}};
+const publishedNames=PUBLIC_TOOLS.map((tool:any)=>tool.name);
+if(new Set(body.result.tools.map((tool:any)=>tool.name)).size!==13||
+ JSON.stringify(body.result.tools.map((tool:any)=>tool.name))!==JSON.stringify(publishedNames))
+ throw Error('tools/list pagination lost, reordered, or duplicated a strict public tool');
+for(const [cursor,page] of [['v2:p2',secondPage],['v2:p3',thirdPage]] as const){
+ const replay:any=await(await call('tools/list',{cursor})).json();
+ if(JSON.stringify(replay.result)!==JSON.stringify(page.result))
+  throw Error('tools/list cursor replay must be deterministic and idempotent');
+}
 for(const params of [null,42,'invalid',{cursor:5},{cursor:''},{cursor:'unknown'},
+ {cursor:'okx.mcp.tools.v1:trade'},{cursor:'v2:p1'},{cursor:'v2:p4'},
  {cursor:firstPage.result.nextCursor+'|'+firstPage.result.nextCursor},
- {cursor:firstPage.result.nextCursor,extra:true}]){
+ {cursor:firstPage.result.nextCursor,extra:true},
+ {cursor:secondPage.result.nextCursor,extra:true}]){
  const malformed:any=await(await call('tools/list',params)).json();
  if(malformed.error?.code!==-32602)
   throw Error('invalid or repeated tools/list cursor must be rejected deterministically');
@@ -273,15 +285,15 @@ if(!marketTool||marketTool.annotations?.readOnlyHint!==false||
  !marketTool.description.includes('screen may create job'))
  throw Error('market.screen persists Research jobs; mixed market descriptor must not claim read-only');
 
-if(body.result.tools.length!==13||firstBytes>24576||secondBytes>24576)
- throw Error(`tools/list page budget first=${firstBytes}, second=${secondBytes}`);
+if(body.result.tools.length!==13||[firstBytes,secondBytes,thirdBytes].some(size=>size>24576-512))
+ throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}`);
 for(const fixture of payloadFixtures){const r:any=await(await call('tools/call',publicArgs(fixture.tool,fixture.negative[0]))).json();if(r.error?.code!==-32602)throw Error('negative dispatched');}
 const unconfirmedStart:any=await(await call('tools/call',{name:'strategies',arguments:{
  action:'start',account:'fixture',instance_id:'alpha',idempotency_key:'start_fixture'
 }})).json();
 if(unconfirmedStart.error?.code!==-32602||!unconfirmedStart.error.message.includes('configuration_digest'))
  throw Error('old strategy start must explain the missing confirmation');
-console.log(`tools_list_actual_serialized PASS 13 tools in two pages ${firstBytes}/${secondBytes} bytes`);
+console.log(`tools_list_actual_serialized PASS 13 tools in three pages ${firstBytes}/${secondBytes}/${thirdBytes} bytes`);
 
 const fixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='execute')!;
 let earlyRequestId='';
