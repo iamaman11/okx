@@ -205,6 +205,40 @@ for(const malformed of [
  {id:'width',op:'rolling_range',input:'close',period:3,other:'open'},
 ])fail(!validTool('market',{...marketScreen,composition:{...rangeExtension,steps:[malformed],result_steps:['width']}}),
  'T15 extension rejects illegal windows and unrelated parameters at MCP');
+// RollingQuantile v1 is one bounded closed-bar primitive. Two independent
+// quantiles compose an IQR; neither the market nor Research route gains a job
+// type, significance claim, or a financial side effect from the operator.
+const quantileGraph={...composed,steps:[
+ {id:'median',op:'rolling_quantile',input:'close',period:5,quantile_bps:5000},
+ {id:'q25',op:'rolling_quantile',input:'close',period:5,quantile_bps:2500},
+ {id:'q75',op:'rolling_quantile',input:'close',period:5,quantile_bps:7500},
+ {id:'negative_q25',op:'scale_series',input:'q25',factor:-1},
+ {id:'iqr',op:'add_series',input:'q75',other:'negative_q25'},
+],result_steps:['median','iqr']};
+fail(validTool('market',{...marketScreen,composition:quantileGraph}),
+ 'RollingQuantile median and IQR composition accepted through existing market.screen');
+payloadFixtures.push({tool:'market',action:'rolling_quantile_composition',
+ positive:{...marketScreen,composition:quantileGraph},negative:[{...marketScreen,
+  composition:{...quantileGraph,steps:quantileGraph.steps.map(step=>step.id==='median'
+   ?{...step,quantile_bps:10001}:step)}}]});
+for(const bps of [0,1,5000,9999,10000]){
+ const steps=[{id:'quantile',op:'rolling_quantile',input:'volume',period:2,quantile_bps:bps}];
+ fail(validTool('market',{...marketScreen,composition:{...composed,steps,result_steps:['quantile']}}),
+  `RollingQuantile accepts boundary/integer quantile ${bps}`);
+}
+for(const malformed of [
+ {id:'quantile',op:'rolling_quantile',input:'close',period:5},
+ {id:'quantile',op:'rolling_quantile',input:'close',quantile_bps:5000},
+ {id:'quantile',op:'rolling_quantile',input:'close',period:1,quantile_bps:5000},
+ {id:'quantile',op:'rolling_quantile',input:'close',period:1001,quantile_bps:5000},
+ ...[-1,10001,2500.5,'5000',null,NaN,Infinity].map(value=>
+  ({id:'quantile',op:'rolling_quantile',input:'close',period:5,quantile_bps:value})),
+ {id:'quantile',op:'rolling_quantile',input:'close',period:5,quantile_bps:5000,threshold:1},
+ {id:'quantile',op:'rolling_quantile',input:'close',period:5,quantile_bps:5000,other:'open'},
+ {id:'quantile',op:'rolling_quantile',input:'close',period:5,quantile_bps:5000,raw_rpc:'forbidden'},
+ {id:'not_quantile',op:'rolling_mean',input:'close',period:5,quantile_bps:5000},
+])fail(!validTool('market',{...marketScreen,composition:{...composed,steps:[malformed],result_steps:[malformed.id]}}),
+ 'RollingQuantile rejects missing/invalid quantile, invalid period and extraneous fields pre-dispatch');
 const zscoreGraph={...composed,steps:[
  {id:'standard',op:'rolling_zscore',input:'close',period:20},
  {id:'high',op:'greater_than',input:'standard',threshold:1.5},
@@ -434,6 +468,47 @@ for(const bad of [
  {...pinnedGraph,data_mode:'historical_observed'},
 ])fail(!validTool('research',bad),'pinned graph rejects unverified or malformed source');
 const gridSeed=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid')!.positive;
+const quantileGraphSignal={...gridSeed.graph_signal,graph:{...quantileGraph,
+ steps:[quantileGraph.steps[0],
+  {id:'above_median',op:'greater_than_series',input:'close',other:'median'}],
+ result_steps:['above_median']},signal_step:'above_median'};
+const quantileGrid={...gridSeed,graph_signal:quantileGraphSignal,
+ variants:[
+  {id:'low',overrides:[{step_id:'median',parameter:{kind:'quantile_bps',value:0}}]},
+  {id:'high',overrides:[{step_id:'median',parameter:{kind:'quantile_bps',value:10000}}]},
+ ]};
+fail(validTool('research',quantileGrid),
+ 'GraphGrid accepts typed 0 and 10000 quantile-bps overrides on the pinned graph');
+payloadFixtures.push({tool:'research',action:'graph_grid_quantile_override',positive:quantileGrid,
+ negative:[{...quantileGrid,variants:[{id:'bad',overrides:[
+  {step_id:'median',parameter:{kind:'quantile_bps',value:10001}}]}]}]});
+fail(validTool('research',{...pinnedGraph,graph_signal:quantileGraphSignal}),
+ 'Research graph_backtest accepts RollingQuantile via the unchanged causal graph route');
+for(const invalid of [
+ {...quantileGraph.steps[0],quantile_bps:10001},
+ {...quantileGraph.steps[0],quantile_bps:5000.5},
+ {...quantileGraph.steps[0],period:1},
+ {id:'median',op:'rolling_mean',input:'close',period:5,quantile_bps:5000},
+])fail(!validTool('research',{...pinnedGraph,graph_signal:{...quantileGraphSignal,
+ graph:{...quantileGraphSignal.graph,steps:[invalid,quantileGraphSignal.graph.steps[1]]}}}),
+ 'Research graph_backtest rejects malformed quantile before native dispatch');
+for(const override of [
+ {step_id:'median',parameter:{kind:'quantile_bps',value:-1}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:10001}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:5000.5}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:'5000'}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:null}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:NaN}},
+ {step_id:'median',parameter:{kind:'quantile_bps',value:5000,raw_rpc:'forbidden'}},
+ {step_id:'median',parameter:{kind:'period',value:1}},
+ {step_id:'above_median',parameter:{kind:'quantile_bps',value:5000}},
+ {step_id:'median',parameter:{kind:'quantile_bps_wrong',value:5000}},
+ ])fail(!validTool('research',{...quantileGrid,variants:[{id:'bad',overrides:[override]}]}),
+ 'GraphGrid rejects out-of-range/non-integer quantiles and invalid override targets');
+fail(!validTool('research',{...quantileGrid,variants:[
+ {id:'first',overrides:[{step_id:'median',parameter:{kind:'quantile_bps',value:5000}}]},
+ {id:'same_value',overrides:[{step_id:'median',parameter:{kind:'quantile_bps',value:5000}}]},
+ ]}),'GraphGrid semantic fingerprint must include the typed quantile and reject duplicates');
 const hundredVariants=Array.from({length:100},(_,i)=>({id:'candidate_'+i,
  overrides:[{step_id:'above',parameter:{kind:'threshold',value:i}}]}));
 const hundredGraphGrid={...gridSeed,variants:hundredVariants};
@@ -443,6 +518,13 @@ fail(!isExecutionMutation('research','compare_results'),'comparing immutable res
 const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
+// The published Research grid page deliberately compacts nested variants to
+// fit tools/list; its exact native-dispatch schema remains strict and typed.
+const strictGrid=ACTION_SCHEMAS.research.find((branch:any)=>branch.properties.action.const==='graph_grid')!;
+const strictGridParameters=strictGrid.properties.variants.items.properties.overrides.items.properties.parameter.oneOf;
+fail(strictGridParameters.some((branch:any)=>branch.properties.kind.const==='quantile_bps'&&
+ branch.properties.value.type==='integer'&&branch.properties.value.minimum===0&&branch.properties.value.maximum===10000),
+ 'MCP admission schema includes bounded integer QuantileBps override');
 fail(publishedGraphGrid.required.includes('input')&&publishedGraphGrid.required.includes('variants')&&
  publishedGraphGrid.properties.variants.type==='array'&&publishedGraphGrid.properties.variants.maxItems===100&&
  publishedCompare.properties.results.type==='array'&&publishedCompare.properties.results.maxItems===8,

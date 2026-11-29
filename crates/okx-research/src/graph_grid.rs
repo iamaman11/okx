@@ -10,13 +10,18 @@ use crate::{
     graph_signal::{GraphSignalSpec, preflight_graph},
     strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, ReplayExecution},
 };
-use okx_analysis::query_plan::{GraphVariant, MAX_GRAPH_GRID_VARIANTS};
+use okx_analysis::query_plan::{CheckedComposition, GraphVariant, MAX_GRAPH_GRID_VARIANTS};
 use std::{cmp::Ordering, collections::BTreeSet};
 
 /// Aggregate admission, in addition to the single-graph compiler's budget.
 /// The v1 OOS replays plus a distinct, comparable train-only score replay
 /// consume at most three times these declared graph cells.
 pub const MAX_GRAPH_GRID_DECLARED_CELLS: u64 = 8_000_000;
+/// CPU work across the entire batch, including non-constant-cost operators.
+/// This uses Strategy Core's checked work estimator, not a Research-side
+/// approximation of operator complexity.
+pub const MAX_GRAPH_GRID_DECLARED_WORK_UNITS: u64 =
+    okx_analysis::query_plan::MAX_COMPOSITION_WORK_UNITS;
 /// Bound materialized equity/trade rows before creating the batch job.
 pub const MAX_GRAPH_GRID_RESULT_BAR_VARIANTS: u64 = 1_000_000;
 /// A very short train ledger can yield a numerically defined but scientifically
@@ -53,6 +58,7 @@ impl GraphGridCandidate {
 pub struct GraphGridAdmission {
     declared_bars: u64,
     declared_cells: u64,
+    declared_work_units: u64,
     candidates: Vec<GraphGridCandidate>,
 }
 
@@ -62,6 +68,9 @@ impl GraphGridAdmission {
     }
     pub fn declared_cells(&self) -> u64 {
         self.declared_cells
+    }
+    pub fn declared_work_units(&self) -> u64 {
+        self.declared_work_units
     }
     pub fn candidates(&self) -> &[GraphGridCandidate] {
         &self.candidates
@@ -86,6 +95,7 @@ pub fn preflight_graph_grid(
     let mut ids = BTreeSet::new();
     let mut graph_hashes = BTreeSet::new();
     let mut declared_cells = 0u64;
+    let mut declared_work_units = 0u64;
     let mut candidates = Vec::with_capacity(variants.len());
     for (index, variant) in variants.iter().enumerate() {
         if !ids.insert(variant.id.as_str()) {
@@ -114,6 +124,17 @@ pub fn preflight_graph_grid(
         if declared_cells > MAX_GRAPH_GRID_DECLARED_CELLS {
             return Err("graph_grid:AGGREGATE_WORK_BUDGET_EXCEEDED".into());
         }
+        let checked = CheckedComposition::compile(graph.graph.clone(), declared_bars)
+            .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
+        let work = checked
+            .estimated_work_units(declared_bars)
+            .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
+        declared_work_units = declared_work_units
+            .checked_add(work)
+            .ok_or("graph_grid:WORK_OVERFLOW")?;
+        if declared_work_units > MAX_GRAPH_GRID_DECLARED_WORK_UNITS {
+            return Err("graph_grid:AGGREGATE_CPU_WORK_BUDGET_EXCEEDED".into());
+        }
         candidates.push(GraphGridCandidate {
             variant_id: variant.id.clone(),
             graph,
@@ -130,6 +151,7 @@ pub fn preflight_graph_grid(
     Ok(GraphGridAdmission {
         declared_bars,
         declared_cells,
+        declared_work_units,
         candidates,
     })
 }
@@ -812,5 +834,80 @@ mod tests {
                 .unwrap(),
             "CANCELLED"
         );
+    }
+
+    fn quantile_template(period: u16) -> GraphSignalSpec {
+        serde_json::from_value(json!({
+            "version":GRAPH_SIGNAL_VERSION,
+            "graph":{
+                "version":"okx.market.composition/v1",
+                "steps":[
+                    {"id":"quantile","op":"rolling_quantile","input":"close",
+                     "period":period,"quantile_bps":5000},
+                    {"id":"buy","op":"greater_than_series","input":"close","other":"quantile"}
+                ],
+                "result_steps":["buy"]
+            },
+            "signal_step":"buy","target_if_true":1,"target_if_false":0,"missing":"hold"
+        }))
+        .unwrap()
+    }
+
+    fn quantile_variant(id: usize, quantile_bps: u16) -> GraphVariant {
+        serde_json::from_value(json!({
+            "id":format!("quantile_{id}"),
+            "overrides":[{"step_id":"quantile",
+                "parameter":{"kind":"quantile_bps","value":quantile_bps}}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn quantile_grid_has_immutable_train_selection_and_causal_holdout() {
+        let admission = preflight_graph_grid(
+            &quantile_template(5),
+            &[quantile_variant(0, 2500), quantile_variant(1, 7500)],
+            120,
+        )
+        .unwrap();
+        assert_eq!(admission.declared_cells(), 480);
+        assert!(admission.declared_work_units() > admission.declared_cells());
+        let original = bars();
+        let selected = select_graph_grid_train(&original, &execution(), &admission, &|| false)
+            .unwrap();
+        let mut mutated = original;
+        for bar in &mut mutated[84..] {
+            bar.open *= 0.91;
+            bar.close *= 0.91;
+            bar.high *= 0.91;
+            bar.low *= 0.91;
+        }
+        let selected_after_holdout_change =
+            select_graph_grid_train(&mutated, &execution(), &admission, &|| false).unwrap();
+        assert_eq!(
+            serde_json::to_value(selected).unwrap(),
+            serde_json::to_value(selected_after_holdout_change).unwrap(),
+            "a changed holdout cannot revise quantile train selection"
+        );
+        assert_eq!(
+            run_graph_grid(&mutated, &execution(), &admission, &|| false)
+                .unwrap()
+                .candidates
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn quantile_grid_enforces_aggregate_cpu_work_beyond_cell_count() {
+        // Seven variants each do a thousand-slot quantile update per bar.
+        // 140k declared graph cells fit the historical materialization budget,
+        // but >64m value comparisons/shifts must fail before candle IO.
+        let variants = (0..7)
+            .map(|index| quantile_variant(index, 1000 + index as u16 * 1000))
+            .collect::<Vec<_>>();
+        let failure = preflight_graph_grid(&quantile_template(1000), &variants, 10_000)
+            .unwrap_err();
+        assert_eq!(failure, "graph_grid:AGGREGATE_CPU_WORK_BUDGET_EXCEEDED");
     }
 }

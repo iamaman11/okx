@@ -807,7 +807,7 @@ fn research_capabilities() -> Value {
             "graph":"checked_graph_signal_v1",
             "max_variants":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_VARIANTS,
             "max_overrides_per_variant":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_OVERRIDES,
-            "override_fields":["period","threshold","factor"],
+            "override_fields":["period","threshold","factor","quantile_bps"],
             "max_aggregate_graph_cells":okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS,
             "max_materialized_bar_variant_rows":okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS,
             "fragment":"versioned_inline_sha256_snapshot",

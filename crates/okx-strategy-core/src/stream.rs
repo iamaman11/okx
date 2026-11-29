@@ -60,6 +60,7 @@ enum Memory {
     Cooldown(CooldownGate),
     Extremum(MonotoneWindow),
     Range(MonotoneWindow, MonotoneWindow),
+    Quantile(RollingQuantile),
     Dispersion(RollingDispersionWindow),
     Pearson(RollingPearsonWindow),
     Lag(VecDeque<Option<f64>>),
@@ -73,8 +74,9 @@ struct CompiledNode {
     memory: Memory,
 }
 
-/// A deterministic, finite state machine: O(steps) work per bar amortized,
-/// O(sum of declared window lengths) state, and no retained price history.
+/// A deterministic, finite state machine: O(steps) work per bar for existing
+/// incremental primitives; bounded quantiles additionally cost O(period).
+/// State is O(sum of declared window lengths), with no unbounded price history.
 /// Unsupported operators and non-candle sources fail at construction.
 #[derive(Debug)]
 pub struct CausalGraphStream {
@@ -146,6 +148,10 @@ impl CausalGraphStream {
                         MonotoneWindow::new(period, false),
                     )
                 }
+                SeriesOp::RollingQuantile => Memory::Quantile(RollingQuantile::new(
+                    step.period.expect("checked quantile period") as usize,
+                    step.quantile_bps.expect("checked quantile bps"),
+                )),
                 SeriesOp::Lag => Memory::Lag(VecDeque::with_capacity(
                     step.period.expect("checked period") as usize + 1,
                 )),
@@ -213,6 +219,7 @@ impl CausalGraphStream {
                 Memory::Cooldown(gate) => gate.push(input),
                 Memory::Dispersion(window) => window.push(input),
                 Memory::Pearson(window) => window.push(input, other),
+                Memory::Quantile(window) => window.push(input),
                 Memory::Extremum(window) => window.push(input),
                 Memory::Range(maximum, minimum) => {
                     match (maximum.push(input), minimum.push(input)) {
@@ -358,6 +365,75 @@ impl CooldownGate {
                 None
             }
         }
+    }
+}
+
+/// Exact rolling order statistic over a bounded complete window. Values are
+/// kept in both arrival order and sorted order; insertion/removal shifts at
+/// most `period` values, accounted for in QueryPlan's preflight work budget.
+/// No interpolation across missing/nonfinite observations is permitted.
+#[derive(Debug)]
+pub(crate) struct RollingQuantile {
+    period: usize,
+    bps: u16,
+    history: VecDeque<Option<f64>>,
+    sorted: Vec<f64>,
+    missing: usize,
+}
+
+impl RollingQuantile {
+    pub(crate) fn new(period: usize, bps: u16) -> Self {
+        debug_assert!((2..=1000).contains(&period) && bps <= 10_000);
+        Self {
+            period,
+            bps,
+            history: VecDeque::with_capacity(period),
+            sorted: Vec::with_capacity(period),
+            missing: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, current: Option<f64>) -> Option<f64> {
+        if self.history.len() == self.period {
+            match self.history.pop_front().expect("full quantile window") {
+                Some(previous) => {
+                    let index = self
+                        .sorted
+                        .binary_search_by(|value| value.total_cmp(&previous))
+                        .expect("previous quantile member retained");
+                    self.sorted.remove(index);
+                }
+                None => self.missing -= 1,
+            }
+        }
+        let current = current.filter(|value| value.is_finite());
+        match current {
+            Some(value) => {
+                let index = self
+                    .sorted
+                    .binary_search_by(|candidate| candidate.total_cmp(&value))
+                    .unwrap_or_else(|index| index);
+                self.sorted.insert(index, value);
+            }
+            None => self.missing += 1,
+        }
+        self.history.push_back(current);
+        if self.history.len() != self.period || self.missing != 0 {
+            return None;
+        }
+        let offset = (self.period as u64 - 1) * u64::from(self.bps);
+        let lower = (offset / 10_000) as usize;
+        let fraction = (offset % 10_000) as f64 / 10_000.0;
+        let left = self.sorted[lower];
+        let right = self.sorted[(lower + 1).min(self.period - 1)];
+        // Weighted terms avoid overflowing `(right - left)` on large but
+        // individually finite opposite-sign observations.
+        let result = if fraction == 0.0 {
+            left
+        } else {
+            left * (1.0 - fraction) + right * fraction
+        };
+        result.is_finite().then_some(result)
     }
 }
 
@@ -598,6 +674,54 @@ mod tests {
     use super::*;
     use crate::query_plan::{COMPOSITION_VERSION, CompositionRequest};
     use serde_json::json;
+
+    #[test]
+    fn rolling_quantile_has_exact_sorted_linear_interpolation() {
+        let values = [4.0, 1.0, 9.0, 2.0];
+        for (bps, expected) in [
+            (0, 1.0),
+            (2_500, 1.75),
+            (5_000, 3.0),
+            (7_500, 5.25),
+            (10_000, 9.0),
+        ] {
+            let mut quantile = RollingQuantile::new(4, bps);
+            for value in &values[..3] {
+                assert_eq!(quantile.push(Some(*value)), None);
+            }
+            assert_eq!(quantile.push(Some(values[3])), Some(expected), "bps={bps}");
+        }
+        let mut quantile = RollingQuantile::new(2, 5_000);
+        assert_eq!(quantile.push(Some(-f64::MAX)), None);
+        assert_eq!(quantile.push(Some(f64::MAX)), Some(0.0));
+    }
+
+    #[test]
+    fn rolling_quantile_resets_on_missing_and_keeps_only_bounded_closed_history() {
+        let mut quantile = RollingQuantile::new(4, 5_000);
+        for value in [1.0, 2.0, 3.0] {
+            assert_eq!(quantile.push(Some(value)), None);
+        }
+        assert_eq!(quantile.push(Some(4.0)), Some(2.5));
+        assert_eq!(quantile.push(Some(f64::NAN)), None);
+        for value in [5.0, 6.0, 7.0] {
+            assert_eq!(quantile.push(Some(value)), None);
+        }
+        assert_eq!(quantile.push(Some(8.0)), Some(6.5));
+        assert_eq!(quantile.push(Some(9.0)), Some(7.5));
+        for index in 0..4_096 {
+            let current = if index % 31 == 0 {
+                None
+            } else {
+                Some((index % 17) as f64)
+            };
+            quantile.push(current);
+            assert!(quantile.history.len() <= 4);
+            assert!(quantile.sorted.len() <= 4);
+            assert_eq!(quantile.sorted.len() + quantile.missing, quantile.history.len());
+            assert!(quantile.sorted.windows(2).all(|w| w[0].total_cmp(&w[1]).is_le()));
+        }
+    }
 
     #[test]
     fn joint_boolean_gate_reuses_the_single_strict_graph_oracle() {
