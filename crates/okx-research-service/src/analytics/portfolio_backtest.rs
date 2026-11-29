@@ -6,7 +6,7 @@
 //! Neither the trading Engine nor any public venue endpoint is reachable.
 
 use super::{
-    AnalyticsService, cpu_executor, cursor, jobs, pair_sources, pinned_dataset,
+    AnalyticsService, cpu_executor, cursor, pair_sources, pinned_dataset,
     result::read_verified_result, result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
