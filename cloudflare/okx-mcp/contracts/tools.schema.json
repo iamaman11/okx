@@ -1396,6 +1396,20 @@
           {
             "properties": {
               "action": {
+                "const": "graph_grid_oos_temporal_attribution"
+              },
+              "idempotency_key": {},
+              "source": {}
+            },
+            "required": [
+              "idempotency_key",
+              "source"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "compare_results"
               },
               "results": {

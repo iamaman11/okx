@@ -57,6 +57,9 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  if(tool==='research'&&good.action==='graph_grid_oos_cost_stress'){
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
  }
+ if(tool==='research'&&good.action==='graph_grid_oos_temporal_attribution'){
+  good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -78,6 +81,29 @@ const costStress=costStressFixture.positive;
 const costStressScenario=costStress.scenarios[0];
 const oosCostStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_cost_stress')!;
 const oosCostStress=oosCostStressFixture.positive;
+const temporalFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_temporal_attribution')!;
+const temporal=temporalFixture.positive;
+fail(validTool('research',temporal),'OOS temporal attribution accepts exact completed OOS stress identity');
+fail(isExecutionMutation('research','graph_grid_oos_temporal_attribution'),
+ 'OOS temporal attribution persists an independent asynchronous Research job');
+for(const [index,bad] of [
+ {...temporal,source:{...temporal.source,job_id:'bad'}},
+ {...temporal,source:{...temporal.source,job_id:'A'.repeat(64)}},
+ {...temporal,source:{...temporal.source,result_id:'sha256:'+'B'.repeat(64)}},
+ {...temporal,source:{...temporal.source,raw_rpc:'forbidden'}},
+ {...temporal,idempotency_key:'short'},
+ {...temporal,idempotency_key:'invalid key'},
+ {...temporal,segment_count:2},
+ {...temporal,segments:[0,8]},
+ {...temporal,scenarios:[{id:'chosen_after_oos',taker_fee_delta_bps:5,slippage_delta_bps:0}]},
+ {...temporal,variants:[]},
+ {...temporal,costs:{taker_fee_bps:0}},
+ {...temporal,graph_signal:{}},
+ {...temporal,selected_variant_id:'chosen_after_holdout'},
+].entries()){
+ fail(!validTool('research',bad),`OOS attribution forbids mutable split/selection/cost/source ${index}`);
+ temporalFixture.negative.push(bad);
+}
 fail(validTool('research',oosCostStress),'OOS cost-stress accepts a canonical completed cost-stress result reference');
 fail(isExecutionMutation('research','graph_grid_oos_cost_stress'),
  'derived OOS replay remains an independent async Research job');
@@ -584,6 +610,7 @@ const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') a
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
 const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
 const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
+const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -609,6 +636,15 @@ fail(publishedOosCostStress.required.includes('idempotency_key')&&
  !('variants' in publishedOosCostStress.properties)&&
  !('costs' in publishedOosCostStress.properties),
  'published OOS cost-stress source-only request cannot tune holdout or costs');
+fail(publishedOosTemporal.required.includes('idempotency_key')&&
+ publishedOosTemporal.required.includes('source')&&
+ !('segment_count' in publishedOosTemporal.properties)&&
+ !('segments' in publishedOosTemporal.properties)&&
+ !('scenarios' in publishedOosTemporal.properties)&&
+ !('variants' in publishedOosTemporal.properties)&&
+ !('costs' in publishedOosTemporal.properties)&&
+ !('graph_signal' in publishedOosTemporal.properties),
+ 'published OOS temporal attribution has a fixed native policy and frozen source-only request');
 const fragmentStep=gridSeed.graph_signal.graph.steps[0];
 const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
 fail(validTool('research',{...gridSeed,fragment}),
@@ -984,8 +1020,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.402',
- 'model-visible selection proof requires a new MCP contract release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.403',
+ 'model-visible OOS temporal attribution requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])

@@ -720,6 +720,14 @@ pub enum ResearchRequest {
         idempotency_key: String,
         source: CompareResultRef,
     },
+    /// Chronological, additive attribution of the *unchanged* OOS cost-stress
+    /// ledgers for the original train-selected GraphGrid winner. Exactly three
+    /// deterministic holdout windows; no user-controlled segmentation, graph,
+    /// scenarios, re-ranking, inference or Engine/trading instruction.
+    GraphGridOosTemporalAttribution {
+        idempotency_key: String,
+        source: CompareResultRef,
+    },
     /// Compare only immutable completed Research results whose provenance,
     /// time boundaries, OOS policy and economic assumptions are compatible.
     CompareResults {
@@ -909,6 +917,36 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_graph_grid_oos_temporal_attribution(&self) -> Result<(), String> {
+        let Self::GraphGridOosTemporalAttribution {
+            idempotency_key,
+            source,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.graph_grid_oos_temporal_attribution.idempotency_key:INVALID".into());
+        }
+        if !valid_job(&source.job_id)
+            || !source
+                .job_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !valid_artifact(&source.result_id)
+            || !source.result_id[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("research.graph_grid_oos_temporal_attribution.source:INVALID_REFERENCE".into());
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid_oos_cost_stress(&self) -> Result<(), String> {
         let Self::GraphGridOosCostStress {
             idempotency_key,
@@ -1539,6 +1577,9 @@ impl ResearchRequest {
             Self::GraphGridCostStress { .. } => self.validate_graph_grid_cost_stress().is_ok(),
             Self::GraphGridOosCostStress { .. } => {
                 self.validate_graph_grid_oos_cost_stress().is_ok()
+            }
+            Self::GraphGridOosTemporalAttribution { .. } => {
+                self.validate_graph_grid_oos_temporal_attribution().is_ok()
             }
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
@@ -3463,6 +3504,67 @@ mod graph_grid_oos_cost_stress_contract_tests {
             ("costs", json!({"taker_fee_bps":0})),
             ("selected_variant_id", json!("new_winner")),
             ("graph_signal", json!({})),
+            ("holdout_rank_policy", json!("sharpe_desc")),
+        ] {
+            let mut bad = source_only_request();
+            bad[field] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());
+        }
+        let mut extra = source_only_request();
+        extra["source"]["raw_rpc"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(extra).is_err());
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_oos_temporal_attribution_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn source_only_request() -> Value {
+        json!({
+            "action":"graph_grid_oos_temporal_attribution",
+            "idempotency_key":"oos_temporal_01",
+            "source":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}
+        })
+    }
+
+    #[test]
+    fn strict_completed_oos_source_reference_is_the_entire_request() {
+        let wire = source_only_request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(typed.valid());
+        assert_eq!(typed.validate_graph_grid_oos_temporal_attribution(), Ok(()));
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+    }
+
+    #[test]
+    fn invalid_keys_and_sha_references_are_rejected_before_queueing() {
+        for (field, value, suffix) in [
+            ("idempotency_key", json!("short"), "idempotency_key:INVALID"),
+            ("idempotency_key", json!("bad key"), "idempotency_key:INVALID"),
+            ("source", json!({"job_id":"bad","result_id":"sha256:bad"}), "source:INVALID_REFERENCE"),
+            ("source", json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}), "source:INVALID_REFERENCE"),
+            ("source", json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}","B".repeat(64))}), "source:INVALID_REFERENCE"),
+        ] {
+            let mut bad = source_only_request();
+            bad[field] = value;
+            let typed: ResearchRequest = serde_json::from_value(bad).unwrap();
+            assert!(!typed.valid());
+            assert!(typed.validate_graph_grid_oos_temporal_attribution().unwrap_err().ends_with(suffix));
+        }
+    }
+
+    #[test]
+    fn post_hoc_holdout_segmentation_and_winner_tuning_are_not_decodable() {
+        for (field, value) in [
+            ("segment_count", json!(2)),
+            ("segments", json!([0, 10])),
+            ("scenarios", json!([{"id":"reselected_fee"}])),
+            ("variants", json!([])),
+            ("costs", json!({"taker_fee_bps":0})),
+            ("graph_signal", json!({})),
+            ("selected_variant_id", json!("chosen_from_oos")),
             ("holdout_rank_policy", json!("sharpe_desc")),
         ] {
             let mut bad = source_only_request();
