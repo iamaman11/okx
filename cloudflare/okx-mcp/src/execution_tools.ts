@@ -153,11 +153,22 @@ const portfolioExecutionRules=object({primary_lot_size:money,secondary_lot_size:
  min_notional_quote:money});
 const portfolioCosts=object({maker_fee_bps:{const:0},taker_fee_bps:number(0,10000),
  slippage_bps:number(0,9999),funding_mode:{const:'zero_assumption'}});
+// P1-C1 is opt-in: the original P1-B1 wire is byte-for-byte unchanged when
+// `validation` is omitted. Existing weights are the implicit `base` candidate.
+const portfolioCandidateId:Schema={type:'string',pattern:'^[a-z0-9_-]{1,32}$',minLength:1,maxLength:32};
+const portfolioWeightCandidate=object({id:portfolioCandidateId,
+ primary_weights:portfolioSignalWeights,secondary_weights:portfolioSignalWeights});
+const portfolioValidation=object({kind:{const:'expanding_walk_forward'},
+ train_fraction_bps:integer(5000,9000),folds:integer(2,4),
+ candidates:{type:'array',minItems:1,maxItems:7,items:portfolioWeightCandidate}});
 const portfolioBacktest=action('portfolio_backtest',{idempotency_key:token,
  primary:jointPort,secondary:jointPort,
  primary_graph:jointPredicate,secondary_graph:jointPredicate,
  primary_weights:portfolioSignalWeights,secondary_weights:portfolioSignalWeights,
- rules:portfolioExecutionRules,costs:portfolioCosts,data_mode:choice('counterfactual')});
+ rules:portfolioExecutionRules,costs:portfolioCosts,data_mode:choice('counterfactual'),
+ validation:portfolioValidation},
+ ['idempotency_key','primary','secondary','primary_graph','secondary_graph',
+  'primary_weights','secondary_weights','rules','costs','data_mode']);
 // Dimensionless return-only models. The fitted variant trains on a bounded
 // historical prefix and freezes its coefficients for the untouched suffix;
 // the diagnostic variant adds OOS evidence, not a trading/cointegration proof.
@@ -618,8 +629,37 @@ function validPortfolioBacktest(args:Record<string,unknown>):boolean {
  const bars=(Number(args.primary.end_ms)-Number(args.primary.start_ms))/Number(args.primary.timeframe_ms);
  const first=args.primary_graph.graph,second=args.secondary_graph.graph;
  if(!isObject(first)||!isObject(second)||!Array.isArray(first.steps)||!Array.isArray(second.steps))return false;
- return bars>=10&&bars<=8192&&
-   bars*(first.steps.length+second.steps.length)<=8_000_000;
+ if(bars<10||bars>8192||bars*(first.steps.length+second.steps.length)>8_000_000)return false;
+ if(args.validation===undefined)return true;
+ const mode=args.validation;
+ if(!isObject(mode)||mode.kind!=='expanding_walk_forward'||
+    !Number.isSafeInteger(mode.train_fraction_bps)||
+    !Number.isSafeInteger(mode.folds)||!Array.isArray(mode.candidates)||
+    mode.candidates.length<1||mode.candidates.length>7)return false;
+ const trainBps=Number(mode.train_fraction_bps),folds=Number(mode.folds);
+ const initialTrain=Math.floor(bars*trainBps/10_000);
+ if(trainBps<5000||trainBps>9000||folds<2||folds>4||
+    initialTrain<60||bars-initialTrain<30*folds||
+    bars*folds*(mode.candidates.length+1)*4>1_000_000||
+    Number(args.costs.taker_fee_bps)+10>10_000||
+    Number(args.costs.slippage_bps)+10>=10_000)return false;
+ const ids=new Set<string>(['base']);
+ const allocations=new Set<string>([JSON.stringify([
+  left.on_true_bps,left.on_false_bps,right.on_true_bps,right.on_false_bps])]);
+ for(const candidate of mode.candidates){
+  if(!isObject(candidate)||typeof candidate.id!=='string'||
+     !/^[a-z0-9_-]{1,32}$/.test(candidate.id)||ids.has(candidate.id)||
+     !isObject(candidate.primary_weights)||!isObject(candidate.secondary_weights))return false;
+  const p=candidate.primary_weights,s=candidate.secondary_weights;
+  if(![p.on_true_bps,p.on_false_bps,s.on_true_bps,s.on_false_bps]
+    .every(x=>Number.isSafeInteger(x)&&Number(x)>=0&&Number(x)<=10_000)||
+     Math.max(Number(p.on_true_bps),Number(p.on_false_bps))+
+     Math.max(Number(s.on_true_bps),Number(s.on_false_bps))>10_000)return false;
+  const fingerprint=JSON.stringify([p.on_true_bps,p.on_false_bps,s.on_true_bps,s.on_false_bps]);
+  if(allocations.has(fingerprint))return false;
+  ids.add(candidate.id);allocations.add(fingerprint);
+ }
+ return true;
 }
 function validGraphGridCostStress(args:Record<string,unknown>):boolean {
  if(args.action!=='graph_grid_cost_stress')return true;

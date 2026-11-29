@@ -141,6 +141,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",
         ),
+        ResearchRequest::PortfolioBacktest { validation: Some(_), .. } => (
+            "analytics/684.p1c1.spot-portfolio-validation-v1",
+            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v1",
+        ),
         ResearchRequest::PortfolioBacktest { .. } => (
             "analytics/684.p1b1.spot-portfolio-v1",
             "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v1",
@@ -367,6 +371,7 @@ impl AnalyticsService {
             secondary,
             primary_graph,
             secondary_graph,
+            validation,
             ..
         } = &request
         {
@@ -406,10 +411,19 @@ impl AnalyticsService {
             if cells > 8_000_000 {
                 return Err("PORTFOLIO_GRAPH_CELLS_LIMIT".into());
             }
-            replay::graph_oos_policy(
-                usize::try_from(count).map_err(|_| "PORTFOLIO_BARS_LIMIT")?,
-                warmup,
-            )?;
+            let bars = usize::try_from(count).map_err(|_| "PORTFOLIO_BARS_LIMIT")?;
+            if let Some(okx_research_protocol::analytics::PortfolioValidationSpec::ExpandingWalkForward {
+                train_fraction_bps, folds, ..
+            }) = validation {
+                let windows = okx_strategy_core::portfolio_validation::expanding_portfolio_folds(
+                    bars, *train_fraction_bps, *folds,
+                ).map_err(str::to_owned)?;
+                if windows.first().is_none_or(|fold| fold.train_end_index.saturating_sub(warmup) < 60) {
+                    return Err("PORTFOLIO_VALIDATION_INSUFFICIENT_TRAIN".into());
+                }
+            } else {
+                replay::graph_oos_policy(bars, warmup)?;
+            }
         }
         // Estimate the complete batch before SQL admission or fetching candles.
         // Large requests are rejected before any allocation or source I/O.
@@ -715,6 +729,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
                         return this.execute_joint_graph_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::PortfolioBacktest { validation: Some(_), .. }) {
+                        return this.execute_portfolio_validation(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
                         return this.execute_portfolio_backtest(request, cancel.clone()).await;

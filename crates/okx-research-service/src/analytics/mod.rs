@@ -36,6 +36,8 @@ mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
 mod portfolio_backtest;
+mod portfolio_validation;
+mod portfolio_validation_result;
 mod research;
 mod resource_gate;
 mod resource_observation;
@@ -401,8 +403,17 @@ impl AnalyticsService {
                 };
                 if full_portfolio_export {
                     let cancel = Arc::new(cpu_executor::Cancel::default());
+                    // The P1-C1 fold/candidate replay retains more bounded
+                    // evidence than P1-B1. Both use the *same* heavy/RAM
+                    // resource gate, never a separate worker or executor.
+                    let lookup = job_id.clone();
+                    let service = self.clone();
+                    let is_validation = self.cpu.run(Default::default(), move |_| {
+                        portfolio_validation::is_validation_job(&service, &lookup)
+                    }).await?;
+                    let export_mib = if is_validation { 2304 } else { 256 };
                     let _lease =
-                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                        resource_gate::acquire(&self.heavy, &self.research_memory, export_mib, &cancel)
                             .await?;
                     let service = self.clone();
                     return self
@@ -657,6 +668,7 @@ impl AnalyticsService {
         if value["kind"] == "joint_series"
             || value["kind"] == "joint_graph"
             || value["kind"] == "portfolio_backtest"
+            || value["kind"] == "portfolio_validation"
             || value["kind"] == "pair_return_residual"
             || value["kind"] == "pair_return_walk_forward"
             || value["kind"] == "pair_return_sensitivity"
@@ -665,6 +677,7 @@ impl AnalyticsService {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("portfolio_backtest") => "PORTFOLIO_RESULT_MANIFEST_INVALID",
+                Some("portfolio_validation") => "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
                 Some("pair_return_sensitivity") => "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
@@ -677,6 +690,17 @@ impl AnalyticsService {
                     .and_then(Value::as_str)
                     .ok_or(missing_port_reason)?;
                 self.artifact_graph(child, seen)?;
+            }
+        }
+        if value["kind"] == "portfolio_validation" {
+            let children = value["fold_artifacts"]
+                .as_array()
+                .filter(|rows| (2..=4).contains(&rows.len()))
+                .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
+            for child in children {
+                let id = child.as_str()
+                    .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(id, seen)?;
             }
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
@@ -708,6 +732,10 @@ mod pinned_replay;
 #[cfg(test)]
 #[path = "tests/portfolio_backtest.rs"]
 mod portfolio_backtest_tests;
+
+#[cfg(test)]
+#[path = "tests/portfolio_validation.rs"]
+mod portfolio_validation_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]
@@ -990,6 +1018,36 @@ fn research_capabilities() -> Value {
             "semantic_reexecution_verified":false,
             "model_next_open_replay":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
+        },
+        "portfolio_backtest":{
+            "action":"portfolio_backtest",
+            "version":okx_research_protocol::analytics::PORTFOLIO_BACKTEST_VERSION,
+            "validation_version":portfolio_validation::ROOT_SCHEMA,
+            "input":"two_sha256_pinned_spot_ohlcv_exact_same_closed_grid_quote_currency",
+            "target":"two_boolean_graphs_to_nonlevered_bps_weights_plus_cash",
+            "execution":"one_shared_quote_decimal_ledger_changed_target_next_open",
+            "initial_capital_quote":"10000",
+            "max_bars_per_source":8192,
+            "max_combined_graph_cells":8000000,
+            "data_mode":"counterfactual",
+            "historical_publication_verified":false,
+            "default_oos":"fixed_70_30_independent_train_and_oos_cash",
+            "validation":{
+                "kind":"expanding_walk_forward",
+                "train_fraction_bps":{"min":5000,"max":9000},
+                "folds":{"min":2,"max":4},
+                "minimum_effective_train_bars":60,
+                "effective_train_bars_basis":"train_end_index_minus_native_graph_warmup_bars",
+                "candidates":{"min":2,"max":8,"base":"implicit_current_weights"},
+                "selection":"train_net_pnl_desc_drawdown_asc_id_asc",
+                "stress":"frozen_oos_fee_plus_5_slip_plus_5_joint_plus_10",
+                "test_fold_capital":"fresh_10000_each_no_compounding",
+                "statistical_significance":"not_evaluated",
+                "full_semantic_export":true,
+                "available_result_views":["summary","trades","equity","export"],
+            },
+            "available_result_views":["summary","trades","equity","export"],
+            "trading_authority":false,"side_effects":"none",
         },
         "pair_residual_study":{
             "action":"pair_residual_study",

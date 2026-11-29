@@ -31,7 +31,7 @@ pub(super) fn is_portfolio_job(service: &AnalyticsService, job_id: &str) -> Resu
         return Ok(false);
     };
     let root: Value = read_verified_result(&service.artifacts, root_id)?;
-    Ok(root["kind"] == "portfolio_backtest")
+    Ok(root["kind"] == "portfolio_backtest" || root["kind"] == "portfolio_validation")
 }
 
 struct ComputedPortfolio {
@@ -50,7 +50,7 @@ struct ComputedPortfolio {
     no_trade_decisions: usize,
 }
 
-fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>, String> {
+pub(super) fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>, String> {
     bars.iter()
         .map(|bar| {
             Ok(ClosedBar {
@@ -66,7 +66,7 @@ fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>, String> {
         .collect()
 }
 
-fn source_manifest(port: &JointPinnedPort, dataset: &pinned_dataset::PinnedDataset) -> Value {
+pub(super) fn source_manifest(port: &JointPinnedPort, dataset: &pinned_dataset::PinnedDataset) -> Value {
     json!({
         "instrument":port.instrument,
         "timeframe_ms":port.timeframe_ms,
@@ -78,7 +78,7 @@ fn source_manifest(port: &JointPinnedPort, dataset: &pinned_dataset::PinnedDatas
     })
 }
 
-fn checked_signal(signal: f64) -> Result<i8, String> {
+pub(super) fn checked_signal(signal: f64) -> Result<i8, String> {
     match signal {
         1.0 => Ok(1),
         0.0 => Ok(0),

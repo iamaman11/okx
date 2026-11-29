@@ -9,6 +9,7 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | Action | Code/PR | Research Ready CI | Windows installed | Edge/live MCP | Physical Engine isolation |
 | --- | --- | --- | --- | --- | --- |
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
+| `research.portfolio_backtest` with P1-C1 `validation` | **PENDING** | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
 
 These cells refer to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
@@ -239,3 +240,38 @@ The initial result is deliberately **counterfactual**; it is useful for
 economic comparison of composed hypotheses, not a historical fill audit,
 portfolio trading authority, cross-currency valuation, or proof of future
 returns.
+
+## P1-C1 follow-up — portfolio walk-forward validation (not yet accepted)
+
+The second matrix row is an **independent acceptance gate**, not an
+amendment to P1-B1's previously observed PASS. The proposed opt-in
+`validation.kind=expanding_walk_forward` extends the *same* strict Research
+action with 2–4 chronological folds, one immutable default weight pair and
+1–7 explicitly named alternative pairs, train-only deterministic selection,
+fresh 10,000-quote OOS replay per fold, and adverse-fee/slippage sensitivity
+without reselecting on OOS. Every candidate's four Boolean signal-state
+weights must keep both SPOT allocations within 100% of the shared quote cash.
+
+Versionless requests without `validation` must preserve existing P1-B1
+schema, immutable hashes, result views, baseline accounting and exact
+next-open semantics. The new result has its own versioned proof schema.
+
+Before marking **CODE** PASS, require: strict Native/Edge contract parity,
+the independent arithmetic/fold-boundary oracle, future-suffix poisoning,
+train-only candidate selection and tie rules, exact Decimal cash/fee
+reconciliation, no financial-Engine dependency, budget/cancellation tests,
+source SHA/retention/restart, and **full** fold/selection/stress semantic
+reexecution in Export. One verified source plus a hash-only export is not
+enough. Unsupported historical publication timing and statistical
+significance must remain explicit rather than passing as verified.
+
+Before marking **INSTALLED**, **EDGE LIVE** or **PHYSICAL**, require an
+exact-tree Research-only Ready CI and CONTROL receipt, guarded Edge deploy,
+authenticated two-source longer-window MCP canary, negative input/cursor
+tests, and independent Engine PID/SHA verification. The old 120-bar
+P1-B1 canary is **insufficient for a 3-fold holdout with 30 bars per fold**
+at a 70/30 split; a valid longer SHA-pinned source pair is mandatory.
+No financial-SQLite byte-for-byte claim may be inferred from Engine PID/SHA.
+
+The complete intended request/output and model limits are in
+[`docs/research-portfolio-validation.md`](../../research-portfolio-validation.md).

@@ -123,6 +123,7 @@ fn request(key: &str, primary: &JointPinnedPort, secondary: &JointPinnedPort) ->
             funding_mode: FundingMode::ZeroAssumption,
         },
         data_mode: ResearchDataMode::Counterfactual,
+        validation: None,
     }
 }
 
