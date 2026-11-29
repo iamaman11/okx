@@ -873,8 +873,8 @@ mod tests {
         assert_eq!(admission.declared_cells(), 480);
         assert!(admission.declared_work_units() > admission.declared_cells());
         let original = bars();
-        let selected = select_graph_grid_train(&original, &execution(), &admission, &|| false)
-            .unwrap();
+        let selected =
+            select_graph_grid_train(&original, &execution(), &admission, &|| false).unwrap();
         let mut mutated = original;
         for bar in &mut mutated[84..] {
             bar.open *= 0.91;
@@ -906,8 +906,8 @@ mod tests {
         let variants = (0..7)
             .map(|index| quantile_variant(index, 1000 + index as u16 * 1000))
             .collect::<Vec<_>>();
-        let failure = preflight_graph_grid(&quantile_template(1000), &variants, 10_000)
-            .unwrap_err();
+        let failure =
+            preflight_graph_grid(&quantile_template(1000), &variants, 10_000).unwrap_err();
         assert_eq!(failure, "graph_grid:AGGREGATE_CPU_WORK_BUDGET_EXCEEDED");
     }
 }

@@ -498,11 +498,13 @@ mod tests {
                 {"id":"entry","op":"greater_than_series","input":"close","other":"upper"}
             ],"result_steps":["entry"]},
             "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
-        })).unwrap();
+        }))
+        .unwrap();
         let variant: GraphVariant = serde_json::from_value(serde_json::json!({
             "id":"p90","overrides":[{"step_id":"upper",
                 "parameter":{"kind":"quantile_bps","value":9000}}]
-        })).unwrap();
+        }))
+        .unwrap();
         let updated = variant.instantiate(&graph).unwrap();
         assert_eq!(updated.graph.steps[0].quantile_bps, Some(9000));
         assert_eq!(graph.graph.steps[0].quantile_bps, Some(7500));
@@ -518,7 +520,8 @@ mod tests {
         let wrong_step: GraphVariant = serde_json::from_value(serde_json::json!({
             "id":"invalid","overrides":[{"step_id":"entry",
                 "parameter":{"kind":"quantile_bps","value":4000}}]
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             wrong_step.instantiate(&graph).unwrap_err(),
             "graph_grid.variant.override:INCOMPATIBLE_PARAMETER"
@@ -526,7 +529,8 @@ mod tests {
         let excessive: GraphVariant = serde_json::from_value(serde_json::json!({
             "id":"invalid","overrides":[{"step_id":"upper",
                 "parameter":{"kind":"quantile_bps","value":10_001}}]
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             excessive.instantiate(&graph).unwrap_err(),
             "graph_grid.variant.override:INCOMPATIBLE_PARAMETER"

@@ -718,8 +718,16 @@ mod tests {
             quantile.push(current);
             assert!(quantile.history.len() <= 4);
             assert!(quantile.sorted.len() <= 4);
-            assert_eq!(quantile.sorted.len() + quantile.missing, quantile.history.len());
-            assert!(quantile.sorted.windows(2).all(|w| w[0].total_cmp(&w[1]).is_le()));
+            assert_eq!(
+                quantile.sorted.len() + quantile.missing,
+                quantile.history.len()
+            );
+            assert!(
+                quantile
+                    .sorted
+                    .windows(2)
+                    .all(|w| w[0].total_cmp(&w[1]).is_le())
+            );
         }
     }
 

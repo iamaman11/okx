@@ -63,9 +63,18 @@ fn batch_and_stream_share_strict_null_recovery_and_are_causal() {
             .unwrap();
         assert_eq!(live, plan.evaluate_at(&prices, index), "bar {index}");
     }
-    for (index, expected) in [None, None, Some(5.0), None, None, None, Some(0.0), Some(8.0)]
-        .into_iter()
-        .enumerate()
+    for (index, expected) in [
+        None,
+        None,
+        Some(5.0),
+        None,
+        None,
+        None,
+        Some(0.0),
+        Some(8.0),
+    ]
+    .into_iter()
+    .enumerate()
     {
         assert_eq!(plan.evaluate_at(&prices, index)["q"].0, expected);
     }
@@ -117,32 +126,41 @@ fn typed_quantile_preserves_numeric_units_and_rejects_nonnumeric() {
                 {"id":"q","op":"rolling_quantile","input":"event","period":2,"quantile_bps":5000}
             ])
         };
-        assert!(
-            compile(steps, &["q"], 10)
-                .unwrap_err()
-                .contains(&format!("UNIT_MISMATCH:expected=numeric_series:actual={source_unit}"))
-        );
+        assert!(compile(steps, &["q"], 10).unwrap_err().contains(&format!(
+            "UNIT_MISMATCH:expected=numeric_series:actual={source_unit}"
+        )));
     }
 }
 
 #[test]
 fn invalid_quantile_configuration_fails_in_preflight() {
     let bad = |fields: Value| compile(json!([fields]), &["q"], 2).unwrap_err();
-    let base = json!({"id":"q","op":"rolling_quantile","input":"close","period":2,"quantile_bps":5000});
+    let base =
+        json!({"id":"q","op":"rolling_quantile","input":"close","period":2,"quantile_bps":5000});
     for (field, replacement, expected) in [
         ("period", Value::Null, ".period:INVALID:2..1000"),
         ("period", json!(1), ".period:INVALID:2..1000"),
         ("period", json!(1001), ".period:INVALID:2..1000"),
-        ("quantile_bps", Value::Null, ".quantile_bps:REQUIRED_0..10000"),
-        ("quantile_bps", json!(10001), ".quantile_bps:REQUIRED_0..10000"),
+        (
+            "quantile_bps",
+            Value::Null,
+            ".quantile_bps:REQUIRED_0..10000",
+        ),
+        (
+            "quantile_bps",
+            json!(10001),
+            ".quantile_bps:REQUIRED_0..10000",
+        ),
     ] {
         let mut step = base.clone();
         step[field] = replacement;
         assert!(bad(step).ends_with(expected));
     }
-    assert!(bad(json!({"id":"q","op":"rolling_mean","input":"close",
+    assert!(
+        bad(json!({"id":"q","op":"rolling_mean","input":"close",
                        "period":2,"quantile_bps":5000}))
-        .ends_with(".quantile_bps:UNEXPECTED"));
+        .ends_with(".quantile_bps:UNEXPECTED")
+    );
     let mut step = base.clone();
     step["unknown_quantile_parameter"] = json!(1);
     assert!(serde_json::from_value::<SeriesStep>(step).is_err());
@@ -173,7 +191,12 @@ fn invalid_quantile_configuration_fails_in_preflight() {
     }))
     .unwrap();
     assert_eq!(plain.quantile_bps, None);
-    assert!(serde_json::to_value(plain).unwrap().get("quantile_bps").is_none());
+    assert!(
+        serde_json::to_value(plain)
+            .unwrap()
+            .get("quantile_bps")
+            .is_none()
+    );
 }
 
 #[test]

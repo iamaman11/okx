@@ -2713,6 +2713,122 @@
     ]
   },
   {
+    "tool": "market",
+    "action": "rolling_quantile_composition",
+    "positive": {
+      "action": "screen",
+      "timeframe_ms": 60000,
+      "start_ms": 0,
+      "end_ms": 100000,
+      "fields": [
+        "returns"
+      ],
+      "limit": 1,
+      "instruments": [
+        "BTC-USDT-SWAP"
+      ],
+      "composition": {
+        "version": "okx.market.composition/v1",
+        "steps": [
+          {
+            "id": "median",
+            "op": "rolling_quantile",
+            "input": "close",
+            "period": 5,
+            "quantile_bps": 5000
+          },
+          {
+            "id": "q25",
+            "op": "rolling_quantile",
+            "input": "close",
+            "period": 5,
+            "quantile_bps": 2500
+          },
+          {
+            "id": "q75",
+            "op": "rolling_quantile",
+            "input": "close",
+            "period": 5,
+            "quantile_bps": 7500
+          },
+          {
+            "id": "negative_q25",
+            "op": "scale_series",
+            "input": "q25",
+            "factor": -1
+          },
+          {
+            "id": "iqr",
+            "op": "add_series",
+            "input": "q75",
+            "other": "negative_q25"
+          }
+        ],
+        "result_steps": [
+          "median",
+          "iqr"
+        ]
+      }
+    },
+    "negative": [
+      {
+        "action": "screen",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 100000,
+        "fields": [
+          "returns"
+        ],
+        "limit": 1,
+        "instruments": [
+          "BTC-USDT-SWAP"
+        ],
+        "composition": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "median",
+              "op": "rolling_quantile",
+              "input": "close",
+              "period": 5,
+              "quantile_bps": 10001
+            },
+            {
+              "id": "q25",
+              "op": "rolling_quantile",
+              "input": "close",
+              "period": 5,
+              "quantile_bps": 2500
+            },
+            {
+              "id": "q75",
+              "op": "rolling_quantile",
+              "input": "close",
+              "period": 5,
+              "quantile_bps": 7500
+            },
+            {
+              "id": "negative_q25",
+              "op": "scale_series",
+              "input": "q25",
+              "factor": -1
+            },
+            {
+              "id": "iqr",
+              "op": "add_series",
+              "input": "q75",
+              "other": "negative_q25"
+            }
+          ],
+          "result_steps": [
+            "median",
+            "iqr"
+          ]
+        }
+      }
+    ]
+  },
+  {
     "tool": "research",
     "action": "grid",
     "positive": {
@@ -3211,6 +3327,150 @@
           "missing": "hold"
         },
         "raw_rpc": "forbidden"
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "graph_grid_quantile_override",
+    "positive": {
+      "action": "graph_grid",
+      "idempotency_key": "command_0001",
+      "instruments": [
+        "ETH-USDT"
+      ],
+      "timeframe_ms": 60000,
+      "start_ms": 0,
+      "end_ms": 6000000,
+      "costs": {
+        "maker_fee_bps": 0,
+        "taker_fee_bps": 0,
+        "slippage_bps": 0,
+        "funding_mode": "zero_assumption"
+      },
+      "data_mode": "counterfactual",
+      "input": {
+        "kind": "pinned_dataset",
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "graph_signal": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "median",
+              "op": "rolling_quantile",
+              "input": "close",
+              "period": 5,
+              "quantile_bps": 5000
+            },
+            {
+              "id": "above_median",
+              "op": "greater_than_series",
+              "input": "close",
+              "other": "median"
+            }
+          ],
+          "result_steps": [
+            "above_median"
+          ]
+        },
+        "signal_step": "above_median",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      },
+      "variants": [
+        {
+          "id": "low",
+          "overrides": [
+            {
+              "step_id": "median",
+              "parameter": {
+                "kind": "quantile_bps",
+                "value": 0
+              }
+            }
+          ]
+        },
+        {
+          "id": "high",
+          "overrides": [
+            {
+              "step_id": "median",
+              "parameter": {
+                "kind": "quantile_bps",
+                "value": 10000
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "graph_grid",
+        "idempotency_key": "command_0001",
+        "instruments": [
+          "ETH-USDT"
+        ],
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 6000000,
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 0,
+          "slippage_bps": 0,
+          "funding_mode": "zero_assumption"
+        },
+        "data_mode": "counterfactual",
+        "input": {
+          "kind": "pinned_dataset",
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "graph_signal": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "median",
+                "op": "rolling_quantile",
+                "input": "close",
+                "period": 5,
+                "quantile_bps": 5000
+              },
+              {
+                "id": "above_median",
+                "op": "greater_than_series",
+                "input": "close",
+                "other": "median"
+              }
+            ],
+            "result_steps": [
+              "above_median"
+            ]
+          },
+          "signal_step": "above_median",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "variants": [
+          {
+            "id": "bad",
+            "overrides": [
+              {
+                "step_id": "median",
+                "parameter": {
+                  "kind": "quantile_bps",
+                  "value": 10001
+                }
+              }
+            ]
+          }
+        ]
       }
     ]
   },

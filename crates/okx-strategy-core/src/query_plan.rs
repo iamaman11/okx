@@ -491,8 +491,8 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     use SeriesUnitRule as U;
     let input_unit = match op {
         ReturnsSeries => U::PriceOrContractsOrNativeVolume,
-        RollingMean | RollingRange | RollingQuantile | RollingZscore | RollingStddev | EmaSeries
-        | ScaleSeries | GreaterThanSeries | LessThanSeries => {
+        RollingMean | RollingRange | RollingQuantile | RollingZscore | RollingStddev
+        | EmaSeries | ScaleSeries | GreaterThanSeries | LessThanSeries => {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
         }
         RollingMax | RollingMin => U::NumericOrBoolean,
@@ -1804,9 +1804,16 @@ impl CheckedComposition {
                 SeriesOp::RollingQuantile => {
                     let mut window = RollingQuantile::new(
                         checked.step.period.expect("validated quantile period") as usize,
-                        checked.step.quantile_bps.expect("validated quantile basis points"),
+                        checked
+                            .step
+                            .quantile_bps
+                            .expect("validated quantile basis points"),
                     );
-                    input.iter().copied().map(|value| window.push(value)).collect()
+                    input
+                        .iter()
+                        .copied()
+                        .map(|value| window.push(value))
+                        .collect()
                 }
                 SeriesOp::RollingPearson => {
                     let other =
@@ -5081,7 +5088,7 @@ mod t02_t06_multisource_regression {
         .unwrap();
         let checked = CheckedComposition::compile(spec, 1_000_000).unwrap();
         assert!(checked.validate_global_budget(1_000_000).is_ok());
-        assert_eq!(series_cost_per_bar(SeriesOp::RollingZscore), 6);
+        assert_eq!(series_step_cost_per_bar(&checked.steps()[0].step), 6);
         let prices = (0..100_000)
             .map(|i| Some(1_000_000_000_000.0 + ((i * 7) % 191) as f64 * 0.25))
             .collect::<Vec<_>>();
