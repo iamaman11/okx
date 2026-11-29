@@ -284,6 +284,14 @@ if(!marketTool||marketTool.annotations?.readOnlyHint!==false||
  marketTool.annotations?.openWorldHint!==false||
  !marketTool.description.includes('screen may create job'))
  throw Error('market.screen persists Research jobs; mixed market descriptor must not claim read-only');
+const screenSchema=marketTool.inputSchema.oneOf.find((branch:any)=>
+ branch.properties?.action?.enum?.includes('screen'));
+const rollingStep=screenSchema?.properties?.composition?.properties?.steps?.items;
+if(!rollingStep?.properties?.op?.enum?.includes('rolling_quantile')||
+ rollingStep.properties.quantile_bps?.type!=='integer'||
+ rollingStep.properties.quantile_bps?.minimum!==0||
+ rollingStep.properties.quantile_bps?.maximum!==10000)
+ throw Error('tools/list must discover bounded RollingQuantile via the existing market composition');
 
 if(body.result.tools.length!==13||[firstBytes,secondBytes,thirdBytes].some(size=>size>24576-512))
  throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}`);

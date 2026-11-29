@@ -3,7 +3,8 @@ pub use crate::operation_contract::{DataAvailability, OperationEffect, Operation
 use crate::operators::{Operator, registry};
 use crate::statistics::online_bivariate::OnlineBivariateMoments as SlidingPearson;
 use crate::stream::{
-    CooldownGate, MonotoneWindow, RollingEma, RollingMean, if_else_value, scalar_value, scale_value,
+    CooldownGate, MonotoneWindow, RollingEma, RollingMean, RollingQuantile, if_else_value,
+    scalar_value, scale_value,
 };
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const QUERY_PLAN_VERSION: &str = "okx.query-plan/448.1";
 pub const COMPOSITION_VERSION: &str = "okx.market.composition/v1";
-const MAX_COMPOSITION_WORK_UNITS: u64 = 64_000_000;
+pub const MAX_COMPOSITION_WORK_UNITS: u64 = 64_000_000;
 
 #[cfg(test)]
 mod t07_t10_projected_prefix_evaluation {
@@ -394,6 +395,9 @@ pub enum NullPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum ComputeCostModel {
     LinearInSeriesLength,
+    /// A strict rolling order statistic sorts/inserts within a finite window;
+    /// the bounded period multiplies per-bar CPU work.
+    LinearInSeriesLengthTimesPeriod,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -409,6 +413,7 @@ pub enum ParameterRequirement {
     FiniteScaleFactor,
     PriorEventStepInWhen,
     BooleanConditionInWhen,
+    QuantileBasisPoints,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -486,8 +491,8 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     use SeriesUnitRule as U;
     let input_unit = match op {
         ReturnsSeries => U::PriceOrContractsOrNativeVolume,
-        RollingMean | RollingRange | RollingZscore | RollingStddev | EmaSeries | ScaleSeries
-        | GreaterThanSeries | LessThanSeries => {
+        RollingMean | RollingRange | RollingQuantile | RollingZscore | RollingStddev
+        | EmaSeries | ScaleSeries | GreaterThanSeries | LessThanSeries => {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
         }
         RollingMax | RollingMin => U::NumericOrBoolean,
@@ -508,8 +513,8 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let output_unit = match op {
         ReturnsSeries | SubtractSeries | DivideSeries => U::Ratio,
-        RollingMean | RollingMax | RollingMin | RollingRange | RollingStddev | EmaSeries
-        | ScaleSeries | AddSeries | Lag => U::SameAsInput,
+        RollingMean | RollingMax | RollingMin | RollingRange | RollingQuantile | RollingStddev
+        | EmaSeries | ScaleSeries | AddSeries | Lag => U::SameAsInput,
         RollingPearson | RollingZscore => U::Coefficient,
         And | Or | Not | GreaterThan | GreaterThanSeries | LessThan | LessThanSeries => U::Boolean,
         RisingEdge | FallingEdge | Cooldown => U::Event,
@@ -520,13 +525,15 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         RollingMean | RollingMax | RollingMin | EmaSeries | Lag | Cooldown | ForwardReturnLabel => {
             Some((1, 1000))
         }
-        RollingRange | RollingStddev | RollingZscore => Some((2, 1000)),
+        RollingRange | RollingQuantile | RollingStddev | RollingZscore => Some((2, 1000)),
         RollingPearson => Some((30, 1000)),
         _ => None,
     };
     let null_policy = match op {
         ReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
-        RollingMean | RollingMax | RollingMin => NullPolicy::StrictCompleteWindowNoForwardFill,
+        RollingMean | RollingMax | RollingMin | RollingQuantile => {
+            NullPolicy::StrictCompleteWindowNoForwardFill
+        }
         RollingRange => NullPolicy::StrictCompleteWindowNoSyntheticZero,
         RollingPearson => NullPolicy::StrictExactPairs,
         RollingZscore => NullPolicy::StrictWindowOrZeroVariance,
@@ -543,6 +550,9 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let cost_per_bar = match op {
         RollingMean => 3,
+        // The advertised factor is multiplied by the typed period at
+        // admission, not treated as a misleading constant-time operator.
+        RollingQuantile => 1,
         RollingZscore | RollingStddev => 6,
         RollingRange => 4,
         RollingPearson => 8,
@@ -569,6 +579,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         requires: match op {
             GreaterThan | LessThan => Some(ParameterRequirement::FiniteThreshold),
             ScaleSeries => Some(ParameterRequirement::FiniteScaleFactor),
+            RollingQuantile => Some(ParameterRequirement::QuantileBasisPoints),
             IfElse => Some(ParameterRequirement::BooleanConditionInWhen),
             ForwardReturnLabel => Some(ParameterRequirement::PriorEventStepInWhen),
             _ => None,
@@ -581,7 +592,11 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
             WarmupPolicy::None
         },
         null_policy,
-        compute_cost: ComputeCostModel::LinearInSeriesLength,
+        compute_cost: if op == RollingQuantile {
+            ComputeCostModel::LinearInSeriesLengthTimesPeriod
+        } else {
+            ComputeCostModel::LinearInSeriesLength
+        },
         cost_per_bar,
         causal,
         graph_backtest_supported: causal,
@@ -622,7 +637,7 @@ mod typed_operation_catalog_tests {
     #[test]
     fn all_protocol_operations_have_unique_versioned_pure_contracts() {
         let contracts = series_operation_contracts();
-        assert_eq!(contracts.len(), 26);
+        assert_eq!(contracts.len(), 27);
         assert_eq!(contracts.len(), SeriesOp::ALL.len());
         let mut ids = BTreeSet::new();
         for contract in contracts {
@@ -653,7 +668,7 @@ mod typed_operation_catalog_tests {
                 assert!(max <= 1000);
             }
         }
-        assert_eq!(ids.len(), 26);
+        assert_eq!(ids.len(), 27);
     }
 
     #[test]
@@ -664,6 +679,7 @@ mod typed_operation_catalog_tests {
             ("rolling_max", "strict_complete_window_no_forward_fill"),
             ("rolling_min", "strict_complete_window_no_forward_fill"),
             ("rolling_range", "strict_complete_window_no_synthetic_zero"),
+            ("rolling_quantile", "strict_complete_window_no_forward_fill"),
             ("rolling_pearson", "strict_exact_pairs"),
             ("rolling_zscore", "strict_window_or_zero_variance"),
             ("rolling_stddev", "strict_window_zero_for_constant"),
@@ -703,7 +719,14 @@ mod typed_operation_catalog_tests {
                 published["source_requirement"],
                 "declared_exact_event_time_no_forward_fill"
             );
-            assert_eq!(published["compute_cost"], "linear_in_series_length");
+            assert_eq!(
+                published["compute_cost"],
+                if id == "rolling_quantile" {
+                    "linear_in_series_length_times_period"
+                } else {
+                    "linear_in_series_length"
+                }
+            );
             assert_eq!(
                 published["time_basis"],
                 if contract.causal {
@@ -761,6 +784,9 @@ mod typed_operation_catalog_tests {
                 }
                 if let Some(period) = contract.period_min {
                     probe["period"] = json!(period);
+                }
+                if op == SeriesOp::RollingQuantile {
+                    probe["quantile_bps"] = json!(5000);
                 }
                 if matches!(op, SeriesOp::GreaterThan | SeriesOp::LessThan) {
                     probe["threshold"] = json!(0.0);
@@ -901,6 +927,27 @@ impl CheckedComposition {
         self.estimated_cells
     }
 
+    /// Conservative native CPU work for the already checked declaration over
+    /// a different bounded grid length. Unlike `estimated_cells`, this also
+    /// accounts for the O(period) rolling-quantile sorted-window update.
+    /// Reused by the single-graph and aggregate GraphGrid admission gates.
+    pub fn estimated_work_units(&self, total_bars: u64) -> Result<u64, String> {
+        let mut work = 0u64;
+        for checked in &self.steps {
+            work = work
+                .checked_add(
+                    total_bars
+                        .checked_mul(series_step_cost_per_bar(&checked.step))
+                        .ok_or("composition:WORK_OVERFLOW")?,
+                )
+                .ok_or("composition:WORK_OVERFLOW")?;
+            if work > MAX_COMPOSITION_WORK_UNITS {
+                return Err("composition:WORK_LIMIT".into());
+            }
+        }
+        Ok(work)
+    }
+
     /// Inspect only the transitive projection closure: unused declarations
     /// neither fetch sources nor allocate their columns at execution time.
     pub fn uses_source(&self, source: &str) -> bool {
@@ -1026,6 +1073,13 @@ impl CheckedComposition {
             } else if step.factor.is_some() {
                 return Err(format!("{path}.factor:UNEXPECTED"));
             }
+            if step.op == SeriesOp::RollingQuantile {
+                if !step.quantile_bps.is_some_and(|bps| bps <= 10_000) {
+                    return Err(format!("{path}.quantile_bps:REQUIRED_0..10000"));
+                }
+            } else if step.quantile_bps.is_some() {
+                return Err(format!("{path}.quantile_bps:UNEXPECTED"));
+            }
             if step.other.is_some()
                 && !matches!(
                     step.op,
@@ -1104,7 +1158,10 @@ impl CheckedComposition {
                     .is_some_and(|(min, max)| (min..=max).contains(&period))
             });
             let output_unit = match step.op {
-                SeriesOp::RollingZscore | SeriesOp::RollingStddev | SeriesOp::RollingRange => {
+                SeriesOp::RollingZscore
+                | SeriesOp::RollingStddev
+                | SeriesOp::RollingRange
+                | SeriesOp::RollingQuantile => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
                             "{path}.input:UNIT_MISMATCH:expected=numeric_series:actual={}",
@@ -1403,9 +1460,10 @@ impl CheckedComposition {
                 }
             };
             debug_assert!(contract.output_unit.accepts(output_unit, Some(input_unit)));
-            // Rolling mean is a true sliding window: the cost does not grow
-            // with period. Count add/remove/emit, not O(window) rescans.
-            let cost_per_bar = series_cost_per_bar(step.op);
+            // Most rolling operators have O(1) incremental state. Quantile
+            // maintains a sorted finite window and admits explicit O(period)
+            // work before allocating/evaluating any input columns.
+            let cost_per_bar = series_step_cost_per_bar(&step);
             estimated_work = estimated_work
                 .checked_add(
                     total_bars
@@ -1454,20 +1512,7 @@ impl CheckedComposition {
         if cells > 8_000_000 {
             return Err("composition:CELLS_LIMIT".into());
         }
-        let mut work = 0u64;
-        for checked in &self.steps {
-            let cost = series_cost_per_bar(checked.step.op);
-            work = work
-                .checked_add(
-                    total_bars
-                        .checked_mul(cost)
-                        .ok_or("composition:WORK_OVERFLOW")?,
-                )
-                .ok_or("composition:WORK_OVERFLOW")?;
-            if work > MAX_COMPOSITION_WORK_UNITS {
-                return Err("composition:WORK_LIMIT".into());
-            }
-        }
+        self.estimated_work_units(total_bars)?;
         if source_buffer_count(&self.steps) > 1
             && total_bars
                 .checked_mul(self.steps.len() as u64 + source_buffer_count(&self.steps))
@@ -1756,6 +1801,20 @@ impl CheckedComposition {
                     input,
                     checked.step.period.expect("validated range period") as usize,
                 ),
+                SeriesOp::RollingQuantile => {
+                    let mut window = RollingQuantile::new(
+                        checked.step.period.expect("validated quantile period") as usize,
+                        checked
+                            .step
+                            .quantile_bps
+                            .expect("validated quantile basis points"),
+                    );
+                    input
+                        .iter()
+                        .copied()
+                        .map(|value| window.push(value))
+                        .collect()
+                }
                 SeriesOp::RollingPearson => {
                     let other =
                         &values[checked.step.other.as_ref().expect("validated second input")];
@@ -2054,7 +2113,8 @@ impl CheckedComposition {
             SeriesOp::RollingMean
             | SeriesOp::RollingMax
             | SeriesOp::RollingMin
-            | SeriesOp::RollingRange => {
+            | SeriesOp::RollingRange
+            | SeriesOp::RollingQuantile => {
                 let period = step.period.expect("validated window") as usize;
                 if at + 1 < period {
                     return cause("WARMUP");
@@ -2157,13 +2217,24 @@ fn source_buffer_count(steps: &[CheckedSeriesStep]) -> u64 {
         .count() as u64
 }
 
-fn series_cost_per_bar(op: SeriesOp) -> u64 {
-    series_operation_contract(op).cost_per_bar
+fn series_step_cost_per_bar(step: &SeriesStep) -> u64 {
+    let contract = series_operation_contract(step.op);
+    if contract.compute_cost == ComputeCostModel::LinearInSeriesLengthTimesPeriod {
+        // The compiler guarantees an explicit bounded period. Invalid plans
+        // are never executable; `u64::MAX` also fails closed on raw metadata.
+        u64::from(step.period.unwrap_or(u16::MAX))
+    } else {
+        contract.cost_per_bar
+    }
 }
 
 #[cfg(test)]
 #[path = "tests/typed_series_algebra.rs"]
 mod typed_series_algebra_tests;
+
+#[cfg(test)]
+#[path = "tests/typed_rolling_quantile.rs"]
+mod typed_rolling_quantile_tests;
 
 #[cfg(test)]
 #[path = "tests/typed_logic_composition.rs"]
@@ -3874,6 +3945,7 @@ mod tests {
                 input: "close".into(),
                 other: None,
                 period: None,
+                quantile_bps: None,
                 threshold: None,
                 when: None,
             },
@@ -3912,6 +3984,7 @@ mod tests {
                     op: SeriesOp::ReturnsSeries,
                     input: "close".into(),
                     period: None,
+                    quantile_bps: None,
                     threshold: None,
                     when: None,
                     other: None,
@@ -3922,6 +3995,7 @@ mod tests {
                     op: SeriesOp::RollingMean,
                     input: "r1".into(),
                     period: Some(2),
+                    quantile_bps: None,
                     threshold: None,
                     when: None,
                     other: None,
@@ -3970,6 +4044,7 @@ mod tests {
                 op: SeriesOp::ReturnsSeries,
                 input: "open_interest".into(),
                 period: None,
+                quantile_bps: None,
                 threshold: None,
                 when: None,
                 other: None,
@@ -3980,6 +4055,7 @@ mod tests {
                 op: SeriesOp::RollingMean,
                 input: "funding_rate".into(),
                 period: Some(2),
+                quantile_bps: None,
                 threshold: None,
                 when: None,
                 other: None,
@@ -3990,6 +4066,7 @@ mod tests {
                 op: SeriesOp::And,
                 input: "dead_oi".into(),
                 period: None,
+                quantile_bps: None,
                 threshold: None,
                 when: None,
                 other: Some("dead_funding".into()),
@@ -4076,6 +4153,7 @@ mod tests {
             op: SeriesOp::RollingMean,
             input: "r1".into(),
             period: Some(3),
+            quantile_bps: None,
             threshold: None,
             when: None,
             other: None,
@@ -4195,6 +4273,7 @@ mod tests {
             op: SeriesOp::ForwardReturnLabel,
             input: "close".into(),
             period: Some(2),
+            quantile_bps: None,
             threshold: None,
             when: Some("event".into()),
             other: None,
@@ -4205,6 +4284,7 @@ mod tests {
             op: SeriesOp::Or,
             input: "positive".into(),
             period: None,
+            quantile_bps: None,
             threshold: None,
             when: None,
             other: Some("outcome".into()),
@@ -4225,6 +4305,7 @@ mod tests {
                     op: SeriesOp::RollingMean,
                     input: "close".into(),
                     period: Some(1),
+                    quantile_bps: None,
                     threshold: None,
                     when: None,
                     other: None,
@@ -4284,6 +4365,7 @@ mod tests {
             op,
             input: input.into(),
             period,
+            quantile_bps: None,
             threshold,
             when: when.map(str::to_owned),
             other: None,
@@ -4393,6 +4475,7 @@ mod tests {
             op: SeriesOp::GreaterThan,
             input: "outcome".into(),
             period: None,
+            quantile_bps: None,
             threshold: Some(0.0),
             when: None,
             other: None,
@@ -4977,6 +5060,7 @@ mod t02_t06_multisource_regression {
             op: SeriesOp::RollingZscore,
             input: "above".into(),
             period: Some(2),
+            quantile_bps: None,
             threshold: None,
             when: None,
             other: None,
@@ -5004,7 +5088,7 @@ mod t02_t06_multisource_regression {
         .unwrap();
         let checked = CheckedComposition::compile(spec, 1_000_000).unwrap();
         assert!(checked.validate_global_budget(1_000_000).is_ok());
-        assert_eq!(series_cost_per_bar(SeriesOp::RollingZscore), 6);
+        assert_eq!(series_step_cost_per_bar(&checked.steps()[0].step), 6);
         let prices = (0..100_000)
             .map(|i| Some(1_000_000_000_000.0 + ((i * 7) % 191) as f64 * 0.25))
             .collect::<Vec<_>>();

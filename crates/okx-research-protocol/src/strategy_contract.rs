@@ -164,6 +164,7 @@ impl GraphFragment {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphParameterValue {
     Period { value: u16 },
+    QuantileBps { value: u16 },
     Threshold { value: f64 },
     Factor { value: f64 },
 }
@@ -172,6 +173,7 @@ impl GraphParameterValue {
     fn field(self) -> &'static str {
         match self {
             Self::Period { .. } => "period",
+            Self::QuantileBps { .. } => "quantile_bps",
             Self::Threshold { .. } => "threshold",
             Self::Factor { .. } => "factor",
         }
@@ -223,6 +225,13 @@ impl GraphVariant {
             match parameter.parameter {
                 GraphParameterValue::Period { value } if step.period.is_some() => {
                     step.period = Some(value);
+                }
+                GraphParameterValue::QuantileBps { value }
+                    if step.op == SeriesOp::RollingQuantile
+                        && step.quantile_bps.is_some()
+                        && value <= 10_000 =>
+                {
+                    step.quantile_bps = Some(value);
                 }
                 GraphParameterValue::Threshold { value }
                     if step.threshold.is_some() && value.is_finite() =>
@@ -322,6 +331,11 @@ impl GraphSignalSpec {
                     "graph_signal.graph.steps[{index}].period:OUT_OF_RANGE"
                 ));
             }
+            if step.quantile_bps.is_some_and(|quantile| quantile > 10_000) {
+                return Err(format!(
+                    "graph_signal.graph.steps[{index}].quantile_bps:OUT_OF_RANGE"
+                ));
+            }
             if step
                 .threshold
                 .is_some_and(|threshold| !threshold.is_finite())
@@ -369,6 +383,10 @@ pub struct SeriesStep {
     pub input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u16>,
+    /// Deterministic quantile in basis points (0=min, 10_000=max), only for
+    /// `rolling_quantile`; no implicit floating-point percentile parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantile_bps: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
     /// Finite, dimensionless multiplier for `scale_series` only.
@@ -388,6 +406,7 @@ pub enum SeriesOp {
     RollingMax,
     RollingMin,
     RollingRange,
+    RollingQuantile,
     RollingPearson,
     RollingZscore,
     RollingStddev,
@@ -415,12 +434,13 @@ impl SeriesOp {
     /// The finite protocol catalog. Both Research capabilities and the
     /// compiled operator contracts enumerate this list; there is no worker-
     /// maintained second inventory of spellings or supported operations.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::ReturnsSeries,
         Self::RollingMean,
         Self::RollingMax,
         Self::RollingMin,
         Self::RollingRange,
+        Self::RollingQuantile,
         Self::RollingPearson,
         Self::RollingZscore,
         Self::RollingStddev,
@@ -465,6 +485,55 @@ mod tests {
         assert_eq!(
             StrategyParameters::Ema(EmaParameters { fast: 2, slow: 5 }).warmup_for("ema_cross_v1"),
             Ok(5)
+        );
+    }
+
+    #[test]
+    fn quantile_parameter_is_typed_and_can_only_override_an_existing_quantile() {
+        let graph: GraphSignalSpec = serde_json::from_value(serde_json::json!({
+            "version":GRAPH_SIGNAL_VERSION,
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                {"id":"upper","op":"rolling_quantile","input":"close",
+                    "period":20,"quantile_bps":7500},
+                {"id":"entry","op":"greater_than_series","input":"close","other":"upper"}
+            ],"result_steps":["entry"]},
+            "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
+        }))
+        .unwrap();
+        let variant: GraphVariant = serde_json::from_value(serde_json::json!({
+            "id":"p90","overrides":[{"step_id":"upper",
+                "parameter":{"kind":"quantile_bps","value":9000}}]
+        }))
+        .unwrap();
+        let updated = variant.instantiate(&graph).unwrap();
+        assert_eq!(updated.graph.steps[0].quantile_bps, Some(9000));
+        assert_eq!(graph.graph.steps[0].quantile_bps, Some(7500));
+        assert_eq!(updated.graph.steps[1].quantile_bps, None);
+        assert_eq!(SeriesOp::ALL.len(), 27);
+
+        let mut invalid = graph.clone();
+        invalid.graph.steps[0].quantile_bps = Some(10_001);
+        assert_eq!(
+            invalid.validate_structure().unwrap_err(),
+            "graph_signal.graph.steps[0].quantile_bps:OUT_OF_RANGE"
+        );
+        let wrong_step: GraphVariant = serde_json::from_value(serde_json::json!({
+            "id":"invalid","overrides":[{"step_id":"entry",
+                "parameter":{"kind":"quantile_bps","value":4000}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            wrong_step.instantiate(&graph).unwrap_err(),
+            "graph_grid.variant.override:INCOMPATIBLE_PARAMETER"
+        );
+        let excessive: GraphVariant = serde_json::from_value(serde_json::json!({
+            "id":"invalid","overrides":[{"step_id":"upper",
+                "parameter":{"kind":"quantile_bps","value":10_001}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            excessive.instantiate(&graph).unwrap_err(),
+            "graph_grid.variant.override:INCOMPATIBLE_PARAMETER"
         );
     }
 

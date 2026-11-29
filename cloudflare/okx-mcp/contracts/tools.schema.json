@@ -599,6 +599,7 @@
                             "rolling_max",
                             "rolling_min",
                             "rolling_range",
+                            "rolling_quantile",
                             "rolling_pearson",
                             "rolling_zscore",
                             "rolling_stddev",
@@ -630,6 +631,11 @@
                         },
                         "period": {
                           "$ref": "#/$defs/y"
+                        },
+                        "quantile_bps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000
                         },
                         "threshold": {
                           "type": "number"
@@ -1889,6 +1895,7 @@
                             "rolling_max",
                             "rolling_min",
                             "rolling_range",
+                            "rolling_quantile",
                             "rolling_pearson",
                             "rolling_zscore",
                             "rolling_stddev",
@@ -1921,6 +1928,11 @@
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 1000
+                        },
+                        "quantile_bps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000
                         },
                         "threshold": {
                           "type": "number"

@@ -991,6 +991,7 @@ fn t05_composition_reuses_closed_candles_and_projects_a_distinct_ratio() {
                 op: okx_analysis::query_plan::SeriesOp::ReturnsSeries,
                 input: "close".into(),
                 period: None,
+                quantile_bps: None,
                 threshold: None,
                 when: None,
                 other: None,
@@ -1001,6 +1002,7 @@ fn t05_composition_reuses_closed_candles_and_projects_a_distinct_ratio() {
                 op: okx_analysis::query_plan::SeriesOp::RollingMean,
                 input: "r1".into(),
                 period: Some(2),
+                quantile_bps: None,
                 threshold: None,
                 when: None,
                 other: None,
@@ -1108,6 +1110,82 @@ fn t15_public_window_extrema_share_candle_source_and_preserve_units() {
     assert_eq!(partial["quality"], "partial");
     assert!(partial["metrics"]["upper"].is_null());
     assert!(partial["metrics"]["lower"].is_null());
+}
+#[test]
+fn rolling_quantile_type7_median_and_iqr_use_existing_market_candle_path() {
+    let mut query = request(vec!["returns"]);
+    query.start_ms = 0;
+    query.end_ms = 300_000;
+    query.composition = Some(Box::new(
+        serde_json::from_value(json!({
+            "version":"okx.market.composition/v1",
+            "steps":[
+                {"id":"q0","op":"rolling_quantile","input":"close","period":4,"quantile_bps":0},
+                {"id":"q25","op":"rolling_quantile","input":"close","period":4,"quantile_bps":2500},
+                {"id":"median","op":"rolling_quantile","input":"close","period":4,"quantile_bps":5000},
+                {"id":"q75","op":"rolling_quantile","input":"close","period":4,"quantile_bps":7500},
+                {"id":"q100","op":"rolling_quantile","input":"close","period":4,"quantile_bps":10000},
+                {"id":"negative_q25","op":"scale_series","input":"q25","factor":-1},
+                {"id":"iqr","op":"add_series","input":"q75","other":"negative_q25"}
+            ],
+            "result_steps":["q0","q25","median","q75","q100","iqr"]
+        }))
+        .unwrap(),
+    ));
+    let checked = planner::AnalysisPlan::compile_market(&query).unwrap();
+    assert_eq!(
+        checked.sources,
+        vec![okx_analysis::query_plan::Source::Candles]
+    );
+    let mut fixture = row();
+    fixture.bars = Ok(Arc::new(
+        [10.0, 7.0, 1.0, 5.0, 3.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, close)| Bar {
+                time: i as u64 * 60_000,
+                open: close,
+                high: close,
+                low: close,
+                close,
+                volume: 1.0,
+                funding_rate: None,
+            })
+            .collect(),
+    ));
+    // Last complete window is [7,1,5,3]. Sorted [1,3,5,7] yields
+    // Type-7 ranks (period-1)*bps/10000, interpolated between neighbors.
+    let mut gap_fixture = row();
+    gap_fixture.bars = fixture.bars.clone();
+    let result =
+        compute_row_checked(fixture, &query, None, checked.composition.as_ref(), true).unwrap();
+    for (id, expected) in [
+        ("q0", 1.0),
+        ("q25", 2.5),
+        ("median", 4.0),
+        ("q75", 5.5),
+        ("q100", 7.0),
+        ("iqr", 3.0),
+    ] {
+        assert_eq!(
+            result["metrics"][id], expected,
+            "independent Type-7 oracle {id}"
+        );
+        assert_eq!(result["units"][id], "price", "unit for {id}");
+    }
+    Arc::make_mut(gap_fixture.bars.as_mut().unwrap()).remove(2);
+    let partial = compute_row_checked(
+        gap_fixture,
+        &query,
+        None,
+        checked.composition.as_ref(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(partial["quality"], "partial");
+    for id in ["q0", "q25", "median", "q75", "q100", "iqr"] {
+        assert!(partial["metrics"][id].is_null(), "gap cannot shift {id}");
+    }
 }
 #[test]
 fn t07_event_graph_exposes_boolean_metrics_but_not_unconfirmed_future_outcomes() {
