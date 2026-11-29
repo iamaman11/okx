@@ -269,6 +269,34 @@ mod edge_lanes_tests {
         forbidden["operation"]["request"]["scenarios"] = serde_json::json!([{"id":"lookahead"}]);
         assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
     }
+
+    #[test]
+    fn oos_temporal_attribution_is_research_work_without_user_selected_windows() {
+        let wire = serde_json::json!({
+            "schema":REQUEST_SCHEMA,
+            "request_id":"oos_temporal_edge_01",
+            "account":null,
+            "operation":{
+                "type":"research",
+                "request":{
+                    "action":"graph_grid_oos_temporal_attribution",
+                    "idempotency_key":"oos_temporal_01",
+                    "source":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}
+                }
+            }
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::GraphGridOosTemporalAttribution { .. })
+        ));
+
+        let mut forbidden = wire;
+        forbidden["operation"]["request"]["segment_count"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
+    }
 }
 
 impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
@@ -306,6 +334,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::GraphGridOosCostStress { .. },
             } => {
                 request.validate_graph_grid_oos_cost_stress()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGridOosTemporalAttribution { .. },
+            } => {
+                request.validate_graph_grid_oos_temporal_attribution()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {

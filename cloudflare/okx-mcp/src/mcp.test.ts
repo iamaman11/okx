@@ -1044,6 +1044,14 @@ if(nativeOosQueued.status!=='accepted'||nativeOosQueued.job_id!=='queued_oos_cos
  nativeOosQueued.data.state!=='queued')throw Error('Derived OOS cost-stress must project as a queued async job');
 console.log('graph_grid_oos_cost_stress_queued_projection PASS');
 
+const oosTemporalFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_temporal_attribution')!;
+const nativeOosTemporalQueued=await mcpResponse('research',oosTemporalFixture.positive,
+ {schema:'okx.agent.response/v1',request_id:'queued_oos_temporal_403',status:'completed',quality:'FRESH',
+  result:{id:'queued_oos_temporal_job_403',state:'queued',progress:0},failure:null,warnings:[]});
+if(nativeOosTemporalQueued.status!=='accepted'||nativeOosTemporalQueued.job_id!=='queued_oos_temporal_job_403'||
+ nativeOosTemporalQueued.data.state!=='queued')throw Error('Derived OOS temporal attribution must project as an asynchronous queued Research job');
+console.log('graph_grid_oos_temporal_attribution_queued_projection PASS');
+
 const nativePartial=await mcpResponse('market',payloadFixtures.find(x=>x.tool==='market')!.positive,
  {schema:'okx.agent.response/v1',request_id:'partial_398',status:'completed',quality:'FRESH',
   result:{rows:[{instrument:'BTC-USDT-SWAP',quality:'partial',metrics:{returns:null}}]},failure:null,warnings:[]});

@@ -168,6 +168,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/537.graph-grid-oos-cost-stress-v1",
             "analytics/semantic/537.graph-grid-oos-cost-stress-frozen-winner-v1",
         ),
+        ResearchRequest::GraphGridOosTemporalAttribution { .. } => (
+            "analytics/537.graph-grid-oos-temporal-attribution-v1",
+            "analytics/semantic/537.graph-grid-oos-temporal-continuous-ledger-v1",
+        ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",
             "analytics/semantic/518.6.lossless-float-replay-inputs-v1",
@@ -476,6 +480,15 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGridOosTemporalAttribution { source, .. } = &request {
+            let service = self.clone();
+            let source = source.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_oos_temporal_attribution(&source)
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -498,6 +511,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGridOosCostStress {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGridOosTemporalAttribution {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -609,6 +625,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::GraphGridOosCostStress { .. }) {
                         return this.execute_graph_grid_oos_cost_stress(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGridOosTemporalAttribution { .. }) {
+                        return this.execute_graph_grid_oos_temporal_attribution(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

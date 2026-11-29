@@ -25,19 +25,19 @@ fn required<'a>(data: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(invalid)
 }
 
-struct VerifiedOosSource {
-    cost_stress_job_id: String,
-    cost_stress_root_id: String,
-    grid: graph_grid_cost_stress::VerifiedSource,
-    input_scenarios: Vec<GraphGridCostScenario>,
-    original_selected_holdout_hash: String,
+pub(super) struct VerifiedOosSource {
+    pub(super) cost_stress_job_id: String,
+    pub(super) cost_stress_root_id: String,
+    pub(super) grid: graph_grid_cost_stress::VerifiedSource,
+    pub(super) input_scenarios: Vec<GraphGridCostScenario>,
+    pub(super) original_selected_holdout_hash: String,
 }
 
 /// Historical OOS evidence remains structurally readable after the native
 /// replay version advances. All referenced manifests and variant leaves are
 /// address-verified, but *none* of the archived scores is replayed with a
 /// different kernel or advertised as a current-version semantic proof.
-fn verify_archived_oos_source(
+pub(super) fn verify_archived_oos_source(
     service: &AnalyticsService,
     root: &Value,
     report: &Value,
@@ -145,7 +145,7 @@ fn verify_archived_oos_source(
 }
 
 impl AnalyticsService {
-    fn verified_oos_cost_stress_source(
+    pub(super) fn verified_oos_cost_stress_source(
         &self,
         reference: &CompareResultRef,
     ) -> Result<VerifiedOosSource, String> {
