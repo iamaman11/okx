@@ -55,6 +55,9 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     }
     | ResearchRequest::PairResidualStudy {
         primary, secondary, ..
+    }
+    | ResearchRequest::SpotPortfolioBacktest {
+        primary, secondary, ..
     } = request
     {
         // Two individually verified immutable ports share the same memory

@@ -242,6 +242,18 @@ pub struct GraphGridCostScenario {
 pub const JOINT_ANALYSIS_VERSION: &str = "okx.research.joint-series/v1";
 pub const JOINT_GRAPH_STUDY_VERSION: &str = "okx.research.joint-graph-study/v1";
 pub const PAIR_RESIDUAL_STUDY_VERSION: &str = "okx.research.pair-residual-study/v1";
+pub const SPOT_PORTFOLIO_BACKTEST_VERSION: &str = "okx.research.spot-portfolio-backtest/v1";
+
+/// Targets are locked at an earlier bar close, then applied at the following
+/// open. Long-only cash-backed SPOT shares cannot express margin, borrow or
+/// a live execution instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpotPortfolioTarget {
+    pub decision_ms: u64,
+    pub primary_bps: u16,
+    pub secondary_bps: u16,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -782,6 +794,18 @@ pub enum ResearchRequest {
         model: PairResidualModel,
         data_mode: ResearchDataMode,
     },
+    /// P1-B1: one cash account and two same-quote, long-only pinned SPOT
+    /// sources. Pure counterfactual next-open ledger, never financial SQLite.
+    SpotPortfolioBacktest {
+        idempotency_key: String,
+        primary: JointPinnedPort,
+        secondary: JointPinnedPort,
+        initial_cash_exact: String,
+        taker_fee_bps: u16,
+        slippage_bps: u16,
+        targets: Vec<SpotPortfolioTarget>,
+        data_mode: ResearchDataMode,
+    },
     Grid {
         idempotency_key: String,
         instruments: Vec<String>,
@@ -932,6 +956,65 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_spot_portfolio_backtest(&self) -> Result<(), String> {
+        let Self::SpotPortfolioBacktest {
+            idempotency_key, primary, secondary, initial_cash_exact,
+            taker_fee_bps, slippage_bps, targets, data_mode,
+        } = self else { return Err("INVALID_RESEARCH_REQUEST".into()); };
+        const SCOPE: &str = "research.spot_portfolio_backtest";
+        validate_joint_ports("spot_portfolio_backtest",
+            idempotency_key, primary, secondary,
+            &JointJoinPolicy::ExactClosed, *data_mode)?;
+        if primary.instrument == secondary.instrument
+            || primary.instrument.split_once('-').map(|(base, _)| base)
+                == secondary.instrument.split_once('-').map(|(base, _)| base)
+        {
+            return Err(format!("{SCOPE}.instruments:DUPLICATE_BASE"));
+        }
+        if primary.instrument.split_once('-').map(|(_, quote)| quote)
+            != secondary.instrument.split_once('-').map(|(_, quote)| quote)
+        {
+            return Err(format!("{SCOPE}.quote_currency:FX_REQUIRED"));
+        }
+        if primary.timeframe_ms != secondary.timeframe_ms
+            || primary.start_ms != secondary.start_ms || primary.end_ms != secondary.end_ms
+        {
+            return Err(format!("{SCOPE}.range:EXACT_ALIGNMENT_REQUIRED"));
+        }
+        let bars = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
+        if !(2..=20_000).contains(&bars)
+            || bars.checked_mul(2).is_none_or(|work| work > 40_000)
+        {
+            return Err(format!("{SCOPE}.range:RESOURCE_LIMIT"));
+        }
+        let cash = initial_cash_exact.parse::<f64>().ok()
+            .filter(|value| value.is_finite() && *value <= 1_000_000_000.0);
+        if !is_positive_decimal(initial_cash_exact) || initial_cash_exact.len() > 24
+            || cash.is_none()
+            || initial_cash_exact.split('.').nth(1).is_some_and(|digits| digits.len() > 12)
+        {
+            return Err(format!("{SCOPE}.initial_cash_exact:INVALID"));
+        }
+        if *taker_fee_bps > 1000 || *slippage_bps > 1000 {
+            return Err(format!("{SCOPE}.costs:OUT_OF_RANGE"));
+        }
+        if !(1..=16).contains(&targets.len()) {
+            return Err(format!("{SCOPE}.targets:INVALID_COUNT"));
+        }
+        let first = primary.start_ms.checked_add(primary.timeframe_ms)
+            .ok_or_else(|| format!("{SCOPE}.range:OVERFLOW"))?;
+        for (index, target) in targets.iter().enumerate() {
+            if u32::from(target.primary_bps) + u32::from(target.secondary_bps) > 10_000
+                || target.decision_ms < first || target.decision_ms >= primary.end_ms
+                || (target.decision_ms - primary.start_ms) % primary.timeframe_ms != 0
+                || (index > 0 && target.decision_ms <= targets[index - 1].decision_ms)
+            {
+                return Err(format!("{SCOPE}.targets[{index}]:INVALID_DECISION_OR_WEIGHTS"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid_anchor_transfer(&self) -> Result<(), String> {
         let Self::GraphGridAnchorTransfer {
             idempotency_key,
@@ -1705,6 +1788,7 @@ impl ResearchRequest {
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::PairResidualStudy { .. } => self.validate_pair_residual_study().is_ok(),
+            Self::SpotPortfolioBacktest { .. } => self.validate_spot_portfolio_backtest().is_ok(),
             Self::Grid {
                 idempotency_key,
                 instruments,
@@ -2657,6 +2741,63 @@ mod pair_residual_study_contract_tests {
                 request.validate_pair_residual_study().unwrap_err(),
                 "research.pair_residual_study.model.beta:INVALID_DIMENSIONLESS_BETA"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod spot_portfolio_backtest_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn request() -> Value {
+        json!({
+            "action":"spot_portfolio_backtest",
+            "idempotency_key":"spot_portfolio_test_1",
+            "primary":{"instrument":"BTC-USDT","timeframe_ms":60000,
+                "start_ms":0,"end_ms":240000,"artifact_id":format!("sha256:{}", "a".repeat(64))},
+            "secondary":{"instrument":"ETH-USDT","timeframe_ms":60000,
+                "start_ms":0,"end_ms":240000,"artifact_id":format!("sha256:{}", "b".repeat(64))},
+            "initial_cash_exact":"1000.25",
+            "taker_fee_bps":10,"slippage_bps":10,
+            "targets":[{"decision_ms":60000,"primary_bps":4000,"secondary_bps":6000}],
+            "data_mode":"counterfactual"
+        })
+    }
+
+    #[test]
+    fn two_spot_cash_portfolio_has_strict_native_admission() {
+        let parsed: ResearchRequest = serde_json::from_value(request()).unwrap();
+        assert!(parsed.valid());
+        parsed.validate_spot_portfolio_backtest().unwrap();
+        let cases = [
+            ("/secondary/instrument", json!("ETH-EUR"), "quote_currency:FX_REQUIRED"),
+            ("/secondary/instrument", json!("BTC-USDT"), "instruments:DUPLICATE_BASE"),
+            ("/secondary/timeframe_ms", json!(300000), "secondary.range:NOT_ALIGNED_OR_EMPTY"),
+            ("/secondary/end_ms", json!(180000), "range:EXACT_ALIGNMENT_REQUIRED"),
+            ("/targets/0/decision_ms", json!(0), "targets[0]:INVALID_DECISION_OR_WEIGHTS"),
+            ("/targets/0/secondary_bps", json!(6001), "targets[0]:INVALID_DECISION_OR_WEIGHTS"),
+            ("/initial_cash_exact", json!("0"), "initial_cash_exact:INVALID"),
+            ("/initial_cash_exact", json!("1000000001"), "initial_cash_exact:INVALID"),
+            ("/taker_fee_bps", json!(1001), "costs:OUT_OF_RANGE"),
+            ("/data_mode", json!("historical_observed"), "data_mode:HISTORICAL_PUBLICATION_UNVERIFIED"),
+        ];
+        for (pointer, value, suffix) in cases {
+            let mut payload = request();
+            *payload.pointer_mut(pointer).unwrap() = value;
+            let parsed: ResearchRequest = serde_json::from_value(payload).unwrap();
+            let reason = parsed.validate_spot_portfolio_backtest().unwrap_err();
+            assert!(reason.contains(suffix), "{pointer}: {reason}");
+            assert!(!parsed.valid());
+        }
+        for bad in [
+            json!({"account":"private"}),
+            json!({"borrow":true}),
+            json!({"trading_authority":true}),
+        ] {
+            let mut payload = request();
+            payload.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<ResearchRequest>(payload).is_err());
         }
     }
 }

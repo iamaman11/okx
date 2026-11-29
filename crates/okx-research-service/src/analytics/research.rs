@@ -95,6 +95,10 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::SpotPortfolioBacktest { .. } => (
+            "analytics/684.p1b1.cash-backed-spot-portfolio-v1",
+            "analytics/semantic/684.p1b1.two-spot-next-open-decimal-ledger-v1",
+        ),
         ResearchRequest::PairResidualStudy {
             model: PairResidualModel::FixedReturnBeta { .. },
             ..
@@ -217,6 +221,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::PairResidualStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::SpotPortfolioBacktest {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             }
@@ -364,6 +371,9 @@ impl AnalyticsService {
             primary, secondary, ..
         }
         | ResearchRequest::PairResidualStudy {
+            primary, secondary, ..
+        }
+        | ResearchRequest::SpotPortfolioBacktest {
             primary, secondary, ..
         } = &request
         {
@@ -564,6 +574,9 @@ impl AnalyticsService {
             | ResearchRequest::PairResidualStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::SpotPortfolioBacktest {
+                idempotency_key, ..
+            }
             | ResearchRequest::Benchmark { idempotency_key } => idempotency_key.clone(),
             _ => return Err("INVALID_JOB_REQUEST".into()),
         };
@@ -652,6 +665,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::SpotPortfolioBacktest { .. }) {
+                        return this.execute_spot_portfolio_backtest(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGrid { .. }) {
                         return this.execute_graph_grid(request, cancel.clone()).await;

@@ -14,6 +14,7 @@ pub(super) enum PairStudyKind {
     Joint,
     JointGraph,
     PairResidual,
+    SpotPortfolio,
 }
 
 impl PairStudyKind {
@@ -22,6 +23,7 @@ impl PairStudyKind {
             Self::Joint => "JOINT_PRIMARY_RANGE_INVALID",
             Self::JointGraph => "JOINT_GRAPH_PRIMARY_RANGE_INVALID",
             Self::PairResidual => "PAIR_RESIDUAL_PRIMARY_RANGE_INVALID",
+            Self::SpotPortfolio => "PORTFOLIO_PRIMARY_RANGE_INVALID",
         }
     }
 
@@ -30,6 +32,7 @@ impl PairStudyKind {
             Self::Joint => "JOINT_SECONDARY_RANGE_INVALID",
             Self::JointGraph => "JOINT_GRAPH_SECONDARY_RANGE_INVALID",
             Self::PairResidual => "PAIR_RESIDUAL_SECONDARY_RANGE_INVALID",
+            Self::SpotPortfolio => "PORTFOLIO_SECONDARY_RANGE_INVALID",
         }
     }
 
@@ -38,6 +41,7 @@ impl PairStudyKind {
             Self::Joint => "JOINT_DATASET_RANGE_MISMATCH",
             Self::JointGraph => "JOINT_GRAPH_DATASET_RANGE_MISMATCH",
             Self::PairResidual => "PAIR_RESIDUAL_DATASET_RANGE_MISMATCH",
+            Self::SpotPortfolio => "PORTFOLIO_DATASET_RANGE_MISMATCH",
         }
     }
 
@@ -46,6 +50,7 @@ impl PairStudyKind {
             Self::Joint => "JOINT_ECONOMIC_BASIS_MISMATCH",
             Self::JointGraph => "JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH",
             Self::PairResidual => "PAIR_RESIDUAL_ECONOMIC_BASIS_MISMATCH",
+            Self::SpotPortfolio => "PORTFOLIO_ECONOMIC_BASIS_MISMATCH",
         }
     }
 }

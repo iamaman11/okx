@@ -74,6 +74,11 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
  ];
+ if(tool==='research'&&good.action==='spot_portfolio_backtest'){
+  good.secondary={...good.primary,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)};
+  good.initial_cash_exact='1000';good.taker_fee_bps=10;good.slippage_bps=10;
+  good.targets=[{decision_ms:60000,primary_bps:5000,secondary_bps:5000}];
+ }
  if(tool==='research'&&good.action==='economics')good.cases=[{instrument:'BTC-USDT',product:'spot',side:'long',quantity:'2',entry_price:'100',exit_price:'110',fees:{currency:'USDT',amount:'0'},funding:{currency:'USDT',amount:'0'}}];
  if(tool==='portfolio'&&good.action==='scenario')good.correlations=[];
  if(tool==='trade'&&['execute','preview'].includes(good.action))good.protection={stop_distance_bps:50};
@@ -802,6 +807,30 @@ for(const [i,bad] of [
  {...compareSeed,idempotency_key:'forbidden'},
 ].entries())fail(!validTool('research',bad),`CompareResults rejects untyped or duplicate references ${i}`);
 const joint=payloadFixtures.find(x=>x.tool==='research'&&x.action==='joint_analysis')!.positive;
+const portfolio=payloadFixtures.find(x=>x.tool==='research'&&x.action==='spot_portfolio_backtest')!.positive;
+fail(validTool('research',portfolio),'P1-B1 two-SPOT portfolio shares one bounded cash account');
+fail(isExecutionMutation('research','spot_portfolio_backtest'),
+ 'P1-B1 persistent Research job must use the standard admission boundary');
+for(const [index,bad] of [
+ {...portfolio,secondary:{...portfolio.secondary,instrument:'ETH-EUR'}},
+ {...portfolio,secondary:{...portfolio.secondary,instrument:'BTC-USDT'}},
+ {...portfolio,secondary:{...portfolio.secondary,instrument:'ETH-USDT-SWAP'}},
+ {...portfolio,secondary:{...portfolio.secondary,timeframe_ms:300000}},
+ {...portfolio,secondary:{...portfolio.secondary,end_ms:180000}},
+ {...portfolio,targets:[{decision_ms:60000,primary_bps:7000,secondary_bps:3001}]},
+ {...portfolio,targets:[{decision_ms:0,primary_bps:5000,secondary_bps:5000}]},
+ {...portfolio,targets:[{decision_ms:120000,primary_bps:5000,secondary_bps:5000}]},
+ {...portfolio,targets:[{decision_ms:60000,primary_bps:5000,secondary_bps:5000},
+                      {decision_ms:60000,primary_bps:0,secondary_bps:0}]},
+ {...portfolio,targets:[{decision_ms:60000,primary_bps:-1,secondary_bps:0}]},
+ {...portfolio,initial_cash_exact:'0'},
+ {...portfolio,initial_cash_exact:'1000000001'},
+ {...portfolio,slippage_bps:1001},
+ {...portfolio,data_mode:'historical_observed'},
+ {...portfolio,account:'forbidden'},
+ {...portfolio,borrow:true},
+ {...portfolio,trading_authority:true},
+ ].entries())fail(!validTool('research',bad),`P1-B1 rejects false portfolio/source/authority claim ${index}`);
 fail(validTool('research',joint),'P1-A joint descriptive study is strictly typed');
 fail(isExecutionMutation('research','joint_analysis'),'durable joint study is a Research job');
 const modified=(port:any,change:Record<string,unknown>)=>({...port,...change});
@@ -1128,8 +1157,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.404',
- 'model-visible OOS multi-period robustness requires a new MCP contract release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.405',
+ 'model-visible two-SPOT portfolio ledger requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])

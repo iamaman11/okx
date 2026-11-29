@@ -41,6 +41,8 @@ mod resource_observation;
 mod result;
 mod result_integrity;
 mod result_reexecution;
+mod spot_portfolio;
+mod spot_portfolio_result;
 pub mod sources;
 mod strategy_signal;
 
@@ -243,6 +245,8 @@ impl AnalyticsService {
             request.validate_joint_graph_study()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
             request.validate_pair_residual_study()?;
+        } else if matches!(&request, ResearchRequest::SpotPortfolioBacktest { .. }) {
+            request.validate_spot_portfolio_backtest()?;
         } else if !request.valid() {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
@@ -950,6 +954,28 @@ fn research_capabilities() -> Value {
             "semantic_reexecution_verified":false,
             "model_next_open_replay":false,
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
+        },
+        "spot_portfolio_backtest":{
+            "action":"spot_portfolio_backtest",
+            "version":okx_research_protocol::analytics::SPOT_PORTFOLIO_BACKTEST_VERSION,
+            "input":"two_sha256_pinned_same_quote_spot_ohlcv_sources",
+            "replay":"prior_completed_close_target_applied_at_next_open",
+            "positions":"two_long_only_unlevered_base_assets_and_one_shared_quote_cash_account",
+            "target_units":"basis_points_of_pretrade_equity_sum_lte_10000",
+            "costs":"conservative_taker_fee_bps_and_slippage_bps_explicit",
+            "cash_negative_allowed":false,
+            "borrowing":false,
+            "shorting":false,
+            "fx_conversion":false,
+            "max_bars_per_source":20000,
+            "max_targets":16,
+            "available_result_views":["summary","trades","equity","export"],
+            "max_result_page_rows":50,
+            "immutable_ledger_evidence":true,
+            "semantic_reexecution_verified":false,
+            "historical_publication_verified":false,
+            "data_mode":"counterfactual",
+            "trading_authority":false,
         },
         "pair_residual_study":{
             "action":"pair_residual_study",
