@@ -127,10 +127,15 @@ fn verify_archived_stress_source(
         return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
-    let count = selection["candidates"].as_array().ok_or_else(invalid)?.len();
+    let count = selection["candidates"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .len();
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
-            &service.artifacts, &grid, index,
+            &service.artifacts,
+            &grid,
+            index,
         )?;
         if lineage.leaf["code_version"] != expected_replay_version {
             return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
@@ -172,7 +177,9 @@ impl AnalyticsService {
         let ranked_leaves = selection["candidates"].as_array().ok_or_else(invalid)?;
         for index in 0..ranked_leaves.len() {
             let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
-                &self.artifacts, &root, index,
+                &self.artifacts,
+                &root,
+                index,
             )?;
             if lineage.leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION {
                 return Err("GRAPH_GRID_COST_STRESS_REPLAY_VERSION_UNSUPPORTED".into());
@@ -446,7 +453,8 @@ pub(super) fn project(
         let mut rank_count = 0usize;
         for candidate in &ranked {
             if candidate.variant_id.is_empty()
-                || !variant_keys.insert((candidate.variant_id.clone(), candidate.graph_hash.clone()))
+                || !variant_keys
+                    .insert((candidate.variant_id.clone(), candidate.graph_hash.clone()))
                 || !candidate.sharpe.is_finite()
                 || !candidate.turnover.is_finite()
                 || candidate.turnover < 0.0
@@ -463,20 +471,27 @@ pub(super) fn project(
                 }
             }
         }
-        if expected_variants.as_ref().is_some_and(|expected| expected != &variant_keys) {
+        if expected_variants
+            .as_ref()
+            .is_some_and(|expected| expected != &variant_keys)
+        {
             return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
         }
         expected_variants = Some(variant_keys);
-        let top = ranked.first().filter(|candidate| candidate.eligible)
+        let top = ranked
+            .first()
+            .filter(|candidate| candidate.eligible)
             .map(|candidate| candidate.variant_id.as_str());
         let selected = report["baseline_selected_variant_id"].as_str();
-        let expected_rank = selected.and_then(|id| ranked.iter()
-            .find(|candidate| candidate.variant_id == id)
-            .and_then(|candidate| candidate.rank));
+        let expected_rank = selected.and_then(|id| {
+            ranked
+                .iter()
+                .find(|candidate| candidate.variant_id == id)
+                .and_then(|candidate| candidate.rank)
+        });
         if case["scenario_top_ranked_variant_id"] != json!(top)
             || case["baseline_selected_rank"] != json!(expected_rank)
-            || case["same_top_variant_as_baseline"] !=
-                json!(selected.map(|id| top == Some(id)))
+            || case["same_top_variant_as_baseline"] != json!(selected.map(|id| top == Some(id)))
         {
             return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
         }

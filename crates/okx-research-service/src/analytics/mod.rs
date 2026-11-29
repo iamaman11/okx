@@ -631,12 +631,13 @@ mod joint_graph_tests;
 #[path = "tests/graph_grid.rs"]
 mod graph_grid_tests;
 
+#[cfg(test)]
 #[path = "tests/graph_grid_cost_stress.rs"]
 mod graph_grid_cost_stress_tests;
+
 #[cfg(test)]
 #[path = "tests/graph_grid_selection.rs"]
 mod graph_grid_selection_tests;
-#[cfg(test)]
 
 #[cfg(test)]
 #[path = "tests/pair_residual.rs"]
