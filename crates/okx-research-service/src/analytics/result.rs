@@ -205,6 +205,20 @@ fn graph_grid_page(
                     (false, json!(reason))
                 }
             };
+        let grid_proof = super::graph_grid_deep_proof::verify_grid_semantics(
+            store,
+            manifest,
+            train_selection_semantic_reexecution,
+        )?;
+        let (grid_reexecution_verified, grid_reexecution_reason, grid_variants_reexecuted) =
+            match grid_proof {
+                super::graph_grid_deep_proof::GridSemanticProof::Verified {
+                    variants_reexecuted,
+                } => (true, Value::Null, variants_reexecuted),
+                super::graph_grid_deep_proof::GridSemanticProof::NotPerformed(reason) => {
+                    (false, json!(reason), 0)
+                }
+            };
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
             "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
@@ -222,10 +236,11 @@ fn graph_grid_page(
                 "source_manifest_verified":true,
                 "train_selection_semantic_reexecution_verified":train_selection_semantic_reexecution_verified,
                 "train_selection_semantic_reexecution_reason_code":train_selection_reason,
-                // The entire grid's OOS trade/equity ledgers are still not
-                // independently reexecuted by this narrow train-only proof.
-                "semantic_reexecution_verified":false,
-                "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
+                // Full proof covers all leaf train/OOS ledgers when bounded;
+                // historical venue publication time remains unproven.
+                "semantic_reexecution_verified":grid_reexecution_verified,
+                "semantic_reexecution_variants_verified":grid_variants_reexecuted,
+                "reason_code":grid_reexecution_reason,
                 "historical_publication_verified":false,
                 "page_refs_sha256":okx_research::canonical_sha256(&pages)
                     .map_err(|e|e.to_string())?,
