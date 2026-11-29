@@ -262,6 +262,18 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request.validate_graph_backtest()?;
                 Self::Research(request)
             }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGrid { .. },
+            } => {
+                request.validate_graph_grid()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::CompareResults { .. },
+            } => {
+                request.validate_compare_results()?;
+                Self::Research(request)
+            }
             ResearchOperation::Research { request } if request.valid() => Self::Research(request),
             ResearchOperation::PortfolioScenario { request } if request.valid() => {
                 Self::PortfolioScenario(request)

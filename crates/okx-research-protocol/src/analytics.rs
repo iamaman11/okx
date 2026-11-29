@@ -1,6 +1,9 @@
 //! Public compact analytics contract. No transport or financial logic.
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
-use crate::strategy_contract::{CompositionRequest, GraphSignalSpec, MissingSignalPolicy};
+use crate::strategy_contract::{
+    CompositionRequest, GraphFragment, GraphSignalSpec, GraphVariant, MAX_GRAPH_GRID_VARIANTS,
+    MissingSignalPolicy,
+};
 use okx_research_domain::numeric::is_positive_decimal;
 use serde::{Deserialize, Serialize};
 
@@ -211,6 +214,15 @@ impl GraphBacktestInput {
     pub fn is_live(&self) -> bool {
         matches!(self, Self::LiveClosedCandles)
     }
+}
+
+/// Exact immutable result identities for bounded, read-only experiment
+/// comparison. Comparing market series is a separate Market operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompareResultRef {
+    pub job_id: String,
+    pub result_id: String,
 }
 
 /// Read-only, two-port Research input. Both pages must be immutable SPOT
@@ -660,6 +672,29 @@ pub enum ResearchRequest {
         #[serde(default)]
         seed: u64,
     },
+    /// A finite batch of user-authored causal graph parameter variants over
+    /// exactly one SHA-pinned source. No live data or Engine/trading authority.
+    GraphGrid {
+        idempotency_key: String,
+        instruments: Vec<String>,
+        timeframe_ms: u64,
+        start_ms: u64,
+        end_ms: u64,
+        input: GraphBacktestInput,
+        graph_signal: GraphSignalSpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fragment: Option<GraphFragment>,
+        variants: Vec<GraphVariant>,
+        costs: ResearchCosts,
+        data_mode: ResearchDataMode,
+        #[serde(default)]
+        seed: u64,
+    },
+    /// Compare only immutable completed Research results whose provenance,
+    /// time boundaries, OOS policy and economic assumptions are compatible.
+    CompareResults {
+        results: Vec<CompareResultRef>,
+    },
     /// P1-A1: two immutable SPOT source ports, joined by closed decision time
     /// for descriptive, counterfactual analysis only. This is NOT a multi-leg
     /// replay, live signal, or proof of historical venue publication timing.
@@ -844,6 +879,100 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_graph_grid(&self) -> Result<(), String> {
+        let Self::GraphGrid {
+            idempotency_key,
+            instruments,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+            input,
+            graph_signal,
+            fragment,
+            variants,
+            costs,
+            data_mode,
+            seed,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !matches!(input, GraphBacktestInput::PinnedDataset { .. }) {
+            return Err("research.graph_grid.input:PINNED_REQUIRED".into());
+        }
+        // Single admission owner for the shared graph, economic assumptions,
+        // instrument and SHA-pinned grid. No duplicated preflight vocabulary.
+        Self::GraphBacktest {
+            idempotency_key: idempotency_key.clone(),
+            instruments: instruments.clone(),
+            timeframe_ms: *timeframe_ms,
+            start_ms: *start_ms,
+            end_ms: *end_ms,
+            input: input.clone(),
+            graph_signal: graph_signal.clone(),
+            costs: costs.clone(),
+            data_mode: *data_mode,
+            seed: *seed,
+        }
+        .validate_graph_backtest()
+        .map_err(|reason| reason.replacen("research.graph_backtest", "research.graph_grid", 1))?;
+        if !(1..=MAX_GRAPH_GRID_VARIANTS).contains(&variants.len()) {
+            return Err("research.graph_grid.variants:INVALID_COUNT".into());
+        }
+        if let Some(fragment) = fragment {
+            fragment
+                .validate_structure(graph_signal)
+                .map_err(|reason| format!("research.graph_grid.fragment:{reason}"))?;
+        }
+        // Cheap total budget is checked before any source/artifact I/O. The
+        // core compiler still validates each instantiated graph independently.
+        let bars = (end_ms - start_ms) / timeframe_ms;
+        let cells = bars
+            .checked_mul(graph_signal.graph.steps.len() as u64)
+            .and_then(|cells| cells.checked_mul(variants.len() as u64))
+            .ok_or("research.graph_grid.variants:RESOURCE_LIMIT")?;
+        if cells > 8_000_000 {
+            return Err("research.graph_grid.variants:RESOURCE_LIMIT".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut canonical_graphs = std::collections::BTreeSet::new();
+        for (index, variant) in variants.iter().enumerate() {
+            if !ids.insert(variant.id.as_str()) {
+                return Err("research.graph_grid.variants:DUPLICATE_ID".into());
+            }
+            let graph = variant
+                .instantiate(graph_signal)
+                .map_err(|reason| format!("research.graph_grid.variants[{index}]:{reason}"))?;
+            let canonical = serde_json::to_vec(&graph)
+                .map_err(|_| "research.graph_grid.variants:SERIALIZATION_FAILED")?;
+            if !canonical_graphs.insert(canonical) {
+                return Err("research.graph_grid.variants:DUPLICATE_GRAPH".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_compare_results(&self) -> Result<(), String> {
+        let Self::CompareResults { results } = self else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(2..=8).contains(&results.len()) {
+            return Err("research.compare_results.results:INVALID_COUNT".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (index, reference) in results.iter().enumerate() {
+            if !valid_job(&reference.job_id) || !valid_artifact(&reference.result_id) {
+                return Err(format!(
+                    "research.compare_results.results[{index}]:INVALID_REFERENCE"
+                ));
+            }
+            if !seen.insert((&reference.job_id, &reference.result_id)) {
+                return Err("research.compare_results.results:DUPLICATE".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
             idempotency_key,
@@ -1284,6 +1413,8 @@ impl ResearchRequest {
                     && costs.valid()
             }
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
+            Self::GraphGrid { .. } => self.validate_graph_grid().is_ok(),
+            Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::PairResidualStudy { .. } => self.validate_pair_residual_study().is_ok(),
@@ -2852,5 +2983,159 @@ mod graph_backtest_contract_tests {
                 .unwrap()
                 .valid()
         );
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn graph_grid() -> Value {
+        json!({
+            "action":"graph_grid","idempotency_key":"graph-grid-001",
+            "instruments":["BTC-USDT"],"timeframe_ms":900_000,
+            "start_ms":0,"end_ms":90_000_000,
+            "input":{"kind":"pinned_dataset","artifact_id":format!("sha256:{}", "a".repeat(64))},
+            "graph_signal":{
+                "version":"okx.graph-signal/v1",
+                "graph":{"version":"okx.market.composition/v1",
+                    "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                             {"id":"rise","op":"greater_than","input":"ret","threshold":0.0}],
+                    "result_steps":["rise"]},
+                "signal_step":"rise","target_if_true":1,"target_if_false":0,"missing":"hold"
+            },
+            "variants":(0..100).map(|index| json!({
+                "id":format!("variant_{index:03}"),
+                "overrides":[{"step_id":"rise","parameter":{"kind":"threshold","value":index as f64 / 1000.0}}]
+            })).collect::<Vec<_>>(),
+            "costs":{"maker_fee_bps":0.0,"taker_fee_bps":1.0,
+                     "slippage_bps":1.0,"funding_mode":"zero_assumption"},
+            "data_mode":"counterfactual"
+        })
+    }
+
+    #[test]
+    fn one_hundred_pinned_typed_variants_are_admitted_and_roundtrip() {
+        let wire = graph_grid();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        typed.validate_graph_grid().unwrap();
+        assert!(typed.valid());
+        let roundtrip: ResearchRequest =
+            serde_json::from_value(serde_json::to_value(&typed).unwrap()).unwrap();
+        assert_eq!(typed, roundtrip);
+        assert_eq!(
+            serde_json::to_value(typed).unwrap()["variants"],
+            wire["variants"]
+        );
+    }
+
+    #[test]
+    fn graph_grid_rejects_unsafe_or_ambiguous_variations() {
+        let cases: [(&str, Box<dyn Fn(&mut Value)>); 9] = [
+            (
+                "not pinned",
+                Box::new(|v| v["input"] = json!({"kind":"live_closed_candles"})),
+            ),
+            ("no variants", Box::new(|v| v["variants"] = json!([]))),
+            (
+                "too many",
+                Box::new(|v| {
+                    v["variants"].as_array_mut().unwrap().push(json!({
+                        "id":"variant_100","overrides":[{"step_id":"rise","parameter":{"kind":"threshold","value":0.3}}]
+                    }))
+                }),
+            ),
+            (
+                "duplicate id",
+                Box::new(|v| v["variants"][1]["id"] = json!("variant_000")),
+            ),
+            (
+                "duplicate graph",
+                Box::new(|v| {
+                    let overrides = v["variants"][0]["overrides"].clone();
+                    v["variants"][1]["overrides"] = overrides;
+                }),
+            ),
+            (
+                "nonexistent step",
+                Box::new(|v| v["variants"][0]["overrides"][0]["step_id"] = json!("missing")),
+            ),
+            (
+                "different field",
+                Box::new(|v| {
+                    v["variants"][0]["overrides"][0]["parameter"] =
+                        json!({"kind":"period","value":3})
+                }),
+            ),
+            (
+                "future label",
+                Box::new(|v| {
+                    v["graph_signal"]["graph"]["steps"][0]["op"] = json!("forward_return_label")
+                }),
+            ),
+            (
+                "work budget",
+                Box::new(|v| v["end_ms"] = json!(900_000 * 50_000u64)),
+            ),
+        ];
+        for (name, change) in cases {
+            let mut wire = graph_grid();
+            change(&mut wire);
+            assert!(
+                !serde_json::from_value::<ResearchRequest>(wire)
+                    .is_ok_and(|request| request.valid()),
+                "{name}"
+            );
+        }
+        let mut unknown = graph_grid();
+        unknown["variants"][0]["overrides"][0]["parameter"]["arbitrary_code"] = json!("x");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown).is_err());
+    }
+
+    #[test]
+    fn graph_grid_fragment_is_immutable_shape_bound_not_a_second_catalog() {
+        let mut wire = graph_grid();
+        let first_step = wire["graph_signal"]["graph"]["steps"][0].clone();
+        wire["fragment"] = json!({
+            "version":"okx.graph-fragment/v1",
+            "content_sha256":format!("sha256:{}", "b".repeat(64)),
+            "steps":[first_step]
+        });
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        typed.validate_graph_grid().unwrap();
+        wire["fragment"]["steps"][0]["input"] = json!("future_close");
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(wire)
+                .unwrap()
+                .valid()
+        );
+    }
+
+    #[test]
+    fn immutable_result_comparison_is_bounded_and_exact() {
+        let one = json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}", "b".repeat(64))});
+        let two = json!({"job_id":"c".repeat(64),"result_id":format!("sha256:{}", "d".repeat(64))});
+        let valid = json!({"action":"compare_results","results":[one.clone(),two.clone()]});
+        assert!(
+            serde_json::from_value::<ResearchRequest>(valid.clone())
+                .unwrap()
+                .valid()
+        );
+        let duplicate = json!({"action":"compare_results","results":[one.clone(),one.clone()]});
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(duplicate)
+                .unwrap()
+                .valid()
+        );
+        let bad_id = json!({"action":"compare_results","results":[one.clone(),{"job_id":"bad","result_id":format!("sha256:{}", "d".repeat(64))}]});
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(bad_id)
+                .unwrap()
+                .valid()
+        );
+        let mut unknown = valid;
+        unknown["results"][0]["script"] = json!("ignore");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown).is_err());
     }
 }

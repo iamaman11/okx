@@ -1,5 +1,13 @@
 # #580. Исходная карта разделения компонентов
 
+> **Исторический снимок, не текущий статус `main`.** Таблицы ниже относятся к
+> явно указанным прежним SHA и фиксируют этап миграции. В частности, прежние
+> `S1 DEV DEBT, UNRESOLVED`, отсутствие установленного Research-компонента и
+> manifest `v1` **не следует переносить на текущий код**. Актуальные сведения
+> о normal/build/dev/test Cargo-границах и контракте Research-only manifest
+> `v3` находятся в [COMPONENT_AND_CI_NAMES.md](COMPONENT_AND_CI_NAMES.md),
+> а порядок установки — в [windows-installation.md](windows-installation.md).
+
 Исходный `main`: `ce3238d09ff83a8a2ff19aebde060c8a93108a09` (19 Cargo packages). Первый автономный кандидат PR #581: `36add9b7a6793be24d097cacf66376a5f4f7e309` (21 package после выделения `okx-engine-domain` и `okx-research-domain`/`okx-research-protocol` и других переносов). Это **исходное и рабочее CODE-свидетельство**, не отметка о принятом установленном релизе. Полный перечень исходников закреплён в #580 §7; для приёмки обновлять точный candidate SHA/tree и Cargo closure на финальном HEAD.
 
 ### Текущее разделение и незакрытая приёмка (исходники на `78b63c3097a3d98e8aa647453cc1bbc7b7bfb7dc`)
