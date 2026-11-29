@@ -241,6 +241,31 @@ mod edge_lanes_tests {
             ResearchLane::Work
         );
     }
+
+    #[test]
+    fn oos_cost_stress_owner_route_is_work_only_and_rejects_mutable_holdout_input() {
+        let wire = serde_json::json!({
+            "schema":REQUEST_SCHEMA,
+            "request_id":"oos_cost_stress_edge_01",
+            "account":null,
+            "operation":{
+                "type":"research",
+                "request":{
+                    "action":"graph_grid_oos_cost_stress",
+                    "idempotency_key":"oos_cost_stress_01",
+                    "source":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}
+                }
+            }
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(command, ResearchCommand::Research(ResearchRequest::GraphGridOosCostStress { .. })));
+
+        let mut forbidden = wire;
+        forbidden["operation"]["request"]["scenarios"] = serde_json::json!([{"id":"lookahead"}]);
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
+    }
 }
 
 impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
@@ -272,6 +297,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::GraphGridCostStress { .. },
             } => {
                 request.validate_graph_grid_cost_stress()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGridOosCostStress { .. },
+            } => {
+                request.validate_graph_grid_oos_cost_stress()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {
