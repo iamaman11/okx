@@ -180,7 +180,8 @@ fn report(service: &AnalyticsService, root: &Value) -> (String, Value) {
 #[tokio::test]
 async fn immutable_report_binds_common_train_scores_and_order_independent_choice() {
     let (directory, service, transport, source) = source_fixture(false).await;
-    let (_, first_id) = completed(&service, grid(&source, "graph_selection_order_a", false)).await;
+    let (first_job, first_id) =
+        completed(&service, grid(&source, "graph_selection_order_a", false)).await;
     let (_, reverse_id) = completed(&service, grid(&source, "graph_selection_order_b", true)).await;
     let first: Value = service.artifacts.read_evidence_json(&first_id).unwrap();
     let reverse: Value = service.artifacts.read_evidence_json(&reverse_id).unwrap();
@@ -222,6 +223,35 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
             .unwrap(),
         first_report
     );
+    assert!(matches!(
+        super::graph_grid_selection::verify_grid_train_selection_semantics(
+            &service.artifacts,
+            &first,
+        )
+        .unwrap(),
+        super::graph_grid_selection::TrainSelectionSemanticProof::Verified
+    ));
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id: first_job,
+            cursor: None,
+            limit: 50,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(export["integrity"]["train_selection_lineage_verified"], true);
+    assert_eq!(
+        export["integrity"]["train_selection_semantic_reexecution_verified"],
+        true
+    );
+    assert_eq!(
+        export["integrity"]["train_selection_semantic_reexecution_reason_code"],
+        Value::Null
+    );
+    // This attests only the train-selection path. The entire OOS batch has
+    // not been replayed and must never inherit the narrower proof's quality.
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], false);
     assert_eq!(
         service
             .artifacts
@@ -261,6 +291,22 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
         a_report["common_train"]["train_dataset_hash"],
         b_report["common_train"]["train_dataset_hash"]
     );
+    assert!(matches!(
+        super::graph_grid_selection::verify_grid_train_selection_semantics(
+            &a_service.artifacts,
+            &a_root,
+        )
+        .unwrap(),
+        super::graph_grid_selection::TrainSelectionSemanticProof::Verified
+    ));
+    assert!(matches!(
+        super::graph_grid_selection::verify_grid_train_selection_semantics(
+            &b_service.artifacts,
+            &b_root,
+        )
+        .unwrap(),
+        super::graph_grid_selection::TrainSelectionSemanticProof::Verified
+    ));
     for (a, b) in a_report["candidates"]
         .as_array()
         .unwrap()
@@ -324,13 +370,93 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     shifted["common_train"]["start_index"] = json!(21);
     shifted["common_train"]["start_ms"] = json!(START + 21 * TF);
     let shifted_id = service.artifacts.publish_evidence(&shifted).unwrap().0;
-    let mut shifted_root = original;
+    let mut shifted_root = original.clone();
     shifted_root["selection_artifact"] = json!(shifted_id);
     assert_eq!(
         super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &shifted_root)
             .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
     );
+    // Candidate identity is unique within a grid even when duplicated JSON
+    // is hashed and published under a legitimate SHA reference.
+    let (_, mut duplicated) = report(&service, &original);
+    duplicated["candidates"][1] = duplicated["candidates"][0].clone();
+    let duplicated_id = service.artifacts.publish_evidence(&duplicated).unwrap().0;
+    let mut duplicated_root = original;
+    duplicated_root["selection_artifact"] = json!(duplicated_id);
+    assert_eq!(
+        super::graph_grid_selection::verify_grid_train_selection(
+            &service.artifacts,
+            &duplicated_root,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
+async fn independently_replayed_train_scores_reject_sha_valid_self_consistent_forgeries() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (_, root_id) = completed(
+        &service,
+        grid(&source, "graph_selection_semantic_forgery", false),
+    )
+    .await;
+    let root: Value = service.artifacts.read_evidence_json(&root_id).unwrap();
+    let (_, original) = report(&service, &root);
+    assert!(original["selected"].is_object());
+
+    // None of these modifications breaks the SHA itself: the attacker
+    // republishes a syntactically valid, content-addressed report and updates
+    // its sole root reference. The ranking and selected leaf remain coherent.
+    // Checking only order, counts, warmups and the DAG edges would accept them.
+    for field in [
+        "sharpe",
+        "turnover",
+        "trades",
+        "train_result_hash",
+        "train_dataset_hash",
+    ] {
+        let mut forged = original.clone();
+        match field {
+            "sharpe" => {
+                let value = forged["candidates"][0]["sharpe"].as_f64().unwrap();
+                forged["candidates"][0]["sharpe"] = json!(value + 1000.0);
+            }
+            "turnover" => {
+                let last = forged["candidates"].as_array().unwrap().len() - 1;
+                let value = forged["candidates"][last]["turnover"].as_f64().unwrap();
+                forged["candidates"][last]["turnover"] = json!(value + 1000.0);
+            }
+            "trades" => {
+                let value = forged["candidates"][0]["trades"].as_u64().unwrap();
+                forged["candidates"][0]["trades"] = json!(value + 1);
+            }
+            "train_result_hash" => {
+                forged["candidates"][0]["train_result_hash"] =
+                    json!(format!("sha256:{}", "0".repeat(64)));
+            }
+            "train_dataset_hash" => {
+                forged["common_train"]["train_dataset_hash"] =
+                    json!(format!("sha256:{}", "f".repeat(64)));
+            }
+            _ => unreachable!(),
+        }
+        assert_ne!(forged, original, "fixture did not change {field}");
+        let forged_id = service.artifacts.publish_evidence(&forged).unwrap().0;
+        let mut forged_root = root.clone();
+        forged_root["selection_artifact"] = json!(forged_id);
+        assert!(
+            super::graph_grid_selection::verify_grid_train_selection_semantics(
+                &service.artifacts,
+                &forged_root,
+            )
+            .is_err(),
+            "independent train replay accepted modified {field}"
+        );
+    }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }

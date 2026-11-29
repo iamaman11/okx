@@ -1,4 +1,5 @@
 import {ACTION_SCHEMAS,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation} from './execution_tools.js';
+import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
 for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario']){
@@ -813,6 +814,16 @@ console.log('strategy_capital_schema_strict_and_tools_factored PASS');
 const decisionFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='record_decision')!;
 const decision=decisionFixture.positive;
 const pinnedSelection='sha256:'+'f'.repeat(64);
+const publicResearch=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any)?.inputSchema;
+const publicDecision=publicResearch?.oneOf?.find((branch:any)=>branch.properties?.action?.const==='record_decision');
+const publicProof=publicDecision?.properties?.selection_artifact;
+const proofSchema=publicProof?.$ref=== '#/$defs/a'?publicResearch?.$defs?.a:publicProof;
+fail(!!publicDecision?.properties?.selection_artifact&&
+ !publicDecision.required?.includes('selection_artifact')&&
+ proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
+ 'public record_decision must publish an optional canonical selection proof');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.400',
+ 'model-visible selection proof requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
