@@ -60,7 +60,7 @@ fn relative_price(i: u64, mode: u64) -> f64 {
         6 => 100.0 + (t / 2.0).sin() * 3.0 + (t / 17.0).cos() * 9.0,
         7 => {
             100.0
-                + if (i / 12) % 2 == 0 {
+                + if (i / 12).is_multiple_of(2) {
                     t * 0.22
                 } else {
                     -t * 0.15

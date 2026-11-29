@@ -152,7 +152,7 @@ impl AnalyticsService {
         if timeframe == 0
             || end <= start
             || (end - start) / timeframe != total
-            || (end - start) % timeframe != 0
+            || !(end - start).is_multiple_of(timeframe)
             || lineage.leaf["graph_oos"]["holdout_range"]
                 != json!({"start_ms":oos_start,"end_ms":end})
             || lineage.leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION
