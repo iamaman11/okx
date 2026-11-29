@@ -185,12 +185,26 @@ fn graph_grid_page(
         for index in 0..total {
             graph_grid_lineage::verify_graph_grid_variant_lineage(store, manifest, index)?;
         }
-        let selection_verified = if manifest["schema"] == "okx.research.graph-grid/v2" {
-            super::graph_grid_selection::verify_grid_train_selection(store, manifest)?;
-            true
+        let selection_verified = manifest["schema"] == "okx.research.graph-grid/v2";
+        let train_selection_semantic_reexecution = if selection_verified {
+            // A bounded, fresh replay of the *common train window*, separate
+            // from the fast structural proof required by Decision/v3.
+            // Descriptive holdout ledgers are NOT semantically reexecuted.
+            super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?
         } else {
-            false
+            super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(
+                "TRAIN_SELECTION_REEXECUTION_NOT_APPLICABLE",
+            )
         };
+        let (train_selection_semantic_reexecution_verified, train_selection_reason) =
+            match train_selection_semantic_reexecution {
+                super::graph_grid_selection::TrainSelectionSemanticProof::Verified => {
+                    (true, Value::Null)
+                }
+                super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(reason) => {
+                    (false, json!(reason))
+                }
+            };
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
             "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
@@ -206,6 +220,10 @@ fn graph_grid_page(
                 "variant_lineage_verified":true,
                 "train_selection_lineage_verified":selection_verified,
                 "source_manifest_verified":true,
+                "train_selection_semantic_reexecution_verified":train_selection_semantic_reexecution_verified,
+                "train_selection_semantic_reexecution_reason_code":train_selection_reason,
+                // The entire grid's OOS trade/equity ledgers are still not
+                // independently reexecuted by this narrow train-only proof.
                 "semantic_reexecution_verified":false,
                 "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
                 "historical_publication_verified":false,
