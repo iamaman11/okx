@@ -129,6 +129,70 @@ async fn view(service: &AnalyticsService, id: &str, selected: ResearchResultView
         .unwrap()
 }
 
+async fn lagged_summary_pages(service: &AnalyticsService, id: &str, limit: u16) -> Vec<Value> {
+    let mut pages = Vec::new();
+    let mut cursor = None;
+    for _ in 0..=50 {
+        let page = service
+            .research(ResearchRequest::Result {
+                job_id: id.into(),
+                cursor: cursor.clone(),
+                limit,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap();
+        let rows = page["rows"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        assert_eq!(page["returned_rows"].as_u64(), Some(rows.len() as u64));
+        assert!(rows.len() <= limit as usize);
+        // The Edge includes a separate request/quality envelope in its 12 KiB
+        // limit, so the native projection must leave considerable headroom.
+        assert!(serde_json::to_vec(&page).unwrap().len() <= 9_000);
+        let next = page["next_cursor"].as_str().map(str::to_owned);
+        if let Some(token) = &next {
+            assert!(token.starts_with("r1."));
+            assert!(token.len() <= 512);
+        }
+        pages.push(page);
+        if next.is_none() {
+            return pages;
+        }
+        cursor = next;
+    }
+    panic!("lagged summary pagination did not terminate");
+}
+
+fn lagged_page_rows(pages: &[Value]) -> Vec<Value> {
+    pages
+        .iter()
+        .flat_map(|page| page["rows"].as_array().unwrap().iter().cloned())
+        .collect()
+}
+
+fn project_lagged_root_for_test(
+    service: &AnalyticsService,
+    job_id: &str,
+    result_id: &str,
+    root: &Value,
+) -> Result<Value, String> {
+    let signing_key = service.jobs.cursor_signing_key().unwrap();
+    pair_lagged_result::project(
+        &service.artifacts,
+        job_id,
+        result_id,
+        None,
+        root,
+        pair_lagged_result::Page {
+            root_id: result_id,
+            cursor: None,
+            limit: 50,
+            signing_key: &signing_key,
+        },
+        ResearchResultView::Summary,
+    )
+}
+
 #[tokio::test]
 async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_walk() {
     let transport = RecordedGet::new(vec![]);
@@ -336,8 +400,8 @@ async fn prior_bar_model_is_causal_and_reports_unverified_publication_time() {
     );
     assert_eq!(raw["summary"]["fit_status"], "fitted");
     assert!((raw["summary"]["fitted_beta"].as_f64().unwrap() - 1.5).abs() < 1e-9);
-    let projected = view(&service, &job_id, ResearchResultView::Summary).await;
-    for row in projected["rows"].as_array().unwrap() {
+    let projected_pages = lagged_summary_pages(&service, &job_id, 50).await;
+    for row in lagged_page_rows(&projected_pages) {
         assert!(
             row["predictor_closed_ms"].as_u64().unwrap()
                 < row["decision_closed_ms"].as_u64().unwrap()
@@ -359,33 +423,148 @@ async fn prior_bar_model_is_causal_and_reports_unverified_publication_time() {
     let mut forged = raw.clone();
     forged["summary"]["availability_basis"] = json!("real_venue_publication_proven");
     assert_eq!(
-        pair_lagged_result::project(
-            &service.artifacts,
-            &job_id,
-            &root_id,
-            None,
-            &forged,
-            None,
-            ResearchResultView::Summary
-        )
-        .unwrap_err(),
+        project_lagged_root_for_test(&service, &job_id, &root_id, &forged).unwrap_err(),
         "PAIR_LAGGED_RESULT_MANIFEST_INVALID"
     );
     let mut forged_sample = raw.clone();
     forged_sample["row_pages"][0] = json!("f".repeat(64));
     assert_eq!(
-        pair_lagged_result::project(
-            &service.artifacts,
-            &job_id,
-            &root_id,
-            None,
-            &forged_sample,
-            None,
-            ResearchResultView::Summary
-        )
-        .unwrap_err(),
+        project_lagged_root_for_test(&service, &job_id, &root_id, &forged_sample).unwrap_err(),
         "PAIR_LAGGED_RESULT_SAMPLE_INVALID"
     );
+}
+
+#[tokio::test]
+async fn lagged_120_bar_summary_is_bounded_replayable_and_cursor_authenticated() {
+    let transport = RecordedGet::new(vec![]);
+    let (_tmp, service) = artifact_job_fixtures::service_with_source(transport.client());
+    let (a, b) = paired_closes_count(120, true);
+    let primary = pin(&service, "ETH-USDT", &candles(&a));
+    let secondary = pin(&service, "BTC-USDT", &candles(&b));
+    let request = |key: &str| ResearchRequest::PairResidualStudy {
+        idempotency_key: key.into(),
+        primary: primary.clone(),
+        secondary: secondary.clone(),
+        model: PairResidualModel::LaggedReturnOlsV1 {
+            train_fraction_bps: 7_000,
+        },
+        data_mode: ResearchDataMode::Counterfactual,
+    };
+    let (job_id, root_id) = completed(&service, request("lagged-paged-120-bars")).await;
+    let raw: Value = service.artifacts.read_evidence_json(&root_id).unwrap();
+    assert_eq!(raw["sample_rows"], 36);
+    let stored_rows: Vec<Value> = service
+        .artifacts
+        .read_evidence_json(raw["row_pages"][0].as_str().unwrap())
+        .unwrap();
+    assert_eq!(stored_rows.len(), 36);
+
+    let wide_pages = lagged_summary_pages(&service, &job_id, 50).await;
+    assert!(
+        wide_pages.len() > 1,
+        "36 rows must not overflow one MCP page"
+    );
+    assert_eq!(lagged_page_rows(&wide_pages), stored_rows);
+    assert!(wide_pages.iter().all(|page| page["total_rows"] == 36));
+
+    let single_row_pages = lagged_summary_pages(&service, &job_id, 1).await;
+    assert_eq!(single_row_pages.len(), 36);
+    assert_eq!(lagged_page_rows(&single_row_pages), stored_rows);
+    assert!(
+        single_row_pages
+            .iter()
+            .all(|page| page["returned_rows"] == 1)
+    );
+
+    let signed = wide_pages[0]["next_cursor"].as_str().unwrap().to_owned();
+    let read_page = |cursor: Option<String>, view| ResearchRequest::Result {
+        job_id: job_id.clone(),
+        cursor,
+        limit: 50,
+        view,
+    };
+    let replayed = service
+        .research(read_page(Some(signed.clone()), ResearchResultView::Summary))
+        .await
+        .unwrap();
+    assert_eq!(replayed, wide_pages[1]);
+
+    let mut corrupted = signed.as_bytes().to_vec();
+    let change = signed.find('.').unwrap() + 2;
+    corrupted[change] = if corrupted[change] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    assert_eq!(
+        service
+            .research(read_page(
+                Some(String::from_utf8(corrupted).unwrap()),
+                ResearchResultView::Summary,
+            ))
+            .await
+            .unwrap_err(),
+        "INVALID_CURSOR"
+    );
+    assert_eq!(
+        service
+            .research(read_page(
+                Some("instrument:0:0".into()),
+                ResearchResultView::Summary,
+            ))
+            .await
+            .unwrap_err(),
+        "INVALID_CURSOR"
+    );
+    assert_eq!(
+        service
+            .research(read_page(Some(signed.clone()), ResearchResultView::Export))
+            .await
+            .unwrap_err(),
+        "CURSOR_MISMATCH"
+    );
+    let signing_key = service.jobs.cursor_signing_key().unwrap();
+    let exhausted = cursor::Cursor::new(
+        &job_id,
+        &root_id,
+        &root_id,
+        ResearchResultView::Summary,
+        stored_rows.len(),
+        None,
+    )
+    .encode(&signing_key)
+    .unwrap();
+    assert_eq!(
+        service
+            .research(read_page(Some(exhausted), ResearchResultView::Summary))
+            .await
+            .unwrap_err(),
+        "RESULT_CURSOR_OUT_OF_RANGE"
+    );
+
+    let (other_job, _) = completed(&service, request("lagged-paged-other-job")).await;
+    assert_ne!(job_id, other_job);
+    assert_eq!(
+        service
+            .research(ResearchRequest::Result {
+                job_id: other_job,
+                cursor: Some(signed),
+                limit: 50,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap_err(),
+        "CURSOR_MISMATCH"
+    );
+
+    let exported = view(&service, &job_id, ResearchResultView::Export).await;
+    assert_eq!(exported["integrity"]["sample_rows_checksum_verified"], true);
+    assert_eq!(exported["integrity"]["sample_rows"], 36);
+    assert_eq!(
+        exported["integrity"]["semantic_reexecution_verified"],
+        false
+    );
+    assert_eq!(exported["side_effects"], "none");
 }
 
 #[tokio::test]
@@ -405,20 +584,21 @@ async fn lagged_source_gaps_never_fill_missing_predictors_and_readback_survives_
         data_mode: ResearchDataMode::Counterfactual,
     };
     let (id, artifact) = completed(&service, request()).await;
-    let before = view(&service, &id, ResearchResultView::Summary).await;
+    let before = lagged_summary_pages(&service, &id, 50).await;
+    let before_rows = lagged_page_rows(&before);
     assert!(
-        before["summary"]["predictor_coverage"]["unavailable_predictors"]
+        before[0]["summary"]["predictor_coverage"]["unavailable_predictors"]
             .as_u64()
             .unwrap()
             > 0
     );
     assert!(
-        before["summary"]["raw_source_exact_closed_observations"]
+        before[0]["summary"]["raw_source_exact_closed_observations"]
             .as_u64()
             .unwrap()
             < N as u64
     );
-    assert!(before["rows"].as_array().unwrap().iter().any(|row| {
+    assert!(before_rows.iter().any(|row| {
         row["lagged_secondary_return"].is_null()
             && row["residual_return"].is_null()
             && row["unavailable_reason"].is_string()
@@ -430,16 +610,7 @@ async fn lagged_source_gaps_never_fill_missing_predictors_and_readback_survives_
         .unwrap();
     off_grid["summary"]["predictor_coverage"]["first_unavailable_target_ms"] = json!(first_gap + 1);
     assert_eq!(
-        pair_lagged_result::project(
-            &service.artifacts,
-            &id,
-            &artifact,
-            None,
-            &off_grid,
-            None,
-            ResearchResultView::Summary
-        )
-        .unwrap_err(),
+        project_lagged_root_for_test(&service, &id, &artifact, &off_grid).unwrap_err(),
         "PAIR_LAGGED_RESULT_MANIFEST_INVALID"
     );
     let sample_id = raw["row_pages"][0].as_str().unwrap();
@@ -453,16 +624,7 @@ async fn lagged_source_gaps_never_fill_missing_predictors_and_readback_survives_
     let mut bad_sample_root = raw.clone();
     bad_sample_root["row_pages"][0] = json!(forged_page);
     assert_eq!(
-        pair_lagged_result::project(
-            &service.artifacts,
-            &id,
-            &artifact,
-            None,
-            &bad_sample_root,
-            None,
-            ResearchResultView::Summary
-        )
-        .unwrap_err(),
+        project_lagged_root_for_test(&service, &id, &artifact, &bad_sample_root).unwrap_err(),
         "PAIR_LAGGED_RESULT_SAMPLE_INVALID"
     );
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -478,7 +640,7 @@ async fn lagged_source_gaps_never_fill_missing_predictors_and_readback_survives_
     assert_eq!(artifact, reopened_artifact);
     assert_eq!(
         before,
-        view(&reopened, &reopened_id, ResearchResultView::Summary).await
+        lagged_summary_pages(&reopened, &reopened_id, 50).await
     );
     drop(reopened);
     std::fs::remove_dir_all(root_dir).unwrap();

@@ -590,13 +590,30 @@ impl AnalyticsService {
             );
         }
         if value["kind"] == "pair_return_lagged_ols" {
+            // This specialized projection returns before the common cursor
+            // check below. Authenticate the same job/root/leaf/view binding
+            // here, and never treat an unsigned selector as a page offset.
+            if cursor.is_some() && signed.is_none() {
+                return Err("INVALID_CURSOR".into());
+            }
+            if let Some(token) = &signed {
+                token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                if token.instrument.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+            }
             return pair_lagged_result::project(
                 &self.artifacts,
                 &job_id,
                 &leaf_artifact,
                 j.expires_at_ms,
                 &value,
-                cursor.as_deref(),
+                pair_lagged_result::Page {
+                    root_id: &artifact,
+                    cursor: signed.as_ref(),
+                    limit,
+                    signing_key: &signing_key,
+                },
                 view,
             );
         }
