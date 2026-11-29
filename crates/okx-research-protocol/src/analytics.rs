@@ -3032,7 +3032,8 @@ mod graph_grid_contract_tests {
 
     #[test]
     fn graph_grid_rejects_unsafe_or_ambiguous_variations() {
-        let cases: [(&str, Box<dyn Fn(&mut Value)>); 9] = [
+        type Mutation = Box<dyn Fn(&mut Value)>;
+        let cases: [(&str, Mutation); 9] = [
             (
                 "not pinned",
                 Box::new(|v| v["input"] = json!({"kind":"live_closed_candles"})),
