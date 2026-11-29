@@ -221,7 +221,10 @@ impl AnalyticsService {
             request.validate_graph_grid_cost_stress()?;
         } else if matches!(&request, ResearchRequest::GraphGridOosCostStress { .. }) {
             request.validate_graph_grid_oos_cost_stress()?;
-        } else if matches!(&request, ResearchRequest::GraphGridOosTemporalAttribution { .. }) {
+        } else if matches!(
+            &request,
+            ResearchRequest::GraphGridOosTemporalAttribution { .. }
+        ) {
             request.validate_graph_grid_oos_temporal_attribution()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;

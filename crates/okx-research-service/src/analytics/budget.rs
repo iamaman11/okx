@@ -25,7 +25,10 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // graph's compact OOS replay; never retain full equity/trade ledgers.
         return Ok(1024);
     }
-    if matches!(request, ResearchRequest::GraphGridOosTemporalAttribution { .. }) {
+    if matches!(
+        request,
+        ResearchRequest::GraphGridOosTemporalAttribution { .. }
+    ) {
         // All case ledgers are transient continuous OOS equity/trades. The
         // native cap bounds their total work, bars and scenario count.
         return Ok(1024);

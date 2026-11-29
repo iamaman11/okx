@@ -60,11 +60,15 @@ async fn complete(service: &AnalyticsService, value: Value) -> (String, String) 
                 _ => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
-    }).await.expect("temporal fixture deadline");
+    })
+    .await
+    .expect("temporal fixture deadline");
     (job_id, artifact)
 }
 
-async fn fixture(flat: bool) -> (
+async fn fixture(
+    flat: bool,
+) -> (
     std::path::PathBuf,
     AnalyticsService,
     std::sync::Arc<RecordedGet>,
@@ -72,25 +76,47 @@ async fn fixture(flat: bool) -> (
 ) {
     let transport = RecordedGet::new(vec![]);
     let (directory, service) = artifact_job_fixtures::service_with_source(transport.client());
-    service.sources.cache.load(
-        cache::SourceKey {
-            source:"candles".into(), instrument:"BTC-USDT".into(), timeframe_ms:TF,
-            start_ms:START, end_ms:END, closed_only:true, schema:1,
-        },
-        || async {
-            Ok((1..=BAR_COUNT).map(|i| {
-                let price = if flat { 100.0 }
-                    else { 100.0 + i as f64 * 0.1 + ((i * 7) % 13) as f64 * 0.4 };
-                replay::Bar {
-                    time:i*TF, open:price, high:price+1.0, low:price-1.0,
-                    close:if flat {price} else {price+0.1},
-                    volume:10.0, funding_rate:None,
-                }
-            }).collect())
-        },
-    ).await.unwrap();
-    let (_, seed_id) = complete(&service,
-        source_request("graph_backtest", "temporal_seed", None)).await;
+    service
+        .sources
+        .cache
+        .load(
+            cache::SourceKey {
+                source: "candles".into(),
+                instrument: "BTC-USDT".into(),
+                timeframe_ms: TF,
+                start_ms: START,
+                end_ms: END,
+                closed_only: true,
+                schema: 1,
+            },
+            || async {
+                Ok((1..=BAR_COUNT)
+                    .map(|i| {
+                        let price = if flat {
+                            100.0
+                        } else {
+                            100.0 + i as f64 * 0.1 + ((i * 7) % 13) as f64 * 0.4
+                        };
+                        replay::Bar {
+                            time: i * TF,
+                            open: price,
+                            high: price + 1.0,
+                            low: price - 1.0,
+                            close: if flat { price } else { price + 0.1 },
+                            volume: 10.0,
+                            funding_rate: None,
+                        }
+                    })
+                    .collect())
+            },
+        )
+        .await
+        .unwrap();
+    let (_, seed_id) = complete(
+        &service,
+        source_request("graph_backtest", "temporal_seed", None),
+    )
+    .await;
     let seed: Value = service.artifacts.read_evidence_json(&seed_id).unwrap();
     let dataset_id = seed["dataset_artifact"].as_str().unwrap().to_owned();
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -102,32 +128,47 @@ async fn seed_chain(
     dataset: &str,
     prefix: &str,
 ) -> ((String, String), (String, String), (String, String)) {
-    let grid = complete(service,
-        source_request("graph_grid", &format!("{prefix}_grid"), Some(dataset))).await;
-    let stress = complete(service, json!({
-        "action":"graph_grid_cost_stress",
-        "idempotency_key":format!("{prefix}_train_stress"),
-        "source":{"job_id":grid.0,"result_id":grid.1},
-        "scenarios":[
-            {"id":"fee_plus_5","taker_fee_delta_bps":5,"slippage_delta_bps":0},
-            {"id":"slip_plus_5","taker_fee_delta_bps":0,"slippage_delta_bps":5}
-        ]
-    })).await;
-    let oos = complete(service, json!({
-        "action":"graph_grid_oos_cost_stress",
-        "idempotency_key":format!("{prefix}_oos_stress"),
-        "source":{"job_id":stress.0,"result_id":stress.1}
-    })).await;
+    let grid = complete(
+        service,
+        source_request("graph_grid", &format!("{prefix}_grid"), Some(dataset)),
+    )
+    .await;
+    let stress = complete(
+        service,
+        json!({
+            "action":"graph_grid_cost_stress",
+            "idempotency_key":format!("{prefix}_train_stress"),
+            "source":{"job_id":grid.0,"result_id":grid.1},
+            "scenarios":[
+                {"id":"fee_plus_5","taker_fee_delta_bps":5,"slippage_delta_bps":0},
+                {"id":"slip_plus_5","taker_fee_delta_bps":0,"slippage_delta_bps":5}
+            ]
+        }),
+    )
+    .await;
+    let oos = complete(
+        service,
+        json!({
+            "action":"graph_grid_oos_cost_stress",
+            "idempotency_key":format!("{prefix}_oos_stress"),
+            "source":{"job_id":stress.0,"result_id":stress.1}
+        }),
+    )
+    .await;
     (grid, stress, oos)
 }
 
 async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if service.begin_drain().await.unwrap().active_jobs == 0 { break; }
+            if service.begin_drain().await.unwrap().active_jobs == 0 {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     drop(service);
     for attempt in 0..20 {
         match std::fs::remove_dir_all(&directory) {
@@ -143,8 +184,10 @@ async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
 
 fn close(actual: f64, expected: f64) {
     let tolerance = 1e-8 * expected.abs().max(1.0);
-    assert!((actual - expected).abs() <= tolerance,
-        "temporal reconciliation {actual} != {expected} (tol {tolerance})");
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "temporal reconciliation {actual} != {expected} (tol {tolerance})"
+    );
 }
 
 #[tokio::test]
@@ -166,20 +209,33 @@ async fn temporal_oos_partitions_original_winner_without_selection_or_sources() 
     assert_eq!(root["source_oos_cost_stress_artifact"], oos.1);
     assert_eq!(root["source_cost_stress_artifact"], stress.1);
     assert_eq!(root["source_grid_artifact"], grid.1);
-    assert_eq!(root["source_oos_result_hash"], original_oos["report"]["result_hash"]);
+    assert_eq!(
+        root["source_oos_result_hash"],
+        original_oos["report"]["result_hash"]
+    );
     assert_eq!(root["dataset_artifact"], dataset);
-    assert_eq!(root["selection_artifact"], original_grid["selection_artifact"]);
+    assert_eq!(
+        root["selection_artifact"],
+        original_grid["selection_artifact"]
+    );
     let report = &root["report"];
     let original_report = &original_oos["report"];
-    assert_eq!(report["frozen_selected_variant_id"],
-        original_report["frozen_selected_variant_id"]);
-    assert_eq!(report["baseline_holdout_result_hash"],
-        original_report["baseline_holdout_result_hash"]);
+    assert_eq!(
+        report["frozen_selected_variant_id"],
+        original_report["frozen_selected_variant_id"]
+    );
+    assert_eq!(
+        report["baseline_holdout_result_hash"],
+        original_report["baseline_holdout_result_hash"]
+    );
     assert_eq!(report["selection_uses_holdout"], false);
     assert_eq!(report["oos_ranking_performed"], false);
     assert_eq!(report["original_grid_selection_unchanged"], true);
     assert_eq!(report["temporal_attribution_reconciled"], true);
-    assert_eq!(report["selected_original_oos_semantic_reexecution_verified"], true);
+    assert_eq!(
+        report["selected_original_oos_semantic_reexecution_verified"],
+        true
+    );
     assert_eq!(report["semantic_reexecution_verified"], false);
     assert_eq!(report["historical_publication_verified"], false);
     assert_eq!(report["statistical_significance_verified"], false);
@@ -220,75 +276,144 @@ async fn temporal_oos_partitions_original_winner_without_selection_or_sources() 
         }
     }
     assert_eq!(next, BAR_COUNT);
-    close(baseline_pnl,
-        original_report["baseline_holdout_summary"]["pnl"].as_f64().unwrap());
-    close(baseline_fees,
-        original_report["baseline_holdout_summary"]["fees"].as_f64().unwrap());
-    assert_eq!(baseline_trades,
-        original_report["baseline_holdout_summary"]["trades"].as_u64().unwrap());
+    close(
+        baseline_pnl,
+        original_report["baseline_holdout_summary"]["pnl"]
+            .as_f64()
+            .unwrap(),
+    );
+    close(
+        baseline_fees,
+        original_report["baseline_holdout_summary"]["fees"]
+            .as_f64()
+            .unwrap(),
+    );
+    assert_eq!(
+        baseline_trades,
+        original_report["baseline_holdout_summary"]["trades"]
+            .as_u64()
+            .unwrap()
+    );
     for (i, delta) in scenario_delta.iter().enumerate() {
-        let expected = original_report["scenarios"][i]["holdout_summary"]["pnl"].as_f64().unwrap()
-            - original_report["baseline_holdout_summary"]["pnl"].as_f64().unwrap();
+        let expected = original_report["scenarios"][i]["holdout_summary"]["pnl"]
+            .as_f64()
+            .unwrap()
+            - original_report["baseline_holdout_summary"]["pnl"]
+                .as_f64()
+                .unwrap();
         close(*delta, expected);
         let full = &original_report["scenarios"][i]["holdout_summary"];
         close(scenario_pnl[i], full["pnl"].as_f64().unwrap());
         close(scenario_fees[i], full["fees"].as_f64().unwrap());
         assert_eq!(scenario_trades[i], full["trades"].as_u64().unwrap());
     }
-    assert_eq!(root["report"]["frozen_selected_variant_id"],
-        original_train["report"]["baseline_selected_variant_id"]);
-    let selection: Value = service.artifacts.read_evidence_json(
-        original_grid["selection_artifact"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        root["report"]["frozen_selected_variant_id"],
+        original_train["report"]["baseline_selected_variant_id"]
+    );
+    let selection: Value = service
+        .artifacts
+        .read_evidence_json(original_grid["selection_artifact"].as_str().unwrap())
+        .unwrap();
     let mut ancestors = std::collections::BTreeSet::new();
     service.artifact_graph(&artifact, &mut ancestors).unwrap();
-    for expected in [artifact.as_str(), oos.1.as_str(), stress.1.as_str(),
-        grid.1.as_str(), dataset.as_str(),
+    for expected in [
+        artifact.as_str(),
+        oos.1.as_str(),
+        stress.1.as_str(),
+        grid.1.as_str(),
+        dataset.as_str(),
         original_grid["selection_artifact"].as_str().unwrap(),
-        selection["selected"]["leaf_result"].as_str().unwrap()] {
-        assert!(ancestors.contains(expected), "retention ancestor missing: {expected}");
+        selection["selected"]["leaf_result"].as_str().unwrap(),
+    ] {
+        assert!(
+            ancestors.contains(expected),
+            "retention ancestor missing: {expected}"
+        );
     }
     let catalog_before = service.jobs.list(50, None).unwrap();
-    let summary = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:None,limit:2,view:ResearchResultView::Summary,
-    }).await.unwrap();
+    let summary = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: None,
+            limit: 2,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
     assert_eq!(summary["windows"].as_array().unwrap().len(), 3);
-    assert_eq!(summary["metadata"]["frozen_selected_variant_id"],
-        report["frozen_selected_variant_id"]);
-    let first = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:None,limit:1,view:ResearchResultView::Variants,
-    }).await.unwrap();
+    assert_eq!(
+        summary["metadata"]["frozen_selected_variant_id"],
+        report["frozen_selected_variant_id"]
+    );
+    let first = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap();
     assert_eq!(first["returned_rows"], 1);
     assert_eq!(first["total_rows"], 3);
     assert!(first["next_cursor"].as_str().unwrap().starts_with("r1."));
     assert!(first["rows"][0].get("rank").is_none());
-    let second = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),
-        cursor:Some(first["next_cursor"].as_str().unwrap().to_owned()),
-        limit:2,view:ResearchResultView::Variants,
-    }).await.unwrap();
+    let second = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: Some(first["next_cursor"].as_str().unwrap().to_owned()),
+            limit: 2,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap();
     assert_eq!(second["returned_rows"], 2);
     assert_eq!(second["total_rows"], 3);
     assert!(second["next_cursor"].is_null());
-    let tampered = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),
-        cursor:Some(format!("{}A", first["next_cursor"].as_str().unwrap())),
-        limit:1,view:ResearchResultView::Variants,
-    }).await.unwrap_err();
+    let tampered = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: Some(format!("{}A", first["next_cursor"].as_str().unwrap())),
+            limit: 1,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap_err();
     assert!(tampered.contains("INVALID_CURSOR"), "{tampered}");
-    let export = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:None,limit:4,view:ResearchResultView::Export,
-    }).await.unwrap();
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: None,
+            limit: 4,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(export["integrity"]["quality"], "partial");
-    assert_eq!(export["integrity"]["full_original_grid_oos_semantic_reexecution_verified"], false);
+    assert_eq!(
+        export["integrity"]["full_original_grid_oos_semantic_reexecution_verified"],
+        false
+    );
     assert_eq!(export["trading_authority"], false);
     assert_eq!(service.jobs.list(50, None).unwrap(), catalog_before);
-    let retried = service.research(serde_json::from_value(request).unwrap()).await.unwrap();
+    let retried = service
+        .research(serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
     assert_eq!(retried["id"], job_id);
     assert_eq!(retried["artifact"], artifact);
     assert!(transport.routes.lock().unwrap().is_empty());
-    for (id, old) in [(&grid.1,&original_grid),(&stress.1,&original_train),(&oos.1,&original_oos)] {
-        assert_eq!(&service.artifacts.read_evidence_json::<Value>(id).unwrap(),old);
+    for (id, old) in [
+        (&grid.1, &original_grid),
+        (&stress.1, &original_train),
+        (&oos.1, &original_oos),
+    ] {
+        assert_eq!(
+            &service.artifacts.read_evidence_json::<Value>(id).unwrap(),
+            old
+        );
     }
     cleanup(directory, service).await;
 }
@@ -302,9 +427,13 @@ async fn temporal_attribution_refuses_bad_source_and_no_original_winner_before_q
         "action":"graph_grid_oos_temporal_attribution",
         "idempotency_key":"temporal_bad_sha",
         "source":{"job_id":oos.0,"result_id":format!("sha256:{}", "a".repeat(64))}
-    })).unwrap();
+    }))
+    .unwrap();
     let error = service.research(wrong).await.unwrap_err();
-    assert!(error.contains("MISMATCH") || error.contains("INVALID"), "{error}");
+    assert!(
+        error.contains("MISMATCH") || error.contains("INVALID"),
+        "{error}"
+    );
     assert_eq!(service.jobs.list(50, None).unwrap(), before);
     cleanup(directory, service).await;
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -312,27 +441,36 @@ async fn temporal_attribution_refuses_bad_source_and_no_original_winner_before_q
     // A genuine completed OOS CostStress source cannot lack a winner: its
     // owner already rejects that lineage before creating any OOS job.
     let (directory, service, transport, dataset) = fixture(true).await;
-    let grid = complete(&service,
-        source_request("graph_grid", "temporal_no_winner_grid", Some(&dataset))).await;
-    let stress = complete(&service, json!({
-        "action":"graph_grid_cost_stress",
-        "idempotency_key":"temporal_no_winner_train_stress",
-        "source":{"job_id":grid.0,"result_id":grid.1},
-        "scenarios":[{"id":"fee_plus_5","taker_fee_delta_bps":5,"slippage_delta_bps":0}]
-    })).await;
+    let grid = complete(
+        &service,
+        source_request("graph_grid", "temporal_no_winner_grid", Some(&dataset)),
+    )
+    .await;
+    let stress = complete(
+        &service,
+        json!({
+            "action":"graph_grid_cost_stress",
+            "idempotency_key":"temporal_no_winner_train_stress",
+            "source":{"job_id":grid.0,"result_id":grid.1},
+            "scenarios":[{"id":"fee_plus_5","taker_fee_delta_bps":5,"slippage_delta_bps":0}]
+        }),
+    )
+    .await;
     let before = service.jobs.list(50, None).unwrap();
     let oos_request: ResearchRequest = serde_json::from_value(json!({
         "action":"graph_grid_oos_cost_stress",
         "idempotency_key":"temporal_no_winner_original_oos",
         "source":{"job_id":stress.0,"result_id":stress.1}
-    })).unwrap();
+    }))
+    .unwrap();
     let error = service.research(oos_request).await.unwrap_err();
     assert!(error.contains("NO_SELECTED_VARIANT"), "{error}");
     let temporal_request: ResearchRequest = serde_json::from_value(json!({
         "action":"graph_grid_oos_temporal_attribution",
         "idempotency_key":"temporal_not_an_oos_source",
         "source":{"job_id":stress.0,"result_id":stress.1}
-    })).unwrap();
+    }))
+    .unwrap();
     assert!(service.research(temporal_request).await.is_err());
     assert_eq!(service.jobs.list(50, None).unwrap(), before);
     assert!(transport.routes.lock().unwrap().is_empty());

@@ -930,7 +930,9 @@ impl ResearchRequest {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         {
-            return Err("research.graph_grid_oos_temporal_attribution.idempotency_key:INVALID".into());
+            return Err(
+                "research.graph_grid_oos_temporal_attribution.idempotency_key:INVALID".into(),
+            );
         }
         if !valid_job(&source.job_id)
             || !source
@@ -942,7 +944,9 @@ impl ResearchRequest {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            return Err("research.graph_grid_oos_temporal_attribution.source:INVALID_REFERENCE".into());
+            return Err(
+                "research.graph_grid_oos_temporal_attribution.source:INVALID_REFERENCE".into(),
+            );
         }
         Ok(())
     }
@@ -3542,16 +3546,37 @@ mod graph_grid_oos_temporal_attribution_contract_tests {
     fn invalid_keys_and_sha_references_are_rejected_before_queueing() {
         for (field, value, suffix) in [
             ("idempotency_key", json!("short"), "idempotency_key:INVALID"),
-            ("idempotency_key", json!("bad key"), "idempotency_key:INVALID"),
-            ("source", json!({"job_id":"bad","result_id":"sha256:bad"}), "source:INVALID_REFERENCE"),
-            ("source", json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}), "source:INVALID_REFERENCE"),
-            ("source", json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}","B".repeat(64))}), "source:INVALID_REFERENCE"),
+            (
+                "idempotency_key",
+                json!("bad key"),
+                "idempotency_key:INVALID",
+            ),
+            (
+                "source",
+                json!({"job_id":"bad","result_id":"sha256:bad"}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}","B".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
         ] {
             let mut bad = source_only_request();
             bad[field] = value;
             let typed: ResearchRequest = serde_json::from_value(bad).unwrap();
             assert!(!typed.valid());
-            assert!(typed.validate_graph_grid_oos_temporal_attribution().unwrap_err().ends_with(suffix));
+            assert!(
+                typed
+                    .validate_graph_grid_oos_temporal_attribution()
+                    .unwrap_err()
+                    .ends_with(suffix)
+            );
         }
     }
 
