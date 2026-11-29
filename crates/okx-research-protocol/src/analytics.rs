@@ -1,8 +1,8 @@
 //! Public compact analytics contract. No transport or financial logic.
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
 use crate::strategy_contract::{
-    CompositionRequest, GraphFragment, GraphSignalSpec, GraphVariant,
-    MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy,
+    CompositionRequest, GraphFragment, GraphSignalSpec, GraphVariant, MAX_GRAPH_GRID_VARIANTS,
+    MissingSignalPolicy,
 };
 use okx_research_domain::numeric::is_positive_decimal;
 use serde::{Deserialize, Serialize};
@@ -3071,8 +3071,7 @@ mod graph_grid_contract_tests {
             (
                 "future label",
                 Box::new(|v| {
-                    v["graph_signal"]["graph"]["steps"][0]["op"] =
-                        json!("forward_return_label")
+                    v["graph_signal"]["graph"]["steps"][0]["op"] = json!("forward_return_label")
                 }),
             ),
             (

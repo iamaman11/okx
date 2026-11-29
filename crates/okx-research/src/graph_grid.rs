@@ -9,7 +9,7 @@ use crate::{
     graph_signal::{GraphSignalSpec, preflight_graph},
     strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, ReplayExecution},
 };
-use okx_research_protocol::strategy_contract::{GraphVariant, MAX_GRAPH_GRID_VARIANTS};
+use okx_analysis::query_plan::{GraphVariant, MAX_GRAPH_GRID_VARIANTS};
 use std::collections::BTreeSet;
 
 /// Aggregate admission, in addition to the single-graph compiler's budget.
@@ -189,7 +189,7 @@ pub fn run_graph_grid(
 mod tests {
     use super::*;
     use crate::strategy_registry::{Costs, Mechanics};
-    use okx_research_protocol::strategy_contract::GRAPH_SIGNAL_VERSION;
+    use okx_analysis::query_plan::GRAPH_SIGNAL_VERSION;
     use serde_json::json;
 
     fn template() -> GraphSignalSpec {
@@ -298,11 +298,11 @@ mod tests {
             .collect();
         let err = preflight_graph_grid(&template, &variants, 40_001).unwrap_err();
         assert_eq!(err, "graph_grid:AGGREGATE_WORK_BUDGET_EXCEEDED");
-        let err = preflight_graph_grid(&template, &[variant(0, 0.1), variant(0, 0.2)], 120)
-            .unwrap_err();
+        let err =
+            preflight_graph_grid(&template, &[variant(0, 0.1), variant(0, 0.2)], 120).unwrap_err();
         assert_eq!(err, "graph_grid.variants[1].id:DUPLICATE");
-        let err = preflight_graph_grid(&template, &[variant(0, 0.1), variant(1, 0.1)], 120)
-            .unwrap_err();
+        let err =
+            preflight_graph_grid(&template, &[variant(0, 0.1), variant(1, 0.1)], 120).unwrap_err();
         assert_eq!(err, "graph_grid.variants[1]:DUPLICATE_GRAPH");
     }
 

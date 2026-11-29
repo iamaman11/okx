@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 okx-analysis = { path = "../okx-analysis" }
-okx-research-protocol = { path = "../okx-research-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rust_decimal = "1"

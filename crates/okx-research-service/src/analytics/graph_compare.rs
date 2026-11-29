@@ -22,10 +22,8 @@ fn typed_graph_hash(signal: &Value) -> Result<String, String> {
     // Hash the contract's typed serialization, not a generic JSON Value map:
     // the latter has a different key order and a different SHA identity.
     let typed: okx_research::graph_signal::GraphSignalSpec =
-        serde_json::from_value(signal.clone())
-            .map_err(|_| "COMPARISON_PROVENANCE_INVALID")?;
-    okx_research::canonical_sha256(&typed)
-        .map_err(|_| "COMPARISON_PROVENANCE_INVALID".into())
+        serde_json::from_value(signal.clone()).map_err(|_| "COMPARISON_PROVENANCE_INVALID")?;
+    okx_research::canonical_sha256(&typed).map_err(|_| "COMPARISON_PROVENANCE_INVALID".into())
 }
 
 struct Candidate {
@@ -60,8 +58,9 @@ fn common_value<'a>(candidate: &'a Candidate, key: &str) -> &'a Value {
         "seed" => &candidate.inputs["graph_spec"]["execution"]["seed"],
         "execution" => &candidate.inputs["graph_spec"]["execution"],
         "economic_basis" => &candidate.inputs["economic_basis"],
-        "instrument" | "bar_count" | "requested_range" | "effective_range"
-        | "timeframe_ms" => &candidate.inputs[key],
+        "instrument" | "bar_count" | "requested_range" | "effective_range" | "timeframe_ms" => {
+            &candidate.inputs[key]
+        }
         _ => unreachable!("finite comparison keys"),
     }
 }
@@ -277,9 +276,7 @@ impl AnalyticsService {
                 {
                     return Err("COMPARISON_SINGLE_INSTRUMENT_REQUIRED".into());
                 }
-                let leaf = refs[0]
-                    .as_str()
-                    .ok_or("COMPARISON_BATCH_INVALID")?;
+                let leaf = refs[0].as_str().ok_or("COMPARISON_BATCH_INVALID")?;
                 let manifest: Value = read_verified_result(&self.artifacts, leaf)?;
                 if manifest["summary"] != rows[0]["summary"]
                     || manifest["dataset_hash"] != rows[0]["dataset_hash"]
@@ -404,9 +401,12 @@ mod tests {
     fn mismatched_pinned_source_never_yields_a_false_leaderboard() {
         let a = fixture("artifact-one", json!({"costs":{"fee_bps":2},"seed":7}));
         let b = fixture("artifact-two", json!({"costs":{"fee_bps":2},"seed":7}));
-        assert_eq!(mismatched(&[a, b]), vec![json!({
-            "candidate_index":1,"field":"dataset_artifact"
-        })]);
+        assert_eq!(
+            mismatched(&[a, b]),
+            vec![json!({
+                "candidate_index":1,"field":"dataset_artifact"
+            })]
+        );
     }
 
     #[test]
@@ -415,7 +415,11 @@ mod tests {
         let mut b = fixture("source", json!({"costs":{"fee_bps":10},"seed":7}));
         b.manifest["graph_oos"]["holdout_range"]["start_ms"] = json!(800);
         let fields = mismatched(&[a, b]);
-        assert!(fields.iter().any(|reason| reason["field"] == "holdout_range"));
+        assert!(
+            fields
+                .iter()
+                .any(|reason| reason["field"] == "holdout_range")
+        );
         assert!(fields.iter().any(|reason| reason["field"] == "costs"));
     }
 

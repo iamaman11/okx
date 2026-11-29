@@ -262,10 +262,9 @@ impl AnalyticsService {
             if !matches!(costs.funding_mode, FundingMode::ZeroAssumption) {
                 return Err("GRAPH_GRID_FUNDING_SOURCE_UNAVAILABLE".into());
             }
-            let range = okx_analysis::time_series::ClosedRange::strict(
-                *start_ms, *end_ms, *timeframe_ms,
-            )
-            .map_err(|reason| format!("graph_grid.range:{reason}"))?;
+            let range =
+                okx_analysis::time_series::ClosedRange::strict(*start_ms, *end_ms, *timeframe_ms)
+                    .map_err(|reason| format!("graph_grid.range:{reason}"))?;
             if let Some(fragment) = fragment {
                 if fragment.content_sha256
                     != okx_research::canonical_sha256(&fragment.steps)
@@ -275,11 +274,14 @@ impl AnalyticsService {
                 }
             }
             let admission = okx_research::graph_grid::preflight_graph_grid(
-                graph_signal, variants, range.expected_bars,
+                graph_signal,
+                variants,
+                range.expected_bars,
             )?;
             for candidate in admission.candidates() {
                 let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    candidate.graph(), range.expected_bars,
+                    candidate.graph(),
+                    range.expected_bars,
                 )?;
                 for source in sources {
                     source.bind(&instruments[0], range, 0)?;

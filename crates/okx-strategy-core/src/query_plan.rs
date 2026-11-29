@@ -7,8 +7,8 @@ use crate::stream::{
 };
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
-    CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec, MissingSignalPolicy, SeriesOp,
-    SeriesStep,
+    CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec, GraphVariant,
+    MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, SeriesOp, SeriesStep,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

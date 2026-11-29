@@ -138,8 +138,7 @@ pub(super) fn graph_grid_row(
         .as_str()
         .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
     let rows: Vec<Value> = read_verified_result(store, id)?;
-    let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY)
-        .min(GRAPH_GRID_PAGE_CAPACITY);
+    let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
     if rows.len() != expected {
         return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
     }
@@ -214,9 +213,9 @@ fn graph_grid_page(
                 "semantic_reexecution_verified":false,
                 "reason_code":"GRAPH_GRID_SEMANTIC_REEXECUTION_NOT_PERFORMED",
                 "historical_publication_verified":false,
-                "page_refs_sha256":okx_research::canonical_sha256(pages)
+                "page_refs_sha256":okx_research::canonical_sha256(&pages)
                     .map_err(|e|e.to_string())?,
-                "variant_refs_sha256":okx_research::canonical_sha256(artifacts)
+                "variant_refs_sha256":okx_research::canonical_sha256(&artifacts)
                     .map_err(|e|e.to_string())?
             },
             "read_data_via":["summary","variants"],
@@ -224,7 +223,10 @@ fn graph_grid_page(
         });
         return Ok(exported);
     }
-    if !matches!(view, ResearchResultView::Summary | ResearchResultView::Variants) {
+    if !matches!(
+        view,
+        ResearchResultView::Summary | ResearchResultView::Variants
+    ) {
         return Err("GRAPH_GRID_VIEW_UNAVAILABLE".into());
     }
     let offset = signed.map_or(0, |token| token.offset);
@@ -246,21 +248,25 @@ fn graph_grid_page(
     });
     while rows.len() > 1
         && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
-            .map_err(|e|e.to_string())?
-            .len() > 7_500
+            .map_err(|e| e.to_string())?
+            .len()
+            > 7_500
     {
         rows.pop();
     }
     if rows.len() == 1
         && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
-            .map_err(|e|e.to_string())?
-            .len() > 7_500
+            .map_err(|e| e.to_string())?
+            .len()
+            > 7_500
     {
         return Err("RESULT_ROW_TOO_LARGE".into());
     }
     let next_cursor = if offset + rows.len() < total {
-        Some(cursor::Cursor::new(job_id, root, root, view, offset + rows.len(), None)
-            .encode(signing_key)?)
+        Some(
+            cursor::Cursor::new(job_id, root, root, view, offset + rows.len(), None)
+                .encode(signing_key)?,
+        )
     } else {
         None
     };
@@ -270,8 +276,9 @@ fn graph_grid_page(
         "total_rows":total,"next_cursor":next_cursor
     });
     if serde_json::to_vec(&response)
-        .map_err(|e|e.to_string())?
-        .len() > GRAPH_GRID_MAX_RESPONSE_BYTES
+        .map_err(|e| e.to_string())?
+        .len()
+        > GRAPH_GRID_MAX_RESPONSE_BYTES
     {
         return Err("GRAPH_GRID_RESPONSE_LIMIT".into());
     }

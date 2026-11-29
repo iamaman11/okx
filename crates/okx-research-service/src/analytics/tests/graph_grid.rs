@@ -67,7 +67,12 @@ async fn completed(service: &AnalyticsService, request: Value) -> (String, Strin
     (job_id, artifact)
 }
 
-async fn pinned_source() -> (std::path::PathBuf, AnalyticsService, RecordedGet, String) {
+async fn pinned_source() -> (
+    std::path::PathBuf,
+    AnalyticsService,
+    std::sync::Arc<RecordedGet>,
+    String,
+) {
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
     let key = cache::SourceKey {
@@ -122,22 +127,32 @@ async fn two_unregistered_graphs_share_one_immutable_source_and_reexecute() {
     let (root, service, transport, source) = pinned_source().await;
     let (a_job, a) = completed(
         &service,
-        input(&source,"graph_grid_two_graphs_returns",signal(false)),
-    ).await;
+        input(&source, "graph_grid_two_graphs_returns", signal(false)),
+    )
+    .await;
     let (b_job, b) = completed(
         &service,
-        input(&source,"graph_grid_two_graphs_ema",signal(true)),
-    ).await;
+        input(&source, "graph_grid_two_graphs_ema", signal(true)),
+    )
+    .await;
     assert_ne!(a, b);
-    for (job, result_id) in [(a_job,a),(b_job,b)] {
+    for (job, result_id) in [(a_job, a), (b_job, b)] {
         let manifest: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
         assert_eq!(manifest["dataset_artifact"], source);
         assert_eq!(manifest["graph_oos"]["policy"]["split_index"], 168);
-        let export = service.research(ResearchRequest::Result {
-            job_id:job, cursor:None, limit:20,
-            view:ResearchResultView::Export,
-        }).await.unwrap();
-        assert_eq!(export["integrity"]["reexecution"]["quality"], "verified_reexecution");
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: None,
+                limit: 20,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            export["integrity"]["reexecution"]["quality"],
+            "verified_reexecution"
+        );
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     }
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -148,11 +163,15 @@ async fn two_unregistered_graphs_share_one_immutable_source_and_reexecute() {
 fn grid_request(source: &str, count: usize) -> Value {
     let mut value = input(source, "graph_grid_100_variants", signal(true));
     value["action"] = json!("graph_grid");
-    value["variants"] = Value::Array((0..count).map(|i| {
-        json!({"id":format!("v{i:03}"),"overrides":[
-            {"step_id":"ema_fast","parameter":{"kind":"period","value":i + 2}}
-        ]})
-    }).collect());
+    value["variants"] = Value::Array(
+        (0..count)
+            .map(|i| {
+                json!({"id":format!("v{i:03}"),"overrides":[
+                    {"step_id":"ema_fast","parameter":{"kind":"period","value":i + 2}}
+                ]})
+            })
+            .collect(),
+    );
     value
 }
 
@@ -237,10 +256,15 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     let mut seen = Vec::new();
     let mut signed_first_cursor = None;
     loop {
-        let page = service.research(ResearchRequest::Result {
-            job_id:job_id.clone(), cursor:cursor.clone(), limit:17,
-            view:ResearchResultView::Summary,
-        }).await.unwrap();
+        let page = service
+            .research(ResearchRequest::Result {
+                job_id: job_id.clone(),
+                cursor: cursor.clone(),
+                limit: 17,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap();
         assert_eq!(page["total_rows"], 100);
         assert!(serde_json::to_vec(&page).unwrap().len() < 11_500);
         let rows = page["rows"].as_array().unwrap();
@@ -265,15 +289,27 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     let middle = forged.len() / 2;
     forged[middle] = if forged[middle] == b'a' { b'b' } else { b'a' };
     let corrupted = String::from_utf8(forged).unwrap();
-    assert!(service.research(ResearchRequest::Result {
-        job_id:job_id.clone(), cursor:Some(corrupted), limit:17,
-        view:ResearchResultView::Summary,
-    }).await.is_err());
+    assert!(
+        service
+            .research(ResearchRequest::Result {
+                job_id: job_id.clone(),
+                cursor: Some(corrupted),
+                limit: 17,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .is_err()
+    );
 
-    let export = service.research(ResearchRequest::Result {
-        job_id,
-        cursor:None, limit:10, view:ResearchResultView::Export,
-    }).await.unwrap();
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id,
+            cursor: None,
+            limit: 10,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
     assert_eq!(export["dataset_artifact"], source);
     assert!(transport.routes.lock().unwrap().is_empty());
 
@@ -287,7 +323,8 @@ fn compare(a_job: &str, a_result: &str, b_job: &str, b_result: &str) -> Research
             {"job_id":a_job,"result_id":a_result},
             {"job_id":b_job,"result_id":b_result}
         ]
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 #[tokio::test]
@@ -295,14 +332,15 @@ async fn comparison_is_read_only_and_fails_closed_on_different_economics() {
     let (root, service, transport, source) = pinned_source().await;
     let (a_job, a) = completed(
         &service,
-        input(&source,"graph_compare_returns",signal(false)),
-    ).await;
-    let (b_job, b) = completed(
-        &service,
-        input(&source,"graph_compare_ema",signal(true)),
-    ).await;
+        input(&source, "graph_compare_returns", signal(false)),
+    )
+    .await;
+    let (b_job, b) = completed(&service, input(&source, "graph_compare_ema", signal(true))).await;
     let before = service.jobs.snapshot().len();
-    let same = service.research(compare(&a_job,&a,&b_job,&b)).await.unwrap();
+    let same = service
+        .research(compare(&a_job, &a, &b_job, &b))
+        .await
+        .unwrap();
     assert_eq!(same["schema"], "okx.research.graph-comparison/v1");
     assert_eq!(same["status"], "comparable");
     assert_eq!(same["trading_authority"], false);
@@ -312,12 +350,19 @@ async fn comparison_is_read_only_and_fails_closed_on_different_economics() {
     assert_eq!(service.jobs.snapshot().len(), before);
     assert!(transport.routes.lock().unwrap().is_empty());
 
-    let mut different_cost = input(&source,"graph_compare_different_fees",signal(true));
+    let mut different_cost = input(&source, "graph_compare_different_fees", signal(true));
     different_cost["costs"]["taker_fee_bps"] = json!(11);
-    let (c_job, c) = completed(&service,different_cost).await;
-    let rejected = service.research(compare(&a_job,&a,&c_job,&c)).await.unwrap();
+    let (c_job, c) = completed(&service, different_cost).await;
+    let rejected = service
+        .research(compare(&a_job, &a, &c_job, &c))
+        .await
+        .unwrap();
     assert_eq!(rejected["status"], "not_comparable");
-    assert!(rejected["reasons"].as_array().is_some_and(|v| !v.is_empty()));
+    assert!(
+        rejected["reasons"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    );
     assert_eq!(rejected["results"], json!([]));
     assert!(transport.routes.lock().unwrap().is_empty());
 

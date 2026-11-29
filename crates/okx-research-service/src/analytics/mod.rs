@@ -790,6 +790,35 @@ fn research_capabilities() -> Value {
                 "missing":"hold"
             }
         },
+        "graph_grid":{
+            "action":"graph_grid","version":"okx.research.graph-grid/v1",
+            "input":"single_sha256_pinned_spot_ohlcv_dataset",
+            "graph":"same_checked_graph_signal_as_graph_backtest",
+            "max_variants":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_VARIANTS,
+            "max_overrides_per_variant":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_OVERRIDES,
+            "override_fields":["period","threshold","factor"],
+            "max_aggregate_graph_cells":okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS,
+            "max_materialized_bar_variant_rows":okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS,
+            "fragment":"versioned_inline_sha256_snapshot_no_named_catalog",
+            "oos":"fixed_train_70_holdout_30_each_variant_no_winner_selection",
+            "available_result_views":["summary","variants","export"],
+            "batch_export_semantic_reexecution_verified":false,
+            "leaf_export":"bounded_independent_reexecution_when_within_proof_budget",
+            "historical_publication_verified":false,
+            "trading_authority":false
+        },
+        "compare_results":{
+            "action":"compare_results","version":"okx.research.graph-comparison/v1",
+            "min_results":2,"max_results":8,
+            "input":"completed_immutable_pinned_graph_results_or_grid_variant_leaves",
+            "strict_common_basis":["dataset_artifact","dataset_hash","instrument",
+                "timeframe_ms","holdout_range","train_end_ms","economic_basis",
+                "costs","seed","code_version"],
+            "outcomes":["comparable","not_comparable"],
+            "selection":"descriptive_only_no_holdout_winner_selection",
+            "proof":"bounded_per_result_reexecution_or_explicit_not_verified",
+            "side_effects":"none","trading_authority":false
+        },
         "joint_analysis":{
             "action":"joint_analysis",
             "version":okx_research_protocol::analytics::JOINT_ANALYSIS_VERSION,
@@ -897,7 +926,9 @@ fn research_capabilities() -> Value {
         "unavailable_data_modes":[{"mode":"historical_observed",
             "reason_code":"HISTORICAL_RULES_AND_FEES_UNAVAILABLE"}],
         "timeframes_ms":[60000,180000,300000,900000,1800000,3600000,14400000,86400000],
-        "limits":{"max_instruments":8,"max_bars_total":1000000,"max_grid_variants":64,"research_memory_total_mib":budget::MEMORY_TOTAL_MIB,"memory_admission":"conservative_pre_source_shared",
+        "limits":{"max_instruments":8,"max_bars_total":1000000,"max_grid_variants":64,
+            "max_graph_grid_variants":okx_research_protocol::strategy_contract::MAX_GRAPH_GRID_VARIANTS,
+            "research_memory_total_mib":budget::MEMORY_TOTAL_MIB,"memory_admission":"conservative_pre_source_shared",
             "max_result_page_rows":50,"max_heavy_concurrent_jobs":2},
         "resource_proof":{"memory_admission":"shared_estimated_mib_permit_lease_through_terminal_sql_attempt",
             "cancel_while_waiting":"both_heavy_and_memory_permits_released",

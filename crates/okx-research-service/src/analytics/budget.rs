@@ -90,9 +90,8 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             // immutable publication. Reserve conservative aggregate replay
             // and equity/trade headroom, not just one source-series buffer.
             // Reuse the same typed compiler/work count as execution.
-            let admission = okx_research::graph_grid::preflight_graph_grid(
-                graph_signal, variants, bars,
-            )?;
+            let admission =
+                okx_research::graph_grid::preflight_graph_grid(graph_signal, variants, bars)?;
             let aggregate_mib = admission
                 .declared_cells()
                 .checked_mul(256)
