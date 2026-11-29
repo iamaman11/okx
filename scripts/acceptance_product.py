@@ -87,18 +87,23 @@ def checked_schema_negative(route,arguments,response,proof,executed_tests,tool_c
         return False
     if not isinstance(response,dict) or set(response)!={"tool_error"}:
         return False  # In particular, no fabricated native structuredContent.
-    variants=next((tool["inputSchema"].get("oneOf",[]) for tool in tool_contract["tools"]
-                   if tool.get("name")==tool_name),[])
+    root=next((tool["inputSchema"] for tool in tool_contract["tools"]
+               if tool.get("name")==tool_name),{})
+    variants=root.get("oneOf",[])
     selected=[variant for variant in variants
               if variant.get("properties",{}).get("action",{}).get("const")==action]
     allowed_fields={"action","link_id"} if route=="accounts.list" else {"action"}
+    # Factored Research schemas require the discriminator at the public root;
+    # the closed capabilities branch intentionally omits that redundant list.
+    # All other families still require the action in their own strict branch.
+    action_required=(selected[0].get("required")==["action"] or
+        (tool_name=="research" and selected[0].get("required") is None
+         and root.get("required")==["action"])) if len(selected)==1 else False
     if (len(selected)!=1 or set(selected[0].get("properties",{}))!=allowed_fields
-        or selected[0].get("required")!=["action"]
+        or not action_required
         or selected[0].get("additionalProperties") is not False):
         return False
     if route=="accounts.list":
-        root=next((tool["inputSchema"] for tool in tool_contract["tools"]
-                   if tool.get("name")=="accounts"),{})
         selector={"type":"string","pattern":"^link_[a-f0-9]{32}$"}
         def exact_link_selector(value):
             if value==selector:
@@ -683,6 +688,19 @@ def self_test():
                       " {'additionalProperties': False}\nOn instance:\n"+repr(args)}
             self.assertFalse(checked_schema_negative(
                 "accounts.list",args,response,proof,{"strict_action_fixtures"},altered))
+            # Research's factored root action requirement is indispensable:
+            # a branch-local omitted list cannot establish a schema refusal
+            # when the root ceases to require the discriminator.
+            altered=json.loads(json.dumps(contract))
+            research=next(t for t in altered["tools"] if t["name"]=="research")
+            self.assertEqual(research["inputSchema"]["required"],["action"])
+            del research["inputSchema"]["required"]
+            args={"action":"capabilities","raw_rpc":"forbidden"}
+            response={"tool_error":repr(args)+" is not valid under any of the given schemas\n"
+                      "Failed validating 'oneOf' in schema:\n"
+                      " {'additionalProperties': False}\nOn instance:\n"+repr(args)}
+            self.assertFalse(checked_schema_negative(
+                "research.capabilities",args,response,proof,{"strict_action_fixtures"},altered))
         def test_schema_negative_rejects_relaxed_contract_and_spoofed_result(self):
             contract=json.loads((ROOT/"cloudflare/okx-mcp/contracts/tools.schema.json").read_text(encoding="utf-8-sig"))
             contract=json.loads(json.dumps(contract))
