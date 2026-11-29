@@ -60,35 +60,61 @@ async fn complete(service: &AnalyticsService, value: Value) -> (String, String) 
                 _ => tokio::time::sleep(Duration::from_millis(10)).await,
             }
         }
-    }).await.expect("Research owner fixture deadline");
+    })
+    .await
+    .expect("Research owner fixture deadline");
     (id, artifact)
 }
 
-async fn fixture() -> (std::path::PathBuf, AnalyticsService, std::sync::Arc<RecordedGet>, String) {
+async fn fixture() -> (
+    std::path::PathBuf,
+    AnalyticsService,
+    std::sync::Arc<RecordedGet>,
+    String,
+) {
     let transport = RecordedGet::new(vec![]);
     let (directory, service) = artifact_job_fixtures::service_with_source(transport.client());
-    service.sources.cache.load(
-        cache::SourceKey {
-            source:"candles".into(),instrument:"BTC-USDT".into(),
-            timeframe_ms:TF,start_ms:START,end_ms:END,closed_only:true,schema:1,
-        },
-        || async {
-            Ok((1..=120).map(|i| {
-                let price = 100.0 + i as f64 * 0.1 + ((i * 7) % 13) as f64 * 0.4;
-                replay::Bar {
-                    time:i*TF,open:price,high:price+1.0,low:price-1.0,
-                    close:price+0.1,volume:10.0,funding_rate:None,
-                }
-            }).collect())
-        }
-    ).await.unwrap();
+    service
+        .sources
+        .cache
+        .load(
+            cache::SourceKey {
+                source: "candles".into(),
+                instrument: "BTC-USDT".into(),
+                timeframe_ms: TF,
+                start_ms: START,
+                end_ms: END,
+                closed_only: true,
+                schema: 1,
+            },
+            || async {
+                Ok((1..=120)
+                    .map(|i| {
+                        let price = 100.0 + i as f64 * 0.1 + ((i * 7) % 13) as f64 * 0.4;
+                        replay::Bar {
+                            time: i * TF,
+                            open: price,
+                            high: price + 1.0,
+                            low: price - 1.0,
+                            close: price + 0.1,
+                            volume: 10.0,
+                            funding_rate: None,
+                        }
+                    })
+                    .collect())
+            },
+        )
+        .await
+        .unwrap();
     let (_, seed_id) = complete(
-        &service, request("graph_backtest","cost_stress_seed",None)
-    ).await;
+        &service,
+        request("graph_backtest", "cost_stress_seed", None),
+    )
+    .await;
     let seed: Value = service.artifacts.read_evidence_json(&seed_id).unwrap();
     let dataset = seed["dataset_artifact"].as_str().unwrap().to_owned();
     assert!(transport.routes.lock().unwrap().is_empty());
-    (directory,service,transport,dataset)
+    (directory, service, transport, dataset)
 }
 
 async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
@@ -99,25 +125,30 @@ async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     drop(service);
     for attempt in 0..20 {
         match std::fs::remove_dir_all(&directory) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if matches!(e.raw_os_error(),Some(5|32|33)) && attempt < 19 =>
-                tokio::time::sleep(Duration::from_millis(100)).await,
-            Err(e) => panic!("cleanup {}: {e}",directory.display()),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 => {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(e) => panic!("cleanup {}: {e}", directory.display()),
         }
     }
 }
 
 #[tokio::test]
 async fn cost_stress_is_shabound_train_only_and_paged_without_new_sources() {
-    let (directory,service,transport,dataset) = fixture().await;
-    let (grid_job,grid_root) = complete(
-        &service,request("graph_grid","cost_stress_grid",Some(dataset.as_str()))
-    ).await;
+    let (directory, service, transport, dataset) = fixture().await;
+    let (grid_job, grid_root) = complete(
+        &service,
+        request("graph_grid", "cost_stress_grid", Some(dataset.as_str())),
+    )
+    .await;
     let original: Value = service.artifacts.read_evidence_json(&grid_root).unwrap();
     let stress = json!({
         "action":"graph_grid_cost_stress",
@@ -128,51 +159,91 @@ async fn cost_stress_is_shabound_train_only_and_paged_without_new_sources() {
             {"id":"slip_only","taker_fee_delta_bps":0,"slippage_delta_bps":5}
         ]
     });
-    let (job_id,artifact) = complete(&service,stress.clone()).await;
+    let (job_id, artifact) = complete(&service, stress.clone()).await;
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
-    assert_eq!(root["schema"],"okx.research.graph-grid-cost-stress/v1");
-    assert_eq!(root["source_grid_artifact"],grid_root);
-    assert_eq!(root["report"]["no_holdout_inputs_used"],true);
-    assert_eq!(root["report"]["selection_uses_holdout"],false);
-    assert_eq!(root["report"]["trading_authority"],false);
-    assert_eq!(root["report"]["scenarios"].as_array().unwrap().len(),2);
-    assert_eq!(root["report"]["scenarios"][0]["effective_taker_fee_bps"],6.25);
-    assert_eq!(root["report"]["scenarios"][1]["effective_slippage_bps"],7.5);
-    assert_eq!(root["report"]["scenarios"][0]["ranked"].as_array().unwrap().len(),2);
+    assert_eq!(root["schema"], "okx.research.graph-grid-cost-stress/v1");
+    assert_eq!(root["source_grid_artifact"], grid_root);
+    assert_eq!(root["report"]["no_holdout_inputs_used"], true);
+    assert_eq!(root["report"]["selection_uses_holdout"], false);
+    assert_eq!(root["report"]["trading_authority"], false);
+    assert_eq!(root["report"]["scenarios"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        root["report"]["scenarios"][0]["effective_taker_fee_bps"],
+        6.25
+    );
+    assert_eq!(
+        root["report"]["scenarios"][1]["effective_slippage_bps"],
+        7.5
+    );
+    assert_eq!(
+        root["report"]["scenarios"][0]["ranked"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
-    let page = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:None,limit:1,view:ResearchResultView::Variants
-    }).await.unwrap();
-    assert_eq!(page["returned_rows"],1);
+    let page = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page["returned_rows"], 1);
     let cursor = page["next_cursor"].as_str().unwrap().to_owned();
     assert!(cursor.starts_with("r1."));
-    let second = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:Some(cursor),limit:1,
-        view:ResearchResultView::Variants
-    }).await.unwrap();
-    assert_ne!(page["rows"][0],second["rows"][0]);
-    let summary = service.research(ResearchRequest::Result {
-        job_id:job_id.clone(),cursor:None,limit:1,view:ResearchResultView::Summary
-    }).await.unwrap();
-    assert_eq!(summary["scenarios"].as_array().unwrap().len(),2);
-    let export = service.research(ResearchRequest::Result {
-        job_id,cursor:None,limit:1,view:ResearchResultView::Export
-    }).await.unwrap();
-    assert_eq!(export["integrity"]["semantic_reexecution_verified"],true);
-    assert_eq!(export["integrity"]["historical_publication_verified"],false);
-    assert_eq!(export["trading_authority"],false);
+    let second = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: Some(cursor),
+            limit: 1,
+            view: ResearchResultView::Variants,
+        })
+        .await
+        .unwrap();
+    assert_ne!(page["rows"][0], second["rows"][0]);
+    let summary = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.clone(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary["scenarios"].as_array().unwrap().len(), 2);
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id,
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(
+        export["integrity"]["historical_publication_verified"],
+        false
+    );
+    assert_eq!(export["trading_authority"], false);
     assert!(transport.routes.lock().unwrap().is_empty());
     let unchanged: Value = service.artifacts.read_evidence_json(&grid_root).unwrap();
-    assert_eq!(unchanged,original);
-    cleanup(directory,service).await;
+    assert_eq!(unchanged, original);
+    cleanup(directory, service).await;
 }
 
 #[tokio::test]
 async fn cost_stress_refuses_mismatched_source_before_creating_job() {
-    let (directory,service,transport,dataset) = fixture().await;
-    let (job_id,artifact) = complete(
-        &service,request("graph_grid","cost_stress_negative_grid",Some(&dataset))
-    ).await;
+    let (directory, service, transport, dataset) = fixture().await;
+    let (job_id, artifact) = complete(
+        &service,
+        request("graph_grid", "cost_stress_negative_grid", Some(&dataset)),
+    )
+    .await;
     let bad = json!({
         "action":"graph_grid_cost_stress",
         "idempotency_key":"cost_stress_bad_root",
@@ -180,10 +251,12 @@ async fn cost_stress_refuses_mismatched_source_before_creating_job() {
         "scenarios":[{"id":"fee","taker_fee_delta_bps":2,"slippage_delta_bps":0}]
     });
     let decoded: ResearchRequest = serde_json::from_value(bad).unwrap();
+    let catalog_before = service.jobs.list(50, None).unwrap();
     assert_eq!(
         service.research(decoded).await.unwrap_err(),
         "GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH"
     );
+    assert_eq!(service.jobs.list(50, None).unwrap(), catalog_before);
     let zero = json!({
         "action":"graph_grid_cost_stress","idempotency_key":"cost_stress_zero",
         "source":{"job_id":job_id,"result_id":artifact},
@@ -192,5 +265,5 @@ async fn cost_stress_refuses_mismatched_source_before_creating_job() {
     let request: ResearchRequest = serde_json::from_value(zero).unwrap();
     assert!(request.validate_graph_grid_cost_stress().is_err());
     assert!(transport.routes.lock().unwrap().is_empty());
-    cleanup(directory,service).await;
+    cleanup(directory, service).await;
 }

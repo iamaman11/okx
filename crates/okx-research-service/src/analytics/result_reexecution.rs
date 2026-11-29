@@ -49,7 +49,9 @@ fn replay_proof_work(
             serde_json::from_value(graph["graph"].clone()).map_err(|_| mismatch())?;
         let checked = match CheckedComposition::compile(signal.graph, bars) {
             Ok(checked) => checked,
-            Err(reason) if COMPOSITION_BUDGET_REASONS.contains(&reason.as_str()) => return Ok(None),
+            Err(reason) if COMPOSITION_BUDGET_REASONS.contains(&reason.as_str()) => {
+                return Ok(None);
+            }
             Err(_) => return Err(mismatch()),
         };
         checked.estimated_work_units(bars).ok()
@@ -287,6 +289,9 @@ mod budget_tests {
             replay_proof_work(8192, 1, false, Some(&graph), true).unwrap_err(),
             "EXPORT_REEXECUTION_MISMATCH"
         );
-        assert_eq!(replay_proof_work(120, 2, true, None, false).unwrap(), Some(960));
+        assert_eq!(
+            replay_proof_work(120, 2, true, None, false).unwrap(),
+            Some(960)
+        );
     }
 }

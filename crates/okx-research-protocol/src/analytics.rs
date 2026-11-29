@@ -3264,13 +3264,21 @@ mod graph_grid_cost_stress_contract_tests {
         let mut max = request();
         max["scenarios"][0]["taker_fee_delta_bps"] = json!(1000);
         max["scenarios"][0]["slippage_delta_bps"] = json!(1000);
-        assert!(serde_json::from_value::<ResearchRequest>(max).unwrap().valid());
+        assert!(
+            serde_json::from_value::<ResearchRequest>(max)
+                .unwrap()
+                .valid()
+        );
     }
 
     #[test]
     fn invalid_identities_and_scenario_budgets_fail_before_job_creation() {
         for (field, value, code) in [
-            ("idempotency_key", json!("bad key"), "idempotency_key:INVALID"),
+            (
+                "idempotency_key",
+                json!("bad key"),
+                "idempotency_key:INVALID",
+            ),
             ("idempotency_key", json!(""), "idempotency_key:INVALID"),
             ("idempotency_key", json!("short"), "idempotency_key:INVALID"),
             (
@@ -3295,9 +3303,13 @@ mod graph_grid_cost_stress_contract_tests {
             assert!(error(bad).ends_with(code));
         }
         let mut five = request();
-        five["scenarios"] = json!((1..=5).map(|i| json!({
-            "id":format!("s{i}"),"taker_fee_delta_bps":i,"slippage_delta_bps":0
-        })).collect::<Vec<_>>());
+        five["scenarios"] = json!(
+            (1..=5)
+                .map(|i| json!({
+                    "id":format!("s{i}"),"taker_fee_delta_bps":i,"slippage_delta_bps":0
+                }))
+                .collect::<Vec<_>>()
+        );
         assert!(error(five).ends_with("scenarios:INVALID_COUNT"));
     }
 

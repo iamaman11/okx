@@ -450,7 +450,10 @@ impl AnalyticsService {
                 })
                 .await?;
         }
-        if let ResearchRequest::GraphGridCostStress { source, scenarios, .. } = &request {
+        if let ResearchRequest::GraphGridCostStress {
+            source, scenarios, ..
+        } = &request
+        {
             let service = self.clone();
             let source = source.clone();
             let scenarios = scenarios.clone();

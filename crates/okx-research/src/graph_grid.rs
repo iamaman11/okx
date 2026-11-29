@@ -568,10 +568,7 @@ pub fn run_graph_grid_cost_stress(
             || scenario.slippage_delta_bps > 1000
             || (scenario.taker_fee_delta_bps == 0 && scenario.slippage_delta_bps == 0)
             || !ids.insert(scenario.id.as_str())
-            || !unique_costs.insert((
-                scenario.taker_fee_delta_bps,
-                scenario.slippage_delta_bps,
-            ))
+            || !unique_costs.insert((scenario.taker_fee_delta_bps, scenario.slippage_delta_bps))
         {
             return Err(INVALID.into());
         }
@@ -591,11 +588,9 @@ pub fn run_graph_grid_cost_stress(
         .iter()
         .any(|cost| !cost.is_finite() || !(0.0..=10_000.0).contains(cost))
         || scenarios.iter().any(|scenario| {
-            baseline_execution.costs.taker_fee_bps
-                + f64::from(scenario.taker_fee_delta_bps)
+            baseline_execution.costs.taker_fee_bps + f64::from(scenario.taker_fee_delta_bps)
                 > 10_000.0
-                || baseline_execution.costs.slippage_bps
-                    + f64::from(scenario.slippage_delta_bps)
+                || baseline_execution.costs.slippage_bps + f64::from(scenario.slippage_delta_bps)
                     > 10_000.0
         })
     {
@@ -611,8 +606,7 @@ pub fn run_graph_grid_cost_stress(
     let baseline_selection_hash =
         canonical_sha256(&baseline).map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?;
     if baseline_selection_hash
-        != canonical_sha256(frozen_baseline)
-            .map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?
+        != canonical_sha256(frozen_baseline).map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?
     {
         return Err("graph_grid.cost_stress:BASELINE_SELECTION_MISMATCH".into());
     }
@@ -898,11 +892,17 @@ mod tests {
         .unwrap();
         assert_eq!(result.schema, "okx.research.graph-grid-cost-stress/v1");
         assert_eq!(result.evidence_scope, "native_common_train_replay");
-        assert_eq!(result.replay_code_version, strategy_registry::CAUSAL_REPLAY_VERSION);
+        assert_eq!(
+            result.replay_code_version,
+            strategy_registry::CAUSAL_REPLAY_VERSION
+        );
         assert_eq!(result.common_train_start, frozen.common_train_start);
         assert_eq!(result.split_index, frozen.split_index);
         assert_eq!(result.train_dataset_hash, frozen.train_dataset_hash);
-        assert_eq!(result.baseline_selected_variant_id, frozen.selected_variant_id);
+        assert_eq!(
+            result.baseline_selected_variant_id,
+            frozen.selected_variant_id
+        );
         assert_eq!(result.scenarios.len(), scenarios.len());
         assert!(!result.selection_uses_holdout);
         assert!(result.no_holdout_inputs_used);
@@ -918,25 +918,29 @@ mod tests {
         assert_eq!(result.scenarios[1].effective_slippage_bps, 5.0);
         // This is an economic reexecution, not a summary-only fee penalty:
         // adverse buy slippage increases actual turnover at the fill price.
-        assert!(
-            result.scenarios[1].ranked[0].turnover > result.scenarios[0].ranked[0].turnover
-        );
+        assert!(result.scenarios[1].ranked[0].turnover > result.scenarios[0].ranked[0].turnover);
         for case in &result.scenarios {
             assert_eq!(case.ranked.len(), variants.len());
             assert_eq!(case.scenario_hash.len(), 71);
             assert!(case.scenario_hash.starts_with("sha256:"));
             assert_eq!(case.ranked[0].rank, Some(1));
-            assert!(case.ranked.iter().all(|scored| scored
-                .train_result_hash
-                .starts_with("sha256:")));
-            assert!(case
-                .ranked
-                .iter()
-                .all(|scored| frozen.ranked.iter().any(|base| {
-                    base.variant_id == scored.variant_id && base.graph_hash == scored.graph_hash
-                })));
+            assert!(
+                case.ranked
+                    .iter()
+                    .all(|scored| scored.train_result_hash.starts_with("sha256:"))
+            );
+            assert!(
+                case.ranked
+                    .iter()
+                    .all(|scored| frozen.ranked.iter().any(|base| {
+                        base.variant_id == scored.variant_id && base.graph_hash == scored.graph_hash
+                    }))
+            );
         }
-        assert_ne!(result.scenarios[0].scenario_hash, result.scenarios[1].scenario_hash);
+        assert_ne!(
+            result.scenarios[0].scenario_hash,
+            result.scenarios[1].scenario_hash
+        );
 
         // Mutate the entire holdout suffix; not even a result hash or a
         // diagnostic rank may change because only bars[..split] were read.
@@ -1062,8 +1066,8 @@ mod tests {
 
     #[test]
     fn cost_stress_uses_native_tiebreak_and_reports_no_winner_on_short_train() {
-        let candidate = |id: &str, sharpe: f64, turnover: f64, eligible: bool| {
-            GraphGridTrainCandidate {
+        let candidate =
+            |id: &str, sharpe: f64, turnover: f64, eligible: bool| GraphGridTrainCandidate {
                 variant_id: id.into(),
                 graph_hash: id.into(),
                 sharpe,
@@ -1072,8 +1076,7 @@ mod tests {
                 train_result_hash: id.into(),
                 eligible,
                 rank: None,
-            }
-        };
+            };
         let mut scored = vec![
             candidate("ineligible", 100.0, 0.0, false),
             candidate("slow", 1.0, 10.0, true),
@@ -1083,7 +1086,10 @@ mod tests {
         ];
         rank_graph_grid_train(&mut scored);
         assert_eq!(
-            scored.iter().map(|row| row.variant_id.as_str()).collect::<Vec<_>>(),
+            scored
+                .iter()
+                .map(|row| row.variant_id.as_str())
+                .collect::<Vec<_>>(),
             ["best", "a", "b", "slow", "ineligible"]
         );
         assert_eq!(
@@ -1094,7 +1100,10 @@ mod tests {
         let source_bars = bars();
         let source = &source_bars[..30];
         let frozen = select_graph_grid_train(source, &execution(), &admission, &|| false).unwrap();
-        assert_eq!(frozen.no_selection_reason.as_deref(), Some("INSUFFICIENT_COMMON_TRAIN_BARS"));
+        assert_eq!(
+            frozen.no_selection_reason.as_deref(),
+            Some("INSUFFICIENT_COMMON_TRAIN_BARS")
+        );
         assert!(frozen.selected_variant_id.is_none());
         let report = run_graph_grid_cost_stress(
             source,

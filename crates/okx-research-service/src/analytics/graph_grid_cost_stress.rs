@@ -6,8 +6,8 @@
 use super::*;
 use okx_research::{
     graph_grid::{
-        GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection,
-        preflight_graph_grid, preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
+        GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection, preflight_graph_grid,
+        preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
     },
     graph_signal::GraphSignalSpec,
 };
@@ -23,8 +23,21 @@ fn invalid() -> String {
     "GRAPH_GRID_COST_STRESS_SOURCE_INVALID".into()
 }
 
+fn sha256_field(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| {
+        id.len() == 71
+            && id.starts_with("sha256:")
+            && id[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 fn field_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    value[field].as_str().filter(|s| !s.is_empty()).ok_or_else(invalid)
+    value[field]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(invalid)
 }
 
 fn field_usize(value: &Value, field: &str) -> Result<usize, String> {
@@ -48,8 +61,14 @@ fn frozen_selection(report: &Value) -> Result<GraphGridTrainSelection, String> {
             Ok(GraphGridTrainCandidate {
                 variant_id: field_str(candidate, "variant_id")?.to_owned(),
                 graph_hash: field_str(candidate, "graph_hash")?.to_owned(),
-                sharpe: candidate["sharpe"].as_f64().filter(|x| x.is_finite()).ok_or_else(invalid)?,
-                turnover: candidate["turnover"].as_f64().filter(|x| x.is_finite()).ok_or_else(invalid)?,
+                sharpe: candidate["sharpe"]
+                    .as_f64()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(invalid)?,
+                turnover: candidate["turnover"]
+                    .as_f64()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(invalid)?,
                 trades: field_usize(candidate, "trades")?,
                 train_result_hash: field_str(candidate, "train_result_hash")?.to_owned(),
                 eligible: candidate["eligible"].as_bool().ok_or_else(invalid)?,
@@ -82,6 +101,44 @@ struct VerifiedSource {
     end_ms: u64,
 }
 
+/// Historical stress evidence stays readable after a future native replay
+/// version bump. This is *structural* SHA-bound lineage verification only:
+/// never attempt a current-kernel semantic replay of an old baseline.
+fn verify_archived_stress_source(
+    service: &AnalyticsService,
+    source: &CompareResultRef,
+    root: &Value,
+    expected_replay_version: &str,
+) -> Result<(), String> {
+    let job = service.jobs.get(&source.job_id)?;
+    if job.state != jobs::State::Completed
+        || job.artifact.as_deref() != Some(source.result_id.as_str())
+    {
+        return Err("GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
+    }
+    let grid: Value = result::read_verified_result(&service.artifacts, &source.result_id)?;
+    if grid["schema"] != SOURCE_SCHEMA
+        || grid["kind"] != "graph_grid"
+        || grid["trading_authority"] != false
+        || root["selection_artifact"] != grid["selection_artifact"]
+        || root["grid_input_artifact"] != grid["experiment_artifact"]
+        || root["dataset_artifact"] != grid["dataset_artifact"]
+    {
+        return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
+    }
+    let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
+    let count = selection["candidates"].as_array().ok_or_else(invalid)?.len();
+    for index in 0..count {
+        let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts, &grid, index,
+        )?;
+        if lineage.leaf["code_version"] != expected_replay_version {
+            return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
+        }
+    }
+    Ok(())
+}
+
 impl AnalyticsService {
     fn verified_grid_stress_source(
         &self,
@@ -103,21 +160,23 @@ impl AnalyticsService {
         }
         // Existing structural verifier binds the original train-only ranking
         // to every variant leaf and source identity without using holdout PnL.
-        let selection =
-            graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
+        let selection = graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
         // The structural verifier intentionally accepts historical v2 grids.
         // Native cost replay, however, is defined only against the *same*
         // causal replay version that produced their frozen train selection.
         // Refuse an older kernel before reading pages of pinned candles; its
         // expected score drift must never be mislabeled evidence corruption.
-        let first_leaf = selection["candidates"]
-            .as_array()
-            .and_then(|rows| rows.first())
-            .ok_or_else(invalid)?;
-        let first_leaf_id = field_str(first_leaf, "leaf_result")?;
-        let first_leaf: Value = result::read_verified_result(&self.artifacts, first_leaf_id)?;
-        if first_leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION {
-            return Err("GRAPH_GRID_COST_STRESS_REPLAY_VERSION_UNSUPPORTED".into());
+        // Verify every original variant's experiment/input lineage before we
+        // advertise source-manifest integrity, including in a large stress
+        // report whose optional second semantic replay is out of budget.
+        let ranked_leaves = selection["candidates"].as_array().ok_or_else(invalid)?;
+        for index in 0..ranked_leaves.len() {
+            let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
+                &self.artifacts, &root, index,
+            )?;
+            if lineage.leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION {
+                return Err("GRAPH_GRID_COST_STRESS_REPLAY_VERSION_UNSUPPORTED".into());
+            }
         }
         let selection_id = field_str(&root, "selection_artifact")?.to_owned();
         let grid_input_id = field_str(&root, "experiment_artifact")?.to_owned();
@@ -171,8 +230,11 @@ impl AnalyticsService {
         let start_ms = dataset["start_ms"].as_u64().ok_or_else(invalid)?;
         let end_ms = dataset["end_ms"].as_u64().ok_or_else(invalid)?;
         let declared_bars = dataset["bar_count"].as_u64().ok_or_else(invalid)?;
-        if timeframe_ms == 0 || end_ms <= start_ms
-            || end_ms.checked_sub(start_ms).and_then(|d| d.checked_div(timeframe_ms))
+        if timeframe_ms == 0
+            || end_ms <= start_ms
+            || end_ms
+                .checked_sub(start_ms)
+                .and_then(|d| d.checked_div(timeframe_ms))
                 != Some(declared_bars)
         {
             return Err(invalid());
@@ -206,7 +268,8 @@ impl AnalyticsService {
         source: &CompareResultRef,
         scenarios: &[GraphGridCostScenario],
     ) -> Result<(), String> {
-        self.verified_grid_stress_source(source, scenarios).map(|_| ())
+        self.verified_grid_stress_source(source, scenarios)
+            .map(|_| ())
     }
 
     pub(super) async fn execute_graph_grid_cost_stress(
@@ -214,68 +277,78 @@ impl AnalyticsService {
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
     ) -> Result<String, String> {
-        let ResearchRequest::GraphGridCostStress { source, scenarios, .. } = request else {
+        let ResearchRequest::GraphGridCostStress {
+            source, scenarios, ..
+        } = request
+        else {
             return Err("GRAPH_GRID_COST_STRESS_INVALID_REQUEST".into());
         };
         let service = self.clone();
-        self.cpu.run(cancel.clone(), move |token| {
-            let source = service.verified_grid_stress_source(&source, &scenarios)?;
-            let cancelled = || token.load(Ordering::Acquire);
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            // This exact immutable source is the only data input to the job.
-            // No public venue adapter, catalog mutation or Engine call exists.
-            let pinned = pinned_dataset::load_pinned_dataset(
-                &service.artifacts,
-                &source.dataset_id,
-                &pinned_dataset::PinnedExpected {
-                    instrument: &source.instrument,
-                    timeframe_ms: source.timeframe_ms,
-                    start_ms: source.start_ms,
-                    end_ms: source.end_ms,
-                },
-            )?;
-            if !matches!(pinned.metadata.mechanics, replay::Mechanics::Spot)
-                || pinned.metadata.dataset_id != source.dataset_id
-            {
-                return Err(invalid());
-            }
-            let native_scenarios = scenarios.iter().map(|case| {
-                okx_research::graph_grid::GraphGridCostScenario {
-                    id: case.id.clone(),
-                    taker_fee_delta_bps: case.taker_fee_delta_bps,
-                    slippage_delta_bps: case.slippage_delta_bps,
+        self.cpu
+            .run(cancel.clone(), move |token| {
+                let source = service.verified_grid_stress_source(&source, &scenarios)?;
+                let cancelled = || token.load(Ordering::Acquire);
+                if cancelled() {
+                    return Err("CANCELLED".into());
                 }
-            }).collect::<Vec<_>>();
-            let report = run_graph_grid_cost_stress(
-                &pinned.bars,
-                &source.execution,
-                &source.admission,
-                &source.frozen,
-                &native_scenarios,
-                &cancelled,
-            )?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            service.artifacts.publish_evidence(&json!({
-                "schema":ROOT_SCHEMA,
-                "kind":"graph_grid_cost_stress",
-                "producer":service.producer,
-                "source_job_id":source.source_job_id,
-                "source_grid_artifact":source.source_root_id,
-                "grid_input_artifact":source.grid_input_id,
-                "dataset_artifact":source.dataset_id,
-                "selection_artifact":source.selection_id,
-                "input_scenarios":scenarios,
-                "report":report,
-                "historical_publication_verified":false,
-                "statistical_significance_verified":false,
-                "selection_uses_holdout":false,
-                "trading_authority":false,
-            })).map(|pair| pair.0).map_err(|error|error.to_string())
-        }).await
+                // This exact immutable source is the only data input to the job.
+                // No public venue adapter, catalog mutation or Engine call exists.
+                let pinned = pinned_dataset::load_pinned_dataset(
+                    &service.artifacts,
+                    &source.dataset_id,
+                    &pinned_dataset::PinnedExpected {
+                        instrument: &source.instrument,
+                        timeframe_ms: source.timeframe_ms,
+                        start_ms: source.start_ms,
+                        end_ms: source.end_ms,
+                    },
+                )?;
+                if !matches!(pinned.metadata.mechanics, replay::Mechanics::Spot)
+                    || pinned.metadata.dataset_id != source.dataset_id
+                {
+                    return Err(invalid());
+                }
+                let native_scenarios = scenarios
+                    .iter()
+                    .map(|case| okx_research::graph_grid::GraphGridCostScenario {
+                        id: case.id.clone(),
+                        taker_fee_delta_bps: case.taker_fee_delta_bps,
+                        slippage_delta_bps: case.slippage_delta_bps,
+                    })
+                    .collect::<Vec<_>>();
+                let report = run_graph_grid_cost_stress(
+                    &pinned.bars,
+                    &source.execution,
+                    &source.admission,
+                    &source.frozen,
+                    &native_scenarios,
+                    &cancelled,
+                )?;
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
+                service
+                    .artifacts
+                    .publish_evidence(&json!({
+                        "schema":ROOT_SCHEMA,
+                        "kind":"graph_grid_cost_stress",
+                        "producer":service.producer,
+                        "source_job_id":source.source_job_id,
+                        "source_grid_artifact":source.source_root_id,
+                        "grid_input_artifact":source.grid_input_id,
+                        "dataset_artifact":source.dataset_id,
+                        "selection_artifact":source.selection_id,
+                        "input_scenarios":scenarios,
+                        "report":report,
+                        "historical_publication_verified":false,
+                        "statistical_significance_verified":false,
+                        "selection_uses_holdout":false,
+                        "trading_authority":false,
+                    }))
+                    .map(|pair| pair.0)
+                    .map_err(|error| error.to_string())
+            })
+            .await
     }
 }
 
@@ -318,19 +391,99 @@ pub(super) fn project(
         .as_array()
         .filter(|cases| (1..=4).contains(&cases.len()))
         .ok_or("GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
-    let total = cases.iter().try_fold(0usize, |n, case| {
-        let rows = case["ranked"].as_array()?;
-        if rows.is_empty() || rows.len() > 100 {
-            return None;
-        }
-        n.checked_add(rows.len())
-    }).filter(|total| *total <= 400).ok_or("GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
+    let total = cases
+        .iter()
+        .try_fold(0usize, |n, case| {
+            let rows = case["ranked"].as_array()?;
+            if rows.is_empty() || rows.len() > 100 {
+                return None;
+            }
+            n.checked_add(rows.len())
+        })
+        .filter(|total| *total <= 400)
+        .ok_or("GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
     if root["source_job_id"].as_str().is_none()
         || root["source_grid_artifact"].as_str().is_none()
         || root["selection_artifact"].as_str().is_none()
         || root["grid_input_artifact"].as_str().is_none()
         || root["dataset_artifact"].as_str().is_none()
-        || root["input_scenarios"].as_array().is_none_or(|rows| rows.len() != cases.len())
+        || root["input_scenarios"]
+            .as_array()
+            .is_none_or(|rows| rows.len() != cases.len())
+    {
+        return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+    }
+    // Shape and cross-scenario identity are cheap to validate on *every*
+    // read, including when full semantic reexecution exceeds its budget.
+    let raw_scenarios = root["input_scenarios"].clone();
+    let declared: Vec<GraphGridCostScenario> = serde_json::from_value(raw_scenarios)
+        .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
+    let mut expected_variants = None;
+    let mut observed_ids = std::collections::BTreeSet::new();
+    let mut observed_costs = std::collections::BTreeSet::new();
+    for (input, case) in declared.iter().zip(cases) {
+        let fee = case["effective_taker_fee_bps"].as_f64();
+        let slip = case["effective_slippage_bps"].as_f64();
+        if case["id"].as_str() != Some(input.id.as_str())
+            || case["taker_fee_delta_bps"].as_u64() != Some(u64::from(input.taker_fee_delta_bps))
+            || case["slippage_delta_bps"].as_u64() != Some(u64::from(input.slippage_delta_bps))
+            || input.id.is_empty()
+            || input.taker_fee_delta_bps > 1000
+            || input.slippage_delta_bps > 1000
+            || (input.taker_fee_delta_bps == 0 && input.slippage_delta_bps == 0)
+            || !observed_ids.insert(input.id.as_str())
+            || !observed_costs.insert((input.taker_fee_delta_bps, input.slippage_delta_bps))
+            || !fee.is_some_and(|x| x.is_finite() && (0.0..=10_000.0).contains(&x))
+            || !slip.is_some_and(|x| x.is_finite() && (0.0..=10_000.0).contains(&x))
+            || !sha256_field(&case["scenario_hash"])
+        {
+            return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+        }
+        let ranked: Vec<GraphGridTrainCandidate> =
+            serde_json::from_value(case["ranked"].clone())
+                .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
+        let mut variant_keys = std::collections::BTreeSet::new();
+        let mut rank_count = 0usize;
+        for candidate in &ranked {
+            if candidate.variant_id.is_empty()
+                || !variant_keys.insert((candidate.variant_id.clone(), candidate.graph_hash.clone()))
+                || !candidate.sharpe.is_finite()
+                || !candidate.turnover.is_finite()
+                || candidate.turnover < 0.0
+                || !sha256_field(&json!(candidate.graph_hash))
+                || !sha256_field(&json!(candidate.train_result_hash))
+                || candidate.rank.is_some() != candidate.eligible
+            {
+                return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+            }
+            if candidate.eligible {
+                rank_count += 1;
+                if candidate.rank != Some(rank_count) {
+                    return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+                }
+            }
+        }
+        if expected_variants.as_ref().is_some_and(|expected| expected != &variant_keys) {
+            return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+        }
+        expected_variants = Some(variant_keys);
+        let top = ranked.first().filter(|candidate| candidate.eligible)
+            .map(|candidate| candidate.variant_id.as_str());
+        let selected = report["baseline_selected_variant_id"].as_str();
+        let expected_rank = selected.and_then(|id| ranked.iter()
+            .find(|candidate| candidate.variant_id == id)
+            .and_then(|candidate| candidate.rank));
+        if case["scenario_top_ranked_variant_id"] != json!(top)
+            || case["baseline_selected_rank"] != json!(expected_rank)
+            || case["same_top_variant_as_baseline"] !=
+                json!(selected.map(|id| top == Some(id)))
+        {
+            return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+        }
+    }
+    if !sha256_field(&report["result_hash"])
+        || !sha256_field(&report["baseline_selection_hash"])
+        || !sha256_field(&report["train_dataset_hash"])
     {
         return Err("GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
     }
@@ -342,6 +495,7 @@ pub(super) fn project(
         "selection_artifact":root["selection_artifact"],
         "dataset_artifact":root["dataset_artifact"],
         "baseline_selected_variant_id":report["baseline_selected_variant_id"],
+        "result_hash":report["result_hash"],
         "common_train_start":report["common_train_start"],
         "split_index":report["split_index"],
         "trading_authority":false,
@@ -358,6 +512,36 @@ pub(super) fn project(
             job_id: field_str(root, "source_job_id")?.to_owned(),
             result_id: field_str(root, "source_grid_artifact")?.to_owned(),
         };
+        let recorded_version = field_str(report, "replay_code_version")?;
+        if recorded_version != replay::CAUSAL_REPLAY_VERSION {
+            verify_archived_stress_source(service, &source, root, recorded_version)?;
+            return Ok(json!({
+                "schema":"okx.research.graph-grid-cost-stress-export/v1",
+                "view":"export",
+                "job_id":job_id,
+                "result_id":root_id,
+                "source_grid_artifact":source.result_id,
+                "selection_artifact":root["selection_artifact"],
+                "dataset_artifact":root["dataset_artifact"],
+                "result_hash":report["result_hash"],
+                "total_rows":total,
+                "cases":cases.len(),
+                "integrity":{
+                    "quality":"not_verified",
+                    "checksums_verified":true,
+                    "source_manifest_verified":true,
+                    "original_train_selection_lineage_verified":true,
+                    "semantic_reexecution_verified":false,
+                    "semantic_reexecution_scope":"cost_stress_common_train_only",
+                    "original_grid_oos_semantic_reexecution_verified":false,
+                    "reason_code":"REPLAY_VERSION_UNSUPPORTED",
+                    "historical_publication_verified":false,
+                    "statistical_significance_verified":false,
+                },
+                "side_effects":"none",
+                "trading_authority":false,
+            }));
+        }
         let checked = service.verified_grid_stress_source(&source, &scenarios)?;
         if root["selection_artifact"].as_str() != Some(checked.selection_id.as_str())
             || root["grid_input_artifact"].as_str() != Some(checked.grid_input_id.as_str())
@@ -383,13 +567,14 @@ pub(super) fn project(
                     end_ms: checked.end_ms,
                 },
             )?;
-            let native_scenarios = scenarios.iter().map(|case| {
-                okx_research::graph_grid::GraphGridCostScenario {
+            let native_scenarios = scenarios
+                .iter()
+                .map(|case| okx_research::graph_grid::GraphGridCostScenario {
                     id: case.id.clone(),
                     taker_fee_delta_bps: case.taker_fee_delta_bps,
                     slippage_delta_bps: case.slippage_delta_bps,
-                }
-            }).collect::<Vec<_>>();
+                })
+                .collect::<Vec<_>>();
             let recomputed = run_graph_grid_cost_stress(
                 &pinned.bars,
                 &checked.execution,
@@ -398,7 +583,8 @@ pub(super) fn project(
                 &native_scenarios,
                 &|| false,
             )?;
-            if serde_json::to_value(recomputed).map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
+            if serde_json::to_value(recomputed)
+                .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
                 != *report
             {
                 return Err("GRAPH_GRID_COST_STRESS_SEMANTIC_MISMATCH".into());
@@ -415,6 +601,7 @@ pub(super) fn project(
             "source_grid_artifact":source.result_id,
             "selection_artifact":checked.selection_id,
             "dataset_artifact":checked.dataset_id,
+            "result_hash":report["result_hash"],
             "total_rows":total,
             "cases":cases.len(),
             "integrity":{
@@ -423,6 +610,8 @@ pub(super) fn project(
                 "source_manifest_verified":true,
                 "original_train_selection_lineage_verified":true,
                 "semantic_reexecution_verified":semantic_reexecution_verified,
+                "semantic_reexecution_scope":"cost_stress_common_train_only",
+                "original_grid_oos_semantic_reexecution_verified":false,
                 "reason_code":if semantic_reexecution_verified {Value::Null}
                     else if report["replay_code_version"] != replay::CAUSAL_REPLAY_VERSION {
                         json!("REPLAY_VERSION_UNSUPPORTED")
@@ -438,18 +627,23 @@ pub(super) fn project(
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        let summaries = cases.iter().map(|case|json!({
-            "scenario_id":case["id"],
-            "taker_fee_delta_bps":case["taker_fee_delta_bps"],
-            "slippage_delta_bps":case["slippage_delta_bps"],
-            "effective_taker_fee_bps":case["effective_taker_fee_bps"],
-            "effective_slippage_bps":case["effective_slippage_bps"],
-            "scenario_top_ranked_variant_id":case["scenario_top_ranked_variant_id"],
-            "baseline_selected_rank":case["baseline_selected_rank"],
-            "same_top_variant_as_baseline":case["same_top_variant_as_baseline"],
-            "no_selection_reason":case["no_selection_reason"],
-            "scenario_hash":case["scenario_hash"],
-        })).collect::<Vec<_>>();
+        let summaries = cases
+            .iter()
+            .map(|case| {
+                json!({
+                    "scenario_id":case["id"],
+                    "taker_fee_delta_bps":case["taker_fee_delta_bps"],
+                    "slippage_delta_bps":case["slippage_delta_bps"],
+                    "effective_taker_fee_bps":case["effective_taker_fee_bps"],
+                    "effective_slippage_bps":case["effective_slippage_bps"],
+                    "scenario_top_ranked_variant_id":case["scenario_top_ranked_variant_id"],
+                    "baseline_selected_rank":case["baseline_selected_rank"],
+                    "same_top_variant_as_baseline":case["same_top_variant_as_baseline"],
+                    "no_selection_reason":case["no_selection_reason"],
+                    "scenario_hash":case["scenario_hash"],
+                })
+            })
+            .collect::<Vec<_>>();
         return Ok(json!({
             "view":"summary","metadata":metadata,"scenarios":summaries,
             "total_rows":total,"returned_rows":summaries.len(),
@@ -466,7 +660,10 @@ pub(super) fn project(
     let mut rows = Vec::new();
     let mut seen = 0usize;
     for case in cases {
-        for candidate in case["ranked"].as_array().ok_or("GRAPH_GRID_COST_STRESS_RESULT_INVALID")? {
+        for candidate in case["ranked"]
+            .as_array()
+            .ok_or("GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
+        {
             if seen >= offset && rows.len() < usize::from(limit).min(RESULT_PAGE_SIZE) {
                 rows.push(json!({
                     "scenario_id":case["id"],
@@ -483,14 +680,19 @@ pub(super) fn project(
             seen += 1;
         }
     }
-    while rows.len() > 1 && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
-        .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?.len() > 7_500
+    while rows.len() > 1
+        && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
+            .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
+            .len()
+            > 7_500
     {
         rows.pop();
     }
     let next_cursor = if offset + rows.len() < total {
-        Some(cursor::Cursor::new(job_id, root_id, root_id, view, offset + rows.len(), None)
-            .encode(signing_key)?)
+        Some(
+            cursor::Cursor::new(job_id, root_id, root_id, view, offset + rows.len(), None)
+                .encode(signing_key)?,
+        )
     } else {
         None
     };
@@ -498,8 +700,11 @@ pub(super) fn project(
         "view":"variants","metadata":metadata,"rows":rows,
         "returned_rows":rows.len(),"total_rows":total,"next_cursor":next_cursor
     });
-    if rows.is_empty() || serde_json::to_vec(&response)
-        .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?.len() > RESULT_MAX_BYTES
+    if rows.is_empty()
+        || serde_json::to_vec(&response)
+            .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
+            .len()
+            > RESULT_MAX_BYTES
     {
         return Err("GRAPH_GRID_COST_STRESS_RESPONSE_LIMIT".into());
     }

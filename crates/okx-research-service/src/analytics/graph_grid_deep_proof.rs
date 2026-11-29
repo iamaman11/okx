@@ -44,7 +44,8 @@ fn proof_work(admission: &GraphGridAdmission, bars: u64) -> Option<u64> {
         .candidates()
         .iter()
         .try_fold(0u64, |total, candidate| {
-            let checked = CheckedComposition::compile(candidate.graph().graph.clone(), bars).ok()?;
+            let checked =
+                CheckedComposition::compile(candidate.graph().graph.clone(), bars).ok()?;
             total.checked_add(checked.estimated_work_units(bars).ok()?)
         })?
         .checked_mul(4)
@@ -174,8 +175,7 @@ mod budget_tests {
                 "parameter":{"kind":"period","value":3}}]
         }))
         .unwrap();
-        let mean = preflight_graph_grid(&graph("rolling_mean", 2, None), &[low_cost], 240)
-            .unwrap();
+        let mean = preflight_graph_grid(&graph("rolling_mean", 2, None), &[low_cost], 240).unwrap();
         // rolling_mean=3 and greater_than_series=2 declared CPU units/bar.
         assert_eq!(proof_work(&mean, 240), Some(240 * 5 * 4));
         assert!(proof_work(&mean, 240).unwrap() <= MAX_WORK_UNITS);
