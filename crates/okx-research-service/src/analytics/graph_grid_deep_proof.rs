@@ -9,8 +9,11 @@ use super::{
     graph_grid_selection::TrainSelectionSemanticProof,
     result::{read_verified_result, verify_export_manifest},
 };
+use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
-    ResearchArtifactStore, graph_grid::preflight_graph_grid, graph_signal::GraphSignalSpec,
+    ResearchArtifactStore,
+    graph_grid::{GraphGridAdmission, preflight_graph_grid},
+    graph_signal::GraphSignalSpec,
     strategy_registry,
 };
 use okx_research_protocol::strategy_contract::GraphVariant;
@@ -31,6 +34,21 @@ pub(super) enum GridSemanticProof {
 
 fn mismatch() -> String {
     "GRAPH_GRID_SEMANTIC_REEXECUTION_MISMATCH".into()
+}
+
+// Recompile each already-admitted concrete variant before any source-page
+// read. Cell count alone understates O(period) rolling-quantile CPU by up to
+// 1,000x. The fourfold factor covers common train, OOS replay and audit work.
+fn proof_work(admission: &GraphGridAdmission, bars: u64) -> Option<u64> {
+    admission
+        .candidates()
+        .iter()
+        .try_fold(0u64, |total, candidate| {
+            let checked =
+                CheckedComposition::compile(candidate.graph().graph.clone(), bars).ok()?;
+            total.checked_add(checked.estimated_work_units(bars).ok()?)
+        })?
+        .checked_mul(4)
 }
 
 /// Structural integrity and train-selection semantics are checked by the
@@ -72,7 +90,7 @@ pub(super) fn verify_grid_semantics(
     // A train score, OOS train and OOS holdout each evaluate the graph; the
     // fourth unit reserves work for audits, validation and source-page reads.
     // Checked arithmetic prevents a forged input from evading admission.
-    let work = admission.declared_cells().checked_mul(4);
+    let work = proof_work(&admission, bars);
     if bars > MAX_BARS || variants.len() > MAX_VARIANTS || work.is_none_or(|n| n > MAX_WORK_UNITS) {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED",
@@ -132,22 +150,53 @@ pub(super) fn verify_grid_semantics(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+    use serde_json::json;
+
+    fn graph(op: &str, period: u16, quantile: Option<u16>) -> GraphSignalSpec {
+        let mut window = json!({"id":"window","op":op,"input":"close","period":period});
+        if let Some(bps) = quantile {
+            window["quantile_bps"] = json!(bps);
+        }
+        serde_json::from_value(json!({
+            "version":"okx.graph-signal/v1",
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                window,
+                {"id":"above","op":"greater_than_series","input":"close","other":"window"}
+            ],"result_steps":["above"]},
+            "signal_step":"above","target_if_true":1,"target_if_false":0,"missing":"hold"
+        }))
+        .unwrap()
+    }
 
     #[test]
     fn proof_has_stricter_aggregate_bounds_than_batch_admission() {
-        assert!(
-            240_u64
-                .checked_mul(2)
-                .and_then(|n| n.checked_mul(2))
-                .and_then(|n| n.checked_mul(4))
-                .is_some_and(|n| n <= MAX_WORK_UNITS)
-        );
-        assert!(
-            8192_u64
-                .checked_mul(3)
-                .and_then(|n| n.checked_mul(4))
-                .is_none_or(|n| n > MAX_WORK_UNITS)
-        );
+        let low_cost: GraphVariant = serde_json::from_value(json!({
+            "id":"mean3","overrides":[{"step_id":"window",
+                "parameter":{"kind":"period","value":3}}]
+        }))
+        .unwrap();
+        let mean = preflight_graph_grid(&graph("rolling_mean", 2, None), &[low_cost], 240).unwrap();
+        // rolling_mean=3 and greater_than_series=2 declared CPU units/bar.
+        assert_eq!(proof_work(&mean, 240), Some(240 * 5 * 4));
+        assert!(proof_work(&mean, 240).unwrap() <= MAX_WORK_UNITS);
+
+        let quantile_variant: GraphVariant = serde_json::from_value(json!({
+            "id":"q25","overrides":[{"step_id":"window",
+                "parameter":{"kind":"quantile_bps","value":2500}}]
+        }))
+        .unwrap();
+        // This valid batch costs only 16,384 declared cells, but repeating a
+        // 1,000-point sort across 8,192 bars is far above the export CPU cap.
+        let quantile = preflight_graph_grid(
+            &graph("rolling_quantile", 1000, Some(5000)),
+            &[quantile_variant],
+            8192,
+        )
+        .unwrap();
+        assert_eq!(quantile.declared_cells(), 8192 * 2);
+        // rolling_quantile=period (1000); greater_than_series=2.
+        assert_eq!(proof_work(&quantile, 8192), Some(8192 * 1002 * 4));
+        assert!(proof_work(&quantile, 8192).unwrap() > MAX_WORK_UNITS);
         assert_eq!(MAX_VARIANTS, 16);
     }
 }

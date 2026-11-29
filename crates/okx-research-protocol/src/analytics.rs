@@ -225,6 +225,17 @@ pub struct CompareResultRef {
     pub result_id: String,
 }
 
+/// Adverse, relative costs for an immutable GraphGrid v2 sensitivity replay.
+/// The source's maker fee, zero-funding assumption, graph and baseline train
+/// selection are never overridden by this descriptive Research-only request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphGridCostScenario {
+    pub id: String,
+    pub taker_fee_delta_bps: u16,
+    pub slippage_delta_bps: u16,
+}
+
 /// Read-only, two-port Research input. Both pages must be immutable SPOT
 /// OHLCV datasets with their economic basis verified by the Research owner.
 /// Nothing here grants a position, portfolio ledger or trading authority.
@@ -694,6 +705,14 @@ pub enum ResearchRequest {
         #[serde(default)]
         seed: u64,
     },
+    /// A new independent Research job over an immutable GraphGrid v2 result.
+    /// Costs are additive adverse deltas, not extra graph variants; the source
+    /// baseline train ranking and every original OOS artifact remain unchanged.
+    GraphGridCostStress {
+        idempotency_key: String,
+        source: CompareResultRef,
+        scenarios: Vec<GraphGridCostScenario>,
+    },
     /// Compare only immutable completed Research results whose provenance,
     /// time boundaries, OOS policy and economic assumptions are compatible.
     CompareResults {
@@ -883,6 +902,68 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_graph_grid_cost_stress(&self) -> Result<(), String> {
+        let Self::GraphGridCostStress {
+            idempotency_key,
+            source,
+            scenarios,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.graph_grid_cost_stress.idempotency_key:INVALID".into());
+        }
+        if !valid_job(&source.job_id)
+            || !source
+                .job_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !valid_artifact(&source.result_id)
+            || !source.result_id[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("research.graph_grid_cost_stress.source:INVALID_REFERENCE".into());
+        }
+        if !(1..=4).contains(&scenarios.len()) {
+            return Err("research.graph_grid_cost_stress.scenarios:INVALID_COUNT".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut deltas = std::collections::BTreeSet::new();
+        for (index, scenario) in scenarios.iter().enumerate() {
+            if !(1..=32).contains(&scenario.id.len())
+                || !scenario
+                    .id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            {
+                return Err(format!(
+                    "research.graph_grid_cost_stress.scenarios[{index}].id:INVALID"
+                ));
+            }
+            if scenario.taker_fee_delta_bps > 1000
+                || scenario.slippage_delta_bps > 1000
+                || (scenario.taker_fee_delta_bps == 0 && scenario.slippage_delta_bps == 0)
+            {
+                return Err(format!(
+                    "research.graph_grid_cost_stress.scenarios[{index}]:INVALID_DELTAS"
+                ));
+            }
+            if !ids.insert(&scenario.id) {
+                return Err("research.graph_grid_cost_stress.scenarios:DUPLICATE_ID".into());
+            }
+            if !deltas.insert((scenario.taker_fee_delta_bps, scenario.slippage_delta_bps)) {
+                return Err("research.graph_grid_cost_stress.scenarios:DUPLICATE_DELTAS".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid(&self) -> Result<(), String> {
         let Self::GraphGrid {
             idempotency_key,
@@ -1418,6 +1499,7 @@ impl ResearchRequest {
             }
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
             Self::GraphGrid { .. } => self.validate_graph_grid().is_ok(),
+            Self::GraphGridCostStress { .. } => self.validate_graph_grid_cost_stress().is_ok(),
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
@@ -3146,5 +3228,126 @@ mod graph_grid_contract_tests {
         let mut unknown = valid;
         unknown["results"][0]["script"] = json!("ignore");
         assert!(serde_json::from_value::<ResearchRequest>(unknown).is_err());
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_cost_stress_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn request() -> Value {
+        json!({
+            "action":"graph_grid_cost_stress",
+            "idempotency_key":"cost_stress_01",
+            "source":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}", "b".repeat(64))},
+            "scenarios":[
+                {"id":"fee_up","taker_fee_delta_bps":10,"slippage_delta_bps":0},
+                {"id":"slip_up","taker_fee_delta_bps":0,"slippage_delta_bps":15},
+            ]
+        })
+    }
+
+    fn error(wire: Value) -> String {
+        let request: ResearchRequest = serde_json::from_value(wire).unwrap();
+        assert!(!request.valid());
+        request.validate_graph_grid_cost_stress().unwrap_err()
+    }
+
+    #[test]
+    fn typed_source_and_adverse_integer_deltas_round_trip_without_financial_authority() {
+        let wire = request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(typed.valid());
+        assert!(typed.validate_graph_grid_cost_stress().is_ok());
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+        let mut max = request();
+        max["scenarios"][0]["taker_fee_delta_bps"] = json!(1000);
+        max["scenarios"][0]["slippage_delta_bps"] = json!(1000);
+        assert!(
+            serde_json::from_value::<ResearchRequest>(max)
+                .unwrap()
+                .valid()
+        );
+    }
+
+    #[test]
+    fn invalid_identities_and_scenario_budgets_fail_before_job_creation() {
+        for (field, value, code) in [
+            (
+                "idempotency_key",
+                json!("bad key"),
+                "idempotency_key:INVALID",
+            ),
+            ("idempotency_key", json!(""), "idempotency_key:INVALID"),
+            ("idempotency_key", json!("short"), "idempotency_key:INVALID"),
+            (
+                "source",
+                json!({"job_id":"bad","result_id":"sha256:bad"}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"A".repeat(64),"result_id":format!("sha256:{}", "b".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
+            (
+                "source",
+                json!({"job_id":"a".repeat(64),"result_id":format!("sha256:{}", "B".repeat(64))}),
+                "source:INVALID_REFERENCE",
+            ),
+            ("scenarios", json!([]), "scenarios:INVALID_COUNT"),
+        ] {
+            let mut bad = request();
+            bad[field] = value;
+            assert!(error(bad).ends_with(code));
+        }
+        let mut five = request();
+        five["scenarios"] = json!(
+            (1..=5)
+                .map(|i| json!({
+                    "id":format!("s{i}"),"taker_fee_delta_bps":i,"slippage_delta_bps":0
+                }))
+                .collect::<Vec<_>>()
+        );
+        assert!(error(five).ends_with("scenarios:INVALID_COUNT"));
+    }
+
+    #[test]
+    fn scenario_schema_rejects_zero_floats_overflow_duplicate_and_unknown_fields() {
+        for (field, value) in [
+            ("id", json!("INVALID-ID")),
+            ("id", json!("")),
+            ("taker_fee_delta_bps", json!(1001)),
+            ("slippage_delta_bps", json!(1001)),
+        ] {
+            let mut bad = request();
+            bad["scenarios"][0][field] = value;
+            assert!(error(bad).contains("scenarios[0]"));
+        }
+        let mut zero = request();
+        zero["scenarios"][0]["taker_fee_delta_bps"] = json!(0);
+        assert!(error(zero).ends_with("scenarios[0]:INVALID_DELTAS"));
+        let mut duplicate_id = request();
+        duplicate_id["scenarios"][1]["id"] = json!("fee_up");
+        assert!(error(duplicate_id).ends_with("scenarios:DUPLICATE_ID"));
+        let mut duplicate_delta = request();
+        duplicate_delta["scenarios"][1]["taker_fee_delta_bps"] = json!(10);
+        duplicate_delta["scenarios"][1]["slippage_delta_bps"] = json!(0);
+        assert!(error(duplicate_delta).ends_with("scenarios:DUPLICATE_DELTAS"));
+        for value in [json!(-1), json!(2.5), json!("10"), Value::Null] {
+            let mut bad = request();
+            bad["scenarios"][0]["taker_fee_delta_bps"] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());
+        }
+        let mut extra = request();
+        extra["scenarios"][0]["maker_fee_delta_bps"] = json!(1);
+        assert!(serde_json::from_value::<ResearchRequest>(extra).is_err());
+        let mut extra = request();
+        extra["source"]["raw_rpc"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(extra).is_err());
+        let mut extra = request();
+        extra["graph_signal"] = json!({});
+        assert!(serde_json::from_value::<ResearchRequest>(extra).is_err());
     }
 }

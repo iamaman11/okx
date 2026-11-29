@@ -9,6 +9,7 @@ mod decision;
 mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
+mod graph_grid_cost_stress;
 mod graph_grid_deep_proof;
 mod graph_grid_lineage;
 mod graph_grid_oos_diagnostics;
@@ -214,6 +215,8 @@ impl AnalyticsService {
             request.validate_graph_backtest()?;
         } else if matches!(&request, ResearchRequest::GraphGrid { .. }) {
             request.validate_graph_grid()?;
+        } else if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
+            request.validate_graph_grid_cost_stress()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -543,6 +546,7 @@ impl AnalyticsService {
             "graph_grid_input",
             "grid_input_artifact",
             "selection_artifact",
+            "source_grid_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
                 self.artifact_graph(child, seen)?;
@@ -626,6 +630,10 @@ mod joint_graph_tests;
 #[cfg(test)]
 #[path = "tests/graph_grid.rs"]
 mod graph_grid_tests;
+
+#[cfg(test)]
+#[path = "tests/graph_grid_cost_stress.rs"]
+mod graph_grid_cost_stress_tests;
 
 #[cfg(test)]
 #[path = "tests/graph_grid_selection.rs"]

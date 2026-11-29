@@ -1322,6 +1322,65 @@
           {
             "properties": {
               "action": {
+                "const": "graph_grid_cost_stress"
+              },
+              "idempotency_key": {},
+              "source": {
+                "type": "object",
+                "properties": {
+                  "job_id": {
+                    "$ref": "#/$defs/j"
+                  },
+                  "result_id": {
+                    "$ref": "#/$defs/a"
+                  }
+                },
+                "required": [
+                  "job_id",
+                  "result_id"
+                ],
+                "additionalProperties": false
+              },
+              "scenarios": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "taker_fee_delta_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    },
+                    "slippage_delta_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "taker_fee_delta_bps",
+                    "slippage_delta_bps"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 4
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "source",
+              "scenarios"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "compare_results"
               },
               "results": {

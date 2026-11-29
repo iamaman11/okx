@@ -8,6 +8,8 @@ use super::{
     AnalyticsService, graph_grid_lineage, jobs, pinned_dataset,
     result::{read_verified_result, verify_export_manifest},
 };
+use okx_analysis::query_plan::CheckedComposition;
+use okx_research::graph_signal::GraphSignalSpec;
 use okx_research_protocol::analytics::CompareResultRef;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -100,15 +102,13 @@ fn proof_work(inputs: &Value) -> Option<u64> {
     if bars == 0 || bars > MAX_PROOF_BARS {
         return None;
     }
-    let steps = inputs["graph_spec"]["graph"]["graph"]["steps"]
-        .as_array()?
-        .len() as u64;
-    if steps == 0 {
-        return None;
-    }
+    let spec: GraphSignalSpec =
+        serde_json::from_value(inputs["graph_spec"]["graph"].clone()).ok()?;
+    let checked = CheckedComposition::compile(spec.graph, bars).ok()?;
     // graph_oos independently replays train and holdout; the same factor is
-    // used by the installed bounded replay verifier.
-    bars.checked_mul(steps)?.checked_mul(2)
+    // used by the installed bounded replay verifier. RollingQuantile costs
+    // O(period) per bar, not the single cell counted by the old estimate.
+    checked.estimated_work_units(bars).ok()?.checked_mul(2)
 }
 
 fn extract_holdout(manifest: &Value) -> Result<Value, String> {
@@ -427,8 +427,23 @@ mod tests {
     fn reexecution_budget_is_aggregate_and_checked() {
         let mut input = fixture("source", json!({"costs":{},"seed":7})).inputs;
         input["bar_count"] = json!(8192);
-        input["graph_spec"]["graph"]["graph"]["steps"] = json!([{}, {}, {}, {}, {}]);
-        assert_eq!(proof_work(&input), Some(81920));
+        input["graph_spec"]["graph"] = json!({
+            "version":"okx.graph-signal/v1",
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                {"id":"median","op":"rolling_quantile","input":"close",
+                    "period":1000,"quantile_bps":5000},
+                {"id":"above","op":"greater_than_series","input":"close","other":"median"}
+            ],"result_steps":["above"]},
+            "signal_step":"above","target_if_true":1,"target_if_false":0,"missing":"hold"
+        });
+        assert_eq!(proof_work(&input), Some(8192 * 1002 * 2));
+        assert!(proof_work(&input).unwrap() > MAX_TOTAL_PROOF_WORK);
+        input["graph_spec"]["graph"]["graph"]["steps"][0] = json!({
+            "id":"median","op":"rolling_mean","input":"close","period":2
+        });
+        input["bar_count"] = json!(4096);
+        assert_eq!(proof_work(&input), Some(4096 * 5 * 2));
+        assert!(proof_work(&input).unwrap() <= MAX_TOTAL_PROOF_WORK);
         input["bar_count"] = json!(8193);
         assert_eq!(proof_work(&input), None);
     }
