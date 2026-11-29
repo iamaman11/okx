@@ -60,6 +60,20 @@ fn grid(source: &str, key: &str, reverse: bool) -> ResearchRequest {
     serde_json::from_value(request).unwrap()
 }
 
+fn wide_grid(source: &str, key: &str) -> ResearchRequest {
+    let mut request = backtest(Some(source), key);
+    request["action"] = json!("graph_grid");
+    request["variants"] = json!((2..=101)
+        .enumerate()
+        .map(|(index, period)| json!({
+            "id":format!("variant_{index}"),"overrides":[{
+                "step_id":"ema","parameter":{"kind":"period","value":period}
+            }]
+        }))
+        .collect::<Vec<_>>());
+    serde_json::from_value(request).unwrap()
+}
+
 async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (String, String) {
     let id = service.research(request).await.unwrap()["id"]
         .as_str()
@@ -177,6 +191,45 @@ fn report(service: &AnalyticsService, root: &Value) -> (String, Value) {
     (id, value)
 }
 
+/// Re-publish a self-consistent SHA-valid identity chain after editing one
+/// leaf. All immutable references and the separate selection envelope remain
+/// bound; the deep proof must detect false economic content, not a bad digest.
+fn rebind_leaf(
+    service: &AnalyticsService,
+    original_root: &Value,
+    index: usize,
+    leaf: &Value,
+) -> Value {
+    let mut root = original_root.clone();
+    let old_leaf = root["variant_artifacts"][index].as_str().unwrap().to_owned();
+    let new_leaf = service.artifacts.publish_evidence(leaf).unwrap().0;
+    root["variant_artifacts"][index] = json!(new_leaf);
+
+    let page_index = index / 8;
+    let page_id = root["row_pages"][page_index].as_str().unwrap();
+    let mut rows: Vec<Value> = service.artifacts.read_evidence_json(page_id).unwrap();
+    rows[index % 8]["result_id"] = json!(new_leaf);
+    rows[index % 8]["holdout"]["summary"] = leaf["summary"].clone();
+    rows[index % 8]["train"]["summary"] = leaf["graph_oos"]["train"]["summary"].clone();
+    let new_page = service.artifacts.publish_evidence(&rows).unwrap().0;
+    root["row_pages"][page_index] = json!(new_page);
+
+    let (_, mut selection) = report(service, original_root);
+    selection["variant_artifacts"][index] = json!(new_leaf);
+    selection["row_pages"][page_index] = json!(new_page);
+    for candidate in selection["candidates"].as_array_mut().unwrap() {
+        if candidate["leaf_result"].as_str() == Some(old_leaf.as_str()) {
+            candidate["leaf_result"] = json!(new_leaf);
+        }
+    }
+    if selection["selected"]["leaf_result"].as_str() == Some(old_leaf.as_str()) {
+        selection["selected"]["leaf_result"] = json!(new_leaf);
+    }
+    root["selection_artifact"] =
+        json!(service.artifacts.publish_evidence(&selection).unwrap().0);
+    root
+}
+
 #[tokio::test]
 async fn immutable_report_binds_common_train_scores_and_order_independent_choice() {
     let (directory, service, transport, source) = source_fixture(false).await;
@@ -233,7 +286,7 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     ));
     let export = service
         .research(ResearchRequest::Result {
-            job_id: first_job,
+            job_id: first_job.clone(),
             cursor: None,
             limit: 50,
             view: ResearchResultView::Export,
@@ -252,9 +305,25 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         export["integrity"]["train_selection_semantic_reexecution_reason_code"],
         Value::Null
     );
-    // This attests only the train-selection path. The entire OOS batch has
-    // not been replayed and must never inherit the narrower proof's quality.
-    assert_eq!(export["integrity"]["semantic_reexecution_verified"], false);
+    // The export now independently verifies all published variant ledgers,
+    // not just the train-only choice. Historical publication is still unproven.
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["reason_code"], Value::Null);
+    assert_eq!(export["integrity"]["historical_publication_verified"], false);
+    assert_eq!(export["trading_authority"], false);
+    assert_eq!(export["side_effects"], "none");
+    let jobs_before_read = service.jobs.snapshot().len();
+    let repeat = service
+        .research(ResearchRequest::Result {
+            job_id: first_job,
+            cursor: None,
+            limit: 50,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(repeat, export, "immutable read changed its own evidence");
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
     assert_eq!(
         service
             .artifacts
@@ -310,6 +379,17 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
         .unwrap(),
         super::graph_grid_selection::TrainSelectionSemanticProof::Verified
     ));
+    for (service, root) in [(&a_service, &a_root), (&b_service, &b_root)] {
+        assert!(matches!(
+            super::graph_grid_deep_proof::verify_grid_semantics(
+                &service.artifacts,
+                root,
+                super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+            )
+            .unwrap(),
+            super::graph_grid_deep_proof::GridSemanticProof::Verified { .. }
+        ));
+    }
     for (a, b) in a_report["candidates"]
         .as_array()
         .unwrap()
@@ -460,6 +540,161 @@ async fn independently_replayed_train_scores_reject_sha_valid_self_consistent_fo
             "independent train replay accepted modified {field}"
         );
     }
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
+async fn deep_grid_proof_rejects_sha_valid_holdout_metrics_with_intact_train_winner() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (_, id) = completed(&service, grid(&source, "deep_grid_holdout_forgery", false)).await;
+    let original: Value = service.artifacts.read_evidence_json(&id).unwrap();
+    let leaf_id = original["variant_artifacts"][0].as_str().unwrap();
+    let mut leaf: Value = service.artifacts.read_evidence_json(leaf_id).unwrap();
+    let old = leaf["summary"]["sharpe"].as_f64().unwrap();
+    leaf["summary"]["sharpe"] = json!(old + 123.0);
+    leaf["graph_oos"]["holdout"]["summary"] = leaf["summary"].clone();
+    let forged = rebind_leaf(&service, &original, 0, &leaf);
+
+    // The attacker has rehashed the complete immutable reference chain.
+    // Training scores and the selected variant remain structurally valid.
+    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+        &service.artifacts,
+        &forged,
+        0,
+    )
+    .is_ok());
+    let original_choice = report(&service, &original).1["selected"]["variant_id"].clone();
+    let forged_choice = super::graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &forged,
+    )
+    .unwrap();
+    assert_eq!(forged_choice["selected"]["variant_id"], original_choice);
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics(
+            &service.artifacts,
+            &forged,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_SEMANTIC_REEXECUTION_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
+async fn deep_grid_proof_rejects_sha_valid_modified_trade_page() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (_, id) = completed(&service, grid(&source, "deep_grid_trade_forgery", false)).await;
+    let original: Value = service.artifacts.read_evidence_json(&id).unwrap();
+    let (index, mut leaf, page_index, mut trades) = original["variant_artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find_map(|(index, id)| {
+            let leaf: Value = service.artifacts.read_evidence_json(id.as_str().unwrap()).unwrap();
+            leaf["trade_pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .find_map(|(page_index, page_id)| {
+                    let trades: Vec<Value> = service
+                        .artifacts
+                        .read_evidence_json(page_id.as_str().unwrap())
+                        .unwrap();
+                    (!trades.is_empty()).then_some((index, leaf.clone(), page_index, trades))
+                })
+        })
+        .expect("EMA fixture must execute at least one trade");
+    trades[0]["quantity"] = json!(trades[0]["quantity"].as_f64().unwrap() + 1.0);
+    let forged_trade_page = service.artifacts.publish_evidence(&trades).unwrap().0;
+    leaf["trade_pages"][page_index] = json!(forged_trade_page);
+    let forged = rebind_leaf(&service, &original, index, &leaf);
+    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+        &service.artifacts,
+        &forged,
+        index,
+    )
+    .is_ok());
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics(
+            &service.artifacts,
+            &forged,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_SEMANTIC_REEXECUTION_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
+async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verified() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (_, id) = completed(&service, grid(&source, "deep_grid_archived_version", false)).await;
+    let root: Value = service.artifacts.read_evidence_json(&id).unwrap();
+    let leaf_id = root["variant_artifacts"][0].as_str().unwrap();
+    let mut leaf: Value = service.artifacts.read_evidence_json(leaf_id).unwrap();
+    let mut experiment: Value = service
+        .artifacts
+        .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+    experiment["code_version"] = json!("archived-causal-replay-v0");
+    leaf["experiment_artifact"] =
+        json!(service.artifacts.publish_evidence(&experiment).unwrap().0);
+    leaf["code_version"] = json!("archived-causal-replay-v0");
+    let archived = rebind_leaf(&service, &root, 0, &leaf);
+    assert!(super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+        &service.artifacts,
+        &archived,
+        0,
+    )
+    .is_ok());
+    assert!(matches!(
+        super::graph_grid_deep_proof::verify_grid_semantics(
+            &service.artifacts,
+            &archived,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+        )
+        .unwrap(),
+        super::graph_grid_deep_proof::GridSemanticProof::NotPerformed(
+            "GRAPH_GRID_REPLAY_CODE_VERSION_UNSUPPORTED"
+        )
+    ));
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
+async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (job_id, id) = completed(&service, wide_grid(&source, "deep_grid_bounded_export")).await;
+    let root: Value = service.artifacts.read_evidence_json(&id).unwrap();
+    assert_eq!(root["total_rows"], 100);
+    let jobs_before_read = service.jobs.snapshot().len();
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id,
+            cursor: None,
+            limit: 8,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(export["integrity"]["checksums_verified"], true);
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], false);
+    assert_eq!(
+        export["integrity"]["reason_code"],
+        "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED"
+    );
+    assert_eq!(export["trading_authority"], false);
+    assert_eq!(export["side_effects"], "none");
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }

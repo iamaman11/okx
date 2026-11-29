@@ -9,6 +9,7 @@ mod decision;
 mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
+mod graph_grid_deep_proof;
 mod graph_grid_lineage;
 mod graph_grid_selection;
 pub mod jobs;
@@ -816,7 +817,7 @@ fn research_capabilities() -> Value {
                 "no_selection_on_insufficient_data":true,
                 "manual_decision_remains_separate":true},
             "available_result_views":["summary","variants","export"],
-            "batch_export_semantic_reexecution_verified":false,
+            "batch_export_semantic_reexecution":"bounded_all_variants_on_export_or_explicit_not_performed",
             "leaf_export":"bounded_independent_reexecution_when_within_proof_budget",
             "historical_publication_verified":false,
             "trading_authority":false

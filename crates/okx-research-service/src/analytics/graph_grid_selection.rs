@@ -1,9 +1,9 @@
 //! SHA-verified GraphGrid v2 train-selection evidence.
 //!
-//! This checks the integrity and internal coherence of the immutable proof
-//! DAG and re-derives the deterministic rank. It does NOT rerun the economic
-//! replay or assert venue publication-time integrity: source semantics are a
-//! separate, explicitly bounded proof stage.
+//! The structural verifier checks the immutable proof DAG and deterministic
+//! rank. The optional bounded verifier also reruns train-only native replay;
+//! the separate export proof covers all OOS leaves. Neither verifier can
+//! establish historical venue publication time.
 use super::{
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     pinned_dataset,
