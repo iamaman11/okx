@@ -283,13 +283,7 @@ pub fn aggregate_graph_grid_anchor_transfer(
     drop((seen_jobs, seen_artifacts, seen_datasets));
     let summary = target_distribution(&sources)?;
     let result_hash = canonical_sha256(&(
-        SCHEMA,
-        &anchor,
-        &sources,
-        &summary,
-        agreed,
-        disagreed,
-        missing,
+        SCHEMA, &anchor, &sources, &summary, agreed, disagreed, missing,
     ))
     .map_err(|_| reject("HASH_FAILED"))?;
     Ok(GraphGridAnchorTransferResult {
@@ -412,17 +406,14 @@ mod tests {
         let anchor = source(1, 100.0);
         let mut overlap_anchor = source(2, 20.0);
         overlap_anchor.dataset_start_ms = 100_000;
-        let error = aggregate_graph_grid_anchor_transfer(vec![anchor.clone(), overlap_anchor])
-            .unwrap_err();
+        let error =
+            aggregate_graph_grid_anchor_transfer(vec![anchor.clone(), overlap_anchor]).unwrap_err();
         assert_eq!(error, reject("NONCHRONOLOGICAL_OR_OVERLAPPING_SOURCE"));
         let mut overlap_target = source(3, 30.0);
         overlap_target.dataset_start_ms = 235_000;
-        let error = aggregate_graph_grid_anchor_transfer(vec![
-            anchor,
-            source(2, 10.0),
-            overlap_target,
-        ])
-        .unwrap_err();
+        let error =
+            aggregate_graph_grid_anchor_transfer(vec![anchor, source(2, 10.0), overlap_target])
+                .unwrap_err();
         assert_eq!(error, reject("NONCHRONOLOGICAL_OR_OVERLAPPING_SOURCE"));
     }
 
@@ -440,7 +431,14 @@ mod tests {
     #[test]
     fn enforces_exact_graph_economics_horizon_replay_and_source_identity() {
         let first = source(1, 10.0);
-        for mismatch in ["graph", "execution", "horizon", "version", "instrument", "timeframe"] {
+        for mismatch in [
+            "graph",
+            "execution",
+            "horizon",
+            "version",
+            "instrument",
+            "timeframe",
+        ] {
             let mut second = source(2, 20.0);
             match mismatch {
                 "graph" => second.anchor_graph_hash = sha(90),
@@ -458,8 +456,8 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let error = aggregate_graph_grid_anchor_transfer(vec![first.clone(), second])
-                .unwrap_err();
+            let error =
+                aggregate_graph_grid_anchor_transfer(vec![first.clone(), second]).unwrap_err();
             assert!(
                 [
                     "graph_grid.anchor_transfer:INCOMPATIBLE_SOURCE",

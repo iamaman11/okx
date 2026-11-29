@@ -1,7 +1,7 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, graph_grid_cost_stress, graph_grid_lineage,
+    AnalyticsService, cursor, graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,

@@ -71,14 +71,10 @@ impl AnalyticsService {
         }
         let selected = graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
         let selection_id = required(&root, "selection_artifact")?.to_owned();
-        let input: Value = result::read_verified_result(
-            &self.artifacts,
-            required(&root, "experiment_artifact")?,
-        )?;
-        let dataset: Value = result::read_verified_result(
-            &self.artifacts,
-            required(&root, "dataset_artifact")?,
-        )?;
+        let input: Value =
+            result::read_verified_result(&self.artifacts, required(&root, "experiment_artifact")?)?;
+        let dataset: Value =
+            result::read_verified_result(&self.artifacts, required(&root, "dataset_artifact")?)?;
         if input["schema"] != "okx.research.graph-grid-input/v2"
             || input["dataset_artifact"] != root["dataset_artifact"]
             || dataset["dataset_hash"] != root["dataset_hash"]
@@ -145,7 +141,10 @@ impl AnalyticsService {
         let end = number(&grid.dataset, "end_ms")?;
         let timeframe = number(&grid.dataset, "timeframe_ms")?;
         let total = number(&grid.dataset, "bar_count")?;
-        let split = total.checked_mul(7).and_then(|v| v.checked_div(10)).ok_or_else(invalid)?;
+        let split = total
+            .checked_mul(7)
+            .and_then(|v| v.checked_div(10))
+            .ok_or_else(invalid)?;
         let oos_start = split
             .checked_mul(timeframe)
             .and_then(|delta| start.checked_add(delta))
@@ -237,7 +236,11 @@ impl AnalyticsService {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_TARGET_PRECEDES_ANCHOR".into());
         }
         let economics = &grids[0].dataset["economic_basis"];
-        if grids.iter().skip(1).any(|g| g.dataset["economic_basis"] != *economics) {
+        if grids
+            .iter()
+            .skip(1)
+            .any(|g| g.dataset["economic_basis"] != *economics)
+        {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_ECONOMICS_MISMATCH".into());
         }
         let sources = grids
@@ -252,7 +255,8 @@ impl AnalyticsService {
         anchor: &CompareResultRef,
         targets: &[CompareResultRef],
     ) -> Result<(), String> {
-        self.verified_anchor_transfer_sources(anchor, targets).map(|_| ())
+        self.verified_anchor_transfer_sources(anchor, targets)
+            .map(|_| ())
     }
 
     pub(super) async fn execute_graph_grid_anchor_transfer(
@@ -260,42 +264,49 @@ impl AnalyticsService {
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
     ) -> Result<String, String> {
-        let ResearchRequest::GraphGridAnchorTransfer { anchor, targets, .. } = request else {
+        let ResearchRequest::GraphGridAnchorTransfer {
+            anchor, targets, ..
+        } = request
+        else {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_INVALID_REQUEST".into());
         };
         let service = self.clone();
-        self.cpu.run(cancel, move |token| {
-            if token.load(Ordering::Acquire) {
-                return Err("CANCELLED".into());
-            }
-            let report = service.verified_anchor_transfer_sources(&anchor, &targets)?;
-            if token.load(Ordering::Acquire) {
-                return Err("CANCELLED".into());
-            }
-            let reference = |source: &GraphGridAnchorTransferSource| {
-                json!({
-                    "job_id":source.source_job_id,
-                    "result_artifact":source.source_artifact,
-                    "dataset_artifact":source.dataset_artifact,
-                    "selection_artifact":source.selection_artifact,
-                })
-            };
-            service.artifacts.publish_evidence(&json!({
-                "schema":ROOT_SCHEMA,
-                "kind":"graph_grid_anchor_transfer",
-                "producer":service.producer,
-                "anchor":reference(&report.anchor),
-                "targets":report.targets.iter().map(reference).collect::<Vec<_>>(),
-                "report":report,
-                "fixed_anchor_choice_verified":true,
-                "selection_uses_holdout":false,
-                "oos_ranking_performed":false,
-                "statistical_significance_verified":false,
-                "trading_authority":false,
-            }))
-            .map(|pair|pair.0)
-            .map_err(|e|e.to_string())
-        }).await
+        self.cpu
+            .run(cancel, move |token| {
+                if token.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                let report = service.verified_anchor_transfer_sources(&anchor, &targets)?;
+                if token.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                let reference = |source: &GraphGridAnchorTransferSource| {
+                    json!({
+                        "job_id":source.source_job_id,
+                        "result_artifact":source.source_artifact,
+                        "dataset_artifact":source.dataset_artifact,
+                        "selection_artifact":source.selection_artifact,
+                    })
+                };
+                service
+                    .artifacts
+                    .publish_evidence(&json!({
+                        "schema":ROOT_SCHEMA,
+                        "kind":"graph_grid_anchor_transfer",
+                        "producer":service.producer,
+                        "anchor":reference(&report.anchor),
+                        "targets":report.targets.iter().map(reference).collect::<Vec<_>>(),
+                        "report":report,
+                        "fixed_anchor_choice_verified":true,
+                        "selection_uses_holdout":false,
+                        "oos_ranking_performed":false,
+                        "statistical_significance_verified":false,
+                        "trading_authority":false,
+                    }))
+                    .map(|pair| pair.0)
+                    .map_err(|e| e.to_string())
+            })
+            .await
     }
 }
 
@@ -349,7 +360,10 @@ pub(super) fn project(
         || report["target_period_count"].as_u64() != Some(targets.len() as u64)
         || report["period_count"].as_u64() != Some(targets.len() as u64 + 1)
         || report["result_hash"].as_str().is_none()
-        || ref_targets.iter().zip(targets).any(|(r,t)| !same_reference(r,t))
+        || ref_targets
+            .iter()
+            .zip(targets)
+            .any(|(r, t)| !same_reference(r, t))
     {
         return Err(BAD.into());
     }
@@ -383,18 +397,21 @@ pub(super) fn project(
             return Err("INVALID_CURSOR".into());
         }
         let anchor_ref = CompareResultRef {
-            job_id: required(&root["anchor"],"job_id")?.to_owned(),
-            result_id: required(&root["anchor"],"result_artifact")?.to_owned(),
+            job_id: required(&root["anchor"], "job_id")?.to_owned(),
+            result_id: required(&root["anchor"], "result_artifact")?.to_owned(),
         };
-        let target_refs = ref_targets.iter().map(|row| {
-            Ok(CompareResultRef {
-                job_id: required(row,"job_id")?.to_owned(),
-                result_id: required(row,"result_artifact")?.to_owned(),
+        let target_refs = ref_targets
+            .iter()
+            .map(|row| {
+                Ok(CompareResultRef {
+                    job_id: required(row, "job_id")?.to_owned(),
+                    result_id: required(row, "result_artifact")?.to_owned(),
+                })
             })
-        }).collect::<Result<Vec<_>,String>>()?;
+            .collect::<Result<Vec<_>, String>>()?;
         let current_version = report["replay_code_version"] == replay::CAUSAL_REPLAY_VERSION;
         let recomputed = if current_version {
-            let fresh=service.verified_anchor_transfer_sources(&anchor_ref,&target_refs)?;
+            let fresh = service.verified_anchor_transfer_sources(&anchor_ref, &target_refs)?;
             if serde_json::to_value(fresh).map_err(|_| BAD)? != *report {
                 return Err("GRAPH_GRID_ANCHOR_TRANSFER_AGGREGATION_MISMATCH".into());
             }
@@ -411,10 +428,10 @@ pub(super) fn project(
                 {
                     return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_MISMATCH".into());
                 }
-                let source:Value=result::read_verified_result(
-                    &service.artifacts,&reference.result_id,
-                )?;
-                if source["schema"] != SOURCE_SCHEMA || source["kind"] != "graph_grid"
+                let source: Value =
+                    result::read_verified_result(&service.artifacts, &reference.result_id)?;
+                if source["schema"] != SOURCE_SCHEMA
+                    || source["kind"] != "graph_grid"
                     || source["trading_authority"] != false
                 {
                     return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_MISMATCH".into());
@@ -450,17 +467,22 @@ pub(super) fn project(
     if offset >= targets.len() {
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
-    let count = usize::from(limit).min(2).min(targets.len()-offset);
-    let rows = targets[offset..offset+count].to_vec();
-    let next_cursor = if offset+count < targets.len() {
-        Some(cursor::Cursor::new(job_id,root_id,root_id,view,offset+count,None).encode(signing_key)?)
-    } else { None };
+    let count = usize::from(limit).min(2).min(targets.len() - offset);
+    let rows = targets[offset..offset + count].to_vec();
+    let next_cursor = if offset + count < targets.len() {
+        Some(
+            cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
+                .encode(signing_key)?,
+        )
+    } else {
+        None
+    };
     let response = json!({
         "view":"variants","metadata":metadata,
         "rows":rows,"returned_rows":count,"total_rows":targets.len(),
         "next_cursor":next_cursor,
     });
-    if serde_json::to_vec(&response).map_err(|_|BAD)?.len() > MAX_RESPONSE_BYTES {
+    if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_RESPONSE_TOO_LARGE".into());
     }
     Ok(response)

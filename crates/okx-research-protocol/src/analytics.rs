@@ -954,11 +954,12 @@ impl ResearchRequest {
         }
         let mut jobs = std::collections::BTreeSet::new();
         let mut artifacts = std::collections::BTreeSet::new();
-        for (name, source) in std::iter::once(("anchor".to_owned(), anchor))
-            .chain(targets.iter().enumerate().map(|(index, target)| {
-                (format!("targets[{index}]"), target)
-            }))
-        {
+        for (name, source) in std::iter::once(("anchor".to_owned(), anchor)).chain(
+            targets
+                .iter()
+                .enumerate()
+                .map(|(index, target)| (format!("targets[{index}]"), target)),
+        ) {
             if !valid_job(&source.job_id)
                 || !source
                     .job_id
@@ -3862,9 +3863,11 @@ mod graph_grid_anchor_transfer_contract_tests {
                 .map(|i| reference(char::from(b'1' + i), char::from(b'1' + i)))
                 .collect::<Vec<_>>()
         );
-        assert!(serde_json::from_value::<ResearchRequest>(eight)
-            .unwrap()
-            .valid());
+        assert!(
+            serde_json::from_value::<ResearchRequest>(eight)
+                .unwrap()
+                .valid()
+        );
     }
 
     #[test]
@@ -3887,7 +3890,8 @@ mod graph_grid_anchor_transfer_contract_tests {
         same_anchor_job["targets"][0]["job_id"] = json!("a".repeat(64));
         cases.push((same_anchor_job, "targets[0]:DUPLICATE"));
         let mut same_anchor_artifact = request();
-        same_anchor_artifact["targets"][0]["result_id"] = json!(format!("sha256:{}", "b".repeat(64)));
+        same_anchor_artifact["targets"][0]["result_id"] =
+            json!(format!("sha256:{}", "b".repeat(64)));
         cases.push((same_anchor_artifact, "targets[0]:DUPLICATE"));
         let mut repeated_target_job = request();
         repeated_target_job["targets"] = json!([reference('c', 'd'), reference('c', 'e')]);
@@ -3907,7 +3911,12 @@ mod graph_grid_anchor_transfer_contract_tests {
         for (wire, expected) in cases {
             let typed: ResearchRequest = serde_json::from_value(wire).unwrap();
             assert!(!typed.valid());
-            assert!(typed.validate_graph_grid_anchor_transfer().unwrap_err().ends_with(expected));
+            assert!(
+                typed
+                    .validate_graph_grid_anchor_transfer()
+                    .unwrap_err()
+                    .ends_with(expected)
+            );
         }
     }
 
