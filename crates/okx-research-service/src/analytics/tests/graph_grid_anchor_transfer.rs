@@ -398,7 +398,7 @@ async fn anchor_transfer_rejects_missing_candidate_and_overlapping_or_bad_source
         complete(&service, value).await
     };
     let overlapping = period(&service, "anchor_overlap", 21 * TF, 2, true).await;
-    let before = service.jobs.list(100, None).unwrap();
+    let before = service.jobs.list(50, None).unwrap();
     for (name, source) in [
         ("overlap", reference(&overlapping)),
         ("no_candidate", reference(&no_candidate)),
@@ -416,7 +416,7 @@ async fn anchor_transfer_rejects_missing_candidate_and_overlapping_or_bad_source
         }))
         .unwrap();
         assert!(service.research(req).await.is_err(), "{name} must reject");
-        assert_eq!(service.jobs.list(100, None).unwrap(), before);
+        assert_eq!(service.jobs.list(50, None).unwrap(), before);
     }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup(directory, service).await;
