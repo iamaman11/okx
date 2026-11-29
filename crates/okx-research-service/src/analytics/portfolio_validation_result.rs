@@ -222,7 +222,10 @@ fn compact_validation(root: &Value) -> Result<Value, String> {
             }));
         }
         let selected = checked_text(fold, "selected_id", 32)?;
-        if !candidates.iter().any(|candidate| candidate["id"] == selected) {
+        if !candidates
+            .iter()
+            .any(|candidate| candidate["id"] == selected)
+        {
             return Err(BAD_ROOT.into());
         }
         let mut scenarios = Vec::with_capacity(stress.len());
@@ -542,27 +545,35 @@ mod tests {
             "train_max_drawdown_fraction":0.9999999999999999,
         })).collect::<Vec<_>>();
         let stresses = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
-            .iter().map(|id| json!({
-                "id":id,
-                "taker_fee_bps":999_999_999.1234567,
-                "slippage_bps":999_999_999.1234567,
-                "oos_summary":economics,
-            })).collect::<Vec<_>>();
-        let folds = (0..4).map(|index| json!({
-            "fold_index":index,
-            "train_start_index":10,
-            "train_end_index":8_000,
-            "oos_start_index":8_000,
-            "oos_end_index":8_192,
-            "selected_id":"base",
-            "candidates":candidates,
-            "selected_train_summary":economics,
-            "selected_oos_summary":economics,
-            "buy_hold_oos_summary":economics,
-            "cash_oos_return_fraction":0.0,
-            "stress":stresses,
-            "selection_uses_holdout":false,
-        })).collect::<Vec<_>>();
+            .iter()
+            .map(|id| {
+                json!({
+                    "id":id,
+                    "taker_fee_bps":999_999_999.1234567,
+                    "slippage_bps":999_999_999.1234567,
+                    "oos_summary":economics,
+                })
+            })
+            .collect::<Vec<_>>();
+        let folds = (0..4)
+            .map(|index| {
+                json!({
+                    "fold_index":index,
+                    "train_start_index":10,
+                    "train_end_index":8_000,
+                    "oos_start_index":8_000,
+                    "oos_end_index":8_192,
+                    "selected_id":"base",
+                    "candidates":candidates,
+                    "selected_train_summary":economics,
+                    "selected_oos_summary":economics,
+                    "buy_hold_oos_summary":economics,
+                    "cash_oos_return_fraction":0.0,
+                    "stress":stresses,
+                    "selection_uses_holdout":false,
+                })
+            })
+            .collect::<Vec<_>>();
         let source = json!({
             "instrument":"LONG-BASE-INSTRUMENT-QUOTE",
             "timeframe_ms":60_000,
@@ -593,7 +604,13 @@ mod tests {
         });
         let validation = compact_validation(&root).unwrap();
         assert_eq!(validation["folds"].as_array().unwrap().len(), 4);
-        assert_eq!(validation["folds"][3]["candidates"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            validation["folds"][3]["candidates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            8
+        );
         let summary = bounded_response(json!({
             "view":"summary",
             "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
@@ -601,9 +618,13 @@ mod tests {
             "primary":compact_source(&root["primary"]).unwrap(),
             "secondary":compact_source(&root["secondary"]).unwrap(),
             "side_effects":"none","next_cursor":null,
-        })).unwrap();
+        }))
+        .unwrap();
         let summary_bytes = serde_json::to_vec(&summary).unwrap().len();
-        assert!(summary_bytes <= 12_000, "worst P1-C1 summary is {summary_bytes} bytes");
+        assert!(
+            summary_bytes <= 12_000,
+            "worst P1-C1 summary is {summary_bytes} bytes"
+        );
         let export = bounded_response(json!({
             "view":"export",
             "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
@@ -628,7 +649,10 @@ mod tests {
             "side_effects":"none","trading_authority":false,
         })).unwrap();
         let export_bytes = serde_json::to_vec(&export).unwrap().len();
-        assert!(export_bytes <= 12_000, "worst P1-C1 export is {export_bytes} bytes");
+        assert!(
+            export_bytes <= 12_000,
+            "worst P1-C1 export is {export_bytes} bytes"
+        );
     }
 
     fn replay() -> Value {

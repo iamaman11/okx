@@ -204,8 +204,11 @@ fn assert_compact_fold_economics(value: &Value, folds: usize, candidates: usize)
         // The chosen frozen OOS economic outcome remains visible without
         // requiring the caller to hydrate immutable full replay evidence.
         Decimal::from_str(
-            fold["selected_oos_summary"]["net_pnl_exact"].as_str().unwrap(),
-        ).unwrap();
+            fold["selected_oos_summary"]["net_pnl_exact"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
     }
 }
 
@@ -396,18 +399,23 @@ async fn maximum_fold_candidate_projection_stays_below_mcp_response_limit() {
     let second = source(&service, "ETH-USDT", &candle_series(420, 50.0));
     let mut query = request("p1c1-maximum-projection", first, second);
     if let ResearchRequest::PortfolioBacktest {
-        validation: Some(PortfolioValidationSpec::ExpandingWalkForward {
-            folds, candidates, ..
-        }), ..
-    } = &mut query {
+        validation:
+            Some(PortfolioValidationSpec::ExpandingWalkForward {
+                folds, candidates, ..
+            }),
+        ..
+    } = &mut query
+    {
         *folds = 4;
-        *candidates = (0..7).map(|index| {
-            candidate(
-                &format!("alternative_{index}"),
-                2_000 + index * 500,
-                2_500 - index * 100,
-            )
-        }).collect();
+        *candidates = (0..7)
+            .map(|index| {
+                candidate(
+                    &format!("alternative_{index}"),
+                    2_000 + index * 500,
+                    2_500 - index * 100,
+                )
+            })
+            .collect();
     }
     assert!(query.valid());
     let (job_id, _) = completed(&service, query).await;
@@ -418,7 +426,10 @@ async fn maximum_fold_candidate_projection_stays_below_mcp_response_limit() {
     assert_compact_wire_view(&export, "four-fold eight-candidate export");
     assert_compact_fold_economics(&export, 4, 8);
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
-    assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 4);
+    assert_eq!(
+        export["integrity"]["semantic_reexecution_windows_verified"],
+        4
+    );
     assert_eq!(export["integrity"]["source_checksums_verified"], true);
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(service);
