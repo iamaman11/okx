@@ -1693,6 +1693,74 @@
           {
             "properties": {
               "action": {
+                "const": "spot_portfolio_backtest"
+              },
+              "idempotency_key": {},
+              "primary": {},
+              "secondary": {},
+              "initial_cash_exact": {
+                "$ref": "#/$defs/d"
+              },
+              "taker_fee_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              },
+              "slippage_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000
+              },
+              "targets": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "decision_ms": {
+                      "$ref": "#/$defs/i"
+                    },
+                    "primary_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000
+                    },
+                    "secondary_bps": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000
+                    }
+                  },
+                  "required": [
+                    "decision_ms",
+                    "primary_bps",
+                    "secondary_bps"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 16
+              },
+              "data_mode": {
+                "enum": [
+                  "counterfactual"
+                ]
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "primary",
+              "secondary",
+              "initial_cash_exact",
+              "taker_fee_bps",
+              "slippage_bps",
+              "targets",
+              "data_mode"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "benchmark"
               },
               "idempotency_key": {}

@@ -5,7 +5,7 @@ use super::{
     graph_grid_lineage, graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
-    pinned_dataset, result_reexecution,
+    pinned_dataset, result_reexecution, spot_portfolio_result,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -791,6 +791,31 @@ impl AnalyticsService {
             && value["kind"] != "pair_return_sensitivity"
         {
             return Err("INVALID_CURSOR".into());
+        }
+        if value["kind"] == "spot_portfolio_backtest" {
+            if cursor.is_some() && signed.is_none() {
+                return Err("INVALID_CURSOR".into());
+            }
+            if let Some(token) = &signed {
+                token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                if token.instrument.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+            }
+            return spot_portfolio_result::project(
+                &self.artifacts,
+                &job_id,
+                &leaf_artifact,
+                j.expires_at_ms,
+                &value,
+                spot_portfolio_result::Page {
+                    root_id: &artifact,
+                    cursor: signed.as_ref(),
+                    limit,
+                    signing_key: &signing_key,
+                },
+                view,
+            );
         }
         if value["kind"] == "graph_grid" {
             if cursor.is_some() && signed.is_none() {
