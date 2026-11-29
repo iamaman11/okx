@@ -160,6 +160,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/537.graph-grid-train-selection-v2",
             "analytics/semantic/537.graph-grid-common-train-only-v2",
         ),
+        ResearchRequest::GraphGridCostStress { .. } => (
+            "analytics/537.graph-grid-cost-stress-v1",
+            "analytics/semantic/537.graph-grid-cost-stress-train-only-v1",
+        ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",
             "analytics/semantic/518.6.lossless-float-replay-inputs-v1",
@@ -446,6 +450,16 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGridCostStress { source, scenarios, .. } = &request {
+            let service = self.clone();
+            let source = source.clone();
+            let scenarios = scenarios.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_cost_stress(&source, &scenarios)
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -462,6 +476,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGrid {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGridCostStress {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -567,6 +584,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::GraphGrid { .. }) {
                         return this.execute_graph_grid(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
+                        return this.execute_graph_grid_cost_stress(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

@@ -1446,6 +1446,423 @@
   },
   {
     "tool": "research",
+    "action": "graph_grid_cost_stress",
+    "positive": {
+      "action": "graph_grid_cost_stress",
+      "idempotency_key": "command_0001",
+      "source": {
+        "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "scenarios": [
+        {
+          "id": "fee_up",
+          "taker_fee_delta_bps": 10,
+          "slippage_delta_bps": 0
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ],
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": []
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "scenario_0",
+            "taker_fee_delta_bps": 1,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "scenario_1",
+            "taker_fee_delta_bps": 2,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "scenario_2",
+            "taker_fee_delta_bps": 3,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "scenario_3",
+            "taker_fee_delta_bps": 4,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "scenario_4",
+            "taker_fee_delta_bps": 5,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 0,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          },
+          {
+            "id": "other",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "CAPS",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 1001,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 1001
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": -1,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 2.5,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0,
+            "maker_fee_delta_bps": 1
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "raw_rpc": "forbidden"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "bad",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "bad key",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "short",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ]
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ],
+        "graph_signal": {
+          "version": "okx.graph-signal/v1"
+        }
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ],
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 0,
+          "slippage_bps": 0,
+          "funding_mode": "zero_assumption"
+        }
+      },
+      {
+        "action": "graph_grid_cost_stress",
+        "idempotency_key": "command_0001",
+        "source": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "scenarios": [
+          {
+            "id": "fee_up",
+            "taker_fee_delta_bps": 10,
+            "slippage_delta_bps": 0
+          }
+        ],
+        "variants": []
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "compare_results",
     "positive": {
       "action": "compare_results",

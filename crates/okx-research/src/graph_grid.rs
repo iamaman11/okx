@@ -8,7 +8,7 @@
 use crate::{
     canonical_sha256,
     graph_signal::{GraphSignalSpec, preflight_graph},
-    strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, ReplayExecution},
+    strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, Mechanics, ReplayExecution},
 };
 use okx_analysis::query_plan::{CheckedComposition, GraphVariant, MAX_GRAPH_GRID_VARIANTS};
 use std::{cmp::Ordering, collections::BTreeSet};
@@ -201,6 +201,58 @@ pub struct GraphGridResult {
     pub selection: GraphGridTrainSelection,
 }
 
+/// One explicitly requested counterfactual increase in the costs actually
+/// charged by the shared next-open graph replay. Maker fees are deliberately
+/// absent: graph fills currently execute at taker rates only.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphGridCostScenario {
+    pub id: String,
+    pub taker_fee_delta_bps: u16,
+    pub slippage_delta_bps: u16,
+}
+
+/// A descriptive *train-only* cost counterfactual. `scenario_top_ranked` is
+/// not a replacement for the frozen GraphGrid selection and never authorizes
+/// any trade. Each scored candidate is the ordinary native causal replay.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridCostStressScenarioResult {
+    pub id: String,
+    pub taker_fee_delta_bps: u16,
+    pub slippage_delta_bps: u16,
+    pub effective_taker_fee_bps: f64,
+    pub effective_slippage_bps: f64,
+    pub scenario_top_ranked_variant_id: Option<String>,
+    pub baseline_selected_rank: Option<usize>,
+    pub same_top_variant_as_baseline: Option<bool>,
+    pub no_selection_reason: Option<String>,
+    pub ranked: Vec<GraphGridTrainCandidate>,
+    pub scenario_hash: String,
+}
+
+/// Compact, versioned evidence over an unchanged baseline train selection.
+/// The containing Research artifact must independently bind its own pinned
+/// dataset, original GraphGrid root and frozen selection artifact identities.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GraphGridCostStressResult {
+    pub schema: &'static str,
+    pub evidence_scope: &'static str,
+    pub replay_code_version: &'static str,
+    pub common_train_start: usize,
+    pub split_index: usize,
+    pub train_dataset_hash: String,
+    pub baseline_selection_hash: String,
+    pub baseline_selected_variant_id: Option<String>,
+    pub scenarios: Vec<GraphGridCostStressScenarioResult>,
+    pub result_hash: String,
+    pub no_holdout_inputs_used: bool,
+    pub selection_uses_holdout: bool,
+    pub semantic_reexecution_verified: bool,
+    pub statistical_significance_verified: bool,
+    pub historical_publication_verified: bool,
+    pub trading_authority: bool,
+}
+
 /// A descriptive comparison of a variant's *common selection-train* score
 /// with its separately published holdout ledger. This is a transformation of
 /// recorded, SHA-bound summaries, not a new backtest or statistical test.
@@ -306,26 +358,46 @@ pub fn describe_graph_grid_oos(
     })
 }
 
-/// Pure, bounded selection over *only* the training slice. The caller cannot
-/// inject a holdout summary, and perturbing bars at/after the split cannot
-/// change this result. Only the existing checked causal graph replay is used.
-pub fn select_graph_grid_train(
+/// The ONE ranking rule shared by baseline selection and diagnostic cost
+/// scenarios. Ineligible candidates cannot win, even when their synthetic
+/// zero-trade Sharpe happens to exceed a genuinely executed train score.
+fn rank_graph_grid_train(candidates: &mut [GraphGridTrainCandidate]) {
+    candidates.sort_by(|left, right| {
+        right
+            .eligible
+            .cmp(&left.eligible)
+            .then_with(|| {
+                if left.eligible {
+                    right
+                        .sharpe
+                        .total_cmp(&left.sharpe)
+                        .then_with(|| left.turnover.total_cmp(&right.turnover))
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .then_with(|| left.variant_id.cmp(&right.variant_id))
+    });
+    let mut next_rank = 0;
+    for candidate in candidates {
+        if candidate.eligible {
+            next_rank += 1;
+            candidate.rank = Some(next_rank);
+        } else {
+            candidate.rank = None;
+        }
+    }
+}
+
+fn replay_graph_grid_common_train(
     bars: &[Bar],
     execution: &ReplayExecution,
     admission: &GraphGridAdmission,
+    common_train_start: usize,
+    split: usize,
     cancel: &impl Fn() -> bool,
-) -> Result<GraphGridTrainSelection, String> {
-    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
-        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
-    }
-    let split = bars.len() * 7 / 10;
-    let common_train_start = admission
-        .candidates
-        .iter()
-        .map(|candidate| candidate.warmup_bars)
-        .max()
-        .ok_or("graph_grid:EMPTY_ADMISSION")?;
-    if split < common_train_start.saturating_add(2) || bars.len() - split < 2 {
+) -> Result<(String, Vec<GraphGridTrainCandidate>), String> {
+    if split > bars.len() || split < common_train_start.saturating_add(2) {
         return Err("graph_grid:INSUFFICIENT_COMMON_TRAIN_BARS".into());
     }
     let meaningful_window = split - common_train_start >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS;
@@ -369,29 +441,44 @@ pub fn select_graph_grid_train(
             rank: None,
         });
     }
-    candidates.sort_by(|left, right| {
-        right
-            .eligible
-            .cmp(&left.eligible)
-            .then_with(|| {
-                if left.eligible {
-                    right
-                        .sharpe
-                        .total_cmp(&left.sharpe)
-                        .then_with(|| left.turnover.total_cmp(&right.turnover))
-                } else {
-                    Ordering::Equal
-                }
-            })
-            .then_with(|| left.variant_id.cmp(&right.variant_id))
-    });
-    let mut next_rank = 0;
-    for candidate in &mut candidates {
-        if candidate.eligible {
-            next_rank += 1;
-            candidate.rank = Some(next_rank);
-        }
+    rank_graph_grid_train(&mut candidates);
+    Ok((
+        train_dataset_hash.ok_or("graph_grid:EMPTY_ADMISSION")?,
+        candidates,
+    ))
+}
+
+/// Pure, bounded selection over *only* the training slice. The caller cannot
+/// inject a holdout summary, and perturbing bars at/after the split cannot
+/// change this result. Only the existing checked causal graph replay is used.
+pub fn select_graph_grid_train(
+    bars: &[Bar],
+    execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    cancel: &impl Fn() -> bool,
+) -> Result<GraphGridTrainSelection, String> {
+    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
+        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
     }
+    let split = bars.len() * 7 / 10;
+    let common_train_start = admission
+        .candidates
+        .iter()
+        .map(|candidate| candidate.warmup_bars)
+        .max()
+        .ok_or("graph_grid:EMPTY_ADMISSION")?;
+    if split < common_train_start.saturating_add(2) || bars.len() - split < 2 {
+        return Err("graph_grid:INSUFFICIENT_COMMON_TRAIN_BARS".into());
+    }
+    let (train_dataset_hash, candidates) = replay_graph_grid_common_train(
+        bars,
+        execution,
+        admission,
+        common_train_start,
+        split,
+        cancel,
+    )?;
+    let meaningful_window = split - common_train_start >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS;
     let selected_variant_id = candidates
         .first()
         .filter(|candidate| candidate.eligible)
@@ -406,10 +493,230 @@ pub fn select_graph_grid_train(
     Ok(GraphGridTrainSelection {
         common_train_start,
         split_index: split,
-        train_dataset_hash: train_dataset_hash.ok_or("graph_grid:EMPTY_ADMISSION")?,
+        train_dataset_hash,
         ranked: candidates,
         selected_variant_id,
         no_selection_reason,
+    })
+}
+
+/// Admission for a *separate* cost-stress Research job, before reading any
+/// source pages. Native baseline verification plus each diagnostic scenario
+/// independently replay the same candidates. No one can bypass this gate by
+/// directly calling the pure kernel after preflight.
+pub fn preflight_graph_grid_cost_stress(
+    admission: &GraphGridAdmission,
+    scenario_count: usize,
+) -> Result<(), String> {
+    if !(1..=4).contains(&scenario_count) {
+        return Err("graph_grid.cost_stress:INVALID_SCENARIO_COUNT".into());
+    }
+    let factor = u64::try_from(scenario_count)
+        .ok()
+        .and_then(|n| n.checked_add(1))
+        .ok_or("graph_grid.cost_stress:WORK_OVERFLOW")?;
+    let cells = admission
+        .declared_cells
+        .checked_mul(factor)
+        .ok_or("graph_grid.cost_stress:WORK_OVERFLOW")?;
+    if cells > MAX_GRAPH_GRID_DECLARED_CELLS {
+        return Err("graph_grid.cost_stress:CELLS_BUDGET_EXCEEDED".into());
+    }
+    let work = admission
+        .declared_work_units
+        .checked_mul(factor)
+        .ok_or("graph_grid.cost_stress:WORK_OVERFLOW")?;
+    if work > MAX_GRAPH_GRID_DECLARED_WORK_UNITS {
+        return Err("graph_grid.cost_stress:CPU_WORK_BUDGET_EXCEEDED".into());
+    }
+    let rows = admission
+        .declared_bars
+        .checked_mul(admission.candidates.len() as u64)
+        .and_then(|n| n.checked_mul(factor))
+        .ok_or("graph_grid.cost_stress:ROWS_OVERFLOW")?;
+    if rows > MAX_GRAPH_GRID_RESULT_BAR_VARIANTS {
+        return Err("graph_grid.cost_stress:RESULT_ROWS_BUDGET_EXCEEDED".into());
+    }
+    Ok(())
+}
+
+/// Reevaluate a bounded matrix of explicit higher execution costs on the
+/// *same, common train prefix* as the immutable original GraphGrid selection.
+/// First independently reexecute that baseline with the original economics;
+/// a SHA-valid but semantically inconsistent frozen score is rejected. Neither
+/// baseline nor scenario replay reads a holdout candle, and the baseline
+/// selected variant is never replaced by a hypothetical scenario winner.
+pub fn run_graph_grid_cost_stress(
+    bars: &[Bar],
+    baseline_execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    frozen_baseline: &GraphGridTrainSelection,
+    scenarios: &[GraphGridCostScenario],
+    cancel: &impl Fn() -> bool,
+) -> Result<GraphGridCostStressResult, String> {
+    preflight_graph_grid_cost_stress(admission, scenarios.len())?;
+    const INVALID: &str = "graph_grid.cost_stress:INVALID_SCENARIO";
+    let mut ids = BTreeSet::new();
+    let mut unique_costs = BTreeSet::new();
+    for scenario in scenarios {
+        if !(1..=32).contains(&scenario.id.len())
+            || !scenario
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+            || scenario.taker_fee_delta_bps > 1000
+            || scenario.slippage_delta_bps > 1000
+            || (scenario.taker_fee_delta_bps == 0 && scenario.slippage_delta_bps == 0)
+            || !ids.insert(scenario.id.as_str())
+            || !unique_costs.insert((
+                scenario.taker_fee_delta_bps,
+                scenario.slippage_delta_bps,
+            ))
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if !matches!(&baseline_execution.mechanics, Mechanics::Spot)
+        || baseline_execution.historical_observed
+        || baseline_execution.historical_rules
+        || baseline_execution.historical_fees
+        || baseline_execution.costs.observed_funding
+        || baseline_execution.stop_fraction.is_some()
+        || baseline_execution.take_profit_fraction.is_some()
+        || [
+            baseline_execution.costs.maker_fee_bps,
+            baseline_execution.costs.taker_fee_bps,
+            baseline_execution.costs.slippage_bps,
+        ]
+        .iter()
+        .any(|cost| !cost.is_finite() || !(0.0..=10_000.0).contains(cost))
+        || scenarios.iter().any(|scenario| {
+            baseline_execution.costs.taker_fee_bps
+                + f64::from(scenario.taker_fee_delta_bps)
+                > 10_000.0
+                || baseline_execution.costs.slippage_bps
+                    + f64::from(scenario.slippage_delta_bps)
+                    > 10_000.0
+        })
+    {
+        return Err("graph_grid.cost_stress:INVALID_EXECUTION_COSTS".into());
+    }
+    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
+        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
+    }
+    if cancel() {
+        return Err("CANCELLED".into());
+    }
+    let baseline = select_graph_grid_train(bars, baseline_execution, admission, cancel)?;
+    let baseline_selection_hash =
+        canonical_sha256(&baseline).map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?;
+    if baseline_selection_hash
+        != canonical_sha256(frozen_baseline)
+            .map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?
+    {
+        return Err("graph_grid.cost_stress:BASELINE_SELECTION_MISMATCH".into());
+    }
+    let mut results = Vec::with_capacity(scenarios.len());
+    for scenario in scenarios {
+        if cancel() {
+            return Err("CANCELLED".into());
+        }
+        let mut execution = baseline_execution.clone();
+        execution.costs.taker_fee_bps += f64::from(scenario.taker_fee_delta_bps);
+        execution.costs.slippage_bps += f64::from(scenario.slippage_delta_bps);
+        let (train_dataset_hash, ranked) = replay_graph_grid_common_train(
+            bars,
+            &execution,
+            admission,
+            baseline.common_train_start,
+            baseline.split_index,
+            cancel,
+        )?;
+        if train_dataset_hash != baseline.train_dataset_hash {
+            return Err("graph_grid.cost_stress:TRAIN_DATASET_HASH_MISMATCH".into());
+        }
+        let top = ranked
+            .first()
+            .filter(|candidate| candidate.eligible)
+            .map(|candidate| candidate.variant_id.clone());
+        let baseline_selected_rank = baseline.selected_variant_id.as_ref().and_then(|selected| {
+            ranked
+                .iter()
+                .find(|candidate| &candidate.variant_id == selected)
+                .and_then(|candidate| candidate.rank)
+        });
+        let same_top_variant_as_baseline = baseline
+            .selected_variant_id
+            .as_ref()
+            .map(|selected| top.as_ref() == Some(selected));
+        let no_selection_reason = if baseline.split_index - baseline.common_train_start
+            < MIN_GRAPH_GRID_SELECTION_TRAIN_BARS
+        {
+            Some("INSUFFICIENT_COMMON_TRAIN_BARS".into())
+        } else if top.is_none() {
+            Some("NO_ELIGIBLE_EXECUTED_TRADES".into())
+        } else {
+            None
+        };
+        let scenario_hash = canonical_sha256(&(
+            "okx.research.graph-grid-cost-stress-scenario/v1",
+            strategy_registry::CAUSAL_REPLAY_VERSION,
+            &baseline_selection_hash,
+            &scenario.id,
+            scenario.taker_fee_delta_bps,
+            scenario.slippage_delta_bps,
+            execution.costs.taker_fee_bps,
+            execution.costs.slippage_bps,
+            &train_dataset_hash,
+            &top,
+            baseline_selected_rank,
+            same_top_variant_as_baseline,
+            &no_selection_reason,
+            &ranked,
+        ))
+        .map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?;
+        results.push(GraphGridCostStressScenarioResult {
+            id: scenario.id.clone(),
+            taker_fee_delta_bps: scenario.taker_fee_delta_bps,
+            slippage_delta_bps: scenario.slippage_delta_bps,
+            effective_taker_fee_bps: execution.costs.taker_fee_bps,
+            effective_slippage_bps: execution.costs.slippage_bps,
+            scenario_top_ranked_variant_id: top,
+            baseline_selected_rank,
+            same_top_variant_as_baseline,
+            no_selection_reason,
+            ranked,
+            scenario_hash,
+        });
+    }
+    let result_hash = canonical_sha256(&(
+        "okx.research.graph-grid-cost-stress/v1",
+        strategy_registry::CAUSAL_REPLAY_VERSION,
+        &baseline_selection_hash,
+        baseline.common_train_start,
+        baseline.split_index,
+        &baseline.train_dataset_hash,
+        &baseline.selected_variant_id,
+        &results,
+    ))
+    .map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?;
+    Ok(GraphGridCostStressResult {
+        schema: "okx.research.graph-grid-cost-stress/v1",
+        evidence_scope: "native_common_train_replay",
+        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION,
+        common_train_start: baseline.common_train_start,
+        split_index: baseline.split_index,
+        train_dataset_hash: baseline.train_dataset_hash,
+        baseline_selection_hash,
+        baseline_selected_variant_id: baseline.selected_variant_id,
+        scenarios: results,
+        result_hash,
+        no_holdout_inputs_used: true,
+        selection_uses_holdout: false,
+        semantic_reexecution_verified: false,
+        statistical_significance_verified: false,
+        historical_publication_verified: false,
+        trading_authority: false,
     })
 }
 
@@ -556,6 +863,288 @@ mod tests {
             "assumptions": []
         }))
         .unwrap()
+    }
+
+    fn stress(id: &str, taker: u16, slippage: u16) -> GraphGridCostScenario {
+        GraphGridCostScenario {
+            id: id.into(),
+            taker_fee_delta_bps: taker,
+            slippage_delta_bps: slippage,
+        }
+    }
+
+    #[test]
+    fn cost_stress_replays_only_common_train_with_stable_sha_and_frozen_winner() {
+        let variants = vec![variant(0, -0.05), variant(1, 0.01)];
+        let admission = preflight_graph_grid(&template(), &variants, 120).unwrap();
+        let original = bars();
+        let original_execution = execution();
+        let frozen =
+            select_graph_grid_train(&original, &original_execution, &admission, &|| false).unwrap();
+        assert!(frozen.selected_variant_id.is_some());
+        let scenarios = [
+            stress("fee_plus_5", 5, 0),
+            stress("slippage_plus_5", 0, 5),
+            stress("joint_plus_5", 5, 5),
+        ];
+        let result = run_graph_grid_cost_stress(
+            &original,
+            &original_execution,
+            &admission,
+            &frozen,
+            &scenarios,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(result.schema, "okx.research.graph-grid-cost-stress/v1");
+        assert_eq!(result.evidence_scope, "native_common_train_replay");
+        assert_eq!(result.replay_code_version, strategy_registry::CAUSAL_REPLAY_VERSION);
+        assert_eq!(result.common_train_start, frozen.common_train_start);
+        assert_eq!(result.split_index, frozen.split_index);
+        assert_eq!(result.train_dataset_hash, frozen.train_dataset_hash);
+        assert_eq!(result.baseline_selected_variant_id, frozen.selected_variant_id);
+        assert_eq!(result.scenarios.len(), scenarios.len());
+        assert!(!result.selection_uses_holdout);
+        assert!(result.no_holdout_inputs_used);
+        assert!(!result.semantic_reexecution_verified);
+        assert!(!result.statistical_significance_verified);
+        assert!(!result.historical_publication_verified);
+        assert!(!result.trading_authority);
+        assert!(result.result_hash.starts_with("sha256:"));
+        assert_eq!(result.result_hash.len(), 71);
+        assert_eq!(result.scenarios[0].effective_taker_fee_bps, 6.0);
+        assert_eq!(result.scenarios[0].effective_slippage_bps, 0.0);
+        assert_eq!(result.scenarios[1].effective_taker_fee_bps, 1.0);
+        assert_eq!(result.scenarios[1].effective_slippage_bps, 5.0);
+        // This is an economic reexecution, not a summary-only fee penalty:
+        // adverse buy slippage increases actual turnover at the fill price.
+        assert!(
+            result.scenarios[1].ranked[0].turnover > result.scenarios[0].ranked[0].turnover
+        );
+        for case in &result.scenarios {
+            assert_eq!(case.ranked.len(), variants.len());
+            assert_eq!(case.scenario_hash.len(), 71);
+            assert!(case.scenario_hash.starts_with("sha256:"));
+            assert_eq!(case.ranked[0].rank, Some(1));
+            assert!(case.ranked.iter().all(|scored| scored
+                .train_result_hash
+                .starts_with("sha256:")));
+            assert!(case
+                .ranked
+                .iter()
+                .all(|scored| frozen.ranked.iter().any(|base| {
+                    base.variant_id == scored.variant_id && base.graph_hash == scored.graph_hash
+                })));
+        }
+        assert_ne!(result.scenarios[0].scenario_hash, result.scenarios[1].scenario_hash);
+
+        // Mutate the entire holdout suffix; not even a result hash or a
+        // diagnostic rank may change because only bars[..split] were read.
+        let mut amended = original.clone();
+        for bar in &mut amended[frozen.split_index..] {
+            bar.open *= 1.4;
+            bar.high *= 1.4;
+            bar.low *= 1.4;
+            bar.close *= 1.4;
+        }
+        let again = run_graph_grid_cost_stress(
+            &amended,
+            &original_execution,
+            &admission,
+            &frozen,
+            &scenarios,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::to_value(&again).unwrap()
+        );
+        assert_eq!(
+            result.result_hash,
+            run_graph_grid_cost_stress(
+                &original,
+                &original_execution,
+                &admission,
+                &frozen,
+                &scenarios,
+                &|| false,
+            )
+            .unwrap()
+            .result_hash
+        );
+    }
+
+    #[test]
+    fn cost_stress_rejects_forged_baseline_and_invalid_economics() {
+        let admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 120).unwrap();
+        let source = bars();
+        let execution = execution();
+        let mut frozen =
+            select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        frozen.ranked[0].sharpe += 1.0;
+        assert_eq!(
+            run_graph_grid_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &[stress("fee", 5, 0)],
+                &|| false,
+            )
+            .unwrap_err(),
+            "graph_grid.cost_stress:BASELINE_SELECTION_MISMATCH"
+        );
+        let frozen = select_graph_grid_train(&source, &execution, &admission, &|| false).unwrap();
+        for invalid in [
+            stress("Bad", 5, 0),
+            stress("", 5, 0),
+            stress("baseline", 0, 0),
+            stress("too_expensive", 1001, 0),
+        ] {
+            assert_eq!(
+                run_graph_grid_cost_stress(
+                    &source,
+                    &execution,
+                    &admission,
+                    &frozen,
+                    &[invalid],
+                    &|| false,
+                )
+                .unwrap_err(),
+                "graph_grid.cost_stress:INVALID_SCENARIO"
+            );
+        }
+        for duplicate in [
+            [stress("one", 5, 0), stress("one", 0, 5)],
+            [stress("one", 5, 0), stress("two", 5, 0)],
+        ] {
+            assert_eq!(
+                run_graph_grid_cost_stress(
+                    &source,
+                    &execution,
+                    &admission,
+                    &frozen,
+                    &duplicate,
+                    &|| false,
+                )
+                .unwrap_err(),
+                "graph_grid.cost_stress:INVALID_SCENARIO"
+            );
+        }
+        let mut extreme = execution.clone();
+        extreme.costs.taker_fee_bps = 9999.0;
+        assert_eq!(
+            run_graph_grid_cost_stress(
+                &source,
+                &extreme,
+                &admission,
+                &frozen,
+                &[stress("fee", 5, 0)],
+                &|| false,
+            )
+            .unwrap_err(),
+            "graph_grid.cost_stress:INVALID_EXECUTION_COSTS"
+        );
+        assert_eq!(
+            run_graph_grid_cost_stress(
+                &source,
+                &execution,
+                &admission,
+                &frozen,
+                &[stress("fee", 5, 0)],
+                &|| true,
+            )
+            .unwrap_err(),
+            "CANCELLED"
+        );
+    }
+
+    #[test]
+    fn cost_stress_uses_native_tiebreak_and_reports_no_winner_on_short_train() {
+        let candidate = |id: &str, sharpe: f64, turnover: f64, eligible: bool| {
+            GraphGridTrainCandidate {
+                variant_id: id.into(),
+                graph_hash: id.into(),
+                sharpe,
+                turnover,
+                trades: if eligible { 1 } else { 0 },
+                train_result_hash: id.into(),
+                eligible,
+                rank: None,
+            }
+        };
+        let mut scored = vec![
+            candidate("ineligible", 100.0, 0.0, false),
+            candidate("slow", 1.0, 10.0, true),
+            candidate("a", 1.0, 1.0, true),
+            candidate("b", 1.0, 1.0, true),
+            candidate("best", 2.0, 20.0, true),
+        ];
+        rank_graph_grid_train(&mut scored);
+        assert_eq!(
+            scored.iter().map(|row| row.variant_id.as_str()).collect::<Vec<_>>(),
+            ["best", "a", "b", "slow", "ineligible"]
+        );
+        assert_eq!(
+            scored.iter().map(|row| row.rank).collect::<Vec<_>>(),
+            [Some(1), Some(2), Some(3), Some(4), None]
+        );
+        let admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 30).unwrap();
+        let source_bars = bars();
+        let source = &source_bars[..30];
+        let frozen = select_graph_grid_train(source, &execution(), &admission, &|| false).unwrap();
+        assert_eq!(frozen.no_selection_reason.as_deref(), Some("INSUFFICIENT_COMMON_TRAIN_BARS"));
+        assert!(frozen.selected_variant_id.is_none());
+        let report = run_graph_grid_cost_stress(
+            source,
+            &execution(),
+            &admission,
+            &frozen,
+            &[stress("cost_plus_5", 5, 5)],
+            &|| false,
+        )
+        .unwrap();
+        let case = &report.scenarios[0];
+        assert!(case.scenario_top_ranked_variant_id.is_none());
+        assert!(case.baseline_selected_rank.is_none());
+        assert_eq!(case.same_top_variant_as_baseline, None);
+        assert_eq!(case.ranked[0].rank, None);
+        assert_eq!(case.no_selection_reason, frozen.no_selection_reason);
+    }
+
+    #[test]
+    fn cost_stress_preflight_checks_aggregate_cells_cpu_rows_and_overflow() {
+        let mut admission = preflight_graph_grid(&template(), &[variant(0, -0.1)], 120).unwrap();
+        assert!(preflight_graph_grid_cost_stress(&admission, 1).is_ok());
+        for count in [0, 5] {
+            assert_eq!(
+                preflight_graph_grid_cost_stress(&admission, count).unwrap_err(),
+                "graph_grid.cost_stress:INVALID_SCENARIO_COUNT"
+            );
+        }
+        admission.declared_cells = MAX_GRAPH_GRID_DECLARED_CELLS / 2 + 1;
+        assert_eq!(
+            preflight_graph_grid_cost_stress(&admission, 1).unwrap_err(),
+            "graph_grid.cost_stress:CELLS_BUDGET_EXCEEDED"
+        );
+        admission.declared_cells = 120;
+        admission.declared_work_units = MAX_GRAPH_GRID_DECLARED_WORK_UNITS / 2 + 1;
+        assert_eq!(
+            preflight_graph_grid_cost_stress(&admission, 1).unwrap_err(),
+            "graph_grid.cost_stress:CPU_WORK_BUDGET_EXCEEDED"
+        );
+        admission.declared_work_units = 120;
+        admission.declared_bars = MAX_GRAPH_GRID_RESULT_BAR_VARIANTS / 2 + 1;
+        assert_eq!(
+            preflight_graph_grid_cost_stress(&admission, 1).unwrap_err(),
+            "graph_grid.cost_stress:RESULT_ROWS_BUDGET_EXCEEDED"
+        );
+        admission.declared_cells = u64::MAX;
+        assert_eq!(
+            preflight_graph_grid_cost_stress(&admission, 1).unwrap_err(),
+            "graph_grid.cost_stress:WORK_OVERFLOW"
+        );
     }
 
     #[test]

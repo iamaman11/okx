@@ -3,9 +3,11 @@
 //! It must never turn export into an unbounded second grid computation.
 use super::result::read_verified_result;
 use okx_analysis::operators::StrategyParameters;
+use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
     ResearchArtifactStore,
     economic_audit::{REPLAY_ECONOMIC_AUDIT_VERSION, audit_graph_replay},
+    graph_signal::GraphSignalSpec,
     strategy_registry::{self as replay, Bar, GraphReplaySpec, ReplayExecution, ReplaySpec},
 };
 use serde_json::{Value, json};
@@ -13,6 +15,11 @@ use serde_json::{Value, json};
 const MAX_BARS: u64 = 8_192;
 const MAX_REPLAY_WORK_UNITS: u64 = 65_536;
 const PROOF_SCHEMA: &str = "okx.research.immutable-reexecution/v1";
+const COMPOSITION_BUDGET_REASONS: &[&str] = &[
+    "composition:WORK_LIMIT",
+    "composition:CELLS_LIMIT",
+    "composition:SOURCE_CELLS_LIMIT",
+];
 
 fn unverified(reason: &str) -> Value {
     json!({"schema":PROOF_SCHEMA,"quality":"not_verified","reason_code":reason,
@@ -21,6 +28,36 @@ fn unverified(reason: &str) -> Value {
 
 fn mismatch() -> String {
     "EXPORT_REEXECUTION_MISMATCH".into()
+}
+
+// Reuse the checked graph compiler's per-operation CPU model for a bounded
+// export proof. An O(period) quantile must never be costed as one cell/bar.
+// A malformed declared graph is a mismatch; excessive, otherwise valid work
+// is an explicit NotPerformed before opening persisted source pages.
+fn replay_proof_work(
+    bars: u64,
+    candidates: u64,
+    is_grid: bool,
+    graph: Option<&Value>,
+    has_oos: bool,
+) -> Result<Option<u64>, String> {
+    let base = if let Some(graph) = graph {
+        if is_grid {
+            return Err(mismatch());
+        }
+        let signal: GraphSignalSpec =
+            serde_json::from_value(graph["graph"].clone()).map_err(|_| mismatch())?;
+        let checked = match CheckedComposition::compile(signal.graph, bars) {
+            Ok(checked) => checked,
+            Err(reason) if COMPOSITION_BUDGET_REASONS.contains(&reason.as_str()) => return Ok(None),
+            Err(_) => return Err(mismatch()),
+        };
+        checked.estimated_work_units(bars).ok()
+    } else {
+        bars.checked_mul(candidates)
+            .and_then(|work| work.checked_mul(if is_grid { 4 } else { 1 }))
+    };
+    Ok(base.and_then(|work| work.checked_mul(if has_oos { 2 } else { 1 })))
 }
 
 fn recorded_pages<T: serde::de::DeserializeOwned>(
@@ -61,22 +98,16 @@ pub(super) fn verify(
     let is_grid = manifest["grid"].is_object();
     let graph = inputs.get("graph_spec").filter(|value| value.is_object());
     let candidates = if is_grid { variants.len() as u64 } else { 1 };
-    // Grid scores train, holdout, and double-fee sensitivity separately.
-    // Graph replay also executes every declared step on every closed bar.
-    // Check multiplication before allocating or opening dataset pages.
-    let graph_steps = graph.map_or(1, |value| {
-        value["graph"]["graph"]["steps"]
-            .as_array()
-            .map_or(u64::MAX, |steps| steps.len() as u64)
-    });
+    // Check CPU-aware work before allocation or any immutable source-page
+    // reads; legacy named-grid accounting retains its original four passes.
     let graph_oos = inputs.get("graph_oos_policy").filter(|v| !v.is_null());
-    let work = count
-        .checked_mul(candidates)
-        .and_then(|n| n.checked_mul(if is_grid { 4 } else { graph_steps }))
-        .and_then(|n| n.checked_mul(if graph_oos.is_some() { 2 } else { 1 }));
-    if count > MAX_BARS || candidates > 64 || work.is_none_or(|n| n > MAX_REPLAY_WORK_UNITS) {
+    if count > MAX_BARS || candidates > 64 {
         return Ok(unverified("REEXECUTION_BUDGET_EXCEEDED"));
     }
+    let work = replay_proof_work(count, candidates, is_grid, graph, graph_oos.is_some())?;
+    let Some(work) = work.filter(|n| *n <= MAX_REPLAY_WORK_UNITS) else {
+        return Ok(unverified("REEXECUTION_BUDGET_EXCEEDED"));
+    };
     if count == 0 || (graph.is_none() && variants.is_empty()) {
         return Err(mismatch());
     }
@@ -219,4 +250,43 @@ pub(super) fn verify(
         "historical_rules_verified":false,"historical_fees_verified":false,
         "historical_publication_time_verified":false
     }))
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn immutable_graph_proof_charges_quantile_period_without_replaying_source() {
+        let mut graph = json!({"graph":{
+            "version":"okx.graph-signal/v1",
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                {"id":"q50","op":"rolling_quantile","input":"close",
+                    "period":1000,"quantile_bps":5000},
+                {"id":"above","op":"greater_than_series","input":"close","other":"q50"}
+            ],"result_steps":["above"]},
+            "signal_step":"above","target_if_true":1,"target_if_false":0,"missing":"hold"
+        }});
+        let expensive = replay_proof_work(8192, 1, false, Some(&graph), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(expensive, 8192 * 1002 * 2);
+        assert!(expensive > MAX_REPLAY_WORK_UNITS);
+
+        graph["graph"]["graph"]["steps"][0] = json!({
+            "id":"q50","op":"rolling_mean","input":"close","period":2
+        });
+        let cheap = replay_proof_work(4096, 1, false, Some(&graph), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cheap, 4096 * 5 * 2);
+        assert!(cheap <= MAX_REPLAY_WORK_UNITS);
+
+        graph["graph"]["graph"]["steps"][0]["period"] = json!(0);
+        assert_eq!(
+            replay_proof_work(8192, 1, false, Some(&graph), true).unwrap_err(),
+            "EXPORT_REEXECUTION_MISMATCH"
+        );
+        assert_eq!(replay_proof_work(120, 2, true, None, false).unwrap(), Some(960));
+    }
 }

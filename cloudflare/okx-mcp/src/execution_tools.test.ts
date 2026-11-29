@@ -50,6 +50,10 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
   good.variants=[{id:'period3',overrides:[{step_id:'average',parameter:{kind:'period',value:3}}]}];
  }
+ if(tool==='research'&&good.action==='graph_grid_cost_stress'){
+  good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
+  good.scenarios=[{id:'fee_up',taker_fee_delta_bps:10,slippage_delta_bps:0}];
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -66,6 +70,43 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});
 }
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
+const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
+const costStress=costStressFixture.positive;
+const costStressScenario=costStress.scenarios[0];
+fail(validTool('research',{...costStress,scenarios:[
+ {id:'max_fee',taker_fee_delta_bps:1000,slippage_delta_bps:0},
+ {id:'max_slip',taker_fee_delta_bps:0,slippage_delta_bps:1000},
+ {id:'combined',taker_fee_delta_bps:1000,slippage_delta_bps:1000},
+ {id:'small',taker_fee_delta_bps:1,slippage_delta_bps:1}
+]}),'cost-stress supports four unique nonzero adverse delta pairs including inclusive maximum');
+fail(isExecutionMutation('research','graph_grid_cost_stress'),
+ 'new cost-stress research action is a durable asynchronous mutation, not a read-only result');
+for(const [index,bad] of [
+ {...costStress,scenarios:[]},
+ {...costStress,scenarios:Array.from({length:5},(_,i)=>({id:`scenario_${i}`,taker_fee_delta_bps:i+1,slippage_delta_bps:0}))},
+ {...costStress,scenarios:[{...costStressScenario,taker_fee_delta_bps:0}]},
+ {...costStress,scenarios:[costStressScenario,{...costStressScenario}]},
+ {...costStress,scenarios:[costStressScenario,{...costStressScenario,id:'other'}]},
+ {...costStress,scenarios:[{...costStressScenario,id:'CAPS'}]},
+ {...costStress,scenarios:[{...costStressScenario,id:'a'.repeat(33)}]},
+ {...costStress,scenarios:[{...costStressScenario,taker_fee_delta_bps:1001}]},
+ {...costStress,scenarios:[{...costStressScenario,slippage_delta_bps:1001}]},
+ {...costStress,scenarios:[{...costStressScenario,taker_fee_delta_bps:-1}]},
+ {...costStress,scenarios:[{...costStressScenario,taker_fee_delta_bps:2.5}]},
+ {...costStress,scenarios:[{...costStressScenario,maker_fee_delta_bps:1}]},
+ {...costStress,source:{...costStress.source,raw_rpc:'forbidden'}},
+ {...costStress,source:{...costStress.source,job_id:'bad'}},
+ {...costStress,source:{...costStress.source,result_id:'a'.repeat(64)}},
+ {...costStress,source:{...costStress.source,result_id:'sha256:'+'A'.repeat(64)}},
+ {...costStress,idempotency_key:'bad key'},
+ {...costStress,idempotency_key:'short'},
+ {...costStress,graph_signal:{version:'okx.graph-signal/v1'}},
+ {...costStress,costs:{maker_fee_bps:0,taker_fee_bps:0,slippage_bps:0,funding_mode:'zero_assumption'}},
+ {...costStress,variants:[]},
+ ].entries()){
+ fail(!validTool('research',bad),`cost-stress fails closed for scenario/source/authority mutation ${index}`);
+ costStressFixture.negative.push(bad);
+}
 const baseEconomic=economic.cases[0];
 fail(validTool('research',{...economic,cases:[{...baseEconomic,instrument:'BTC-USDT-SWAP',product:'linear_swap',contract_type:'linear',contract_value:'0.1',contract_value_currency:'BTC',settle_currency:'USDT'}]}),'T02/T09 explicit linear contract unit is accepted');
 for(const invalid of [
@@ -517,6 +558,7 @@ fail(isExecutionMutation('research','graph_grid'),'GraphGrid persists a job and 
 fail(!isExecutionMutation('research','compare_results'),'comparing immutable results is strictly read-only');
 const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
+const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -529,6 +571,13 @@ fail(publishedGraphGrid.required.includes('input')&&publishedGraphGrid.required.
  publishedGraphGrid.properties.variants.type==='array'&&publishedGraphGrid.properties.variants.maxItems===100&&
  publishedCompare.properties.results.type==='array'&&publishedCompare.properties.results.maxItems===8,
  'published finite Grid and comparison envelopes retain required source and count bounds');
+fail(publishedCostStress.required.includes('idempotency_key')&&
+ publishedCostStress.required.includes('source')&&
+ publishedCostStress.required.includes('scenarios')&&
+ publishedCostStress.properties.scenarios.type==='array'&&
+ publishedCostStress.properties.scenarios.minItems===1&&
+ publishedCostStress.properties.scenarios.maxItems===4,
+ 'published cost-stress request requires immutable source and four-scenario maximum');
 const fragmentStep=gridSeed.graph_signal.graph.steps[0];
 const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
 fail(validTool('research',{...gridSeed,fragment}),
@@ -904,7 +953,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.400',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.401',
  'model-visible selection proof requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
@@ -980,6 +1029,25 @@ for(const tool of PUBLIC_TOOLS as any[]){
       variants.every((branch:any)=>branch.additionalProperties===false),
       'research shared types preserve action-specific closed objects');
   if(tool.name==='research'){
+   const stress=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress')!;
+   const source=stress.properties.source;
+   const scenario=stress.properties.scenarios.items;
+   fail(stress.additionalProperties===false&&source.type==='object'&&
+     source.additionalProperties===false&&
+     source.properties.job_id.pattern==='^[0-9a-f]{64}$'&&
+     source.properties.result_id.pattern==='^sha256:[0-9a-f]{64}$'&&
+     source.required.includes('job_id')&&source.required.includes('result_id')&&
+     scenario.type==='object'&&scenario.additionalProperties===false&&
+     scenario.required.includes('id')&&scenario.required.includes('taker_fee_delta_bps')&&
+     scenario.required.includes('slippage_delta_bps')&&
+     scenario.properties.id.pattern==='^[a-z0-9_]{1,32}$'&&
+     scenario.properties.taker_fee_delta_bps.type==='integer'&&
+     scenario.properties.taker_fee_delta_bps.minimum===0&&
+     scenario.properties.taker_fee_delta_bps.maximum===1000&&
+     scenario.properties.slippage_delta_bps.type==='integer'&&
+     scenario.properties.slippage_delta_bps.minimum===0&&
+     scenario.properties.slippage_delta_bps.maximum===1000,
+     'published cost-stress source and scenario stay exact closed typed objects');
    const pinned=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_backtest')!.properties.input;
    const joint=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_analysis')!.properties;
    for(const port of ['primary','secondary']){

@@ -14,6 +14,12 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);
     }
+    if matches!(request, ResearchRequest::GraphGridCostStress { .. }) {
+        // One verified pinned source and one transient replay at a time. The
+        // derived stress job never retains per-bar equity or trade ledgers.
+        // Its native admission independently caps bars, variants and CPU.
+        return Ok(1024);
+    }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
     }
