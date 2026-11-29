@@ -9,6 +9,7 @@ mod decision;
 mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
+mod graph_grid_anchor_transfer;
 mod graph_grid_cost_stress;
 mod graph_grid_deep_proof;
 mod graph_grid_lineage;
@@ -232,6 +233,8 @@ impl AnalyticsService {
             ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }
         ) {
             request.validate_graph_grid_oos_multi_period_robustness()?;
+        } else if matches!(&request, ResearchRequest::GraphGridAnchorTransfer { .. }) {
+            request.validate_graph_grid_anchor_transfer()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -598,6 +601,22 @@ impl AnalyticsService {
                 self.artifact_graph(child, seen)?;
             }
         }
+        if value["kind"] == "graph_grid_anchor_transfer" {
+            let anchor = value["anchor"]["result_artifact"]
+                .as_str()
+                .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            self.artifact_graph(anchor, seen)?;
+            let targets = value["targets"]
+                .as_array()
+                .filter(|rows| (1..=8).contains(&rows.len()))
+                .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            for source in targets {
+                let child = source["result_artifact"]
+                    .as_str()
+                    .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(child, seen)?;
+            }
+        }
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
@@ -677,6 +696,10 @@ mod graph_grid_oos_temporal_attribution_tests;
 #[cfg(test)]
 #[path = "tests/graph_grid_oos_multi_period.rs"]
 mod graph_grid_oos_multi_period_tests;
+
+#[cfg(test)]
+#[path = "tests/graph_grid_anchor_transfer.rs"]
+mod graph_grid_anchor_transfer_tests;
 
 #[cfg(test)]
 #[path = "tests/graph_grid_selection.rs"]

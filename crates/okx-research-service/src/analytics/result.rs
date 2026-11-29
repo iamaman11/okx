@@ -902,6 +902,28 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
+        if value["kind"] == "graph_grid_anchor_transfer" {
+            if cursor.is_some() && signed.is_none() {
+                return Err("INVALID_CURSOR".into());
+            }
+            if let Some(token) = &signed {
+                token.matches(&job_id, &artifact, &artifact, view)?;
+                if token.instrument.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+            }
+            return graph_grid_anchor_transfer::project(
+                self,
+                &job_id,
+                &artifact,
+                j.expires_at_ms,
+                &value,
+                signed.as_ref(),
+                limit,
+                view,
+                &signing_key,
+            );
+        }
         if value["kind"] == "joint_series" {
             return joint_result::project(
                 &self.artifacts,

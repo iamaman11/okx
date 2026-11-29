@@ -735,6 +735,14 @@ pub enum ResearchRequest {
         idempotency_key: String,
         sources: Vec<CompareResultRef>,
     },
+    /// Transfer one immutable train-only GraphGrid winner to 1–8 separate
+    /// pinned target datasets. No target-side re-ranking, graph parameters,
+    /// execution costs or trading authority can enter through this request.
+    GraphGridAnchorTransfer {
+        idempotency_key: String,
+        anchor: CompareResultRef,
+        targets: Vec<CompareResultRef>,
+    },
     /// Compare only immutable completed Research results whose provenance,
     /// time boundaries, OOS policy and economic assumptions are compatible.
     CompareResults {
@@ -924,6 +932,52 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_graph_grid_anchor_transfer(&self) -> Result<(), String> {
+        let Self::GraphGridAnchorTransfer {
+            idempotency_key,
+            anchor,
+            targets,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        const SCOPE: &str = "research.graph_grid_anchor_transfer";
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(format!("{SCOPE}.idempotency_key:INVALID"));
+        }
+        if !(1..=8).contains(&targets.len()) {
+            return Err(format!("{SCOPE}.targets:INVALID_COUNT"));
+        }
+        let mut jobs = std::collections::BTreeSet::new();
+        let mut artifacts = std::collections::BTreeSet::new();
+        for (name, source) in std::iter::once(("anchor".to_owned(), anchor))
+            .chain(targets.iter().enumerate().map(|(index, target)| {
+                (format!("targets[{index}]"), target)
+            }))
+        {
+            if !valid_job(&source.job_id)
+                || !source
+                    .job_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || !valid_artifact(&source.result_id)
+                || !source.result_id[7..]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err(format!("{SCOPE}.{name}:INVALID_REFERENCE"));
+            }
+            if !jobs.insert(&source.job_id) || !artifacts.insert(&source.result_id) {
+                return Err(format!("{SCOPE}.{name}:DUPLICATE"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid_oos_multi_period_robustness(&self) -> Result<(), String> {
         let Self::GraphGridOosMultiPeriodRobustness {
             idempotency_key,
@@ -1643,6 +1697,9 @@ impl ResearchRequest {
             Self::GraphGridOosMultiPeriodRobustness { .. } => self
                 .validate_graph_grid_oos_multi_period_robustness()
                 .is_ok(),
+            Self::GraphGridAnchorTransfer { .. } => {
+                self.validate_graph_grid_anchor_transfer().is_ok()
+            }
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
@@ -3767,6 +3824,112 @@ mod graph_grid_oos_multi_period_robustness_contract_tests {
         }
         let mut nested = request();
         nested["sources"][0]["raw_rpc"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(nested).is_err());
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_anchor_transfer_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn reference(job: char, artifact: char) -> Value {
+        json!({
+            "job_id": job.to_string().repeat(64),
+            "result_id": format!("sha256:{}", artifact.to_string().repeat(64))
+        })
+    }
+
+    fn request() -> Value {
+        json!({
+            "action": "graph_grid_anchor_transfer",
+            "idempotency_key": "anchor_transfer_01",
+            "anchor": reference('a', 'b'),
+            "targets": [reference('c', 'd')]
+        })
+    }
+
+    #[test]
+    fn exact_anchor_and_one_to_eight_sha_bound_targets() {
+        let wire = request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(typed.validate_graph_grid_anchor_transfer(), Ok(()));
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+        let mut eight = request();
+        eight["targets"] = json!(
+            (0..8)
+                .map(|i| reference(char::from(b'1' + i), char::from(b'1' + i)))
+                .collect::<Vec<_>>()
+        );
+        assert!(serde_json::from_value::<ResearchRequest>(eight)
+            .unwrap()
+            .valid());
+    }
+
+    #[test]
+    fn reject_bad_counts_references_and_all_duplicate_identities() {
+        let mut cases = Vec::new();
+        let mut empty = request();
+        empty["targets"] = json!([]);
+        cases.push((empty, "targets:INVALID_COUNT"));
+        let mut nine = request();
+        nine["targets"] = json!(
+            (0..9)
+                .map(|i| reference(char::from(b'0' + i), char::from(b'0' + i)))
+                .collect::<Vec<_>>()
+        );
+        cases.push((nine, "targets:INVALID_COUNT"));
+        let mut same_anchor = request();
+        same_anchor["targets"][0] = reference('a', 'b');
+        cases.push((same_anchor, "targets[0]:DUPLICATE"));
+        let mut same_anchor_job = request();
+        same_anchor_job["targets"][0]["job_id"] = json!("a".repeat(64));
+        cases.push((same_anchor_job, "targets[0]:DUPLICATE"));
+        let mut same_anchor_artifact = request();
+        same_anchor_artifact["targets"][0]["result_id"] = json!(format!("sha256:{}", "b".repeat(64)));
+        cases.push((same_anchor_artifact, "targets[0]:DUPLICATE"));
+        let mut repeated_target_job = request();
+        repeated_target_job["targets"] = json!([reference('c', 'd'), reference('c', 'e')]);
+        cases.push((repeated_target_job, "targets[1]:DUPLICATE"));
+        let mut repeated_target_artifact = request();
+        repeated_target_artifact["targets"] = json!([reference('c', 'd'), reference('e', 'd')]);
+        cases.push((repeated_target_artifact, "targets[1]:DUPLICATE"));
+        let mut bad_anchor = request();
+        bad_anchor["anchor"]["job_id"] = json!("A".repeat(64));
+        cases.push((bad_anchor, "anchor:INVALID_REFERENCE"));
+        let mut bad_target = request();
+        bad_target["targets"][0]["result_id"] = json!(format!("sha256:{}", "D".repeat(64)));
+        cases.push((bad_target, "targets[0]:INVALID_REFERENCE"));
+        let mut bad_key = request();
+        bad_key["idempotency_key"] = json!("short");
+        cases.push((bad_key, "idempotency_key:INVALID"));
+        for (wire, expected) in cases {
+            let typed: ResearchRequest = serde_json::from_value(wire).unwrap();
+            assert!(!typed.valid());
+            assert!(typed.validate_graph_grid_anchor_transfer().unwrap_err().ends_with(expected));
+        }
+    }
+
+    #[test]
+    fn forbid_graph_winner_cost_target_selection_or_trading_fields() {
+        for (field, value) in [
+            ("graph_signal", json!({})),
+            ("selected_variant_id", json!("chosen_on_target")),
+            ("variants", json!([])),
+            ("scenarios", json!([])),
+            ("costs", json!({"taker_fee_bps":0})),
+            ("weights", json!([1.0])),
+            ("data_mode", json!("historical_observed")),
+            ("account", json!("private")),
+            ("trade", json!({"operation":"open"})),
+        ] {
+            let mut wire = request();
+            wire[field] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err());
+        }
+        let mut nested = request();
+        nested["targets"][0]["raw_rpc"] = json!("forbidden");
         assert!(serde_json::from_value::<ResearchRequest>(nested).is_err());
     }
 }

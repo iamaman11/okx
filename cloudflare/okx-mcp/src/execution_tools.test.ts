@@ -66,6 +66,10 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
    {job_id:'c'.repeat(64),result_id:'sha256:'+'d'.repeat(64)},
   ];
  }
+ if(tool==='research'&&good.action==='graph_grid_anchor_transfer'){
+  good.anchor={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
+  good.targets=[{job_id:'c'.repeat(64),result_id:'sha256:'+'d'.repeat(64)}];
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -144,6 +148,42 @@ for(const [index,bad] of [
 ].entries()){
  fail(!validTool('research',bad),`multi-period OOS rejects duplicated/malformed source and retrospective controls ${index}`);
  multiOosFixture.negative.push(bad);
+}
+const transferFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_anchor_transfer')!;
+const transfer=transferFixture.positive;
+fail(validTool('research',transfer),'anchor transfer accepts only a frozen train source and pinned targets');
+fail(isExecutionMutation('research','graph_grid_anchor_transfer'),
+ 'anchor transfer is asynchronous Research work, not a read-only result lookup');
+const eightTargets=Array.from({length:8},(_,i)=>({
+ job_id:String(i).repeat(64),result_id:'sha256:'+String(i).repeat(64),
+}));
+fail(validTool('research',{...transfer,targets:eightTargets}),
+ 'anchor transfer supports eight immutable distinct targets');
+for(const [index,bad] of [
+ {...transfer,targets:[]},
+ {...transfer,targets:[...eightTargets,eightTargets[0]]},
+ {...transfer,targets:[transfer.anchor]},
+ {...transfer,targets:[{...transfer.targets[0],job_id:transfer.anchor.job_id}]},
+ {...transfer,targets:[{...transfer.targets[0],result_id:transfer.anchor.result_id}]},
+ {...transfer,targets:[transfer.targets[0],transfer.targets[0]]},
+ {...transfer,targets:[{...transfer.targets[0],job_id:'bad'}]},
+ {...transfer,targets:[{...transfer.targets[0],result_id:'sha256:'+'D'.repeat(64)}]},
+ {...transfer,anchor:{...transfer.anchor,job_id:'A'.repeat(64)}},
+ {...transfer,anchor:{...transfer.anchor,raw_rpc:'forbidden'}},
+ {...transfer,targets:[{...transfer.targets[0],raw_rpc:'forbidden'}]},
+ {...transfer,idempotency_key:'short'},
+ {...transfer,idempotency_key:'invalid key'},
+ {...transfer,graph_signal:{}},
+ {...transfer,selected_variant_id:'retuned'},
+ {...transfer,variants:[]},
+ {...transfer,scenarios:[]},
+ {...transfer,costs:{taker_fee_bps:0}},
+ {...transfer,data_mode:'historical_observed'},
+ {...transfer,account:'private'},
+ {...transfer,weights:[1.0]},
+].entries()){
+ fail(!validTool('research',bad),`anchor transfer rejects malformed refs or selection/cost controls ${index}`);
+ transferFixture.negative.push(bad);
 }
 fail(validTool('research',oosCostStress),'OOS cost-stress accepts a canonical completed cost-stress result reference');
 fail(isExecutionMutation('research','graph_grid_oos_cost_stress'),
@@ -653,6 +693,7 @@ const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.prop
 const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
 const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution');
 const publishedMultiOos=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_multi_period_robustness');
+const publishedTransfer=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_anchor_transfer');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -699,6 +740,19 @@ fail(publishedMultiOos.required.includes('idempotency_key')&&
  !('costs' in publishedMultiOos.properties)&&
  !('selected_variant_id' in publishedMultiOos.properties),
  'published OOS multi-period contract accepts only SHA-bound sources, no post-hoc optimisation');
+fail(publishedTransfer.required.includes('idempotency_key')&&
+ publishedTransfer.required.includes('anchor')&&
+ publishedTransfer.required.includes('targets')&&
+ publishedTransfer.properties.anchor.type==='object'&&
+ publishedTransfer.properties.targets.type==='array'&&
+ publishedTransfer.properties.targets.minItems===1&&
+ publishedTransfer.properties.targets.maxItems===8&&
+ !('graph_signal' in publishedTransfer.properties)&&
+ !('variants' in publishedTransfer.properties)&&
+ !('scenarios' in publishedTransfer.properties)&&
+ !('costs' in publishedTransfer.properties)&&
+ !('selected_variant_id' in publishedTransfer.properties),
+ 'published anchor-transfer contract accepts only immutable source identities');
 const fragmentStep=gridSeed.graph_signal.graph.steps[0];
 const fragment={version:'okx.graph-fragment/v1',content_sha256:'sha256:'+'c'.repeat(64),steps:[fragmentStep]};
 fail(validTool('research',{...gridSeed,fragment}),
@@ -1132,7 +1186,8 @@ for(const tool of PUBLIC_TOOLS as any[]){
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
       [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
        (field==='results'&&branch.properties.action.const==='compare_results')||
-       (field==='sources'&&branch.properties.action.const==='graph_grid_oos_multi_period_robustness')?
+       (field==='sources'&&branch.properties.action.const==='graph_grid_oos_multi_period_robustness')||
+       (['anchor','targets'].includes(field)&&branch.properties.action.const==='graph_grid_anchor_transfer')?
         ACTION_SCHEMAS.research.find((s:any)=>s.properties.action.const===branch.properties.action.const)!.properties[field]:
         (Object.keys(rule as object).length===0?expanded.properties[field]:rule)])),
     // Restore the discriminator required by the public root, including the

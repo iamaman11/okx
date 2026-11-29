@@ -332,6 +332,43 @@ mod edge_lanes_tests {
         let envelope: ResearchRequestEnvelope = serde_json::from_value(malformed).unwrap();
         assert!(ResearchCommand::try_from(envelope).is_err());
     }
+
+    #[test]
+    fn graph_grid_anchor_transfer_is_research_work_with_only_immutable_refs() {
+        let wire = serde_json::json!({
+            "schema":REQUEST_SCHEMA,
+            "request_id":"anchor_transfer_edge_01",
+            "account":null,
+            "operation":{
+                "type":"research",
+                "request":{
+                    "action":"graph_grid_anchor_transfer",
+                    "idempotency_key":"anchor_transfer_01",
+                    "anchor":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}","b".repeat(64))},
+                    "targets":[
+                        {"job_id":"c".repeat(64),"result_id":format!("sha256:{}","d".repeat(64))}
+                    ]
+                }
+            }
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::Research(ResearchRequest::GraphGridAnchorTransfer { .. })
+        ));
+
+        let mut forbidden = wire.clone();
+        forbidden["operation"]["request"]["target_selected_variant_id"] =
+            serde_json::json!("retuned");
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err());
+        let mut duplicate = wire;
+        duplicate["operation"]["request"]["targets"][0] =
+            duplicate["operation"]["request"]["anchor"].clone();
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(duplicate).unwrap();
+        assert!(ResearchCommand::try_from(envelope).is_err());
+    }
 }
 
 impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
@@ -381,6 +418,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::GraphGridOosMultiPeriodRobustness { .. },
             } => {
                 request.validate_graph_grid_oos_multi_period_robustness()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGridAnchorTransfer { .. },
+            } => {
+                request.validate_graph_grid_anchor_transfer()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {

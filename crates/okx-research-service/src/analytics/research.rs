@@ -176,6 +176,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/537.graph-grid-oos-multi-period-v1",
             "analytics/semantic/537.graph-grid-oos-disjoint-equal-horizon-descriptive-v1",
         ),
+        ResearchRequest::GraphGridAnchorTransfer { .. } => (
+            "analytics/537.graph-grid-anchor-transfer-v1",
+            "analytics/semantic/537.graph-grid-fixed-anchor-cross-period-v1",
+        ),
         ResearchRequest::Backtest { .. } | ResearchRequest::Grid { .. } => (
             "analytics/518.6.lossless-float-replay-inputs-v1",
             "analytics/semantic/518.6.lossless-float-replay-inputs-v1",
@@ -502,6 +506,19 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGridAnchorTransfer {
+            anchor, targets, ..
+        } = &request
+        {
+            let service = self.clone();
+            let anchor = anchor.clone();
+            let targets = targets.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_anchor_transfer(&anchor, &targets)
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -530,6 +547,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGridOosMultiPeriodRobustness {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGridAnchorTransfer {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -647,6 +667,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }) {
                         return this.execute_graph_grid_oos_multi_period_robustness(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGridAnchorTransfer { .. }) {
+                        return this.execute_graph_grid_anchor_transfer(request, cancel.clone()).await;
                     }
                     let instruments = match &request {
                         ResearchRequest::Backtest { instruments, .. }

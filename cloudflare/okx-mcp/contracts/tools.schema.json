@@ -1431,6 +1431,31 @@
           {
             "properties": {
               "action": {
+                "const": "graph_grid_anchor_transfer"
+              },
+              "idempotency_key": {},
+              "anchor": {
+                "type": "object"
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "object"
+                }
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "anchor",
+              "targets"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "compare_results"
               },
               "results": {

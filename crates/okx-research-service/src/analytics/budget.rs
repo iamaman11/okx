@@ -41,6 +41,12 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // lineage manifests. No candle pages, ledger replay or input cache.
         return Ok(256);
     }
+    if matches!(request, ResearchRequest::GraphGridAnchorTransfer { .. }) {
+        // One anchor and at most eight target Grid-v2 selection manifests.
+        // Each source has <=100 SHA-bound variants; only the frozen anchor
+        // variant's leaf is projected, with no candle or ledger replay.
+        return Ok(256);
+    }
     if let ResearchRequest::JointAnalysis {
         primary, secondary, ..
     }
