@@ -577,8 +577,8 @@ mod tests {
         let source = json!({
             "instrument":"LONG-BASE-INSTRUMENT-QUOTE",
             "timeframe_ms":60_000,
-            "start_ms":1_000_000_000_000,
-            "end_ms":1_000_491_520_000,
+            "start_ms":1_000_000_000_000_u64,
+            "end_ms":1_000_491_520_000_u64,
             "dataset_artifact":format!("sha256:{}", "b".repeat(64)),
             "dataset_hash":format!("sha256:{}", "c".repeat(64)),
             "economic_basis":{
