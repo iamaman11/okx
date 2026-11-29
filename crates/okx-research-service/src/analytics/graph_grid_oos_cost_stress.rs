@@ -61,11 +61,9 @@ fn verify_archived_oos_source(
         || stress["report"]["schema"] != TRAIN_STRESS_SCHEMA
         || stress["report"]["replay_code_version"] != recorded_version
         || stress["report"]["no_holdout_inputs_used"] != true
-        || stress["report"]["baseline_selection_hash"]
-            != report["baseline_selection_hash"]
+        || stress["report"]["baseline_selection_hash"] != report["baseline_selection_hash"]
         || stress["report"]["split_index"] != report["split_index"]
-        || stress["report"]["baseline_selected_variant_id"]
-            != report["frozen_selected_variant_id"]
+        || stress["report"]["baseline_selected_variant_id"] != report["frozen_selected_variant_id"]
         || stress["input_scenarios"] != root["input_scenarios"]
         || stress["source_grid_artifact"] != root["source_grid_artifact"]
         || stress["selection_artifact"] != root["selection_artifact"]
@@ -108,12 +106,14 @@ fn verify_archived_oos_source(
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
     if selection["selected"]["variant_id"] != report["frozen_selected_variant_id"]
         || selection["common_train"]["split_index"] != report["split_index"]
-        || selection["common_train"]["train_dataset_hash"]
-            != stress["report"]["train_dataset_hash"]
+        || selection["common_train"]["train_dataset_hash"] != stress["report"]["train_dataset_hash"]
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
-    let count = selection["candidates"].as_array().ok_or_else(invalid)?.len();
+    let count = selection["candidates"]
+        .as_array()
+        .ok_or_else(invalid)?
+        .len();
     let mut found_selected = false;
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
@@ -126,8 +126,7 @@ fn verify_archived_oos_source(
         }
         if report["frozen_selected_variant_id"].as_str() == Some(lineage.variant_id.as_str()) {
             if found_selected
-                || selection["selected"]["leaf_result"].as_str()
-                    != Some(lineage.leaf_id.as_str())
+                || selection["selected"]["leaf_result"].as_str() != Some(lineage.leaf_id.as_str())
                 || report["frozen_selected_graph_hash"].as_str()
                     != Some(lineage.graph_hash.as_str())
                 || lineage.leaf["hash"] != report["baseline_holdout_result_hash"]
