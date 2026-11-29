@@ -7,7 +7,8 @@ use super::{
     result_integrity,
 };
 use okx_research::ResearchArtifactStore;
-use okx_research_protocol::analytics::ResearchResultView;
+use okx_research_protocol::analytics::{PairResidualModel, ResearchResultView};
+use okx_strategy_core::pair_models::MIN_HOLDOUT_APPLICABILITY_PAIRS;
 use serde_json::{Value, json};
 
 const INVALID: &str = "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID";
@@ -90,7 +91,7 @@ fn checked_applicability(fold: &Value, fit_available: bool) -> bool {
             let model = a["holdout_model_rms"].as_f64().unwrap_or(0.0);
             let expected = 1.0 - (model / baseline).powi(2);
             fit_available
-                && scored >= 30
+                && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS as u64
                 && baseline > 1e-12
                 && a["holdout_r_squared_vs_train_mean"]
                     .as_f64()
@@ -102,11 +103,13 @@ fn checked_applicability(fold: &Value, fit_available: bool) -> bool {
                     })
         }
         Some("insufficient_holdout_pairs") => {
-            fit_available && scored < 30 && a["holdout_r_squared_vs_train_mean"].is_null()
+            fit_available
+                && scored < MIN_HOLDOUT_APPLICABILITY_PAIRS as u64
+                && a["holdout_r_squared_vs_train_mean"].is_null()
         }
         Some("degenerate_baseline") => {
             fit_available
-                && scored >= 30
+                && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS as u64
                 && a["holdout_baseline_rms"]
                     .as_f64()
                     .is_some_and(|n| n <= 1e-12)
@@ -137,11 +140,19 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
     let model = &root["model"];
     let bps = model["train_fraction_bps"]
         .as_u64()
-        .filter(|n| (5000..=9000).contains(n))
+        .filter(|n| {
+            (u64::from(PairResidualModel::MIN_TRAIN_FRACTION_BPS)
+                ..=u64::from(PairResidualModel::MAX_TRAIN_FRACTION_BPS))
+                .contains(n)
+        })
         .ok_or(INVALID)?;
     let folds = model["folds"]
         .as_u64()
-        .filter(|n| (2..=4).contains(n))
+        .filter(|n| {
+            (u64::from(PairResidualModel::MIN_WALK_FORWARD_FOLDS)
+                ..=u64::from(PairResidualModel::MAX_WALK_FORWARD_FOLDS))
+                .contains(n)
+        })
         .ok_or(INVALID)?;
     let summary = &root["summary"];
     if !summary.as_object().is_some_and(|fields| {
@@ -195,8 +206,8 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
     }
     let split = total.checked_mul(bps).map(|n| n / 10_000).ok_or(INVALID)?;
     let remaining = total.checked_sub(split).ok_or(INVALID)?;
-    if split <= 30
-        || remaining < 30 * folds
+    if split <= PairResidualModel::MIN_TRAIN_PAIRS
+        || remaining < PairResidualModel::MIN_WALK_FORWARD_HOLDOUT_BARS * folds
         || summary["initial_split_index"].as_u64() != Some(split)
     {
         return Err(INVALID.into());
@@ -255,17 +266,17 @@ fn checked_root(root: &Value) -> Result<(&Value, &Value, &Vec<Value>), String> {
                         .all(|key| fold[key].as_f64().is_some_and(f64::is_finite))
                     || fold["fitted_beta"]
                         .as_f64()
-                        .is_some_and(|n| n.abs() > 1_000.0)))
+                        .is_some_and(|n| n.abs() > PairResidualModel::MAX_ABS_BETA)))
             || (!fit_available
                 && (fold["fit_status"] != "unavailable"
                     || !fold["fitted_alpha"].is_null()
                     || !fold["fitted_beta"].is_null()
                     || paired != 0))
-            || (fit_available && train_valid_pairs < 30)
+            || (fit_available && train_valid_pairs < PairResidualModel::MIN_TRAIN_PAIRS)
             || (fit_issue == Some("PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS")
-                && train_valid_pairs >= 30)
+                && train_valid_pairs >= PairResidualModel::MIN_TRAIN_PAIRS)
             || (fit_issue == Some("PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE")
-                && train_valid_pairs < 30)
+                && train_valid_pairs < PairResidualModel::MIN_TRAIN_PAIRS)
             || (paired == 0
                 && !["mean_residual", "rms_residual", "max_abs_residual"]
                     .into_iter()

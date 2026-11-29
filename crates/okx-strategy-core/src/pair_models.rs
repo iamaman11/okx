@@ -259,7 +259,10 @@ pub(crate) fn paired_return_train_prefix_ols_at_split(
     evaluate_train_prefix_split(primary, total_bars, pairs, coverage, split_index, true)
 }
 
-fn evaluate_train_prefix_split(
+/// Shared frozen-fit and OOS arithmetic for both contemporaneous and
+/// previously closed lagged predictor rows. Each caller must form its own
+/// causal, typed source pairs before reaching this evaluator.
+pub(crate) fn evaluate_train_prefix_split(
     primary: ClosedRange,
     total_bars: usize,
     pairs: impl Iterator<Item = Result<crate::joint_series::AdjacentReturnPair, &'static str>>,

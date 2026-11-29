@@ -1424,6 +1424,66 @@
                       "folds"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "sensitivity_walk_forward_v1"
+                      },
+                      "fraction_start_bps": {
+                        "type": "integer",
+                        "minimum": 5000,
+                        "maximum": 9000
+                      },
+                      "fraction_step_bps": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4000
+                      },
+                      "fraction_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 8
+                      },
+                      "folds_start": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 4
+                      },
+                      "folds_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "fraction_start_bps",
+                      "fraction_step_bps",
+                      "fraction_count",
+                      "folds_start",
+                      "folds_count"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "lagged_return_ols_v1"
+                      },
+                      "train_fraction_bps": {
+                        "type": "integer",
+                        "minimum": 5000,
+                        "maximum": 9000
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "train_fraction_bps"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               },

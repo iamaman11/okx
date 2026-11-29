@@ -13,8 +13,12 @@ mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
+mod pair_lagged;
+mod pair_lagged_result;
 mod pair_residual;
 mod pair_residual_result;
+mod pair_sensitivity;
+mod pair_sensitivity_result;
 mod pair_sources;
 mod pair_walk_forward;
 mod pair_walk_forward_result;
@@ -522,6 +526,21 @@ impl AnalyticsService {
                 self.artifact_graph(child, seen)?;
             }
         }
+        // A sensitivity root owns up to eight independently verified
+        // walk-forward results, each with its own sample and source roots.
+        // The two-level reachable graph is essential to pinned/retained jobs.
+        if value["kind"] == "pair_return_sensitivity" {
+            let cases = value["cases"]
+                .as_array()
+                .filter(|cases| (1..=8).contains(&cases.len()))
+                .ok_or("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
+            for case in cases {
+                let child = case["result_artifact"]
+                    .as_str()
+                    .ok_or("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph(child, seen)?;
+            }
+        }
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
@@ -529,11 +548,15 @@ impl AnalyticsService {
             || value["kind"] == "joint_graph"
             || value["kind"] == "pair_return_residual"
             || value["kind"] == "pair_return_walk_forward"
+            || value["kind"] == "pair_return_sensitivity"
+            || value["kind"] == "pair_return_lagged_ols"
         {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
+                Some("pair_return_sensitivity") => "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID",
+                Some("pair_return_lagged_ols") => "PAIR_LAGGED_RESULT_MANIFEST_INVALID",
                 _ => "JOINT_RESULT_MANIFEST_INVALID",
             };
             for side in ["primary", "secondary"] {
@@ -585,6 +608,10 @@ mod pair_residual_tests;
 #[cfg(test)]
 #[path = "tests/pair_walk_forward.rs"]
 mod pair_walk_forward_tests;
+
+#[cfg(test)]
+#[path = "tests/pair_p1a3c3.rs"]
+mod pair_p1a3c3_tests;
 
 fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
     if let Some(page) = page {
@@ -790,13 +817,38 @@ fn research_capabilities() -> Value {
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,
             "input":"two_immutable_sha256_spot_ohlcv_same_native_timeframe_ports",
             "output":"dimensionless_adjacent_simple_return_residual",
-            "models":["fixed_return_beta","train_prefix_return_ols_v1"],
+            "models":[
+                "fixed_return_beta",
+                "train_prefix_return_ols_v1",
+                "train_prefix_return_ols_diagnostics_v1",
+                "expanding_walk_forward_return_ols_v1",
+                "sensitivity_walk_forward_v1",
+                "lagged_return_ols_v1"
+            ],
             "beta":"explicit_finite_caller_assumption_abs_max_1000_not_hedge_ratio_fit",
             "ols":"single_train_prefix_fit_frozen_holdout_no_future_leakage",
             "train_fraction_bps":{"min":5000,"max":9000,"example":7000},
             "train_min_valid_pairs":30,
             "train_ols_has_intercept":true,
             "train_ols_score":"holdout_only_with_frozen_coefficients",
+            "sensitivity":{
+                "max_configurations":PairResidualModel::MAX_SENSITIVITY_CONFIGS,
+                "max_total_fold_bar_evaluations":PairResidualModel::MAX_TOTAL_FOLD_BAR_EVALUATIONS,
+                "folds":{"min":PairResidualModel::MIN_WALK_FORWARD_FOLDS,"max":PairResidualModel::MAX_WALK_FORWARD_FOLDS},
+                "comparison":"not_proven_distinct_train_and_holdout_clocks",
+                "selection":"none",
+                "case_evidence":"verified_walk_forward_child_result_selected_by_case_cursor",
+                "case_cursor":"case:INDEX_zero_based_summary_only",
+                "default_summary":"bounded_per_configuration_diagnostics_without_case_samples",
+            },
+            "lagged_return_ols":{
+                "predictor_lag_bars":1,
+                "predictor_close":"strictly_precedes_target_close_on_native_grid",
+                "availability_basis":"closed_bar_order_not_exchange_publication_time",
+                "raw_source_coverage_distinct_from_shifted_predictor_coverage":true,
+                "live_forecast_verified":false,
+                "no_silent_fill":true,
+            },
             "beta_unit":"coefficient",
             "primary_return_unit":"ratio",
             "secondary_return_unit":"ratio",

@@ -10,12 +10,41 @@ fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims(
     );
     assert_eq!(
         caps["models"],
-        json!(["fixed_return_beta", "train_prefix_return_ols_v1"])
+        json!([
+            "fixed_return_beta",
+            "train_prefix_return_ols_v1",
+            "train_prefix_return_ols_diagnostics_v1",
+            "expanding_walk_forward_return_ols_v1",
+            "sensitivity_walk_forward_v1",
+            "lagged_return_ols_v1"
+        ])
     );
     assert_eq!(caps["train_fraction_bps"]["min"], 5_000);
     assert_eq!(caps["train_fraction_bps"]["max"], 9_000);
     assert_eq!(caps["train_min_valid_pairs"], 30);
     assert_eq!(caps["train_ols_has_intercept"], true);
+    assert_eq!(caps["sensitivity"]["max_configurations"], 8);
+    assert_eq!(
+        caps["sensitivity"]["max_total_fold_bar_evaluations"],
+        8_000_000
+    );
+    assert_eq!(caps["sensitivity"]["folds"], json!({"min":2,"max":4}));
+    assert_eq!(
+        caps["sensitivity"]["comparison"],
+        "not_proven_distinct_train_and_holdout_clocks"
+    );
+    assert_eq!(caps["sensitivity"]["selection"], "none");
+    assert_eq!(
+        caps["sensitivity"]["case_cursor"],
+        "case:INDEX_zero_based_summary_only"
+    );
+    assert_eq!(caps["lagged_return_ols"]["predictor_lag_bars"], 1);
+    assert_eq!(
+        caps["lagged_return_ols"]["raw_source_coverage_distinct_from_shifted_predictor_coverage"],
+        true
+    );
+    assert_eq!(caps["lagged_return_ols"]["live_forecast_verified"], false);
+    assert_eq!(caps["lagged_return_ols"]["no_silent_fill"], true);
     assert_eq!(
         caps["train_ols_score"],
         "holdout_only_with_frozen_coefficients"

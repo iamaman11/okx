@@ -223,3 +223,60 @@ pre-close prediction is intended, examine parameter sensitivity and folds
 under varied data gaps, test properly specified **price-level**
 stationarity/cointegration where warranted, and build any two-leg
 execution economics only in the Engine-owned ledger.
+
+## P1-A3c3: finite sensitivity and one-bar-lagged return OLS
+
+P1-A3c3 extends the **same** `pair_residual_study` request rather than adding
+another executor, database, Edge tool or trading route. Both variants require
+two immutable, SHA-verified, exactly aligned SPOT source histories with the
+same quote currency and the existing `counterfactual` data mode.
+
+### Sensitivity is a diagnostic matrix, not a parameter selector
+
+`sensitivity_walk_forward_v1` supplies a deterministic Cartesian grid with
+`fraction_start_bps`, `fraction_step_bps`, `fraction_count`, `folds_start` and
+`folds_count`. The fraction changes by the specified number of basis points;
+fold count increments by one. Fraction-major/fold-minor order is fixed. The
+grid contains **1–8 unique configurations**, each within the existing
+5000–9000 bps / 2–4 folds range. Before the job or source I/O, the protocol
+rejects impossible native train/holdout grids, duplicate fractions, checked
+arithmetic overflow and more than 8,000,000 aggregate fold-bar evaluations.
+
+The pure Strategy Core evaluates each configuration through the **existing**
+expanding walk-forward OLS implementation, sequentially within the same
+bounded Research resource lease. Each result retains its own chronological
+train/holdout boundaries, fitted parameters, availability statuses, signed
+OOS skill and immutable sample. No best model, automatic OOS winner, averaged
+cross-configuration score or trading recommendation is produced. Distinct
+training fractions generally yield **different holdout time intervals**:
+their OOS scores are not directly comparable without a separately proved
+common evaluation clock. The result declares that comparison unproven.
+
+### The lagged predictor is available only by closed-bar ordering
+
+`lagged_return_ols_v1` takes `train_fraction_bps` and freezes the existing
+OLS fit on its native chronological training prefix. Its one permitted
+predictor is the *previous* secondary return:
+
+```text
+target(t) = primary_close(t) / primary_close(t-1) - 1
+feature(t) = secondary_close(t-1) / secondary_close(t-2) - 1
+model(t)  = alpha_train + beta_train * feature(t)
+```
+
+The first two target rows cannot have a valid predictor. A missing required
+source close at `t-2` or `t-1` makes the target feature unknown; the current
+secondary close at `t` cannot affect the target's prediction. The row sample
+records both `predictor_closed_ms` and `decision_closed_ms`, with the former
+strictly earlier. The frozen training mean remains the OOS baseline, and
+negative OOS skill must not be hidden. Neither feature values nor labels may
+be forward-filled or shifted across gaps.
+
+This proves **causal closed-bar ordering only**. It does not prove venue
+publication latency, point-in-time availability to a real subscriber, or a
+profitably executable signal. The result must report
+`historical_publication_verified:false`, `publication_time_verified:false`,
+`semantic_reexecution_verified:false`, and no live trading authority. Full
+aggregate reexecution, genuine venue-time evidence, price-level
+cointegration, multi-leg economics and real Engine integration remain
+separate acceptance work under #684 and #537.
