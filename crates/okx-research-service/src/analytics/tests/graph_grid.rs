@@ -142,12 +142,13 @@ async fn cleanup_fixture(root: std::path::PathBuf, service: AnalyticsService) {
         match std::fs::remove_dir_all(&root) {
             Ok(()) => return,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error)
-                if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 =>
-            {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(error) => panic!("could not remove Research fixture {}: {error}", root.display()),
+            Err(error) => panic!(
+                "could not remove Research fixture {}: {error}",
+                root.display()
+            ),
         }
     }
     unreachable!("last fixture cleanup attempt must return or panic")
