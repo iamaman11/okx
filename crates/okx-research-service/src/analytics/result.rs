@@ -3,9 +3,9 @@
 use super::{
     AnalyticsService, cursor, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    graph_grid_oos_temporal_attribution, jobs, joint_graph_result,
-    joint_result, pair_lagged_result, pair_residual_result, pair_sensitivity_result,
-    pair_walk_forward_result, pinned_dataset, result_reexecution,
+    graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
+    pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
+    pinned_dataset, result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -891,8 +891,15 @@ impl AnalyticsService {
                 }
             }
             return graph_grid_oos_multi_period_robustness::project(
-                self, &job_id, &artifact, j.expires_at_ms, &value,
-                signed.as_ref(), limit, view, &signing_key,
+                self,
+                &job_id,
+                &artifact,
+                j.expires_at_ms,
+                &value,
+                signed.as_ref(),
+                limit,
+                view,
+                &signing_key,
             );
         }
         if value["kind"] == "joint_series" {

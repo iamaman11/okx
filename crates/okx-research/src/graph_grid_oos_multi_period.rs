@@ -194,9 +194,7 @@ fn valid_source(source: &GraphGridOosMultiPeriodSource) -> Result<(), String> {
 fn distribution(
     pnls: impl Iterator<Item = f64>,
 ) -> Result<GraphGridOosMultiPeriodDistribution, String> {
-    let mut values = pnls
-        .map(|pnl| pnl * 100.0 / OPEN_NAV)
-        .collect::<Vec<_>>();
+    let mut values = pnls.map(|pnl| pnl * 100.0 / OPEN_NAV).collect::<Vec<_>>();
     if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
         return Err(reject("NONFINITE_DISTRIBUTION"));
     }
@@ -279,11 +277,15 @@ pub fn aggregate_graph_grid_oos_multi_period(
             return Err(reject("INCOMPATIBLE_SOURCE"));
         }
         if source.scenarios.len() != first.scenarios.len()
-            || !source.scenarios.iter().zip(&first.scenarios).all(|(case, original)| {
-                case.id == original.id
-                    && case.taker_fee_delta_bps == original.taker_fee_delta_bps
-                    && case.slippage_delta_bps == original.slippage_delta_bps
-            })
+            || !source
+                .scenarios
+                .iter()
+                .zip(&first.scenarios)
+                .all(|(case, original)| {
+                    case.id == original.id
+                        && case.taker_fee_delta_bps == original.taker_fee_delta_bps
+                        && case.slippage_delta_bps == original.slippage_delta_bps
+                })
         {
             return Err(reject("INCOMPATIBLE_SCENARIOS"));
         }
@@ -420,10 +422,11 @@ mod tests {
         assert_eq!(sorted.baseline_summary.max_return_percent, 1.0);
         assert_eq!(sorted.baseline_summary.positive_periods, 1);
         assert_eq!(sorted.baseline_summary.negative_periods, 1);
-        assert!(
-            (sorted.scenario_summaries[0].mean_deterioration_percent + 0.8).abs() < 1e-12
+        assert!((sorted.scenario_summaries[0].mean_deterioration_percent + 0.8).abs() < 1e-12);
+        assert_eq!(
+            sorted.scenario_summaries[0].positive_to_nonpositive_flips,
+            1
         );
-        assert_eq!(sorted.scenario_summaries[0].positive_to_nonpositive_flips, 1);
         assert!(sorted.disjoint_dataset_ranges_verified);
         assert!(!sorted.global_frozen_selection_verified);
         assert!(!sorted.statistical_independence_verified);
@@ -465,8 +468,8 @@ mod tests {
                 "bars" => second.holdout_bar_count = 35,
                 _ => second.instrument = "ETH-USDT".into(),
             }
-            let err = aggregate_graph_grid_oos_multi_period(vec![first.clone(), second])
-                .unwrap_err();
+            let err =
+                aggregate_graph_grid_oos_multi_period(vec![first.clone(), second]).unwrap_err();
             let expected = if mismatch == "case" {
                 reject("INCOMPATIBLE_SCENARIOS")
             } else {

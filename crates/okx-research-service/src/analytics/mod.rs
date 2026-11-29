@@ -227,7 +227,10 @@ impl AnalyticsService {
             ResearchRequest::GraphGridOosTemporalAttribution { .. }
         ) {
             request.validate_graph_grid_oos_temporal_attribution()?;
-        } else if matches!(&request, ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }) {
+        } else if matches!(
+            &request,
+            ResearchRequest::GraphGridOosMultiPeriodRobustness { .. }
+        ) {
             request.validate_graph_grid_oos_multi_period_robustness()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;
@@ -584,11 +587,13 @@ impl AnalyticsService {
         // Multi-period descriptive reports own every SHA-bound temporal
         // source and its full transitive GraphGrid/train/OOS provenance.
         if value["kind"] == "graph_grid_oos_multi_period_robustness" {
-            let sources = value["sources"].as_array()
+            let sources = value["sources"]
+                .as_array()
                 .filter(|rows| (2..=8).contains(&rows.len()))
                 .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
             for source in sources {
-                let child = source["result_artifact"].as_str()
+                let child = source["result_artifact"]
+                    .as_str()
                     .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph(child, seen)?;
             }

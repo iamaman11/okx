@@ -942,7 +942,9 @@ impl ResearchRequest {
             );
         }
         if !(2..=8).contains(&sources.len()) {
-            return Err("research.graph_grid_oos_multi_period_robustness.sources:INVALID_COUNT".into());
+            return Err(
+                "research.graph_grid_oos_multi_period_robustness.sources:INVALID_COUNT".into(),
+            );
         }
         let mut jobs = std::collections::BTreeSet::new();
         let mut artifacts = std::collections::BTreeSet::new();
@@ -962,7 +964,9 @@ impl ResearchRequest {
                 ));
             }
             if !jobs.insert(&source.job_id) || !artifacts.insert(&source.result_id) {
-                return Err("research.graph_grid_oos_multi_period_robustness.sources:DUPLICATE".into());
+                return Err(
+                    "research.graph_grid_oos_multi_period_robustness.sources:DUPLICATE".into(),
+                );
             }
         }
         Ok(())
@@ -1636,9 +1640,9 @@ impl ResearchRequest {
             Self::GraphGridOosTemporalAttribution { .. } => {
                 self.validate_graph_grid_oos_temporal_attribution().is_ok()
             }
-            Self::GraphGridOosMultiPeriodRobustness { .. } => {
-                self.validate_graph_grid_oos_multi_period_robustness().is_ok()
-            }
+            Self::GraphGridOosMultiPeriodRobustness { .. } => self
+                .validate_graph_grid_oos_multi_period_robustness()
+                .is_ok(),
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
@@ -3680,14 +3684,23 @@ mod graph_grid_oos_multi_period_robustness_contract_tests {
     fn exact_two_to_eight_sha_bound_temporal_source_refs() {
         let wire = request();
         let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(typed.validate_graph_grid_oos_multi_period_robustness(), Ok(()));
+        assert_eq!(
+            typed.validate_graph_grid_oos_multi_period_robustness(),
+            Ok(())
+        );
         assert!(typed.valid());
         assert_eq!(serde_json::to_value(typed).unwrap(), wire);
         let mut eight = request();
-        eight["sources"] = json!((0..8).map(|i| source(
-            char::from(b'a' + i), char::from(b'1' + i)
-        )).collect::<Vec<_>>());
-        assert!(serde_json::from_value::<ResearchRequest>(eight).unwrap().valid());
+        eight["sources"] = json!(
+            (0..8)
+                .map(|i| source(char::from(b'a' + i), char::from(b'1' + i)))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            serde_json::from_value::<ResearchRequest>(eight)
+                .unwrap()
+                .valid()
+        );
     }
 
     #[test]
@@ -3697,21 +3710,23 @@ mod graph_grid_oos_multi_period_robustness_contract_tests {
         no_sources["sources"] = json!([]);
         cases.push((no_sources, "sources:INVALID_COUNT"));
         let mut one = request();
-        one["sources"] = json!([source('a','b')]);
+        one["sources"] = json!([source('a', 'b')]);
         cases.push((one, "sources:INVALID_COUNT"));
         let mut nine = request();
-        nine["sources"] = json!((0..9).map(|i| source(
-            char::from(b'a' + i), char::from(b'1' + i)
-        )).collect::<Vec<_>>());
+        nine["sources"] = json!(
+            (0..9)
+                .map(|i| source(char::from(b'a' + i), char::from(b'1' + i)))
+                .collect::<Vec<_>>()
+        );
         cases.push((nine, "sources:INVALID_COUNT"));
         let mut duplicate = request();
-        duplicate["sources"][1] = source('a','b');
+        duplicate["sources"][1] = source('a', 'b');
         cases.push((duplicate, "sources:DUPLICATE"));
         let mut same_job = request();
-        same_job["sources"][1] = source('a','d');
+        same_job["sources"][1] = source('a', 'd');
         cases.push((same_job, "sources:DUPLICATE"));
         let mut same_artifact = request();
-        same_artifact["sources"][1] = source('c','b');
+        same_artifact["sources"][1] = source('c', 'b');
         cases.push((same_artifact, "sources:DUPLICATE"));
         let mut invalid_job = request();
         invalid_job["sources"][0]["job_id"] = json!("A".repeat(64));
@@ -3725,14 +3740,19 @@ mod graph_grid_oos_multi_period_robustness_contract_tests {
         for (value, reason) in cases {
             let typed: ResearchRequest = serde_json::from_value(value).unwrap();
             assert!(!typed.valid());
-            assert!(typed.validate_graph_grid_oos_multi_period_robustness().unwrap_err().ends_with(reason));
+            assert!(
+                typed
+                    .validate_graph_grid_oos_multi_period_robustness()
+                    .unwrap_err()
+                    .ends_with(reason)
+            );
         }
     }
 
     #[test]
     fn no_post_hoc_period_weights_selection_costs_or_account_controls() {
         for (field, value) in [
-            ("weights", json!([0.9,0.1])),
+            ("weights", json!([0.9, 0.1])),
             ("range", json!({"start_ms":0,"end_ms":1})),
             ("scenarios", json!([])),
             ("selected_variant_id", json!("best_holdout")),

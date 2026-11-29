@@ -4,9 +4,8 @@
 //! account balances are never presented as one compounded portfolio.
 use super::*;
 use okx_research::graph_grid_oos_multi_period::{
-    GraphGridOosMultiPeriodCase, GraphGridOosMultiPeriodMetrics,
-    GraphGridOosMultiPeriodResult, GraphGridOosMultiPeriodSource,
-    aggregate_graph_grid_oos_multi_period,
+    GraphGridOosMultiPeriodCase, GraphGridOosMultiPeriodMetrics, GraphGridOosMultiPeriodResult,
+    GraphGridOosMultiPeriodSource, aggregate_graph_grid_oos_multi_period,
 };
 
 const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-multi-period/v1";
@@ -18,7 +17,10 @@ fn invalid() -> String {
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
-    value[name].as_str().filter(|text| !text.is_empty()).ok_or_else(invalid)
+    value[name]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .ok_or_else(invalid)
 }
 
 fn unsigned(value: &Value, name: &str) -> Result<u64, String> {
@@ -26,11 +28,15 @@ fn unsigned(value: &Value, name: &str) -> Result<u64, String> {
 }
 
 fn finite(value: &Value, name: &str) -> Result<f64, String> {
-    value[name].as_f64().filter(|v| v.is_finite()).ok_or_else(invalid)
+    value[name]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(invalid)
 }
 
 fn near(left: f64, right: f64) -> bool {
-    left.is_finite() && right.is_finite()
+    left.is_finite()
+        && right.is_finite()
         && (left - right).abs() <= 1e-5_f64.max(right.abs() * 1e-10)
 }
 
@@ -56,10 +62,7 @@ fn verified_metrics(
         let change = finite(source, "pnl")?;
         let charge = finite(source, "fees")?;
         let fills = unsigned(source, "trades")?;
-        if !near(start_nav, previous_end)
-            || !near(change, end_nav - start_nav)
-            || charge < 0.0
-        {
+        if !near(start_nav, previous_end) || !near(change, end_nav - start_nav) || charge < 0.0 {
             return Err("GRAPH_GRID_OOS_MULTI_PERIOD_LEDGER_MISMATCH".into());
         }
         pnl += change;
@@ -69,8 +72,7 @@ fn verified_metrics(
             .ok_or_else(invalid)?;
         previous_end = end_nav;
     }
-    let expected_trades = usize::try_from(unsigned(expected, "trades")?)
-        .map_err(|_| invalid())?;
+    let expected_trades = usize::try_from(unsigned(expected, "trades")?).map_err(|_| invalid())?;
     if !near(pnl, finite(expected, "pnl")?)
         || !near(fees, finite(expected, "fees")?)
         || !near(previous_end - 10_000.0, pnl)
@@ -111,8 +113,15 @@ impl AnalyticsService {
             return Err(invalid());
         }
         graph_grid_oos_temporal_attribution::project(
-            self, &reference.job_id, &reference.result_id, job.expires_at_ms,
-            &root, None, 3, ResearchResultView::Summary, &[],
+            self,
+            &reference.job_id,
+            &reference.result_id,
+            job.expires_at_ms,
+            &root,
+            None,
+            3,
+            ResearchResultView::Summary,
+            &[],
         )?;
         // The existing strict source verifier walks the whole Grid → train
         // CostStress → OOS CostStress chain without a market read or replay.
@@ -124,12 +133,18 @@ impl AnalyticsService {
         let grid = &checked.oos.grid;
         let oos_root: Value = result::read_verified_result(&self.artifacts, &oos_ref.result_id)?;
         let original = &oos_root["report"];
-        let selection_hash = okx_research::canonical_sha256(&grid.frozen)
-            .map_err(|_| invalid())?;
-        let execution_hash = okx_research::canonical_sha256(&grid.execution)
-            .map_err(|_| invalid())?;
-        let winner = grid.frozen.selected_variant_id.as_deref().ok_or_else(invalid)?;
-        let selected = grid.admission.candidates().iter()
+        let selection_hash = okx_research::canonical_sha256(&grid.frozen).map_err(|_| invalid())?;
+        let execution_hash =
+            okx_research::canonical_sha256(&grid.execution).map_err(|_| invalid())?;
+        let winner = grid
+            .frozen
+            .selected_variant_id
+            .as_deref()
+            .ok_or_else(invalid)?;
+        let selected = grid
+            .admission
+            .candidates()
+            .iter()
             .find(|candidate| candidate.variant_id() == winner)
             .ok_or_else(invalid)?;
         if root["source_oos_result_hash"] != checked.source_oos_result_hash
@@ -148,30 +163,44 @@ impl AnalyticsService {
         {
             return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SOURCE_MISMATCH".into());
         }
-        let windows = report["windows"].as_array().filter(|rows| rows.len() == 3)
+        let windows = report["windows"]
+            .as_array()
+            .filter(|rows| rows.len() == 3)
             .ok_or_else(invalid)?;
         let split = usize::try_from(unsigned(report, "split_index")?).map_err(|_| invalid())?;
         let total = usize::try_from(grid.admission.declared_bars()).map_err(|_| invalid())?;
         let holdout_bars = total.checked_sub(split).ok_or_else(invalid)?;
-        let oos_start = grid.start_ms.checked_add(
-            u64::try_from(split).map_err(|_| invalid())?
-                .checked_mul(grid.timeframe_ms).ok_or_else(invalid)?
-        ).ok_or_else(invalid)?;
+        let oos_start = grid
+            .start_ms
+            .checked_add(
+                u64::try_from(split)
+                    .map_err(|_| invalid())?
+                    .checked_mul(grid.timeframe_ms)
+                    .ok_or_else(invalid)?,
+            )
+            .ok_or_else(invalid)?;
         let mut expected_index = split;
         let mut expected_time = oos_start;
         for window in windows {
-            let start = usize::try_from(unsigned(window, "start_bar_index")?).map_err(|_| invalid())?;
+            let start =
+                usize::try_from(unsigned(window, "start_bar_index")?).map_err(|_| invalid())?;
             let end = usize::try_from(unsigned(window, "end_bar_index")?).map_err(|_| invalid())?;
-            if start != expected_index || end <= start
+            if start != expected_index
+                || end <= start
                 || unsigned(window, "start_time_ms")? != expected_time
                 || unsigned(window, "bar_count")? != (end - start) as u64
             {
                 return Err("GRAPH_GRID_OOS_MULTI_PERIOD_WINDOW_MISMATCH".into());
             }
-            let end_time = grid.start_ms.checked_add(
-                u64::try_from(end).map_err(|_| invalid())?
-                    .checked_mul(grid.timeframe_ms).ok_or_else(invalid)?
-            ).ok_or_else(invalid)?;
+            let end_time = grid
+                .start_ms
+                .checked_add(
+                    u64::try_from(end)
+                        .map_err(|_| invalid())?
+                        .checked_mul(grid.timeframe_ms)
+                        .ok_or_else(invalid)?,
+                )
+                .ok_or_else(invalid)?;
             if unsigned(window, "end_time_ms_exclusive")? != end_time {
                 return Err("GRAPH_GRID_OOS_MULTI_PERIOD_WINDOW_MISMATCH".into());
             }
@@ -197,7 +226,8 @@ impl AnalyticsService {
             }
             for window in windows {
                 if window["scenarios"][index]["id"] != native.id
-                    || window["scenarios"][index]["taker_fee_delta_bps"] != native.taker_fee_delta_bps
+                    || window["scenarios"][index]["taker_fee_delta_bps"]
+                        != native.taker_fee_delta_bps
                     || window["scenarios"][index]["slippage_delta_bps"] != native.slippage_delta_bps
                 {
                     return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SCENARIO_MISMATCH".into());
@@ -207,7 +237,7 @@ impl AnalyticsService {
                 id: native.id.clone(),
                 taker_fee_delta_bps: native.taker_fee_delta_bps,
                 slippage_delta_bps: native.slippage_delta_bps,
-                metrics: verified_metrics(windows, Some(index), &source["holdout_summary"])?
+                metrics: verified_metrics(windows, Some(index), &source["holdout_summary"])?,
             });
         }
         Ok(GraphGridOosMultiPeriodSource {
@@ -250,7 +280,8 @@ impl AnalyticsService {
         &self,
         refs: &[CompareResultRef],
     ) -> Result<(), String> {
-        self.verified_graph_grid_oos_multi_period_sources(refs).map(|_| ())
+        self.verified_graph_grid_oos_multi_period_sources(refs)
+            .map(|_| ())
     }
 
     pub(super) async fn execute_graph_grid_oos_multi_period_robustness(
@@ -262,33 +293,49 @@ impl AnalyticsService {
             return Err("GRAPH_GRID_OOS_MULTI_PERIOD_INVALID_REQUEST".into());
         };
         let service = self.clone();
-        self.cpu.run(cancel.clone(), move |token| {
-            if token.load(Ordering::Acquire) { return Err("CANCELLED".into()); }
-            let report = service.verified_graph_grid_oos_multi_period_sources(&sources)?;
-            if token.load(Ordering::Acquire) { return Err("CANCELLED".into()); }
-            let refs = report.periods.iter().map(|period| json!({
-                "job_id":period.source_job_id,
-                "result_artifact":period.source_artifact,
-                "source_result_hash":period.source_result_hash,
-                "dataset_artifact":period.dataset_artifact,
-                "selection_artifact":period.selection_artifact,
-            })).collect::<Vec<_>>();
-            service.artifacts.publish_evidence(&json!({
-                "schema":ROOT_SCHEMA,
-                "kind":"graph_grid_oos_multi_period_robustness",
-                "producer":service.producer,
-                "sources":refs,
-                "report":report,
-                "disjoint_dataset_ranges_verified":true,
-                "global_frozen_selection_verified":false,
-                "statistical_independence_verified":false,
-                "source_set_preregistration_verified":false,
-                "statistical_significance_verified":false,
-                "oos_ranking_performed":false,
-                "selection_uses_holdout":false,
-                "trading_authority":false,
-            })).map(|pair|pair.0).map_err(|error|error.to_string())
-        }).await
+        self.cpu
+            .run(cancel.clone(), move |token| {
+                if token.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                let report = service.verified_graph_grid_oos_multi_period_sources(&sources)?;
+                if token.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                let refs = report
+                    .periods
+                    .iter()
+                    .map(|period| {
+                        json!({
+                            "job_id":period.source_job_id,
+                            "result_artifact":period.source_artifact,
+                            "source_result_hash":period.source_result_hash,
+                            "dataset_artifact":period.dataset_artifact,
+                            "selection_artifact":period.selection_artifact,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                service
+                    .artifacts
+                    .publish_evidence(&json!({
+                        "schema":ROOT_SCHEMA,
+                        "kind":"graph_grid_oos_multi_period_robustness",
+                        "producer":service.producer,
+                        "sources":refs,
+                        "report":report,
+                        "disjoint_dataset_ranges_verified":true,
+                        "global_frozen_selection_verified":false,
+                        "statistical_independence_verified":false,
+                        "source_set_preregistration_verified":false,
+                        "statistical_significance_verified":false,
+                        "oos_ranking_performed":false,
+                        "selection_uses_holdout":false,
+                        "trading_authority":false,
+                    }))
+                    .map(|pair| pair.0)
+                    .map_err(|error| error.to_string())
+            })
+            .await
     }
 }
 
@@ -332,10 +379,14 @@ pub(super) fn project(
     {
         return Err(BAD.into());
     }
-    let periods = report["periods"].as_array()
-        .filter(|v| (2..=8).contains(&v.len())).ok_or(BAD)?;
-    let refs = root["sources"].as_array()
-        .filter(|v| v.len() == periods.len()).ok_or(BAD)?;
+    let periods = report["periods"]
+        .as_array()
+        .filter(|v| (2..=8).contains(&v.len()))
+        .ok_or(BAD)?;
+    let refs = root["sources"]
+        .as_array()
+        .filter(|v| v.len() == periods.len())
+        .ok_or(BAD)?;
     if report["period_count"].as_u64() != Some(periods.len() as u64)
         || report["result_hash"].as_str().is_none()
         || report["selected_variant_id"].as_str().is_none()
@@ -378,7 +429,9 @@ pub(super) fn project(
         "portfolio_compounding":"not_performed",
     });
     if matches!(view, ResearchResultView::Summary) {
-        if signed.is_some() { return Err("INVALID_CURSOR".into()); }
+        if signed.is_some() {
+            return Err("INVALID_CURSOR".into());
+        }
         return Ok(json!({
             "view":"summary","metadata":metadata,
             "baseline_summary":report["baseline_summary"],
@@ -388,7 +441,9 @@ pub(super) fn project(
         }));
     }
     if matches!(view, ResearchResultView::Export) {
-        if signed.is_some() { return Err("INVALID_CURSOR".into()); }
+        if signed.is_some() {
+            return Err("INVALID_CURSOR".into());
+        }
         let current_version = report["replay_code_version"] == replay::CAUSAL_REPLAY_VERSION;
         let recomputed = if current_version {
             let latest = service.verified_graph_grid_oos_multi_period_sources(&source_refs)?;
@@ -406,13 +461,18 @@ pub(super) fn project(
                 {
                     return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SOURCE_MISMATCH".into());
                 }
-                let source: Value = result::read_verified_result(&service.artifacts, &reference.result_id)?;
+                let source: Value =
+                    result::read_verified_result(&service.artifacts, &reference.result_id)?;
                 if source["schema"] != TEMPORAL_SCHEMA
                     || source["kind"] != "graph_grid_oos_temporal_attribution"
                     || source["report"]["replay_code_version"] != report["replay_code_version"]
-                    || source["report"]["result_hash"] != report["periods"].as_array().ok_or(BAD)?
-                        .iter().find(|p| p["source_artifact"] == reference.result_id)
-                        .ok_or(BAD)?["source_result_hash"]
+                    || source["report"]["result_hash"]
+                        != report["periods"]
+                            .as_array()
+                            .ok_or(BAD)?
+                            .iter()
+                            .find(|p| p["source_artifact"] == reference.result_id)
+                            .ok_or(BAD)?["source_result_hash"]
                 {
                     return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SOURCE_MISMATCH".into());
                 }
@@ -442,13 +502,19 @@ pub(super) fn project(
         return Err("GRAPH_GRID_OOS_MULTI_PERIOD_VIEW_UNAVAILABLE".into());
     }
     let offset = signed.map_or(0, |token| token.offset);
-    if offset >= periods.len() { return Err("RESULT_CURSOR_OUT_OF_RANGE".into()); }
+    if offset >= periods.len() {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+    }
     let count = usize::from(limit).min(2).min(periods.len() - offset);
     let rows = periods[offset..offset + count].to_vec();
     let next_cursor = if offset + count < periods.len() {
-        Some(cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
-            .encode(signing_key)?)
-    } else { None };
+        Some(
+            cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
+                .encode(signing_key)?,
+        )
+    } else {
+        None
+    };
     let response = json!({
         "view":"variants","metadata":metadata,
         "rows":rows,"returned_rows":rows.len(),
