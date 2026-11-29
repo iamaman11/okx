@@ -240,7 +240,10 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
         })
         .await
         .unwrap();
-    assert_eq!(export["integrity"]["train_selection_lineage_verified"], true);
+    assert_eq!(
+        export["integrity"]["train_selection_lineage_verified"],
+        true
+    );
     assert_eq!(
         export["integrity"]["train_selection_semantic_reexecution_verified"],
         true

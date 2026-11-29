@@ -391,10 +391,13 @@ pub(super) fn verify_grid_train_selection_semantics(
     // Count graph evaluation units before opening a single dataset page.
     // The initial admission already bounds these identities and source sizes,
     // but its 8M-cell batch limit is intentionally NOT an export-time budget.
-    let work = admission.candidates().iter().try_fold(0u64, |used, candidate| {
-        bars.checked_mul(candidate.graph().graph.steps.len() as u64)
-            .and_then(|amount| used.checked_add(amount))
-    });
+    let work = admission
+        .candidates()
+        .iter()
+        .try_fold(0u64, |used, candidate| {
+            bars.checked_mul(candidate.graph().graph.steps.len() as u64)
+                .and_then(|amount| used.checked_add(amount))
+        });
     if !inside_replay_budget(bars, admission.candidates().len() as u64, work) {
         return Ok(TrainSelectionSemanticProof::NotPerformed(
             "TRAIN_SELECTION_REEXECUTION_BUDGET_EXCEEDED",
@@ -463,10 +466,8 @@ pub(super) fn verify_grid_train_selection_semantics(
         // self-consistent, SHA-valid forgery with altered train scores/hashes.
         if published["variant_id"] != actual.variant_id
             || published["graph_hash"] != actual.graph_hash
-            || published["sharpe"].as_f64().map(f64::to_bits)
-                != Some(actual.sharpe.to_bits())
-            || published["turnover"].as_f64().map(f64::to_bits)
-                != Some(actual.turnover.to_bits())
+            || published["sharpe"].as_f64().map(f64::to_bits) != Some(actual.sharpe.to_bits())
+            || published["turnover"].as_f64().map(f64::to_bits) != Some(actual.turnover.to_bits())
             || published["trades"] != json!(actual.trades)
             || published["train_result_hash"] != actual.train_result_hash
             || published["eligible"] != actual.eligible
