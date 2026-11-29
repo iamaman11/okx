@@ -2,6 +2,7 @@
 pub mod economic_audit;
 pub mod economics;
 pub mod graph_grid;
+pub mod graph_grid_anchor_transfer;
 pub mod graph_grid_oos_multi_period;
 pub mod graph_grid_oos_temporal;
 pub mod graph_signal;
