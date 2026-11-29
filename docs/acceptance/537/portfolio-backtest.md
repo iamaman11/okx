@@ -9,7 +9,7 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | Action | Code/PR | Research Ready CI | Windows installed | Edge/live MCP | Physical Engine isolation |
 | --- | --- | --- | --- | --- | --- |
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
-| `research.portfolio_backtest` with P1-C1 `validation` | **PENDING** | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
+| `research.portfolio_backtest` with P1-C1 `validation` | **PASS** [#719](https://github.com/iamaman11/okx/pull/719), [#720](https://github.com/iamaman11/okx/pull/720) | **PASS** [#46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660) | **PASS** [guarded Edge](https://github.com/iamaman11/okx/actions/runs/46325128277) and authenticated multi-fold canaries | **PASS** Engine PID/executable SHA unchanged |
 
 These cells refer to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
@@ -17,6 +17,14 @@ These cells refer to the **exact accepted P1-B1 source tree**
 independent Windows CI, CONTROL Research-only installation, guarded production
 Edge deployment, authenticated live Research execution and Windows Engine
 process inspection. See the [dated physical evidence on #537](https://github.com/iamaman11/okx/issues/537#issuecomment-7263675303).
+
+The second matrix row has its **own** source-tree and live acceptance evidence:
+P1-C1 base [#719](https://github.com/iamaman11/okx/pull/719) merged into
+`main` as `5a300fa…` (tree `22dbc…`); the accepted hotfix
+[#720](https://github.com/iamaman11/okx/pull/720) merged as
+`7828975855ee5bf18eef3723359344464403905e` (tree
+`aedf4c09292504c49ae1a749acfc35806267d39e`). The original P1-B1
+PASS proof remains independently valid.
 
 ### Physical canary — 2026-11-30
 
@@ -60,6 +68,49 @@ process inspection. See the [dated physical evidence on #537](https://github.com
   `side_effects=none`. The independent measurement verifies Engine
   **process/binary identity**; it is not a byte-for-byte financial-SQLite
   attestation or proof of historical venue fills.
+
+### P1-C1 physical canary — accepted #720 source tree
+
+- Windows Research Ready [CI #46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637)
+  **PASS** with 368 tests. CONTROL installed **Research only**;
+  [receipt on #12](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660)
+  records Research worker PID `26420` and executable SHA-256
+  `884cb89c2bb11e30d07ca9be81ac98e9f62145f0bbcad365f079bc5f33cfe5c8`.
+  Guarded production Edge [run #46325128277](https://github.com/iamaman11/okx/actions/runs/46325128277)
+  **PASS**; live requests used the installed worker and authenticated MCP.
+- The maximum-config live experiment used two different SHA-pinned closed-bar
+  SPOT datasets on an identical **360-bar BTC-USDT/ETH-USDT** grid, with
+  dataset-artifact SHA prefixes `355916b4…` and `4db5c1a0…`, **four
+  expanding folds and eight candidates** (seven alternatives plus `base`).
+  Job `93835f7b395d1eaf415a9429383e4447bb382c64a797963db17a976a667755fd`
+  completed with immutable result
+  `sha256:e7583a7d635ed26e7e48dde963305aec1833418c29092bc966734fbed5128b0a`.
+  `result(view="summary")` was **9,594 bytes**, `view="export"`
+  **9,958 bytes**; semantic reexecution of selection/folds/stresses and
+  **both** original source checksums returned verified `true`. Signed
+  pagination exposed **820 modelled trade rows** and **1,230 equity rows**;
+  a forged cursor failed with `INVALID_CURSOR`.
+- A second authenticated three-fold/three-candidate experiment completed
+  independently (job prefix `08a6bb6…`, immutable result prefix
+  `sha256:e78db1…`), with compact Summary/Export responses of **5,406** and
+  **5,696 bytes** respectively. These are counterfactual model outputs,
+  not evidence of actual exchange fills.
+- Independent physical inspection found the **Engine unchanged**: PID
+  `13048` and executable SHA-256
+  `1afb9370c64d2b2db68fe6aeebddcdfdb55a653e3f52e65ea2420e0750d06031`.
+  No account/order authority was granted by the Research experiment. This
+  checks Engine process/binary isolation, **not** byte-for-byte identity of
+  its financial SQLite. Overall `quality=partial` is the correct result:
+  `historical_publication_verified=false` even though source checksums and
+  replay economics were verified.
+- The public v1 Summary/Export projection is intentionally compact and fits
+  the MCP response budget. It reports selection, per-fold PnL/return/drawdown,
+  buy-and-hold/cash baselines, cost-stress results, source identities and
+  semantic-integrity flags; **it does not inline the complete per-fill fees,
+  turnover, full Decimal cashflow trace or producer provenance**. Those
+  detailed values belong to retained immutable Research root/fold artifacts;
+  signed `trades`/`equity` views page their corresponding rows. A compact
+  `Export` means *fully verified recomputation*, not a full raw-artifact dump.
 
 ## User result and deliberately narrow scope
 
@@ -241,10 +292,10 @@ economic comparison of composed hypotheses, not a historical fill audit,
 portfolio trading authority, cross-currency valuation, or proof of future
 returns.
 
-## P1-C1 follow-up — portfolio walk-forward validation (not yet accepted)
+## P1-C1 — accepted portfolio walk-forward validation
 
 The second matrix row is an **independent acceptance gate**, not an
-amendment to P1-B1's previously observed PASS. The proposed opt-in
+amendment to P1-B1's previously observed PASS. The accepted opt-in
 `validation.kind=expanding_walk_forward` extends the *same* strict Research
 action with 2–4 chronological folds, one immutable default weight pair and
 1–7 explicitly named alternative pairs, train-only deterministic selection,
@@ -252,11 +303,11 @@ fresh 10,000-quote OOS replay per fold, and adverse-fee/slippage sensitivity
 without reselecting on OOS. Every candidate's four Boolean signal-state
 weights must keep both SPOT allocations within 100% of the shared quote cash.
 
-Versionless requests without `validation` must preserve existing P1-B1
+Requests without `validation` preserve existing P1-B1
 schema, immutable hashes, result views, baseline accounting and exact
 next-open semantics. The new result has its own versioned proof schema.
 
-Before marking **CODE** PASS, require: strict Native/Edge contract parity,
+The **CODE** acceptance gates included strict Native/Edge contract parity,
 the independent arithmetic/fold-boundary oracle, future-suffix poisoning,
 train-only candidate selection and tie rules, exact Decimal cash/fee
 reconciliation, no financial-Engine dependency, budget/cancellation tests,
@@ -265,13 +316,14 @@ reexecution in Export. One verified source plus a hash-only export is not
 enough. Unsupported historical publication timing and statistical
 significance must remain explicit rather than passing as verified.
 
-Before marking **INSTALLED**, **EDGE LIVE** or **PHYSICAL**, require an
-exact-tree Research-only Ready CI and CONTROL receipt, guarded Edge deploy,
-authenticated two-source longer-window MCP canary, negative input/cursor
-tests, and independent Engine PID/SHA verification. The old 120-bar
-P1-B1 canary is **insufficient for a 3-fold holdout with 30 bars per fold**
-at a 70/30 split; a valid longer SHA-pinned source pair is mandatory.
-No financial-SQLite byte-for-byte claim may be inferred from Engine PID/SHA.
+**INSTALLED**, **EDGE LIVE** and **PHYSICAL** are independently marked PASS
+for the accepted #720 tree by the exact-tree Windows Ready CI, CONTROL
+receipt, guarded Edge deployment, authenticated two-source **360-bar**
+multi-fold canaries, forged-cursor rejection and unchanged Engine PID/SHA
+above. The old 120-bar P1-B1 canary was insufficient for this validation:
+the longer pinned source pair is the relevant P1-C1 live evidence. These
+checks still cannot establish financial-SQLite byte identity, historical
+candle publication timestamps or actual exchange execution.
 
 The complete intended request/output and model limits are in
 [`docs/research-portfolio-validation.md`](../../research-portfolio-validation.md).
