@@ -10,7 +10,7 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | --- | --- | --- | --- | --- | --- |
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_backtest` with P1-C1 `validation` | **PASS** [#719](https://github.com/iamaman11/okx/pull/719), [#720](https://github.com/iamaman11/okx/pull/720) | **PASS** [#46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660) | **PASS** [guarded Edge](https://github.com/iamaman11/okx/actions/runs/46325128277) and authenticated multi-fold canaries | **PASS** Engine PID/executable SHA unchanged |
-| `research.portfolio_anchor_transfer` | **PENDING** [#537](https://github.com/iamaman11/okx/issues/537) | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
+| `research.portfolio_anchor_transfer` | **PASS** [#722](https://github.com/iamaman11/okx/pull/722) | **PASS** [#46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46329147574) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 
 These cells refer to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
@@ -329,7 +329,7 @@ candle publication timestamps or actual exchange execution.
 The complete intended request/output and model limits are in
 [`docs/research-portfolio-validation.md`](../../research-portfolio-validation.md).
 
-## P1-C2 — proposed frozen portfolio anchor transfer (not accepted)
+## P1-C2 — accepted frozen portfolio anchor transfer
 
 The **third acceptance row is independent** of P1-B1/P1-C1's physical PASS
 proof. `research.portfolio_anchor_transfer` is a new typed Research-only
@@ -347,12 +347,64 @@ Decimal shared-cash/next-open ledger, with independent 50/50 buy-and-hold,
 all-cash and three adverse-cost stress comparisons. Returns are independent
 experiments, **not compounded** or proof of statistical significance.
 
-Before changing any P1-C2 cell from **PENDING**, require exact-tree code/CI,
-strict Native/Edge parity, completed anchor job/result/source integrity,
-semantic verification of the frozen last-train winner, chronology and
-warmup negatives, independent cashflow oracle, resource limits, immutable
-target evidence and full semantic Export. Windows Research-only Ready CI,
-CONTROL receipt, guarded Edge deploy, authenticated later-period SPOT canary
-and unchanged Engine PID/executable SHA are **separate physical gates**.
-Neither the accepted P1-C1 canary nor this documentation grants P1-C2 PASS.
+**Independent P1-C2 acceptance: PASS on 2026-11-30 UTC.** The canonical
+merge [#722](https://github.com/iamaman11/okx/pull/722) is
+`26a9ad06ddc91e92c550037dc0e3cd2411022e7d` with exact CI-tested tree
+`17d6d2810f9e49c0e75e600be3e0755807044026`. Windows Ready
+[CI #46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925)
+passed 379 Research service tests (0 failed, 2 intentionally ignored),
+Rustfmt/Clippy, IPC, Research-only component, architecture and Edge checks.
+CONTROL [installed only Research](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753)
+from artifact `15337231797` with PID `29944` and executable SHA-256
+`5dd905f61f7dc00b9ecf9be9a1d935de5539fe2dc3590d00e5247a5741e200c6`;
+the guarded [Edge deployment #46329147574](https://github.com/iamaman11/okx/actions/runs/46329147574)
+also passed.
+
+The authenticated live canary referenced the already accepted P1-C1
+four-fold/eight-candidate anchor `93835f7b395d1eaf415a9429383e4447bb382c64a797963db17a976a667755fd`
+(result `sha256:e7583a7d635ed26e7e48dde963305aec1833418c29092bc966734fbed5128b0a`).
+Its last-fold **train-only** winner `candidate_0_xxxxxxxxxxxxxxxxxxxx`
+froze BTC/ETH true-signal allocations at 25%/35%, false-signal at 0%/0%.
+Four newly SHA-pinned public OKX 1h, `confirm=1` BTC/ETH datasets covered
+two non-overlapping **58-bar** later windows (2026-11-25 00:00 to
+2026-11-27 10:00 UTC and 2026-11-27 10:00 to 2026-11-29 20:00 UTC).
+Their manifest SHA prefixes were `43d39630…`, `5936bc3e…`, `3f34ba6c…`,
+`454470b1…`. Existing Rust BTC/ETH evidence proved the one-off
+capture's page/manifest SHA-encoding compatibility before all eight new
+content-addressed files were published with exclusive, atomic readback.
+
+The new job `0736a6df0fed40049690eefcd94b96398e51f869c30735fb95e521d1d852252e`
+completed with immutable result
+`sha256:53950da03b921029c8cb00fe778d9885a7a36861691395c9443c6641c26024cf`.
+Each period had **53 scored bars and its own fresh 10,000 USDT cash ledger**:
+
+| Later window | Frozen selected PnL | Modelled fees | Modelled fills | 50/50 buy-and-hold PnL | All-cash PnL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Nov 25–27 | +40.5226248319185 USDT | 43.3288401382815 | 37 | +398.8942489473723 | 0 |
+| Nov 27–29 | +14.6985560561651 USDT | 30.4316476520349 | 24 | +139.7993494418316 | 0 |
+
+Both periods were modestly positive for the frozen allocation, **neither
+beat buy-and-hold**; adverse frozen-cost stresses made both net PnLs
+negative. The semantic `Export` checked all original/target source SHA,
+last-fold train-only selection, both independent strategy and buy/hold/cash
+ledgers and three stresses per period:
+`source_checksums_verified=true`,
+`anchor_semantic_reexecution_verified=true`,
+`semantic_reexecution_verified=true`,
+`semantic_reexecution_windows_verified=2`. Full signed pagination yielded
+**61 trade rows / 4 pages**, **106 equity rows / 6 pages** and the upgraded
+P1-C1 `variants` view exposed **56 exact economic rows / 7 pages**.
+An altered cursor failed with `INVALID_CURSOR`; an unknown cost override
+was rejected by the strict Edge schema, and an exact idempotent retry
+returned the same job/result.
+
+Independent Windows inspection before and after installation, publication
+and the canary confirmed the unchanged Engine PID `13048`, start time
+`2026-11-29T16:04:10.8018553+03:00`, executable SHA-256
+`1afb9370c64d2b2db68fe6aeebddcdfdb55a653e3f52e65ea2420e0750d06031`.
+No order or account authority was granted. **Overall Export quality remains
+partial by design**: historical candle publication times, actual exchange
+fills, financial-SQLite byte identity, future alpha, compounded NAV and
+pooled statistical significance are not proven. Full independent
+[physical evidence on #537](https://github.com/iamaman11/okx/issues/537#issuecomment-7265361911).
 See [`docs/research-portfolio-anchor-transfer.md`](../../research-portfolio-anchor-transfer.md).
