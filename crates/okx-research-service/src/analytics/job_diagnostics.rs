@@ -716,9 +716,8 @@ fn lookup_catalog_request(
         }
     }
     {
-        let mut query = db.prepare(
-            "SELECT job_id FROM research_invocation_links WHERE invocation=?1 LIMIT 2",
-        )?;
+        let mut query =
+            db.prepare("SELECT job_id FROM research_invocation_links WHERE invocation=?1 LIMIT 2")?;
         let ids = query.query_map([invocation.as_str()], |row| row.get::<_, String>(0))?;
         for id in ids {
             job_ids.insert(id?);
@@ -799,9 +798,7 @@ impl Projection {
                 }
                 self.render(&state, Some(&snapshot), false, true, Some(verified))
             }
-            CatalogRequestMatch::Ambiguous => {
-                self.render(&state, None, true, true, Some(verified))
-            }
+            CatalogRequestMatch::Ambiguous => self.render(&state, None, true, true, Some(verified)),
         }
     }
 
@@ -935,7 +932,13 @@ impl Projection {
         // Multiple jobs may share one invocation. Never select a winner.
         let ambiguous = by_invocation && matching.next().is_some();
         let snapshot = if ambiguous { None } else { first };
-        self.render(&state, snapshot, ambiguous, by_invocation, verified_invocation)
+        self.render(
+            &state,
+            snapshot,
+            ambiguous,
+            by_invocation,
+            verified_invocation,
+        )
     }
 
     fn render(

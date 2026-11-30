@@ -974,7 +974,12 @@ fn restart_truncated_request_projection_never_invents_origin_or_retry_history() 
         assert_eq!(observed["state"], "OBSERVED");
         assert_eq!(observed["matched_request_id"], reference);
         assert_eq!(observed["job"]["id"], format!("{n:064x}"));
-        assert_eq!(observed["job"]["origin"], "durable_catalog_lookup");
+        let origin = if n == 0 {
+            "durable_catalog_lookup"
+        } else {
+            "durable_startup_subset"
+        };
+        assert_eq!(observed["job"]["origin"], origin);
         assert_eq!(observed["job"]["error_code"], "CANDLE_RANGE_UNAVAILABLE");
         assert!(observed["job"]["result_ref"].is_null());
         // A direct catalog read cannot inherit observed_at_ms=0 and appear

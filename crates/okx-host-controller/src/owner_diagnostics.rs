@@ -101,9 +101,7 @@ impl<'a> LauncherEvidence<'a> {
             source_tree: value
                 .pointer("/active/value/active/source_tree")
                 .and_then(Value::as_str),
-            entrypoint_is_launcher: value
-                .get("entrypoint_is_launcher")
-                .and_then(Value::as_bool)
+            entrypoint_is_launcher: value.get("entrypoint_is_launcher").and_then(Value::as_bool)
                 == Some(true),
         }
     }
@@ -366,7 +364,9 @@ mod tests {
         let agent = EngineEvidence {
             verified: agent["state"] == "VERIFIED",
             binary_sha256: agent.get("binary_sha256").and_then(Value::as_str),
-            source_tree: agent.pointer("/provenance/source_tree").and_then(Value::as_str),
+            source_tree: agent
+                .pointer("/provenance/source_tree")
+                .and_then(Value::as_str),
         };
         serde_json::to_value(summarize_snapshot(
             &launcher,

@@ -418,7 +418,12 @@ mod tests {
              ---- {second} stdout ----\nthread 'b' panicked at\nNATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())\nsecret=DO_NOT_EMIT\n"
         );
         let mut report = json!({"overall":"FAIL"});
-        record_failures(&mut report, "okx-trading-engine", output.as_bytes(), &expected);
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &expected,
+        );
         assert_eq!(
             report["failed_witnesses"][0]["cause_code"],
             "TEST_TIMEOUT_PHASE_UNKNOWN"

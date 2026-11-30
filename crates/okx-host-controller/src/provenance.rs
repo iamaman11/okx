@@ -85,7 +85,9 @@ impl InstalledAgentStatus {
     }
 
     pub(crate) fn source_tree(&self) -> Option<&str> {
-        self.provenance.as_ref().map(|value| value.source_tree.as_str())
+        self.provenance
+            .as_ref()
+            .map(|value| value.source_tree.as_str())
     }
 }
 

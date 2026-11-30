@@ -830,7 +830,9 @@ impl HostExecutor {
             // Catalog errors must be visible but cannot alter the lifecycle owner.
             account_catalog: match AccountCatalogStore::canonical().status_summary() {
                 Ok(value) => value,
-                Err(_) => json!({"schema":"okx.account-catalog/v1","status":"CORRUPT_OR_UNAVAILABLE","selectable":false})
+                Err(_) => {
+                    json!({"schema":"okx.account-catalog/v1","status":"CORRUPT_OR_UNAVAILABLE","selectable":false})
+                }
             },
             agent_binary_present: agent_binary.is_file(),
             agent_owned_running: running,
@@ -2509,13 +2511,16 @@ mod tests {
         let proof = LauncherEvidence::from_status(&launcher);
         let matched = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
         assert!(matched.matched());
-        assert_eq!(serde_json::to_value(matched).unwrap(), json!({
-            "schema":"okx.host-control.release-parity/v1",
-            "state":"MATCHED",
-            "source_tree":tree,
-            "blockers":[],
-            "process_recovery_permitted":true
-        }));
+        assert_eq!(
+            serde_json::to_value(matched).unwrap(),
+            json!({
+                "schema":"okx.host-control.release-parity/v1",
+                "state":"MATCHED",
+                "source_tree":tree,
+                "blockers":[],
+                "process_recovery_permitted":true
+            })
+        );
 
         let mut damaged = launcher;
         damaged["pending"]["state"] = json!(false);
@@ -2523,13 +2528,16 @@ mod tests {
         let proof = LauncherEvidence::from_status(&damaged);
         let blocked = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
         assert!(!blocked.matched());
-        assert_eq!(serde_json::to_value(blocked).unwrap(), json!({
-            "schema":"okx.host-control.release-parity/v1",
-            "state":"BLOCKED",
-            "source_tree":null,
-            "blockers":["CONTROLLER_ACTIVATION_INCOMPLETE", "RUNNING_CONTROLLER_BINARY_MISMATCH"],
-            "process_recovery_permitted":true
-        }));
+        assert_eq!(
+            serde_json::to_value(blocked).unwrap(),
+            json!({
+                "schema":"okx.host-control.release-parity/v1",
+                "state":"BLOCKED",
+                "source_tree":null,
+                "blockers":["CONTROLLER_ACTIVATION_INCOMPLETE", "RUNNING_CONTROLLER_BINARY_MISMATCH"],
+                "process_recovery_permitted":true
+            })
+        );
     }
 
     #[test]
@@ -2549,7 +2557,13 @@ mod tests {
         let launcher_evidence = LauncherEvidence::from_status(&launcher);
         let engine_evidence = EngineEvidence::from_status(&installed_agent);
         let owner_diagnostics = crate::owner_diagnostics::summarize_snapshot(
-            &launcher_evidence, None, &engine_evidence, false, false, false, None,
+            &launcher_evidence,
+            None,
+            &engine_evidence,
+            false,
+            false,
+            false,
+            None,
         );
         let owner_wire = serde_json::to_value(&owner_diagnostics).unwrap();
         let fallback = json!({"schema":"okx.account-catalog/v1",
@@ -2588,38 +2602,43 @@ mod tests {
             restart_attempt: 0,
             retry_in_ms: None,
             last_reconcile: "NOT_RUN".into(),
-            runtime_diagnostics: RuntimeDiagnostics { engine: json!({"state":"NONE"}) },
+            runtime_diagnostics: RuntimeDiagnostics {
+                engine: json!({"state":"NONE"}),
+            },
         };
         let status_wire = serde_json::to_value(&status).unwrap();
-        assert_eq!(status_wire, json!({
-            "workspace":{"repo_root":CANONICAL_ROOT,"repo_present":false,
-                "repository":"iamaman11/okx","head":null,"branch":null,
-                "clean":null,"origin":null,"cargo_available":false},
-            "installed_agent":{"state":"UNKNOWN","reason":"PROVENANCE_MISSING",
-                "binary_path":"runtime/okx-agent.exe","binary_present":false,
-                "binary_sha256":null,"provenance_path":"runtime/installed-agent.json",
-                "provenance":null},
-            "release_parity":{"schema":"okx.host-control.release-parity/v1",
-                "state":"BLOCKED","source_tree":null,
-                "blockers":["AGENT_BINARY_OR_PROVENANCE_UNVERIFIED"],
-                "process_recovery_permitted":true},
-            "research_runtime":null,
-            "owner_diagnostics":owner_wire,
-            "account_catalog":fallback,
-            "agent_binary_present":false,
-            "agent_owned_running":false,
-            "agent_pid":null,
-            "agent_incarnation":null,
-            "agent_desired":"STOPPED",
-            "desired_state_path":"runtime/engine-state.pb",
-            "desired_state_error":null,
-            "job_object_owned":true,
-            "native_child_control_pipe_attached":false,
-            "restart_attempt":0,
-            "retry_in_ms":null,
-            "last_reconcile":"NOT_RUN",
-            "runtime_diagnostics":{"engine":{"state":"NONE"}}
-        }));
+        assert_eq!(
+            status_wire,
+            json!({
+                "workspace":{"repo_root":CANONICAL_ROOT,"repo_present":false,
+                    "repository":"iamaman11/okx","head":null,"branch":null,
+                    "clean":null,"origin":null,"cargo_available":false},
+                "installed_agent":{"state":"UNKNOWN","reason":"PROVENANCE_MISSING",
+                    "binary_path":"runtime/okx-agent.exe","binary_present":false,
+                    "binary_sha256":null,"provenance_path":"runtime/installed-agent.json",
+                    "provenance":null},
+                "release_parity":{"schema":"okx.host-control.release-parity/v1",
+                    "state":"BLOCKED","source_tree":null,
+                    "blockers":["AGENT_BINARY_OR_PROVENANCE_UNVERIFIED"],
+                    "process_recovery_permitted":true},
+                "research_runtime":null,
+                "owner_diagnostics":owner_wire,
+                "account_catalog":fallback,
+                "agent_binary_present":false,
+                "agent_owned_running":false,
+                "agent_pid":null,
+                "agent_incarnation":null,
+                "agent_desired":"STOPPED",
+                "desired_state_path":"runtime/engine-state.pb",
+                "desired_state_error":null,
+                "job_object_owned":true,
+                "native_child_control_pipe_attached":false,
+                "restart_attempt":0,
+                "retry_in_ms":null,
+                "last_reconcile":"NOT_RUN",
+                "runtime_diagnostics":{"engine":{"state":"NONE"}}
+            })
+        );
         assert!(status_wire["installed_agent"].get("diagnostic").is_none());
 
         let identity = json!({"schema":"okx.agent.identity/v1"});
@@ -2633,13 +2652,16 @@ mod tests {
             controller_update: controller_update.clone(),
             controller_capabilities: capabilities.clone(),
         };
-        assert_eq!(serde_json::to_value(transport).unwrap(), json!({
-            "host":status_wire,
-            "identity":identity,
-            "autostart":autostart,
-            "controller_update":controller_update,
-            "controller_capabilities":capabilities
-        }));
+        assert_eq!(
+            serde_json::to_value(transport).unwrap(),
+            json!({
+                "host":status_wire,
+                "identity":identity,
+                "autostart":autostart,
+                "controller_update":controller_update,
+                "controller_capabilities":capabilities
+            })
+        );
     }
 
     #[test]
