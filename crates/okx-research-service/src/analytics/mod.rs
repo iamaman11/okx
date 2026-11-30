@@ -764,7 +764,8 @@ impl AnalyticsService {
                 if !metadata.file_type().is_file() {
                     return Err("RESEARCH_ORPHAN_EVIDENCE_UNSAFE".into());
                 }
-                scan.verified_bytes = scan.verified_bytes
+                scan.verified_bytes = scan
+                    .verified_bytes
                     .checked_add(metadata.len())
                     .filter(|sum| *sum <= MAX_STARTUP_VERIFY_BYTES)
                     .ok_or("RESEARCH_ORPHAN_READ_BUDGET")?;
@@ -969,7 +970,10 @@ impl AnalyticsService {
                 }
                 .into());
             }
-            let path = self.artifacts.evidence_dir().join(format!("{}.json", &id[7..]));
+            let path = self
+                .artifacts
+                .evidence_dir()
+                .join(format!("{}.json", &id[7..]));
             let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
                 if startup {
                     "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID"
