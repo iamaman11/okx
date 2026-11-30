@@ -103,7 +103,10 @@ fn strategy_nav_unknown_capital_remains_partial_not_zero() {
     ))
     .unwrap();
     assert_eq!(strategy["capital_scope"], "strategy");
-    assert_eq!(strategy["coverage_reason"], "STRATEGY_CAPITAL_PROVENANCE_MISSING");
+    assert_eq!(
+        strategy["coverage_reason"],
+        "STRATEGY_CAPITAL_PROVENANCE_MISSING"
+    );
     assert!(strategy["window"]["opening_equity"].is_null());
     assert!(strategy["window"]["pnl"].is_null());
     let invalid = to_wire_value(&nav_projection(
@@ -168,10 +171,13 @@ fn summary_snapshot_matches_immutable_pre_dto_sha256_and_null_sources() {
     );
 
     let missing_wire = to_wire_value(&readiness[1]).unwrap();
-    assert_eq!(missing_wire, json!({
-        "account_requested":"missing", "quality":"unavailable",
-        "reason":"ACCOUNT_UNAVAILABLE", "financial_risk":null
-    }));
+    assert_eq!(
+        missing_wire,
+        json!({
+            "account_requested":"missing", "quality":"unavailable",
+            "reason":"ACCOUNT_UNAVAILABLE", "financial_risk":null
+        })
+    );
     assert!(missing_wire.get("account").is_none());
     assert!(missing_wire.get("account_name").is_none());
     let ready_wire = to_wire_value(&readiness[0]).unwrap();
@@ -215,13 +221,16 @@ fn summary_keys_preserve_environment_and_unattributed_instance_boundaries() {
         "account_component|okx:real:a|real||USD|FEE"
     );
     let wire = to_wire_value(&unattributed).unwrap();
-    assert_eq!(wire, json!({
-        "kind":"account_component", "account_name":null,
-        "account":"okx:real:a", "environment":"real",
-        "strategy_instance":null, "currency":"USD", "component":"FEE",
-        "amount":"-1", "view":"detail_of_environment_component",
-        "additive_with_rollup":false
-    }));
+    assert_eq!(
+        wire,
+        json!({
+            "kind":"account_component", "account_name":null,
+            "account":"okx:real:a", "environment":"real",
+            "strategy_instance":null, "currency":"USD", "component":"FEE",
+            "amount":"-1", "view":"detail_of_environment_component",
+            "additive_with_rollup":false
+        })
+    );
 }
 
 #[test]
@@ -237,11 +246,14 @@ fn history_nullable_instance_and_unicode_byte_budget_are_wire_stable() {
         reference: "receipt".into(),
     };
     let wire = to_wire_value(&row).unwrap();
-    assert_eq!(wire, json!({
-        "time":9,"account":"okx:real:a","account_name":"Тест",
-        "component":"FEE","amount":"-1","currency":"USD",
-        "strategy_instance":null,"reference":"receipt"
-    }));
+    assert_eq!(
+        wire,
+        json!({
+            "time":9,"account":"okx:real:a","account_name":"Тест",
+            "component":"FEE","amount":"-1","currency":"USD",
+            "strategy_instance":null,"reference":"receipt"
+        })
+    );
     let encoded = serde_json::to_vec(&wire).unwrap();
     let decoded = String::from_utf8(encoded.clone()).unwrap();
     assert!(

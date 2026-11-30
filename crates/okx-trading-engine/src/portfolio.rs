@@ -185,10 +185,9 @@ enum SummaryRow {
 impl SummaryRow {
     fn cursor_key(&self) -> String {
         match self {
-            Self::Component(r) => format!(
-                "component|{}|{}|{}",
-                r.environment, r.currency, r.component
-            ),
+            Self::Component(r) => {
+                format!("component|{}|{}|{}", r.environment, r.currency, r.component)
+            }
             Self::AccountComponent(r) => format!(
                 "account_component|{}|{}|{}|{}|{}",
                 r.account,
@@ -665,7 +664,10 @@ fn nav_projection(
         account: account.to_owned(),
         account_name: account_name.to_owned(),
         pnl_interpretation: "equity_change_less_external_flows_includes_valuation_fx_not_necessarily_realized_trade_pnl",
-        requested_range: RequestedRange { start_ms: from, end_ms: through },
+        requested_range: RequestedRange {
+            start_ms: from,
+            end_ms: through,
+        },
         covered_range: CoveredRange {
             start_ms: nav.opening_as_of,
             end_ms: nav.current_as_of,
@@ -1227,7 +1229,10 @@ mod tests {
         let manual = nav_projection("okx:real:a", "A", nav, 2, 10, 1);
         let manual_wire = to_wire_value(&manual).unwrap();
         assert_eq!(manual_wire["capital_scope"], "account");
-        assert_eq!(manual_wire["coverage_reason"], "MANUAL_USES_ACCOUNT_CAPITAL");
+        assert_eq!(
+            manual_wire["coverage_reason"],
+            "MANUAL_USES_ACCOUNT_CAPITAL"
+        );
         assert_eq!(manual_wire["additive_with_account_nav"], false);
         assert!(manual_wire["window"]["opening_equity"].is_null());
         let account = nav_row("okx:real:a", "account", "COMPLETE");
