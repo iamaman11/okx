@@ -359,16 +359,17 @@ async fn public_get_pin_requires_every_confirmed_candle_in_exact_requested_grid(
             assert_eq!(job.state, jobs::State::Failed, "{:?}", job.error);
             assert!(job.error.is_some());
         }
-        let calls = transport.routes.lock().unwrap();
-        assert_eq!(calls.len(), 1, "{label} must use one bounded public GET");
-        assert_eq!(calls[0].0, "/api/v5/market/history-candles");
-        assert!(
-            calls[0]
-                .1
-                .iter()
-                .any(|(name, value)| { *name == "instId" && value == "BTC-USDT" })
-        );
-        drop(calls);
+        {
+            let calls = transport.routes.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{label} must use one bounded public GET");
+            assert_eq!(calls[0].0, "/api/v5/market/history-candles");
+            assert!(
+                calls[0]
+                    .1
+                    .iter()
+                    .any(|(name, value)| { *name == "instId" && value == "BTC-USDT" })
+            );
+        }
         finish_research_tasks(&service).await;
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
