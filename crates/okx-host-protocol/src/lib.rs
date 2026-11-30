@@ -455,7 +455,10 @@ mod tests {
             details: None,
             failure: None,
         };
-        assert!(pass.validate().is_ok(), "PASS without details remains valid");
+        assert!(
+            pass.validate().is_ok(),
+            "PASS without details remains valid"
+        );
         let with_details = HostControlResult {
             details: Some(serde_json::json!({"ready": true})),
             ..pass.clone()
@@ -471,7 +474,10 @@ mod tests {
             failure: Some(failure.clone()),
             ..pass.clone()
         };
-        assert!(failed.validate().is_ok(), "FAIL with failure and no details");
+        assert!(
+            failed.validate().is_ok(),
+            "FAIL with failure and no details"
+        );
         for invalid in [
             HostControlResult {
                 failure: Some(failure.clone()),
@@ -486,7 +492,10 @@ mod tests {
                 ..failed
             },
         ] {
-            assert_eq!(invalid.validate(), Err(ProtocolError::InvalidHostControlResult));
+            assert_eq!(
+                invalid.validate(),
+                Err(ProtocolError::InvalidHostControlResult)
+            );
         }
 
         let invalid_operation = HostControlResult {
@@ -496,7 +505,10 @@ mod tests {
             },
             ..pass
         };
-        assert_eq!(invalid_operation.validate(), Err(ProtocolError::InvalidSha256));
+        assert_eq!(
+            invalid_operation.validate(),
+            Err(ProtocolError::InvalidSha256)
+        );
     }
 
     #[test]

@@ -313,8 +313,7 @@ impl Bridge {
             .post_issue_comment(CONTROL_ISSUE, &serde_json::to_string(&request)?)
             .await?;
 
-        wait_for_control_result(&github, cursor, &request.request_id, &request.operation)
-            .await
+        wait_for_control_result(&github, cursor, &request.request_id, &request.operation).await
     }
 }
 
@@ -665,12 +664,14 @@ mod tests {
             }),
             ..result
         };
-        assert!(validate_control_read_result(
-            &invalid,
-            request_id,
-            &HostControlOperation::TransportStatus
-        )
-        .is_err());
+        assert!(
+            validate_control_read_result(
+                &invalid,
+                request_id,
+                &HostControlOperation::TransportStatus
+            )
+            .is_err()
+        );
     }
 
     #[test]
