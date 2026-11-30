@@ -982,6 +982,40 @@
   },
   {
     "tool": "research",
+    "action": "retention",
+    "positive": {
+      "action": "retention",
+      "operation": {
+        "type": "inspect",
+        "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "negative": [
+      {
+        "action": "retention",
+        "operation": {
+          "type": "inspect",
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "raw_rpc": "forbidden"
+      },
+      {
+        "operation": {
+          "type": "inspect",
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      {
+        "action": 12,
+        "operation": {
+          "type": "inspect",
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "backtest",
     "positive": {
       "action": "backtest",
