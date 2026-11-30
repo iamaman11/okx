@@ -101,7 +101,7 @@ fn ledger_target(target: TargetExposureV1) -> portfolio_replay::PortfolioTargetE
             primary_bps,
             secondary_bps,
         },
-        TargetExposureV1::NoTrade => portfolio_replay::PortfolioTargetExposure::NoTrade,
+        TargetExposureV1::NoTrade {} => portfolio_replay::PortfolioTargetExposure::NoTrade,
         TargetExposureV1::Unknown { reason } => {
             portfolio_replay::PortfolioTargetExposure::Unknown { reason }
         }
@@ -247,7 +247,7 @@ fn compute(
         // no trade intent. AFTER warmup, a missing/null observation is
         // Unknown (not a false signal and not automatic cash liquidation).
         let target = if index + 1 < warmup_bars {
-            TargetExposureV1::NoTrade
+            TargetExposureV1::NoTrade {}
         } else {
             okx_strategy_core::target_exposure::exposure_from_signals(
                 row.primary_signal.map(checked_signal).transpose()?,
@@ -258,7 +258,7 @@ fn compute(
         };
         match &target {
             TargetExposureV1::SetWeights { .. } => known_decisions += 1,
-            TargetExposureV1::NoTrade => no_trade_decisions += 1,
+            TargetExposureV1::NoTrade {} => no_trade_decisions += 1,
             TargetExposureV1::Unknown { .. } => unknown_decisions += 1,
         }
         targets.push(ledger_target(target));

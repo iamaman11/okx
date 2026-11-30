@@ -298,7 +298,7 @@ pub enum TargetExposureV1 {
         primary_bps: u16,
         secondary_bps: u16,
     },
-    NoTrade,
+    NoTrade {},
     Unknown {
         reason: String,
     },
@@ -4162,7 +4162,7 @@ mod graph_grid_oos_multi_period_robustness_contract_tests {
         let mut eight = request();
         eight["sources"] = json!(
             (0..8)
-                .map(|i| source(char::from(b'a' + i), char::from(b'1' + i)))
+                .map(|i| source(char::from(b'0' + i), char::from(b"89abcdef"[i as usize])))
                 .collect::<Vec<_>>()
         );
         assert!(
@@ -4610,7 +4610,7 @@ mod portfolio_backtest_contract_tests {
                 },
                 "set_weights",
             ),
-            (TargetExposureV1::NoTrade, "no_trade"),
+            (TargetExposureV1::NoTrade {}, "no_trade"),
             (
                 TargetExposureV1::Unknown {
                     reason: "MISSING_BAR".into(),
