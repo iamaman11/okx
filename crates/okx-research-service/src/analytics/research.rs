@@ -145,6 +145,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1a2.two-native-graph-v1",
             "analytics/semantic/684.p1a2.two-native-graph-v1",
         ),
+        ResearchRequest::JointGatePortfolioBacktest { .. } => (
+            "analytics/684.p1d1.joint-gate-spot-portfolio-v1",
+            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v1",
+        ),
         ResearchRequest::PortfolioBacktest {
             validation: Some(_),
             ..
@@ -233,6 +237,9 @@ impl AnalyticsService {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::JointGraphStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
+            } | ResearchRequest::JointGatePortfolioBacktest {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
             } | ResearchRequest::PortfolioBacktest {
@@ -377,15 +384,16 @@ impl AnalyticsService {
         // slice. Compile both existing causal graphs before durable admission
         // and bind only the actual checked candle source ports. No second
         // graph evaluator, historical publication claim or venue fallback.
-        if let ResearchRequest::PortfolioBacktest {
-            primary,
-            secondary,
-            primary_graph,
-            secondary_graph,
-            validation,
-            ..
-        } = &request
-        {
+        let portfolio_admission = match &request {
+            ResearchRequest::PortfolioBacktest {
+                primary, secondary, primary_graph, secondary_graph, validation, ..
+            } => Some((primary, secondary, primary_graph, secondary_graph, validation.as_ref())),
+            ResearchRequest::JointGatePortfolioBacktest {
+                primary, secondary, primary_graph, secondary_graph, ..
+            } => Some((primary, secondary, primary_graph, secondary_graph, None)),
+            _ => None,
+        };
+        if let Some((primary, secondary, primary_graph, secondary_graph, validation)) = portfolio_admission {
             let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
             if count > 8192 {
                 return Err("PORTFOLIO_BARS_LIMIT:8192".into());
@@ -460,6 +468,9 @@ impl AnalyticsService {
             primary, secondary, ..
         }
         | ResearchRequest::PortfolioBacktest {
+            primary, secondary, ..
+        }
+        | ResearchRequest::JointGatePortfolioBacktest {
             primary, secondary, ..
         }
         | ResearchRequest::PairResidualStudy {
@@ -682,6 +693,9 @@ impl AnalyticsService {
             | ResearchRequest::PortfolioBacktest {
                 idempotency_key, ..
             }
+            | ResearchRequest::JointGatePortfolioBacktest {
+                idempotency_key, ..
+            }
             | ResearchRequest::PairResidualStudy {
                 idempotency_key, ..
             }
@@ -779,6 +793,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
                         return this.execute_portfolio_backtest(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::JointGatePortfolioBacktest { .. }) {
+                        return this.execute_joint_gate_portfolio_backtest(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
                         return this.execute_portfolio_anchor_transfer(request, cancel.clone()).await;

@@ -863,6 +863,46 @@ for(const invalid of [
 }
 console.log('mcp_portfolio_anchor_transfer_research_only PASS exact native DTO, six local denials, zero exchange');
 
+// P1-D1: the Boolean gate controls exactly two cash-only allocations. The
+// strict public boundary cannot reinterpret null as false or create a live
+// trade; its request DTO reaches Research unchanged and only once.
+const gateRequest=payloadFixtures.find(f=>f.tool==='research'&&
+ f.action==='joint_gate_portfolio_backtest')!.positive;
+const gateNativeCalls:any[]=[];
+const gateEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+ RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  const native=JSON.parse(String(init.body));gateNativeCalls.push(native);
+  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   status:'completed',quality:'FRESH',warnings:[],
+   result:{id:'joint_gate_portfolio_queued',state:'queued',progress:0}});
+ }})}};
+const invokeGate=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:108,method:'tools/call',
+  params:{name:'research',arguments:args}})}),gateEnv,ctx)).json() as any;
+const gateResponse=await invokeGate(gateRequest);
+if(gateResponse.error||gateResponse.result?.structuredContent?.status!=='accepted'||
+ gateNativeCalls.length!==1||gateNativeCalls[0].operation?.type!=='research'||
+ gateNativeCalls[0].target_owner!=='research'||
+ JSON.stringify(gateNativeCalls[0].operation.request)!==JSON.stringify(gateRequest))
+ throw Error('P1-D1 joint-gate portfolio did not retain exact typed Research request');
+for(const invalid of [
+ {...gateRequest,gate:'xor'},
+ {...gateRequest,targets:{...gateRequest.targets,on_true:{primary_bps:7500,secondary_bps:3000}}},
+ {...gateRequest,primary:gateRequest.secondary},
+ {...gateRequest,secondary:{...gateRequest.secondary,instrument:'ETH-USDC'}},
+ {...gateRequest,primary_graph:{...gateRequest.primary_graph,missing:'flat'}},
+ {...gateRequest,secondary_graph:{...gateRequest.secondary_graph,target_if_false:-1}},
+ {...gateRequest,costs:{...gateRequest.costs,funding_mode:'observed'}},
+ {...gateRequest,data_mode:'historical_observed'},
+ {...gateRequest,account:'private'},
+ {...gateRequest,order:{type:'market'}},
+]){
+ const refused=await invokeGate(invalid);
+ if(refused.error?.code!==-32602||gateNativeCalls.length!==1)
+  throw Error('P1-D1 invalid gated weights/source/authority reached Native or financial owner');
+}
+console.log('mcp_joint_gate_portfolio_backtest_research_only PASS exact DTO, ten local denials, zero exchange');
+
 // P1-C3: source pinning has one strict typed route into Research. The Edge
 // must never allow a caller-supplied market payload, account or provenance
 // field to bypass the Rust source/candle/evidence verifier.
@@ -975,17 +1015,22 @@ console.log('worker_100_concurrent_readonly_fixture PASS 100 native fixture read
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','strategy_ids','graph_backtest','graph_grid','compare_results',
-     'joint_analysis','joint_graph_study','portfolio_backtest','portfolio_anchor_transfer',
+     'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
-     'economics','source_evidence'],section_count:23,trading_authority:false}],
+     'economics','source_evidence'],section_count:24,trading_authority:false}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
  ['portfolio_anchor_transfer',{schema:'okx.research.capability-section/v1',
    section:'portfolio_anchor_transfer',descriptor:{version:'okx.research.spot-portfolio-anchor-transfer/v1',
      targets:[2,4],frozen:true,trading_authority:false}}],
+ ['joint_gate_portfolio_backtest',{schema:'okx.research.capability-section/v1',
+   section:'joint_gate_portfolio_backtest',descriptor:{version:'okx.research.joint-gate-portfolio-backtest/v1',
+     gates:['and','or'],targets:'one_true_or_false_pair_weight_bps_0_to_10000_total_each',
+     missing_policy:'unknown_holds_existing_positions',
+     available_result_views:['summary','trades','equity','export'],trading_authority:false}}],
 ] as const){
  let observedSection:string|undefined;
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{

@@ -8,9 +8,9 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 // Human-facing API release labels; exact deployed code is independently
 // identified by RELEASE_SOURCE_TREE in diagnostics and installation readback.
 export const MCP_SERVER_VERSION = "0.8.1";
-// Public record_decision now admits an optional SHA-pinned train selection
-// proof. Keep this release marker in sync with the model-visible tool schema.
-export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-11-30.405";
+// P1-D1 adds strict Boolean-gated two-SPOT shared-cash Research projection.
+// Keep this marker in sync with the model-visible public action schema.
+export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-11-30.406";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_INFLIGHT = 8;
 // Bounded admission: read-only requests wait, while mutation/status stays free.

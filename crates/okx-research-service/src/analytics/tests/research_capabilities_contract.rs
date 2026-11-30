@@ -7,7 +7,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["schema"], "okx.research.capabilities.overview/v1");
     assert_eq!(overview["quality"], "fresh");
     assert_eq!(overview["trading_authority"], false);
-    assert_eq!(overview["section_count"], 23);
+    assert_eq!(overview["section_count"], 24);
     let names = overview["sections"].as_array().unwrap();
     let overview_bytes = serde_json::to_vec(&overview).unwrap();
     assert!(
@@ -42,6 +42,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 response["descriptor"]["artifact_schema"],
                 pinned_dataset::DATASET_SCHEMA
             );
+        } else if section == Section::JointGatePortfolioBacktest {
+            assert!(legacy.get("joint_gate_portfolio_backtest").is_none());
+            assert_eq!(response["descriptor"]["schema"], portfolio_joint_gate::ROOT_SCHEMA);
+            assert_eq!(response["descriptor"]["gates"], json!(["and", "or"]));
         } else {
             assert_eq!(response["descriptor"], legacy[name.as_str().unwrap()]);
         }

@@ -74,10 +74,16 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "FUNDING_REALIZED_RATE_INVALID",
         "FUNDING_CONFLICTING_EVENT_TIMESTAMP",
         "CACHE_MEMORY_LIMIT",
+        "CANDLE_SOURCE_PAGE_CONFLICT",
         "PINNED_DATASET_INVALID",
         "PINNED_DATASET_MISMATCH",
         "PINNED_DATASET_EXPIRED",
         "PINNED_DATASET_UNVERIFIED",
+        "PIN_DATASET_INCOMPLETE_GRID",
+        "PIN_DATASET_INVALID_OHLCV",
+        "PIN_DATASET_VERIFICATION_FAILED",
+        "PIN_DATASET_RESULT_INVALID",
+        "PIN_DATASET_RESULT_VIEW_UNSUPPORTED",
         "JOINT_REQUEST_KIND_MISMATCH",
         "JOINT_HISTORICAL_PUBLICATION_UNVERIFIED",
         "JOINT_PRIMARY_RANGE_INVALID",
@@ -114,6 +120,14 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "JOINT_GRAPH_BOOLEAN_INVALID",
         "JOINT_GRAPH_TOTAL_BARS_LIMIT",
         "JOINT_GRAPH_CELLS_LIMIT",
+        "JOINT_GATE_PORTFOLIO_REQUEST_KIND_MISMATCH",
+        "JOINT_GATE_PORTFOLIO_EXACT_GRID_REQUIRED",
+        "JOINT_GATE_PORTFOLIO_DATASET_COUNT_MISMATCH",
+        "JOINT_GATE_PORTFOLIO_GRAPH_DECISION_COUNT_MISMATCH",
+        "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID",
+        "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH",
+        "JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH",
+        "JOINT_GATE_PORTFOLIO_RESULT_VIEW_UNSUPPORTED",
         "PAIR_RESIDUAL_REQUEST_KIND_MISMATCH",
         "PAIR_RESIDUAL_HISTORICAL_PUBLICATION_UNVERIFIED",
         "PAIR_RESIDUAL_PRIMARY_RANGE_INVALID",
@@ -177,6 +191,80 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
             reopened.diagnostic_readback(&format!("{index:064x}"))["job"]["error_code"],
             *code
         );
+    }
+}
+
+#[test]
+fn joint_gate_and_reused_decimal_ledger_reasons_preserve_exact_sql_rust_parity() {
+    // These are emitted by the new adapter and by the pre-existing shared
+    // Decimal portfolio path. An exact whitelist is intentional: raw errors
+    // may contain source credentials, parameters, URLs, or SQL internals.
+    let known = [
+        ("JOINT_GATE_PORTFOLIO_EXACT_GRID_REQUIRED", "contract"),
+        ("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH", "contract"),
+        ("JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH", "contract"),
+        ("PORTFOLIO_GRAPH_CELLS_LIMIT", "resource"),
+        ("PORTFOLIO_BARS_LIMIT:8192", "resource"),
+        ("PORTFOLIO_VALIDATION_INSUFFICIENT_TRAIN", "contract"),
+        ("PORTFOLIO_RESULT_MANIFEST_INVALID", "contract"),
+        ("PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH", "contract"),
+        ("PIN_DATASET_VERIFICATION_FAILED", "source"),
+        ("CANDLE_SOURCE_PAGE_CONFLICT", "source"),
+    ];
+    let (jobs, path) = jobs("p1-d1-diagnostic-parity");
+    for (index, (code, class)) in known.iter().enumerate() {
+        let id = format!("{index:064x}");
+        jobs.enqueue(format!("private-request-{index}"), id.clone())
+            .unwrap();
+        jobs.update(&id, JobState::Failed, None, Some((*code).into()))
+            .unwrap();
+        let expected = if *code == "PORTFOLIO_BARS_LIMIT:8192" {
+            "PORTFOLIO_BARS_LIMIT"
+        } else {
+            *code
+        };
+        assert_eq!(safe_reason(code), expected);
+        let snapshot = jobs.diagnostic_readback(&id);
+        assert_eq!(snapshot["job"]["error_code"], expected);
+        assert_eq!(snapshot["job"]["failure_class"], *class);
+        assert!(!snapshot.to_string().contains("private-request"));
+    }
+    let injected = [
+        "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH:private-key=DO_NOT_LEAK",
+        "PIN_DATASET_VERIFICATION_FAILED:DO_NOT_LEAK",
+        "CANDLE_SOURCE_PAGE_CONFLICT\nDO_NOT_LEAK",
+        "PORTFOLIO_BARS_LIMIT:999999:DO_NOT_LEAK",
+    ];
+    for (index, code) in injected.iter().enumerate() {
+        let id = format!("{:064x}", index + known.len());
+        jobs.enqueue(format!("secret-key-{index}"), id.clone())
+            .unwrap();
+        jobs.update(&id, JobState::Failed, None, Some((*code).into()))
+            .unwrap();
+        assert_eq!(safe_reason(code), "UNCLASSIFIED_RESEARCH_ERROR");
+        let snapshot = jobs.diagnostic_readback(&id);
+        assert_eq!(snapshot["job"]["error_code"], "UNCLASSIFIED_RESEARCH_ERROR");
+        assert_eq!(snapshot["job"]["failure_class"], "unclassified");
+        assert!(!snapshot.to_string().contains("DO_NOT_LEAK"));
+        assert!(!snapshot.to_string().contains("secret-key"));
+    }
+    drop(jobs);
+    let restored = Jobs::open(path).unwrap();
+    for (index, (code, class)) in known.iter().enumerate() {
+        let expected = if *code == "PORTFOLIO_BARS_LIMIT:8192" {
+            "PORTFOLIO_BARS_LIMIT"
+        } else {
+            *code
+        };
+        let snapshot = restored.diagnostic_readback(&format!("{index:064x}"));
+        assert_eq!(snapshot["job"]["error_code"], expected);
+        assert_eq!(snapshot["job"]["failure_class"], *class);
+        assert_eq!(snapshot["job"]["origin"], "durable_startup_subset");
+    }
+    for index in 0..injected.len() {
+        let snapshot = restored.diagnostic_readback(&format!("{:064x}", index + known.len()));
+        assert_eq!(snapshot["job"]["error_code"], "UNCLASSIFIED_RESEARCH_ERROR");
+        assert!(!snapshot.to_string().contains("DO_NOT_LEAK"));
     }
 }
 

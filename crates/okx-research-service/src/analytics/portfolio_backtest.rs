@@ -11,7 +11,8 @@ use super::{
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
-    JointPinnedPort, ResearchRequest, ResearchResultView, TargetExposureV1,
+    JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights,
+    ResearchRequest, ResearchResultView, TargetExposureV1,
 };
 use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ use std::sync::{Arc, atomic::Ordering};
 pub(super) const ROOT_SCHEMA: &str = "okx.research.spot-portfolio/v1";
 const BAD_ROOT: &str = "PORTFOLIO_RESULT_MANIFEST_INVALID";
 const MAX_BARS: usize = 8192;
-const MAX_PAGE: usize = 20;
+pub(super) const MAX_PAGE: usize = 20;
 
 /// A tiny immutable-root dispatch check lets only this new full-replay
 /// Export reserve the existing Research heavy/RAM lease. Other result views
@@ -34,20 +35,38 @@ pub(super) fn is_portfolio_job(service: &AnalyticsService, job_id: &str) -> Resu
     Ok(root["kind"] == "portfolio_backtest" || root["kind"] == "portfolio_validation")
 }
 
-struct ComputedPortfolio {
-    primary: Value,
-    secondary: Value,
-    train: Value,
-    oos: Value,
-    train_buy_hold: Value,
-    oos_buy_hold: Value,
-    train_achieved_weights: Value,
-    oos_achieved_weights: Value,
-    split_index: usize,
-    warmup_bars: usize,
-    known_decisions: usize,
-    unknown_decisions: usize,
-    no_trade_decisions: usize,
+pub(super) struct ComputedPortfolio {
+    pub(super) primary: Value,
+    pub(super) secondary: Value,
+    pub(super) train: Value,
+    pub(super) oos: Value,
+    pub(super) train_buy_hold: Value,
+    pub(super) oos_buy_hold: Value,
+    pub(super) train_achieved_weights: Value,
+    pub(super) oos_achieved_weights: Value,
+    pub(super) split_index: usize,
+    pub(super) warmup_bars: usize,
+    pub(super) known_decisions: usize,
+    pub(super) unknown_decisions: usize,
+    pub(super) no_trade_decisions: usize,
+    /// D1-only bounded source -> gate -> target proof. Legacy B1 never
+    /// publishes this field or changes its original artifact identity.
+    pub(super) gate_decisions: Option<Value>,
+}
+
+/// Only signal-to-target conversion varies between the original P1-B1
+/// independent allocation and the P1-D1 joint-gate allocation. Both routes
+/// share source verification, causal graph evaluation, next-open Decimal
+/// money ledger, OOS split, baseline and immutable evidence computation.
+#[derive(Clone, Copy)]
+enum Allocation<'a> {
+    Independent {
+        primary_weights: &'a PortfolioSignalWeights,
+        secondary_weights: &'a PortfolioSignalWeights,
+    },
+    JointGate {
+        targets: &'a JointGatePortfolioTargets,
+    },
 }
 
 pub(super) fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>, String> {
@@ -145,26 +164,36 @@ fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
     }))
 }
 
-fn compute(
+pub(super) fn compute(
     store: &ResearchArtifactStore,
     request: &ResearchRequest,
     cancelled: impl Fn() -> bool,
 ) -> Result<ComputedPortfolio, String> {
-    let ResearchRequest::PortfolioBacktest {
-        primary,
-        secondary,
-        primary_graph,
-        secondary_graph,
-        primary_weights,
-        secondary_weights,
-        rules,
-        costs,
-        ..
-    } = request
-    else {
-        return Err("PORTFOLIO_REQUEST_KIND_MISMATCH".into());
-    };
-    request.validate_portfolio_backtest()?;
+    let (primary, secondary, primary_graph, secondary_graph, allocation, gate, rules, costs) =
+        match request {
+            ResearchRequest::PortfolioBacktest {
+                primary, secondary, primary_graph, secondary_graph,
+                primary_weights, secondary_weights, rules, costs, ..
+            } => {
+                request.validate_portfolio_backtest()?;
+                (primary, secondary, primary_graph, secondary_graph,
+                    Allocation::Independent { primary_weights, secondary_weights },
+                    okx_strategy_core::query_plan::SeriesOp::And, rules, costs)
+            }
+            ResearchRequest::JointGatePortfolioBacktest {
+                primary, secondary, primary_graph, secondary_graph, gate, targets,
+                rules, costs, ..
+            } => {
+                request.validate_joint_gate_portfolio_backtest()?;
+                let op = match gate {
+                    JointBooleanGate::And => okx_strategy_core::query_plan::SeriesOp::And,
+                    JointBooleanGate::Or => okx_strategy_core::query_plan::SeriesOp::Or,
+                };
+                (primary, secondary, primary_graph, secondary_graph,
+                    Allocation::JointGate { targets }, op, rules, costs)
+            }
+            _ => return Err("PORTFOLIO_REQUEST_KIND_MISMATCH".into()),
+        };
     // Check the causal graph capabilities, warmup and scoring split using
     // the already validated declared range BEFORE any SHA/page read. This
     // also holds during Export, even if an archived root is malformed.
@@ -231,12 +260,14 @@ fn compute(
         &checked_closed_bars(&checked.secondary.bars)?,
         secondary_graph,
         ClosedJoinPolicy::ExactClosed,
-        okx_strategy_core::query_plan::SeriesOp::And,
+        gate,
     )?;
     if decisions.rows.len() != count {
         return Err("PORTFOLIO_GRAPH_DECISION_COUNT_MISMATCH".into());
     }
     let mut targets = Vec::with_capacity(count);
+    let mut gate_decisions = matches!(allocation, Allocation::JointGate { .. })
+        .then(|| Vec::with_capacity(count));
     let (mut known_decisions, mut unknown_decisions, mut no_trade_decisions) =
         (0usize, 0usize, 0usize);
     for (index, row) in decisions.rows.iter().enumerate() {
@@ -249,17 +280,44 @@ fn compute(
         let target = if index + 1 < warmup_bars {
             TargetExposureV1::NoTrade {}
         } else {
-            okx_strategy_core::target_exposure::exposure_from_signals(
-                row.primary_signal.map(checked_signal).transpose()?,
-                row.secondary_signal.map(checked_signal).transpose()?,
-                *primary_weights,
-                *secondary_weights,
-            )?
+            match allocation {
+                Allocation::Independent { primary_weights, secondary_weights } => {
+                    okx_strategy_core::target_exposure::exposure_from_signals(
+                        row.primary_signal.map(checked_signal).transpose()?,
+                        row.secondary_signal.map(checked_signal).transpose()?,
+                        *primary_weights,
+                        *secondary_weights,
+                    )?
+                }
+                Allocation::JointGate { targets } => {
+                    match row.combined_signal.map(checked_signal).transpose()? {
+                        Some(value) => {
+                            let weights = if value == 1 { targets.on_true } else { targets.on_false };
+                            TargetExposureV1::SetWeights {
+                                primary_bps: weights.primary_bps,
+                                secondary_bps: weights.secondary_bps,
+                            }
+                        }
+                        None => TargetExposureV1::Unknown {
+                            reason: "joint_gate_signal_unknown".into(),
+                        },
+                    }
+                }
+            }
         };
         match &target {
             TargetExposureV1::SetWeights { .. } => known_decisions += 1,
             TargetExposureV1::NoTrade {} => no_trade_decisions += 1,
             TargetExposureV1::Unknown { .. } => unknown_decisions += 1,
+        }
+        if let Some(rows) = &mut gate_decisions {
+            rows.push(json!({
+                "closed_ms":row.closed_ms,
+                "primary_signal":row.primary_signal,
+                "secondary_signal":row.secondary_signal,
+                "combined_signal":row.combined_signal,
+                "target":&target,
+            }));
         }
         targets.push(ledger_target(target));
     }
@@ -350,6 +408,7 @@ fn compute(
         known_decisions,
         unknown_decisions,
         no_trade_decisions,
+        gate_decisions: gate_decisions.map(Value::Array),
     })
 }
 
@@ -478,7 +537,7 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
     Ok(request)
 }
 
-fn checked_leaf(store: &ResearchArtifactStore, root: &Value, phase: &str) -> Result<Value, String> {
+pub(super) fn checked_leaf(store: &ResearchArtifactStore, root: &Value, phase: &str) -> Result<Value, String> {
     let (key, summary_key, hash_key) = match phase {
         "train" => ("train_result_artifact", "train_summary", "train_hash"),
         "oos" => ("oos_result_artifact", "oos_summary", "oos_hash"),
@@ -496,7 +555,7 @@ fn checked_leaf(store: &ResearchArtifactStore, root: &Value, phase: &str) -> Res
     Ok(leaf)
 }
 
-fn paged_rows(
+pub(super) fn paged_rows(
     root: &Value,
     train: &Value,
     oos: &Value,
