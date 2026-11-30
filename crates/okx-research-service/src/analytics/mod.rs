@@ -35,6 +35,8 @@ mod pair_walk_forward;
 mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
+mod portfolio_anchor_transfer;
+mod portfolio_anchor_transfer_result;
 mod portfolio_backtest;
 mod portfolio_validation;
 mod portfolio_validation_result;
@@ -246,6 +248,8 @@ impl AnalyticsService {
             request.validate_joint_graph_study()?;
         } else if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
             request.validate_portfolio_backtest()?;
+        } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
+            request.validate_portfolio_anchor_transfer()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
             request.validate_pair_residual_study()?;
         } else if !request.valid() {
@@ -395,7 +399,8 @@ impl AnalyticsService {
                     let lookup = job_id.clone();
                     self.cpu
                         .run(Default::default(), move |_| {
-                            portfolio_backtest::is_portfolio_job(&service, &lookup)
+                            Ok(portfolio_backtest::is_portfolio_job(&service, &lookup)?
+                                || portfolio_anchor_transfer::is_transfer_job(&service, &lookup)?)
                         })
                         .await?
                 } else {
@@ -414,7 +419,21 @@ impl AnalyticsService {
                             portfolio_validation::is_validation_job(&service, &lookup)
                         })
                         .await?;
-                    let export_mib = if is_validation { 2304 } else { 256 };
+                    let lookup = job_id.clone();
+                    let service = self.clone();
+                    let is_transfer = self
+                        .cpu
+                        .run(Default::default(), move |_| {
+                            portfolio_anchor_transfer::is_transfer_job(&service, &lookup)
+                        })
+                        .await?;
+                    let export_mib = if is_transfer {
+                        3072
+                    } else if is_validation {
+                        2304
+                    } else {
+                        256
+                    };
                     let _lease = resource_gate::acquire(
                         &self.heavy,
                         &self.research_memory,
@@ -711,6 +730,35 @@ impl AnalyticsService {
                 self.artifact_graph(id, seen)?;
             }
         }
+        if value["kind"] == "portfolio_anchor_transfer" {
+            let anchor = value["anchor"]["result_id"]
+                .as_str()
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            self.artifact_graph(anchor, seen)?;
+            let periods = value["computed"]["targets"]
+                .as_array()
+                .filter(|rows| (2..=4).contains(&rows.len()))
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            for target in periods {
+                for side in ["primary", "secondary"] {
+                    let source = target[side]["dataset_artifact"]
+                        .as_str()
+                        .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+                    self.artifact_graph(source, seen)?;
+                }
+            }
+            let leaves = value["target_artifacts"]
+                .as_array()
+                .filter(|rows| rows.len() == periods.len())
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            for leaf in leaves {
+                self.artifact_graph(
+                    leaf.as_str()
+                        .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?,
+                    seen,
+                )?;
+            }
+        }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
             if let Some(child) = value
                 .pointer(&format!("/economic_basis/{key}"))
@@ -744,6 +792,10 @@ mod portfolio_backtest_tests;
 #[cfg(test)]
 #[path = "tests/portfolio_validation.rs"]
 mod portfolio_validation_tests;
+
+#[cfg(test)]
+#[path = "tests/portfolio_anchor_transfer.rs"]
+mod portfolio_anchor_transfer_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]
@@ -961,7 +1013,7 @@ fn research_capabilities() -> Value {
             "oos":{"split":graph_oos_split,"selection":graph_oos_selection,
                 "train_hash_independent_of_holdout":true,"test_ledger":"fresh_on_holdout",
                 "holdout_causal_context":"closed_train_prefix_only"},
-            "grid_selection":"not_available_for_graph_backtest","trading_authority":false
+            "grid_selection":"none","trading_authority":false
         },
         "graph_grid":{
             "action":"graph_grid","version":"okx.research.graph-grid/v2",
@@ -1029,7 +1081,7 @@ fn research_capabilities() -> Value {
             "native_warmup":"each_independent_graph_on_own_closed_grid_before_join",
             "summary_native_warmup_fields":["primary_graph_native_warmup_bars","secondary_graph_native_warmup_bars"],
             "native_signal_unavailable":"null_during_native_warmup_or_missing_graph_value_never_converted_to_false",
-            "joined_signal_unavailable":"null_when_any_gate_operand_unknown;secondary_join_gap_has_typed_reason",
+            "joined_signal_unavailable":"null_on_unknown_typed_join_gap",
             "primary_and_secondary_signal_units":"boolean_or_event_only",
             "available_result_views":["summary","export"],
             "first_page_sample_rows_max":50,
@@ -1041,6 +1093,11 @@ fn research_capabilities() -> Value {
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
         "portfolio_backtest":portfolio_backtest_capabilities,
+        "portfolio_anchor_transfer":{
+            "version":portfolio_anchor_transfer::ROOT_SCHEMA,
+            "targets":[2,4],"frozen":true,
+            "trading_authority":false,
+        },
         "pair_residual_study":{
             "action":"pair_residual_study",
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,
@@ -1054,7 +1111,7 @@ fn research_capabilities() -> Value {
                 "sensitivity_walk_forward_v1",
                 "lagged_return_ols_v1"
             ],
-            "beta":"explicit_finite_caller_assumption_abs_max_1000_not_hedge_ratio_fit",
+            "beta":"fixed_abs_le_1000_no_fit",
             "ols":"single_train_prefix_fit_frozen_holdout_no_future_leakage",
             "train_fraction_bps":{"min":5000,"max":9000,"example":7000},
             "train_min_valid_pairs":30,
@@ -1083,7 +1140,7 @@ fn research_capabilities() -> Value {
             "secondary_return_unit":"ratio",
             "residual_unit":"ratio",
             "join_policy":"exact_closed_only_no_asof_or_cross_timeframe_resampling",
-            "missing":"first_bar_and_prev_or_current_source_gap_are_null_no_backfill",
+            "missing":"null_on_bar_or_gap_no_fill",
             "max_total_source_bars":1000000,
             "available_result_views":["summary","export"],
             "first_page_sample_rows_max":50,

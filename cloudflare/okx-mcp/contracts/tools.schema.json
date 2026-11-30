@@ -975,6 +975,22 @@
             ],
             "additionalProperties": false
           },
+          "anchor": {
+            "type": "object",
+            "properties": {
+              "job_id": {
+                "$ref": "#/$defs/j"
+              },
+              "result_id": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "required": [
+              "job_id",
+              "result_id"
+            ],
+            "additionalProperties": false
+          },
           "primary": {
             "$ref": "#/$defs/P"
           },
@@ -1422,6 +1438,42 @@
                 "maxItems": 8,
                 "items": {
                   "type": "object"
+                }
+              }
+            },
+            "required": [
+              "idempotency_key",
+              "anchor",
+              "targets"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "portfolio_anchor_transfer"
+              },
+              "idempotency_key": {},
+              "anchor": {},
+              "targets": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "primary": {
+                      "$ref": "#/$defs/P"
+                    },
+                    "secondary": {
+                      "$ref": "#/$defs/P"
+                    }
+                  },
+                  "required": [
+                    "primary",
+                    "secondary"
+                  ],
+                  "additionalProperties": false
                 }
               }
             },

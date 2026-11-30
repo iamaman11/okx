@@ -471,6 +471,30 @@ const budget:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{met
 const budgetResult=budget.result.structuredContent;
 if(budgetResult.status!=='failed'||budgetResult.reason_code!=='RESPONSE_TOO_LARGE'||budgetResult.data.response_budget_bytes!==12_288||budgetResult.data.response_bytes<=12_288)throw Error('oversized native result must terminalize as bounded MCP failure');
 
+// P1-C2 shares the ordinary 12-KiB response budget. The native reader must
+// compact all four target economic summaries; the Worker never grants it a
+// larger result envelope merely because the replay was resource-intensive.
+const transferMoney='9'.repeat(29);
+const transferEconomics={initial_nav_exact:transferMoney,final_nav_exact:transferMoney,
+ net_pnl_exact:transferMoney,fees_exact:transferMoney,return_fraction:0.999999999,
+ max_drawdown_fraction:0.999999999,trades:32768};
+const maxTransferSummary={view:'summary',metadata:{job_id:'a'.repeat(64),
+ result_id:'sha256:'+'b'.repeat(64),schema:'okx.research.spot-portfolio-anchor-transfer/v1',
+ frozen_candidate_id:'candidate_12345678901234567890',trading_authority:false},
+ targets:Array.from({length:4},(_,target_index)=>({target_index,start_ms:8192*60000*target_index,
+  end_ms:8192*60000*(target_index+1),
+  primary_dataset_hash:'sha256:'+'c'.repeat(64),secondary_dataset_hash:'sha256:'+'d'.repeat(64),
+  selected:transferEconomics,buy_hold:transferEconomics,cash_return_fraction:0,
+  stress:['fee_plus_5','slip_plus_5','joint_plus_10'].map(id=>({id,summary:transferEconomics}))})),
+ next_cursor:null,trading_authority:false,side_effects:'none'};
+const compactTransferBytes=new TextEncoder().encode(JSON.stringify(maxTransferSummary)).length;
+const projectedTransfer=projectNativeResponse({schema:'okx.agent.response/v1',
+ request_id:'req_portfolio_transfer',status:'completed',quality:'FRESH',warnings:[],
+ result:maxTransferSummary});
+const projectedTransferBytes=new TextEncoder().encode(JSON.stringify(projectedTransfer)).length;
+if(compactTransferBytes>11_000||projectedTransferBytes>12_288||
+ projectedTransfer.status!=='completed')throw Error(`P1-C2 four-target compact economics exceed MCP response budget ${compactTransferBytes}/${projectedTransferBytes}`);
+
 // T01/T15: the read-only on-demand typed catalogue is larger than a normal
 // decision packet. Keep every descriptor while retaining a finite bound and
 // preserving the ordinary 12 KiB limit established above.
@@ -800,6 +824,44 @@ for(const invalid of [
   throw Error('invalid pair return residual reached Native or financial execution');
 }
 console.log('mcp_pair_residual_study_native_route PASS exact DTO and typed denials zero exchange');
+
+// P1-C2: after strict Edge admission, the same two-port SHA identities and
+// immutable anchor reference cross to the Research owner without enrichment
+// from any finance/Engine account, fee override, or live exchange route.
+const transferRequest=payloadFixtures.find(f=>f.tool==='research'&&
+ f.action==='portfolio_anchor_transfer')!.positive;
+const transferCalls:any[]=[];
+const transferEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+ RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  const native=JSON.parse(String(init.body));transferCalls.push(native);
+  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   status:'completed',quality:'FRESH',warnings:[],
+   result:{id:'portfolio_transfer_queued',state:'queued',progress:0}});
+ }})}};
+const invokeTransfer=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:94,method:'tools/call',
+  params:{name:'research',arguments:args}})}),transferEnv,ctx)).json() as any;
+const transferResponse=await invokeTransfer(transferRequest);
+if(transferResponse.error||transferResponse.result?.structuredContent?.status!=='accepted'||
+ transferCalls.length!==1||transferCalls[0].operation?.type!=='research'||
+ transferCalls[0].target_owner!=='research'||
+ JSON.stringify(transferCalls[0].operation.request)!==JSON.stringify(transferRequest))
+ throw Error('P1-C2 frozen portfolio transfer lost strict Research owner or paired source identity');
+for(const invalid of [
+ {...transferRequest,targets:transferRequest.targets.slice(0,1)},
+ {...transferRequest,targets:[transferRequest.targets[1],transferRequest.targets[0]]},
+ {...transferRequest,targets:[transferRequest.targets[0],{
+  ...transferRequest.targets[1],secondary:{...transferRequest.targets[1].secondary,
+   artifact_id:transferRequest.targets[0].secondary.artifact_id}}]},
+ {...transferRequest,selected_candidate_id:'retuned_after_future'},
+ {...transferRequest,costs:{taker_fee_bps:0}},
+ {...transferRequest,account:'live_account'},
+]){
+ const refused=await invokeTransfer(invalid);
+ if(refused.error?.code!==-32602||transferCalls.length!==1)
+  throw Error('P1-C2 invalid or retrospectively retuned transfer reached Native/Engine');
+}
+console.log('mcp_portfolio_anchor_transfer_research_only PASS exact native DTO, six local denials, zero exchange');
 
 // P0 #537: an optional user graph must reach the Native request unchanged.
 // Otherwise different hypotheses can silently reuse the flat market job.

@@ -152,6 +152,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.p1b1.spot-portfolio-v1",
             "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v1",
         ),
+        ResearchRequest::PortfolioAnchorTransfer { .. } => (
+            "analytics/684.p1c2.spot-portfolio-anchor-transfer-v1",
+            "analytics/semantic/684.p1c2.frozen-anchor-native-target-replay-v1",
+        ),
         ResearchRequest::JointAnalysis { .. } => (
             "analytics/684.p1a1.joint-pinned-v1",
             "analytics/semantic/684.p1a1.joint-pinned-v1",
@@ -610,6 +614,19 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::PortfolioAnchorTransfer {
+            anchor, targets, ..
+        } = &request
+        {
+            let service = self.clone();
+            let anchor = anchor.clone();
+            let targets = targets.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_portfolio_anchor_transfer(&anchor, &targets)
+                })
+                .await?;
+        }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected
         // namespace now also binds lossless f64 source/JSON deserialization;
@@ -641,6 +658,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGridAnchorTransfer {
+                idempotency_key, ..
+            }
+            | ResearchRequest::PortfolioAnchorTransfer {
                 idempotency_key, ..
             }
             | ResearchRequest::Grid {
@@ -749,6 +769,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
                         return this.execute_portfolio_backtest(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
+                        return this.execute_portfolio_anchor_transfer(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;

@@ -2945,6 +2945,523 @@
   },
   {
     "tool": "research",
+    "action": "portfolio_anchor_transfer",
+    "positive": {
+      "action": "portfolio_anchor_transfer",
+      "idempotency_key": "command_0001",
+      "anchor": {
+        "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "targets": [
+        {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 19200000,
+            "end_ms": 26400000,
+            "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 19200000,
+            "end_ms": 26400000,
+            "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        },
+        {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 33600000,
+            "end_ms": 40800000,
+            "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 33600000,
+            "end_ms": 40800000,
+            "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        }
+      ]
+    },
+    "negative": [
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ],
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 26400000,
+              "end_ms": 33600000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 26400000,
+              "end_ms": 33600000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 40800000,
+              "end_ms": 48000000,
+              "artifact_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 40800000,
+              "end_ms": 48000000,
+              "artifact_id": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 55200000,
+              "end_ms": 62400000,
+              "artifact_id": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 55200000,
+              "end_ms": 62400000,
+              "artifact_id": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 66000000,
+              "end_ms": 72000000,
+              "artifact_id": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 66000000,
+              "end_ms": 72000000,
+              "artifact_id": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33660000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 510780000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 510780000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 510780000,
+              "end_ms": 516780000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 510780000,
+              "end_ms": 516780000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "action": "portfolio_anchor_transfer",
+        "idempotency_key": "command_0001",
+        "anchor": {
+          "job_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "result_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "targets": [
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 19200000,
+              "end_ms": 26400000,
+              "artifact_id": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          {
+            "primary": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            "secondary": {
+              "instrument": "ETH-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 33600000,
+              "end_ms": 40800000,
+              "artifact_id": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          }
+        ],
+        "selected_candidate_id": "post_hoc_winner"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "compare_results",
     "positive": {
       "action": "compare_results",

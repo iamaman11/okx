@@ -89,7 +89,7 @@ try {
       const discriminator=schema.properties.action;
       return (discriminator.enum??[discriminator.const]).map(action=>`${tool}.${action}`);
     })).sort();
-  assert.equal(declared.length,56,"public MCP action baseline changed: update evidence and acceptance scope");
+  assert.equal(declared.length,57,"public MCP action baseline changed: update evidence and acceptance scope");
   assert.deepEqual(documented,declared,"each public MCP action must have exactly one evidence row");
   console.log("MCP code/CI/installed/live/negative evidence roster PASS",declared.length);
   // T01: fail CI if public MCP and Rust operator lists drift.

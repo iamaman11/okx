@@ -66,7 +66,7 @@ fn target_from_signals(
     })
 }
 
-fn generated_targets(
+pub(super) fn generated_targets(
     signals: &[(Option<i8>, Option<i8>)],
     weights: [PortfolioSignalWeights; 2],
     warmup_bars: usize,
@@ -93,7 +93,7 @@ fn exact_decimal(text: &str) -> Result<Decimal, String> {
 /// All replays use the v1 cash/position model, including the same next-open
 /// timing, floor-to-lot, minimum quote notional, shared-cash and fee rules.
 #[allow(clippy::too_many_arguments)]
-fn replay_window(
+pub(super) fn replay_window(
     first: &[replay::Bar],
     second: &[replay::Bar],
     targets: &[portfolio_replay::PortfolioTargetExposure],

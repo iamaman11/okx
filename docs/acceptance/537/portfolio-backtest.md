@@ -10,6 +10,7 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | --- | --- | --- | --- | --- | --- |
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_backtest` with P1-C1 `validation` | **PASS** [#719](https://github.com/iamaman11/okx/pull/719), [#720](https://github.com/iamaman11/okx/pull/720) | **PASS** [#46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660) | **PASS** [guarded Edge](https://github.com/iamaman11/okx/actions/runs/46325128277) and authenticated multi-fold canaries | **PASS** Engine PID/executable SHA unchanged |
+| `research.portfolio_anchor_transfer` | **PENDING** [#537](https://github.com/iamaman11/okx/issues/537) | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
 
 These cells refer to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
@@ -327,3 +328,31 @@ candle publication timestamps or actual exchange execution.
 
 The complete intended request/output and model limits are in
 [`docs/research-portfolio-validation.md`](../../research-portfolio-validation.md).
+
+## P1-C2 — proposed frozen portfolio anchor transfer (not accepted)
+
+The **third acceptance row is independent** of P1-B1/P1-C1's physical PASS
+proof. `research.portfolio_anchor_transfer` is a new typed Research-only
+action: reference one already-completed, immutable P1-C1 validation job and
+result, freeze the candidate chosen on its **last fold's training prefix**,
+then replay that same allocation mapping, two causal graphs, rules and costs
+across **2–4 later, disjoint, directly SHA-pinned two-SPOT periods**. There is
+no target-period ranking, fitting, portfolio optimization or real execution.
+
+Every target shares the anchor's instrument order, quote currency, economic
+basis and timeframe. Target pairs are exact closed-bar grids, strictly later
+than the complete anchor period and ordered without overlap; no reuse of a
+previous source artifact. Each period has fresh **10,000 quote** in the same
+Decimal shared-cash/next-open ledger, with independent 50/50 buy-and-hold,
+all-cash and three adverse-cost stress comparisons. Returns are independent
+experiments, **not compounded** or proof of statistical significance.
+
+Before changing any P1-C2 cell from **PENDING**, require exact-tree code/CI,
+strict Native/Edge parity, completed anchor job/result/source integrity,
+semantic verification of the frozen last-train winner, chronology and
+warmup negatives, independent cashflow oracle, resource limits, immutable
+target evidence and full semantic Export. Windows Research-only Ready CI,
+CONTROL receipt, guarded Edge deploy, authenticated later-period SPOT canary
+and unchanged Engine PID/executable SHA are **separate physical gates**.
+Neither the accepted P1-C1 canary nor this documentation grants P1-C2 PASS.
+See [`docs/research-portfolio-anchor-transfer.md`](../../research-portfolio-anchor-transfer.md).
