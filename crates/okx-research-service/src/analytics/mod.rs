@@ -205,6 +205,22 @@ impl AnalyticsService {
             )),
         };
         service.apply_retention(jiff::Timestamp::now().as_millisecond().max(0) as u64)?;
+        // A crashed worker can leave sealed SHA files after its catalog
+        // reference has been retired (or before its result was committed).
+        // Reconcile only before this service is published to any request
+        // handler: live collect cannot safely infer that an artifact newly
+        // written outside a durable job has become unreachable forever.
+        match service.reclaim_startup_orphans() {
+            Ok(removed) if removed != 0 => {
+                tracing::info!(removed, "research startup orphan evidence reclaimed");
+            }
+            Ok(_) => {}
+            Err(reason) => {
+                // A damaged graph or resource budget must never turn best-
+                // effort disk reclamation into a Research availability loss.
+                tracing::warn!(reason_code = %reason, "research startup orphan sweep safely deferred");
+            }
+        }
         Ok(service)
     }
     pub async fn begin_drain(
@@ -557,6 +573,221 @@ fn publish_replay(
         .0)
 }
 impl AnalyticsService {
+    /// Read-only measured SHA payload occupancy; excluded SQLite, logs and
+    /// filesystem allocation overhead are declared rather than hidden.
+    fn retention_storage_stats(&self) -> Value {
+        match self.artifacts.storage_stats() {
+            Ok(stats) => json!({
+                "schema":"okx.research.sha-payload-storage/v1",
+                "available":true,
+                "used_bytes":stats.used_bytes,
+                "max_bytes":stats.max_bytes,
+                "evidence_files":stats.evidence_files,
+                "source_files":stats.source_files,
+                "scope":"research_evidence_and_source_cache_regular_file_lengths_only",
+            }),
+            Err(error) => {
+                tracing::warn!(reason = %error, "research SHA storage occupancy unavailable");
+                // Storage diagnostics cannot prevent startup or read-only
+                // research; publication itself still fails closed on an
+                // inventory error and cannot evade the byte quota.
+                json!({
+                    "schema":"okx.research.sha-payload-storage/v1",
+                    "available":false,
+                    "reason_code":"RESEARCH_STORAGE_STATS_UNAVAILABLE",
+                })
+            }
+        }
+    }
+    /// Reconcile only canonical Research-owned evidence files, synchronously
+    /// before `AnalyticsService` is available to external callers. Unlike a
+    /// live mark/sweep, no writer can be between a SHA publication and its
+    /// catalog reference while this startup-only traversal runs.
+    ///
+    /// A complete bounded inventory and a complete bounded retained-root
+    /// reachability proof are required before the FIRST deletion. If either
+    /// exceeds its budget, no file or catalog row is changed. `source-cache`
+    /// binary snapshots are deliberately outside this collector's ownership.
+    fn reclaim_startup_orphans(&self) -> Result<usize, String> {
+        const MAX_ROOTS: usize = 8_192;
+        const MAX_EVIDENCE_FILES: usize = 8_192;
+        const MAX_DELETIONS: usize = 128;
+        const MAX_STARTUP_VERIFY_BYTES: u64 = 64 * 1024 * 1024;
+
+        let _lease = self.jobs.begin_retention()?;
+        // Discover generic SHA links FIRST. The 64-MiB read budget bounds
+        // retained evidence before the existing typed traversal rereads its
+        // subset to enforce mandatory semantic dependencies.
+        let mut nested_values = 0usize;
+        let mut verified_bytes = 0u64;
+        let mut generic_reachable = std::collections::BTreeSet::new();
+        let mut root_cursor: Option<String> = None;
+        let mut scanned_roots = 0usize;
+        loop {
+            let roots = self.jobs.artifact_roots_page(root_cursor.as_deref(), 64)?;
+            if roots.is_empty() {
+                break;
+            }
+            scanned_roots += roots.len();
+            if scanned_roots > MAX_ROOTS {
+                return Err("RESEARCH_ORPHAN_ROOT_SCAN_LIMIT".into());
+            }
+            for root in &roots {
+                self.startup_discover_all_sha_links(
+                    root,
+                    &mut generic_reachable,
+                    &mut nested_values,
+                    &mut verified_bytes,
+                )?;
+            }
+            root_cursor = roots.last().cloned();
+            if roots.len() < 64 {
+                break;
+            }
+        }
+
+        // Known semantic links are mandatory: a broken typed child keeps
+        // the sweep from changing anything. The generic pass above also
+        // protects evidence linked by unfamiliar legacy or future fields.
+        let mut typed_reachable = std::collections::BTreeSet::new();
+        root_cursor = None;
+        loop {
+            let roots = self.jobs.artifact_roots_page(root_cursor.as_deref(), 64)?;
+            if roots.is_empty() {
+                break;
+            }
+            for root in &roots {
+                self.artifact_graph(root, &mut typed_reachable)?;
+            }
+            root_cursor = roots.last().cloned();
+            if roots.len() < 64 {
+                break;
+            }
+        }
+        generic_reachable.extend(typed_reachable);
+        // The store enforces canonical `<sha256>.json` filenames, excludes
+        // symlinks, and inventories the complete bounded directory in one
+        // ordered snapshot. No partial inventory may authorize deletion.
+        let mut guard = self
+            .artifacts
+            .begin_evidence_collection()
+            .map_err(|e| e.to_string())?;
+        let files = guard
+            .inventory_evidence(MAX_EVIDENCE_FILES)
+            .map_err(|e| e.to_string())?;
+        let mut orphans = Vec::new();
+        for id in &files {
+            if !generic_reachable.contains(id) && orphans.len() < MAX_DELETIONS {
+                // The file path is constructed only after the store has
+                // validated its canonical SHA identity and file type.
+                // Avoid unbounded reads while verifying immutable bytes.
+                let filename = id
+                    .strip_prefix("sha256:")
+                    .ok_or("RESEARCH_ORPHAN_INVALID_ID")?;
+                let path = self.artifacts.evidence_dir().join(format!("{filename}.json"));
+                let metadata = std::fs::symlink_metadata(&path)
+                    .map_err(|_| "RESEARCH_ORPHAN_EVIDENCE_MISSING")?;
+                if !metadata.file_type().is_file() {
+                    return Err("RESEARCH_ORPHAN_EVIDENCE_UNSAFE".into());
+                }
+                verified_bytes = verified_bytes
+                    .checked_add(metadata.len())
+                    .filter(|sum| *sum <= MAX_STARTUP_VERIFY_BYTES)
+                    .ok_or("RESEARCH_ORPHAN_READ_BUDGET")?;
+                self.artifacts
+                    .read_evidence(id)
+                    .map_err(|_| "RESEARCH_ORPHAN_EVIDENCE_CORRUPT")?;
+                orphans.push(id.clone());
+            }
+        }
+        for id in &orphans {
+            guard.remove_evidence(id).map_err(|e| e.to_string())?;
+        }
+        Ok(orphans.len())
+    }
+
+    /// Generic, bounded protection for SHA evidence embedded in unforeseen
+    /// nested JSON fields. This is deliberately *not* a public graph query:
+    /// it only broadens the startup deletion exclusion set.
+    fn startup_discover_all_sha_links(
+        &self,
+        root: &str,
+        seen: &mut std::collections::BTreeSet<String>,
+        visited_json_values: &mut usize,
+        verified_bytes: &mut u64,
+    ) -> Result<(), String> {
+        const MAX_JSON_VALUES: usize = 1_048_576;
+        const MAX_VERIFY_BYTES: u64 = 64 * 1024 * 1024;
+        let mut pending = vec![(root.to_string(), 0usize)];
+        while let Some((id, depth)) = pending.pop() {
+            if seen.contains(&id) {
+                continue;
+            }
+            if depth > 96 {
+                return Err("RESEARCH_ORPHAN_GRAPH_DEPTH_LIMIT".into());
+            }
+            if seen.len() >= 65_536 {
+                return Err("RESEARCH_ORPHAN_GRAPH_NODE_LIMIT".into());
+            }
+            let hex = id
+                .strip_prefix("sha256:")
+                .ok_or("RESEARCH_ORPHAN_INVALID_ID")?;
+            let path = self.artifacts.evidence_dir().join(format!("{hex}.json"));
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|_| "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID")?;
+            if !metadata.file_type().is_file() {
+                return Err("RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID".into());
+            }
+            *verified_bytes = (*verified_bytes)
+                .checked_add(metadata.len())
+                .filter(|sum| *sum <= MAX_VERIFY_BYTES)
+                .ok_or("RESEARCH_ORPHAN_READ_BUDGET")?;
+            let value: Value = self
+                .artifacts
+                .read_evidence_json(&id)
+                .map_err(|_| "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID")?;
+            seen.insert(id);
+            let mut json_stack = vec![&value];
+            while let Some(node) = json_stack.pop() {
+                *visited_json_values += 1;
+                if *visited_json_values > MAX_JSON_VALUES {
+                    return Err("RESEARCH_ORPHAN_JSON_SCAN_LIMIT".into());
+                }
+                match node {
+                    Value::Array(items) => json_stack.extend(items.iter()),
+                    Value::Object(items) => json_stack.extend(items.values()),
+                    Value::String(value) => {
+                        let Some(hex) = value.strip_prefix("sha256:") else {
+                            continue;
+                        };
+                        if hex.len() != 64
+                            || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        {
+                            continue;
+                        }
+                        let candidate = self
+                            .artifacts
+                            .evidence_dir()
+                            .join(format!("{hex}.json"));
+                        match std::fs::symlink_metadata(&candidate) {
+                            Ok(metadata) if metadata.file_type().is_file() => {
+                                pending.push((value.clone(), depth + 1));
+                            }
+                            Ok(_) => return Err("RESEARCH_ORPHAN_EVIDENCE_UNSAFE".into()),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                // Many Research manifests also contain
+                                // domain-result hashes without a .json
+                                // evidence object. They are not file links.
+                            }
+                            Err(_) => return Err("RESEARCH_ORPHAN_EVIDENCE_STAT_FAILED".into()),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
     /// Seven-day default retention. Active jobs protect their complete working set.
     pub fn apply_retention(&self, now_ms: u64) -> Result<usize, String> {
         match self.collect_retention(now_ms, 128, false) {
@@ -605,6 +836,7 @@ impl AnalyticsService {
                 "removed_artifacts":0,
                 "examined_catalog_roots":0,
                 "catalog":self.jobs.retention_stats()?,
+                "storage":self.retention_storage_stats(),
                 "side_effects":"none",
                 "trading_authority":false,
             }));
@@ -684,6 +916,7 @@ impl AnalyticsService {
             "removed_artifacts":if dry_run {0} else {garbage.len()},
             "examined_catalog_roots":scanned_roots,
             "catalog":self.jobs.retention_stats()?,
+            "storage":self.retention_storage_stats(),
             "side_effects":if dry_run {"none"} else {"research_catalog_and_immutable_evidence_only"},
             "trading_authority":false,
         }))
@@ -917,6 +1150,9 @@ mod pinned_replay;
 #[cfg(test)]
 #[path = "tests/retention.rs"]
 mod retention_tests;
+#[cfg(test)]
+#[path = "tests/retention_e2.rs"]
+mod retention_e2_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_gate_portfolio.rs"]
@@ -1465,7 +1701,11 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "decision_pin":"protected_from_external_unpin",
             "graph_limits":{"max_depth":96,"max_nodes":65536,"max_catalog_roots":8192},
             "concurrency":"exclusive_catalog_admission_and_commit_fence",
-            "orphan_reclamation":"not_supported",
+            "orphan_reclamation":"startup_only_bounded_evidence_sha",
+            "sha_payload_storage":{"max_bytes":okx_research::DEFAULT_RESEARCH_STORAGE_BYTE_LIMIT,
+                "scope":"evidence_and_source_cache_regular_file_lengths_only",
+                "quota_behavior":"refuse_new_bytes_preserve_existing_sha",
+                "usage":"retention.collect.storage"},
             "storage":"research_sqlite_and_sha_evidence_only",
             "trading_authority":false,
         })

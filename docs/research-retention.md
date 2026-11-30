@@ -3,6 +3,8 @@
 Governing acceptance: [#537](https://github.com/iamaman11/okx/issues/537).
 Capability scope: [#684](https://github.com/iamaman11/okx/issues/684).
 Independent evidence register: [P1-E1 acceptance](acceptance/537/research-retention.md).
+Follow-on storage capacity and crash recovery: [P1-E2](research-retention-p1-e2.md)
+(separately accepted; P1-E1 status is unchanged).
 
 **Status: P1-E1 CODE / Windows Research Ready CI / Research INSTALLED /
 authenticated Edge LIVE / PHYSICAL PASS on 2026-11-30 UTC.** The exact
