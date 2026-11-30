@@ -120,12 +120,8 @@ impl AccountStore {
             &[id.into()],
             &["USD".into()],
         )?;
-        let risk = Self::financial_risk_sql(
-            db,
-            scope,
-            now,
-            if id == "manual" { None } else { Some(id) },
-        )?;
+        let risk =
+            Self::financial_risk_sql(db, scope, now, if id == "manual" { None } else { Some(id) })?;
         let account = scope.filter(|_| id != "manual").map(|(_, account)| account);
         let configuration_digest = account
             .map(|account| instance.configuration_digest(account))
@@ -501,10 +497,12 @@ mod tests {
         assert!(!status.instance.enabled);
         assert_eq!(status.positions.len(), 50);
         assert!(status.positions_partial);
-        assert!(status
-            .positions
-            .iter()
-            .all(|position| position.instrument_id == "BTC-USDT-SWAP"));
+        assert!(
+            status
+                .positions
+                .iter()
+                .all(|position| position.instrument_id == "BTC-USDT-SWAP")
+        );
         assert_eq!(status.instance.policy_revision, 3);
         assert_eq!(status.definition.version, updated.definition_version);
         assert_eq!(status.account.as_deref(), Some("strategy-A"));

@@ -3677,13 +3677,28 @@ mod tests {
         bad.push(("missing finance", missing, None, "initialize-identity"));
         let mut wrong = installation.clone();
         wrong["finance"]["source_tree"] = json!("foreign-tree");
-        bad.push(("foreign finance release", wrong, None, "initialize-identity"));
+        bad.push((
+            "foreign finance release",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["finance"]["installation_id"] = json!("foreign-installation");
-        bad.push(("foreign finance installation", wrong, None, "initialize-identity"));
+        bad.push((
+            "foreign finance installation",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["finance"]["initialize_request_id"] = json!("foreign-operation");
-        bad.push(("foreign finance operation", wrong, None, "initialize-identity"));
+        bad.push((
+            "foreign finance operation",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["finance"]["schema_version"] = json!("1");
         bad.push(("wrong finance type", wrong, None, "initialize-identity"));
@@ -3695,16 +3710,31 @@ mod tests {
         bad.push(("short finance digest", wrong, None, "initialize-identity"));
         let mut wrong = installation.clone();
         wrong["finance"]["request_sha256"] = json!("A".repeat(64));
-        bad.push(("uppercase finance digest", wrong, None, "initialize-identity"));
+        bad.push((
+            "uppercase finance digest",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["finance"]["created_at_ms"] = json!(0);
         bad.push(("zero finance timestamp", wrong, None, "initialize-identity"));
         let mut wrong = installation.clone();
         wrong["finance"]["created_at_ms"] = json!(-1);
-        bad.push(("negative finance timestamp", wrong, None, "initialize-identity"));
+        bad.push((
+            "negative finance timestamp",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["finance"]["future_field"] = json!(true);
-        bad.push(("unknown nested finance field", wrong, None, "initialize-identity"));
+        bad.push((
+            "unknown nested finance field",
+            wrong,
+            None,
+            "initialize-identity",
+        ));
         let mut wrong = installation.clone();
         wrong["account_key"] = json!("demo:account-one");
         bad.push(("unexpected account", wrong, None, "initialize-identity"));

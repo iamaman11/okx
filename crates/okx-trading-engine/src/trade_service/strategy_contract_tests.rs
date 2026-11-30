@@ -527,7 +527,11 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
     );
     assert_eq!(status["runtime_observation"]["policy_revision"], 2);
     assert_eq!(status["runtime_observation"]["durable"], false);
-    assert!(status["runtime_observation"].get("last_success_ms").is_some());
+    assert!(
+        status["runtime_observation"]
+            .get("last_success_ms")
+            .is_some()
+    );
     assert!(status["runtime_observation"]["last_success_ms"].is_null());
     assert_eq!(
         status["runtime_observation"]["financial_effect"],

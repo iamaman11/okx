@@ -10,8 +10,8 @@ use super::{
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 /// Export quality is a claim about all proof layers, not just valid SHA pages.
@@ -72,8 +72,15 @@ struct ResultMetadata<'a> {
 }
 
 impl<'a> ResultMetadata<'a> {
-    fn new(job_id: &'a str, artifact: &'a str, expires_at_ms: Option<u64>, root: &'a Value) -> Self {
-        let summary = root.get("summary").or_else(|| root.pointer("/test/summary"));
+    fn new(
+        job_id: &'a str,
+        artifact: &'a str,
+        expires_at_ms: Option<u64>,
+        root: &'a Value,
+    ) -> Self {
+        let summary = root
+            .get("summary")
+            .or_else(|| root.pointer("/test/summary"));
         Self {
             job_id,
             artifact,
@@ -1911,7 +1918,7 @@ mod presentation_wire_tests {
         let equity = serialize_result_page(ResultPage {
             view: "equity",
             metadata: ResultMetadata::new("job", "sha256:root", None, &manifest),
-            rows: vec![json!([1_000,"150.00"])],
+            rows: vec![json!([1_000, "150.00"])],
             total_rows: 1,
             returned_rows: 1,
             next_cursor: None,

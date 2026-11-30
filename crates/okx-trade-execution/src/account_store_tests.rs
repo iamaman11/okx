@@ -5590,7 +5590,10 @@ fn unverified_strategy_budget_is_never_strategy_nav() {
     assert!(manual_status.risk.nav_complete);
     assert_eq!(manual_status.nav[0].coverage, "NOT_APPLICABLE");
     let funded_without_proof = s.strategy_status("a", 5).unwrap();
-    assert_eq!(funded_without_proof.capital_scope, StrategyCapitalScope::Strategy);
+    assert_eq!(
+        funded_without_proof.capital_scope,
+        StrategyCapitalScope::Strategy
+    );
     assert!(!funded_without_proof.risk.nav_complete);
     assert_eq!(funded_without_proof.nav[0].coverage, "PARTIAL");
 }
