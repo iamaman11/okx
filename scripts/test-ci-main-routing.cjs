@@ -214,6 +214,14 @@ function validate(yaml, fileNames) {
     assert.ok(map.has(id), `MISSING_JOB:${id}`);
     return map.get(id);
   }
+  function namedStep(id, name) {
+    const block = job(id);
+    const header = `      - name: ${name}\n`;
+    const begin = block.indexOf(header);
+    assert.ok(begin >= 0, `MISSING_NAMED_STEP:${id}:${name}`);
+    const end = block.indexOf('\n      - ', begin + header.length);
+    return block.slice(begin, end < 0 ? undefined : end);
+  }
   // Cache writes stay on exact accepted main. Tests and shipping builds
   // use separate target caches.
   for (const [id, prefix, shared, save] of nativeCacheJobs) {
@@ -234,39 +242,103 @@ function validate(yaml, fileNames) {
         assert.match(block, new RegExp(`^      CARGO_PROFILE_${profile}_DEBUG: 0$`, 'm'));
     }
   }
-  const sccacheJobs = ['research_ipc_windows', 'research_clippy_windows', 'research_service_tests_windows',
-    'research_component_release_windows', 'trusted_main_cache_prime'];
+  const researchSccacheJobs = ['research_ipc_windows', 'research_clippy_windows', 'research_service_tests_windows',
+    'research_component_release_windows'];
+  const releaseSccacheJobs = ['trading_engine_build_windows'];
+  const sccacheJobs = [...researchSccacheJobs, ...releaseSccacheJobs, 'trusted_main_cache_prime'];
   for (const [id, block] of map) {
     if (!sccacheJobs.includes(id)) {
       assert.doesNotMatch(block, /sccache-action|SCCACHE_GHA_RW_MODE|RUSTC_WRAPPER=sccache/,
         `SCCACHE_UNRELATED_OWNER_FORBIDDEN:${id}`);
       continue;
     }
-    assert.equal((block.match(/mozilla-actions\/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba/g) || []).length, 1,
-      `EXACT_PINNED_RESEARCH_SCCACHE:${id}`);
-    assert.match(block, /^          version: v0\.18\.0$/m, `PINNED_SCCACHE_BINARY:${id}`);
+    const expectedInstances = id === 'trusted_main_cache_prime' ? 2 : 1;
+    assert.equal((block.match(/mozilla-actions\/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba/g) || []).length,
+      expectedInstances, `EXACT_PINNED_OWNER_SCCACHE:${id}`);
+    assert.equal((block.match(/^          version: v0\.18\.0$/gm) || []).length, expectedInstances,
+      `PINNED_SCCACHE_BINARY:${id}`);
     assert.match(block, /actions\/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd/,
       `PINNED_CACHE_TOKEN_EXPORTER:${id}`);
     assert.match(block, /core\.exportVariable\('ACTIONS_RESULTS_URL'/);
     assert.match(block, /core\.exportVariable\('ACTIONS_RUNTIME_TOKEN'/);
     assert.match(block, /SCCACHE_GHA_ENABLED=on/);
-    assert.match(block, /SCCACHE_GHA_VERSION=okx-research-sccache-v1/);
     assert.match(block, /RUSTC_WRAPPER=sccache/);
     assert.match(block, /sccache --show-stats/);
-    assert.match(block, /continue-on-error: true # Cache observability must not replace/,
-      `SCCACHE_STATS_MUST_NOT_VETO_ACCEPTANCE:${id}`);
+    if (releaseSccacheJobs.includes(id)) {
+      assert.match(block, /continue-on-error: true # Cache observability must not change release acceptance/,
+        `RELEASE_SCCACHE_STATS_MUST_NOT_VETO_ACCEPTANCE:${id}`);
+    } else {
+      assert.match(block, /continue-on-error: true # Cache observability must not replace/,
+        `SCCACHE_STATS_MUST_NOT_VETO_ACCEPTANCE:${id}`);
+    }
     if (id === 'trusted_main_cache_prime') {
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-research-sccache-v1/);
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1/);
       assert.match(block, /if: matrix\.profile == 'research'\n        id: research-sccache/,
-        'ONLY_RESEARCH_PROFILE_INSTALLS_WRITER');
+        'RESEARCH_PROFILE_INSTALLS_ONLY_RESEARCH_WRITER');
+      assert.match(block, /if: matrix\.profile == 'release'\n        id: prime-release-sccache/,
+        'RELEASE_PROFILE_INSTALLS_ONLY_RELEASE_WRITER');
       assert.match(block, /UNTRUSTED_RESEARCH_SCCACHE_WRITER/);
+      assert.match(block, /UNTRUSTED_RELEASE_SCCACHE_WRITER/);
       assert.match(block, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
       assert.doesNotMatch(block, /SCCACHE_GHA_RW_MODE=READ_ONLY/);
+    } else if (releaseSccacheJobs.includes(id)) {
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1/,
+        `RELEASE_SCCACHE_OWN_NAMESPACE:${id}`);
+      assert.doesNotMatch(block, /SCCACHE_GHA_VERSION=okx-research-sccache-v1/,
+        `NO_RESEARCH_CACHE_CROSS_OWNER:${id}`);
+      assert.match(block, /SCCACHE_GHA_RW_MODE=READ_ONLY/,
+        `PR_RELEASE_MUST_NOT_WRITE_COMPILER_CACHE:${id}`);
+      assert.doesNotMatch(block, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
     } else {
+      assert.match(block, /SCCACHE_GHA_VERSION=okx-research-sccache-v1/);
+      assert.doesNotMatch(block, /SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1/,
+        `NO_RELEASE_CACHE_CROSS_OWNER:${id}`);
       assert.match(block, /SCCACHE_GHA_RW_MODE=READ_ONLY/,
         `PR_RESEARCH_MUST_NOT_WRITE_COMPILER_CACHE:${id}`);
       assert.doesNotMatch(block, /SCCACHE_GHA_RW_MODE=READ_WRITE/);
     }
   }
+  // Compile-cache authority is step-local. A PR read-only namespace elsewhere
+  // in the job cannot mask a WRITE grant on the actual release reader step.
+  const releaseReader = namedStep('trading_engine_build_windows',
+    'Enable read-only Windows release compiler cache');
+  assert.match(releaseReader, /^        if: github\.event_name == 'pull_request'$/m);
+  assert.match(releaseReader, /\$expected = '\$\{\{ github\.event\.pull_request\.head\.sha \}\}'/);
+  assert.match(releaseReader, /\$expected -cnotmatch '\^\[0-9a-f\]\{40\}\$'/);
+  assert.match(releaseReader, /\(git rev-parse HEAD\)\.Trim\(\) -cne \$expected/);
+  assert.match(releaseReader, /\(git rev-parse 'HEAD\^\{tree\}'\)\.Trim\(\) -cne \(git rev-parse "\$\{expected\}\^\{tree\}"\)\.Trim\(\)/);
+  assert.match(releaseReader, /throw 'UNTRUSTED_RELEASE_SCCACHE_READER'/);
+  assert.match(releaseReader, /SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1/);
+  assert.match(releaseReader, /SCCACHE_GHA_RW_MODE=READ_ONLY/);
+  assert.doesNotMatch(releaseReader, /READ_WRITE|okx-research-sccache-v1/);
+  const releaseWriter = namedStep('trusted_main_cache_prime',
+    'Enable trusted main Windows release compiler cache writer');
+  assert.match(releaseWriter, /^        if: matrix\.profile == 'release'$/m);
+  for (const guard of [
+    "'${{ github.event_name }}' -cne 'workflow_dispatch'",
+    "'${{ github.ref }}' -cne 'refs/heads/main'",
+    "'${{ matrix.profile }}' -cne 'release'",
+    "'${{ inputs.prime_windows_cargo_cache }}' -cne 'true'",
+    "'${{ needs.component_impact.outputs.build_required }}' -cne 'false'",
+    "'${{ needs.component_impact.outputs.reason }}' -cne 'merged tree exactly matches successful PR head tree'",
+    "(git rev-parse HEAD).Trim() -cne $mainHead",
+    "(git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse \"${mainHead}^{tree}\").Trim()",
+    '@(git status --porcelain).Count -ne 0',
+    "throw 'UNTRUSTED_RELEASE_SCCACHE_WRITER'",
+    'SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1',
+    'SCCACHE_GHA_RW_MODE=READ_WRITE',
+  ]) assert.ok(releaseWriter.includes(guard), `RELEASE_WRITER_TRUST_PROOF_MISSING:${guard}`);
+  assert.doesNotMatch(releaseWriter, /READ_ONLY|okx-research-sccache-v1/);
+  const releaseSeed = namedStep('trusted_main_cache_prime',
+    'Prime Windows release compiler cache from trusted main');
+  assert.match(releaseSeed, /^        if: matrix\.profile == 'release'$/m);
+  assert.match(releaseSeed, /if \('\$\{\{ steps\.prime-cache\.outputs\.cache-hit \}\}' -ceq 'true'\) \{/,
+    'RUST_CACHE_HIT_ONLY_MUST_USE_ISOLATED_COMPILE_TARGET');
+  assert.match(releaseSeed, /\$env:CARGO_TARGET_DIR = Join-Path \$env:RUNNER_TEMP 'okx-release-sccache-seed'/);
+  assert.match(releaseSeed, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service/);
+  assert.doesNotMatch(releaseSeed, /\bif:.*cache-hit|gh release|actions\/upload-artifact/,
+    'TRUSTED_RELEASE_SCCACHE_SEED_MUST_COMPILE_EVEN_ON_RESTORED_CARGO_TARGET');
 
   // Short stable job display names are the only accepted Ready-v3 status roster.
   const classify = job('component_impact');
@@ -288,6 +360,8 @@ function validate(yaml, fileNames) {
   assert.match(classify, /scope="\$\{\{ steps.proven_scope.outputs.scope \}\}"/);
   assert.match(classify, /compare\/\$base\.\.\.\$CHECKED_HEAD/);
   assert.match(classify, /\.commits\[-1\]\.sha == \$head/);
+  assert.match(classify, /"\$merge_tree" == "\$head_tree"/,
+    'TRUSTED_MAIN_REASON_REQUIRES_INDEPENDENT_GITHUB_TREE_EQUALITY');
   assert.ok(classify.includes(acceptedWorkflowPath), 'MAIN_REUSE_MUST_MATCH_EXACT_CI_WORKFLOW_PATH');
   assert.match(classify, /\.status == "completed" and \.conclusion == "success" and \.run_attempt == 1/,
     'UNREVIEWED_RERUN_CANNOT_AUTHORIZE_MAIN_REUSE');
@@ -896,12 +970,73 @@ function validate(yaml, fileNames) {
   assert.doesNotMatch(build, /shared-key: trading-engine-tests-windows/);
   assert.match(build, /cache-on-failure: false/);
   assert.match(build, /cargo build --locked --release/);
+  assert.match(build, /cargo build --locked --release -p okx-trading-engine --timings/,
+    'ENGINE_ONLY_RELEASE_MUST_EMIT_CARGO_TIMINGS');
+  assert.match(build, /ENGINE_RELEASE_CARGO_TIMING_EVIDENCE_MISSING/);
+  assert.match(build, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service --timings/,
+    'FULL_NATIVE_FOUR_EXE_RELEASE_MUST_EMIT_CARGO_TIMINGS');
+  assert.match(build, /WINDOWS_RELEASE_CARGO_TIMING_EVIDENCE_MISSING/);
+  const releaseTimings = namedStep('trading_engine_build_windows',
+    'Upload isolated Windows release Cargo timing reports');
+  assert.match(releaseTimings, /^        if: github\.event_name == 'pull_request'$/m);
+  assert.match(releaseTimings, /name: windows-release-cargo-timings-\$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  assert.match(releaseTimings, /^          path: target\/cargo-timings\/\*\.html$/m);
+  assert.match(releaseTimings, /^          if-no-files-found: error$/m);
+  const fullBundle = namedStep('trading_engine_build_windows', 'Build deployable Windows binaries');
+  const engineOnlyBuild = namedStep('trading_engine_build_windows', 'Build standalone Engine component');
+  for (const [scope, step, marker] of [
+    ['engine-only', engineOnlyBuild, 'ENGINE_RELEASE_SOURCE_MUTATED_AFTER_BUILD'],
+    ['full-four-exe', fullBundle, 'WINDOWS_RELEASE_SOURCE_MUTATED_AFTER_BUILD'],
+  ]) {
+    assert.match(step, /\$sourceHead = \(git rev-parse HEAD\)\.Trim\(\)/,
+      `${scope}:CAPTURE_PREBUILD_SHA`);
+    assert.match(step, /\$sourceTree = \(git rev-parse ['"]HEAD\^\{tree\}['"]\)\.Trim\(\)/,
+      `${scope}:CAPTURE_PREBUILD_TREE`);
+    assert.match(step, /\$sourceHead -cne '\$\{\{ github\.event\.pull_request\.head\.sha \}\}'/,
+      `${scope}:COMPARE_SOURCE_TO_IMMUTABLE_PR_HEAD`);
+    assert.match(step, /\(git rev-parse HEAD\)\.Trim\(\) -cne \$sourceHead/,
+      `${scope}:RECHECK_HEAD_AFTER_COMPILER`);
+    assert.match(step, /\(git rev-parse 'HEAD\^\{tree\}'\)\.Trim\(\) -cne \$sourceTree/,
+      `${scope}:RECHECK_TREE_AFTER_COMPILER`);
+    assert.match(step, /@\(git status --porcelain\)\.Count -ne 0/,
+      `${scope}:RECHECK_CLEAN_WORKTREE_AFTER_COMPILER`);
+    assert.ok(step.indexOf(`throw '${marker}'`) > step.indexOf('cargo build --locked --release'),
+      `${scope}:REJECT_SOURCE_MUTATION_AFTER_BUILD`);
+    assert.ok(step.indexOf(`throw '${marker}'`) < step.indexOf('Copy-Item'),
+      `${scope}:NO_PACKAGING_BEFORE_POSTBUILD_PROVENANCE`);
+  }
+  assert.match(fullBundle, /\$names = @\('okx-agent\.exe', 'okx-host-control\.exe', 'okx-host-launcher\.exe', 'okx-research-service\.exe'\)/,
+    'FOUR_SHIPPING_EXECUTABLE_NAMES_ARE_REQUIRED');
+  assert.match(fullBundle, /\$sourceHead = \(git rev-parse HEAD\)\.Trim\(\)/);
+  assert.match(fullBundle, /\$sourceTree = \(git rev-parse "HEAD\^\{tree\}"\)\.Trim\(\)/);
+  assert.match(fullBundle, /foreach \(\$name in \$names\) \{ Copy-Item \(Join-Path 'target\\release' \$name\) \(Join-Path \$dist \$name\) \}/,
+    'FULL_NATIVE_MUST_COPY_FRESH_FOUR_EXES');
+  assert.match(fullBundle, /\$freshNames = \$names/);
+  assert.match(fullBundle, /foreach \(\$name in \$freshNames\)/);
+  assert.match(fullBundle, /\$components\[\$name\] = \[ordered\]@\{/);
+  assert.match(fullBundle,
+    /\$components\[\$name\] = \[ordered\]@\{\n\s+sha256 = \(Get-FileHash -Algorithm SHA256 -LiteralPath \$path\)\.Hash\.ToLowerInvariant\(\)\n\s+size = \(Get-Item -LiteralPath \$path\)\.Length\n\s+source_head_sha = \$sourceHead\n\s+source_tree = \$sourceTree/,
+    'EACH_OF_FOUR_RELEASE_EXES_MUST_CARRY_OWN_HASH_SHA_AND_TREE');
+  for (const field of [
+    'sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()',
+    'size = (Get-Item -LiteralPath $path).Length',
+    'source_head_sha = $sourceHead',
+    'source_tree = $sourceTree',
+    'components = $components',
+    "Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding utf8NoBOM",
+  ]) assert.ok(fullBundle.includes(field), `FULL_NATIVE_MANIFEST_SOURCE_HASH_PROOF_MISSING:${field}`);
+  assert.match(fullBundle, /if \(Test-Path -LiteralPath '\.github\/windows-legacy-control-bridge\.txt'\)/,
+    'LEGACY_THREE_EXE_BRIDGE_ONLY_WHEN_PINNED_IN_SOURCE_TREE');
   assert.doesNotMatch(build, /--features test-isolated-singleton/,
     'SHIPPING_ENGINE_BUNDLE_MUST_NOT_USE_TEST_SINGLETON');
   assert.doesNotMatch(build, /--features test-fixture|okx-research-load-fixture/,
     'SHIPPING_WINDOWS_BUNDLE_MUST_NOT_PACKAGE_RESEARCH_LOAD_FIXTURE');
   assert.match(build, /PACKAGED_ENGINE_RUNTIME_CONTRACT_INVALID/);
   assert.match(build, /name: okx-windows-bundle-\$\{\{ github.event.pull_request.head.sha \}\}/);
+  const nativeZipUpload = namedStep('trading_engine_build_windows', 'Upload deployable Windows bundle');
+  assert.match(nativeZipUpload, /^          path: \$\{\{ runner\.temp \}\}\\okx-windows-bundle$/m,
+    'CARGO_TIMINGS_MUST_STAY_OUTSIDE_EXACT_FOUR_EXE_SOURCE_MANIFEST');
+  assert.match(nativeZipUpload, /^          if-no-files-found: error$/m);
   assert.match(build, /if: github.event_name == 'pull_request' && needs.component_impact.outputs.component_scope != 'engine'\n        uses: actions\/upload-artifact/);
   assert.match(build, /Build standalone Engine component/);
   assert.doesNotMatch(build, /prepare-research-release\.ps1 -VerifyOnly -EngineOnly/);
@@ -940,7 +1075,7 @@ function validate(yaml, fileNames) {
   assert.match(prime, /cargo build --locked --release -p okx-research-service --bin okx-research-service/);
   assert.match(prime, /cargo test --locked --no-run --all-targets/);
   assert.match(prime, /cargo build --locked -p okx-native-finance-check/);
-  assert.match(prime, /matrix.profile == 'release' && steps.prime-cache.outputs.cache-hit != 'true'/);
+  assert.match(prime, /Prime Windows release compiler cache from trusted main/);
   assert.match(prime, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service/);
   assert.doesNotMatch(prime, /gh release|actions\/upload-artifact|cargo run/);
   assert.match(prime, /FINANCIAL_TESTS=NOT_EXECUTED; RELEASE=NOT_PUBLISHED; ENGINE=NOT_INSTALLED/);
@@ -1416,6 +1551,121 @@ for (const id of ['research_ipc_windows', 'research_clippy_windows', 'research_s
     'version: v0.18.0', 'version: latest'), workflows),
   `RESEARCH_SCCACHE_BINARY_UNPINNED:${id}`);
 }
+// Compile-cache acceleration must never alter the independently verified
+// source provenance, owner scope or shipping bytes. Each mutation is applied
+// inside its owner job so an unrelated Research guard cannot mask the failure.
+function rejectReleaseCacheMutation(id, before, after, reason) {
+  const mutated = changeJobInput(source, id, before, after);
+  assert.notEqual(mutated, source, `MISSING_RELEASE_CACHE_MUTATION:${reason}`);
+  assert.throws(() => validate(mutated, workflows), `RELEASE_CACHE_CONTRACT_MUST_FAIL_CLOSED:${reason}`);
+}
+for (const [id, before, after, reason] of [
+  ['trading_engine_build_windows', 'SCCACHE_GHA_RW_MODE=READ_ONLY', 'SCCACHE_GHA_RW_MODE=READ_WRITE', 'PR_WRITE_FORBIDDEN'],
+  ['trading_engine_build_windows', 'SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1',
+    'SCCACHE_GHA_VERSION=okx-research-sccache-v1', 'RELEASE_NAMESPACE_CANNOT_CROSS_RESEARCH'],
+  ['trading_engine_build_windows', 'version: v0.18.0', 'version: latest', 'PINNED_RELEASE_COMPILER_BINARY'],
+  ['trading_engine_build_windows',
+    "      - name: Enable read-only Windows release compiler cache\n        if: github.event_name == 'pull_request'",
+    '      - name: Enable read-only Windows release compiler cache', 'PR_READER_SCOPE_REQUIRED'],
+  ['trading_engine_build_windows', "throw 'UNTRUSTED_RELEASE_SCCACHE_READER'", "throw 'BYPASS_PR_HEAD'",
+    'PR_READER_CANNOT_SKIP_SHA_PROOF'],
+  ['trading_engine_build_windows', '(git rev-parse HEAD).Trim() -cne $expected', '$expected -cne $expected',
+    'PR_READER_MUST_VERIFY_IMMUTABLE_HEAD'],
+  ['trading_engine_build_windows',
+    '(git rev-parse \'HEAD^{tree}\').Trim() -cne (git rev-parse "${expected}^{tree}").Trim()',
+    '$expected -cne $expected', 'PR_READER_MUST_VERIFY_SOURCE_TREE'],
+  ['trading_engine_build_windows', '          save-if: false', '          save-if: true',
+    'PR_RUST_CACHE_WRITER_FORBIDDEN'],
+  ['trusted_main_cache_prime',
+    "      - name: Enable trusted main Windows release compiler cache writer\n        if: matrix.profile == 'release'",
+    '      - name: Enable trusted main Windows release compiler cache writer',
+    'WRITER_MUST_BE_RELEASE_PROFILE_ONLY'],
+  ['trusted_main_cache_prime', "'${{ github.event_name }}' -cne 'workflow_dispatch'",
+    "'${{ github.event_name }}' -cne 'pull_request'", 'PR_CANNOT_IMPERSONATE_WRITER_DISPATCH'],
+  ['trusted_main_cache_prime', "'${{ matrix.profile }}' -cne 'release'",
+    "'${{ matrix.profile }}' -cne 'research'", 'WRITER_REQUIRES_RELEASE_PROFILE'],
+  ['trusted_main_cache_prime',
+    "'${{ needs.component_impact.outputs.reason }}' -cne 'merged tree exactly matches successful PR head tree'",
+    "'${{ needs.component_impact.outputs.reason }}' -cne 'any main'", 'WRITER_REQUIRES_CLASSIFIED_ACCEPTED_TREE'],
+  ['trusted_main_cache_prime', '(git rev-parse HEAD).Trim() -cne $mainHead',
+    '$mainHead -cne $mainHead', 'WRITER_MUST_VERIFY_EXACT_MAIN_SHA'],
+  ['trusted_main_cache_prime',
+    '(git rev-parse \'HEAD^{tree}\').Trim() -cne (git rev-parse "${mainHead}^{tree}").Trim()',
+    '$mainHead -cne $mainHead', 'WRITER_MUST_VERIFY_EXACT_MAIN_TREE'],
+  ['trusted_main_cache_prime', "throw 'UNTRUSTED_RELEASE_SCCACHE_WRITER'",
+    "throw 'BYPASS_TRUST'", 'WRITER_MUST_REJECT_MISMATCH'],
+  ['trusted_main_cache_prime', 'SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1',
+    'SCCACHE_GHA_VERSION=okx-research-sccache-v1', 'TRUSTED_RELEASE_WRITER_NAMESPACE'],
+  ['trusted_main_cache_prime', 'SCCACHE_GHA_RW_MODE=READ_WRITE',
+    'SCCACHE_GHA_RW_MODE=READ_ONLY', 'TRUSTED_MAIN_RELEASE_WRITER_IS_EXPLICIT'],
+  ['trusted_main_cache_prime',
+    "if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {",
+    "if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'false') {",
+    'CARGO_MISS_MUST_WARM_NORMAL_TARGET_AND_HIT_COMPILE_SCCACHE'],
+  ['trusted_main_cache_prime', "$env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'okx-release-sccache-seed'",
+    '$env:CARGO_TARGET_DIR = $env:RUNNER_TEMP', 'TRUSTED_CACHE_HIT_MUST_COMPILE_ISOLATED_TARGET'],
+  ['trusted_main_cache_prime',
+    'cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service',
+    'cargo build --locked --release -p okx-trading-engine', 'TRUSTED_SEED_MUST_COMPILE_ALL_FOUR_OWNERS'],
+  ['trading_engine_build_windows',
+    'cargo build --locked --release -p okx-trading-engine --timings',
+    'cargo build --locked --release -p okx-trading-engine', 'ENGINE_ONLY_CARGO_TIMINGS_REQUIRED'],
+  ['trading_engine_build_windows',
+    'cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service --timings',
+    'cargo build --locked --release -p okx-trading-engine --timings', 'FULL_RELEASE_MUST_BUILD_ALL_FOUR_FRESH'],
+  ['trading_engine_build_windows', 'WINDOWS_RELEASE_CARGO_TIMING_EVIDENCE_MISSING',
+    'TIMING_HTML_OPTIONAL', 'FULL_RELEASE_TIMING_PROOF_REQUIRED'],
+  ['trading_engine_build_windows',
+    'name: windows-release-cargo-timings-${{ github.event.pull_request.head.sha }}',
+    'name: okx-windows-bundle-${{ github.event.pull_request.head.sha }}', 'TIMING_ARTIFACT_MUST_BE_SEPARATE'],
+  ['trading_engine_build_windows', '          path: target/cargo-timings/*.html',
+    '          path: ${{ runner.temp }}\\okx-windows-bundle', 'TIMING_ARTIFACT_MUST_CONTAIN_HTML'],
+  ['trading_engine_build_windows',
+    "@('okx-agent.exe', 'okx-host-control.exe', 'okx-host-launcher.exe', 'okx-research-service.exe')",
+    "@('okx-agent.exe')", 'EXACT_FOUR_EXE_BUILD_SET_REQUIRED'],
+  ['trading_engine_build_windows', 'components = $components',
+    'components = [ordered]@{}', 'EXACT_FOUR_COMPONENT_MANIFEST_REQUIRED'],
+  ['trading_engine_build_windows', "Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding utf8NoBOM",
+    "Set-Content -LiteralPath (Join-Path $dist 'not-manifest.json') -Encoding utf8NoBOM",
+    'SHIPPING_MANIFEST_REQUIRED'],
+]) rejectReleaseCacheMutation(id, before, after, reason);
+function rejectReleaseNamedStepMutation(name, before, after, reason) {
+  const title = `      - name: ${name}\n`;
+  const begin = source.indexOf(title);
+  assert.ok(begin >= 0, `RELEASE_NAMED_STEP_MISSING:${reason}`);
+  const end = source.indexOf('\n      - ', begin + title.length);
+  assert.ok(end > begin, `RELEASE_NAMED_STEP_END_MISSING:${reason}`);
+  const step = source.slice(begin, end);
+  assert.ok(step.includes(before), `RELEASE_NAMED_STEP_MUTATION_MISSING:${reason}`);
+  const mutated = source.slice(0, begin) + step.replace(before, after) + source.slice(end);
+  assert.throws(() => validate(mutated, workflows), `RELEASE_NAMED_STEP_GUARD_MUST_FAIL_CLOSED:${reason}`);
+}
+const releaseWriterStep = 'Enable trusted main Windows release compiler cache writer';
+rejectReleaseNamedStepMutation(releaseWriterStep, "'${{ github.ref }}' -cne 'refs/heads/main'",
+  "'${{ github.ref }}' -cne 'refs/heads/feature'", 'EXACT_MAIN_REF');
+rejectReleaseNamedStepMutation(releaseWriterStep, '@(git status --porcelain).Count -ne 0',
+  '@(git status --porcelain).Count -lt 0', 'CLEAN_CHECKOUT_REQUIRED');
+for (const name of ['Build standalone Engine component', 'Build deployable Windows binaries']) {
+  for (const [before, after, reason] of [
+    ["$sourceHead -cne '${{ github.event.pull_request.head.sha }}'",
+      "$sourceHead -cne '${{ github.sha }}'", 'POSTBUILD_IMMUTABLE_PR_SOURCE'],
+    ['(git rev-parse HEAD).Trim() -cne $sourceHead',
+      '$sourceHead -cne $sourceHead', 'POSTBUILD_HEAD_NOT_MUTATED'],
+    ["(git rev-parse 'HEAD^{tree}').Trim() -cne $sourceTree",
+      '$sourceTree -cne $sourceTree', 'POSTBUILD_TREE_NOT_MUTATED'],
+    ['@(git status --porcelain).Count -ne 0',
+      '@(git status --porcelain).Count -lt 0', 'POSTBUILD_WORKTREE_CLEAN'],
+  ]) rejectReleaseNamedStepMutation(name, before, after, `${name}:${reason}`);
+  const postBuildMarker = name === 'Build standalone Engine component'
+    ? 'ENGINE_RELEASE_SOURCE_MUTATED_AFTER_BUILD'
+    : 'WINDOWS_RELEASE_SOURCE_MUTATED_AFTER_BUILD';
+  rejectReleaseNamedStepMutation(name, postBuildMarker, 'POSTBUILD_SOURCE_CHECK_REMOVED',
+    `${name}:MUST_FAIL_CLOSED_ON_POSTBUILD_SOURCE_MUTATION`);
+}
+rejectReleaseNamedStepMutation('Build deployable Windows binaries', 'source_head_sha = $sourceHead',
+  'source_head_sha = $null', 'PER_COMPONENT_SOURCE_SHA_PROOF_REQUIRED');
+rejectReleaseNamedStepMutation('Build deployable Windows binaries', 'source_tree = $sourceTree',
+  'source_tree = $null', 'PER_COMPONENT_TREE_PROOF_REQUIRED');
 assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
   'UNTRUSTED_RESEARCH_SCCACHE_WRITER', 'UNVERIFIED_MAIN_WRITER'), workflows),
 'TRUSTED_MAIN_WRITER_MUST_REVERIFY_CHECKOUT');
