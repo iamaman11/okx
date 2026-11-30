@@ -136,7 +136,10 @@ fn explicit_retention_cannot_unpin_decision_or_resurrect_expired_result() {
         .unwrap();
     completed_result(&jobs, &decision, true, true);
     let decision_wire = serde_json::to_value(jobs.retention_inspect(&decision).unwrap()).unwrap();
-    assert_eq!(decision_wire["decision_id"], format!("sha256:{}", "b".repeat(64)));
+    assert_eq!(
+        decision_wire["decision_id"],
+        format!("sha256:{}", "b".repeat(64))
+    );
     assert_eq!(decision_wire["decision_protected"], true);
     assert!(decision_wire["expires_at_ms"].is_null());
     assert_eq!(
@@ -179,10 +182,7 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         }
         tx.commit().unwrap();
     }
-    assert_eq!(
-        jobs.retention_stats().unwrap().pinned_jobs,
-        MAX_PINNED_JOBS
-    );
+    assert_eq!(jobs.retention_stats().unwrap().pinned_jobs, MAX_PINNED_JOBS);
     assert_eq!(
         jobs.retention_pin(&additional, true).unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
@@ -197,10 +197,7 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         .unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
     );
-    assert_eq!(
-        jobs.retention_inspect(&additional).unwrap().pinned,
-        false
-    );
+    assert_eq!(jobs.retention_inspect(&additional).unwrap().pinned, false);
 }
 
 #[test]

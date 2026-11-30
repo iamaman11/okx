@@ -1242,7 +1242,10 @@ impl Jobs {
     pub(super) fn retention_inspect(&self, id: &str) -> Result<RetentionReceipt, String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let job = Self::read(&db, id)?.ok_or("JOB_NOT_FOUND")?;
-        Ok(RetentionReceipt::from_job(&job, RetentionOperation::Inspect))
+        Ok(RetentionReceipt::from_job(
+            &job,
+            RetentionOperation::Inspect,
+        ))
     }
 
     /// Transactional explicit retention control, separate from the internal

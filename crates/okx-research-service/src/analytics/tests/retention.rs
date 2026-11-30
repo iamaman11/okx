@@ -107,8 +107,17 @@ fn retention_storage_dto_preserves_available_and_unavailable_wire_variants() {
             },
         })
     );
-    for key in ["scope", "used_bytes", "max_bytes", "evidence_files", "source_files"] {
-        assert!(unavailable.get(key).is_none(), "{key} must be absent on error");
+    for key in [
+        "scope",
+        "used_bytes",
+        "max_bytes",
+        "evidence_files",
+        "source_files",
+    ] {
+        assert!(
+            unavailable.get(key).is_none(),
+            "{key} must be absent on error"
+        );
     }
 }
 

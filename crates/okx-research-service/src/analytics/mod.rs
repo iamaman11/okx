@@ -43,12 +43,12 @@ mod portfolio_joint_gate;
 mod portfolio_validation;
 mod portfolio_validation_result;
 mod research;
-mod retention_dto;
 mod resource_gate;
 mod resource_observation;
 mod result;
 mod result_integrity;
 mod result_reexecution;
+mod retention_dto;
 pub mod sources;
 mod strategy_signal;
 
@@ -509,7 +509,8 @@ impl AnalyticsService {
                         resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
                             .await?;
                     let service = self.clone();
-                    let receipt = self.cpu
+                    let receipt = self
+                        .cpu
                         .run(cancel, move |_| {
                             service.collect_retention(
                                 jiff::Timestamp::now().as_millisecond().max(0) as u64,
