@@ -93,6 +93,9 @@ def checked_schema_negative(route,arguments,response,proof,executed_tests,tool_c
     selected=[variant for variant in variants
               if variant.get("properties",{}).get("action",{}).get("const")==action]
     allowed_fields={"action","link_id"} if route=="accounts.list" else {"action"}
+    if (route=="research.capabilities" and len(selected)==1
+        and "section" in selected[0].get("properties",{})):
+        allowed_fields={"action","section"}
     # Factored Research schemas require the discriminator at the public root;
     # the closed capabilities branch intentionally omits that redundant list.
     # All other families still require the action in their own strict branch.
@@ -103,6 +106,18 @@ def checked_schema_negative(route,arguments,response,proof,executed_tests,tool_c
         or not action_required
         or selected[0].get("additionalProperties") is not False):
         return False
+    if route=="research.capabilities" and "section" in allowed_fields:
+        # Optional discovery section is still an exact, finite discriminator.
+        # Do not relax this historical schema-only negative to arbitrary text.
+        section=selected[0]["properties"]["section"]
+        names=section.get("enum") if isinstance(section,dict) else None
+        if (set(section)!={"enum"} or not isinstance(names,list)
+            or not 2<=len(names)<=32
+            or any(not isinstance(name,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",name)
+                   for name in names)
+            or len(names)!=len(set(names)) or "overview" not in names
+            or "pin_dataset" not in names):
+            return False
     if route=="accounts.list":
         selector={"type":"string","pattern":"^link_[a-f0-9]{32}$"}
         def exact_link_selector(value):
@@ -701,6 +716,26 @@ def self_test():
                       " {'additionalProperties': False}\nOn instance:\n"+repr(args)}
             self.assertFalse(checked_schema_negative(
                 "research.capabilities",args,response,proof,{"strict_action_fixtures"},altered))
+            # The standalone acceptance-guard PR must also work against the
+            # previously accepted no-section Research catalogue.
+            legacy=json.loads(json.dumps(contract))
+            research=next(t for t in legacy["tools"] if t["name"]=="research")
+            capabilities=next(v for v in research["inputSchema"]["oneOf"]
+                              if v.get("properties",{}).get("action",{}).get("const")=="capabilities")
+            capabilities["properties"].pop("section",None)
+            self.assertTrue(checked_schema_negative(
+                "research.capabilities",args,response,proof,{"strict_action_fixtures"},legacy))
+            # The new discovery selector must remain a finite schema enum.
+            # A generic string could be accepted at Edge and cannot certify
+            # the historical pre-dispatch unknown-field refusal.
+            altered=json.loads(json.dumps(contract))
+            research=next(t for t in altered["tools"] if t["name"]=="research")
+            capabilities=next(v for v in research["inputSchema"]["oneOf"]
+                              if v.get("properties",{}).get("action",{}).get("const")=="capabilities")
+            if "section" in capabilities["properties"]:
+                capabilities["properties"]["section"]={"type":"string"}
+                self.assertFalse(checked_schema_negative(
+                    "research.capabilities",args,response,proof,{"strict_action_fixtures"},altered))
         def test_schema_negative_rejects_relaxed_contract_and_spoofed_result(self):
             contract=json.loads((ROOT/"cloudflare/okx-mcp/contracts/tools.schema.json").read_text(encoding="utf-8-sig"))
             contract=json.loads(json.dumps(contract))
