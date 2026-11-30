@@ -155,7 +155,9 @@ const retention=action('retention',{operation:retentionOperation});
 // a compact overview and individually typed descriptors avoid a near-limit
 // capabilities response when new Research actions are added.
 const researchCapabilitySections=choice('overview','pin_dataset','retention','strategy_ids',
- 'graph_backtest','graph_grid','compare_results','joint_analysis','joint_graph_study',
+ 'graph_backtest','graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
+ 'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
+ 'graph_grid_anchor_transfer','compare_results','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',

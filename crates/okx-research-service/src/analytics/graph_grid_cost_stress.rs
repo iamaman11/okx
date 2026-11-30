@@ -13,8 +13,8 @@ use okx_research::{
 };
 use okx_research_protocol::strategy_contract::GraphVariant;
 
-const ROOT_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
-const SOURCE_SCHEMA: &str = "okx.research.graph-grid/v2";
+pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
+pub(super) const SOURCE_SCHEMA: &str = "okx.research.graph-grid/v2";
 const INPUT_SCHEMA: &str = "okx.research.graph-grid-input/v2";
 const RESULT_PAGE_SIZE: usize = 8;
 const RESULT_MAX_BYTES: usize = 10_240;

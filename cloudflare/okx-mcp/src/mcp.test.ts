@@ -1183,6 +1183,13 @@ console.log('worker_100_concurrent_readonly_fixture PASS 100 native fixture read
 // The real Worker projection must preserve typed, bounded capability discovery
 // through the MCP wrapper. The full legacy catalogue already nears the 12 KiB
 // normal result budget, so extensions belong behind one-section requests.
+const derivedGraphCapabilitySections=[
+ ['graph_grid_cost_stress','okx.research.graph-grid-cost-stress/v1'],
+ ['graph_grid_oos_cost_stress','okx.research.graph-grid-oos-cost-stress/v1'],
+ ['graph_grid_oos_temporal_attribution','okx.research.graph-grid-oos-temporal/v1'],
+ ['graph_grid_oos_multi_period_robustness','okx.research.graph-grid-oos-multi-period/v1'],
+ ['graph_grid_anchor_transfer','okx.research.graph-grid-anchor-transfer/v1'],
+] as const;
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
@@ -1190,7 +1197,8 @@ for(const [section,result] of [
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
-     'economics','source_evidence'],section_count:25,trading_authority:false}],
+     'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
+   section_count:30,trading_authority:false}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1209,10 +1217,28 @@ for(const [section,result] of [
      gates:['and','or'],targets:'one_true_or_false_pair_weight_bps_0_to_10000_total_each',
      missing_policy:'unknown_holds_existing_positions',
      available_result_views:['summary','trades','equity','export'],trading_authority:false}}],
+ ...derivedGraphCapabilitySections.map(([name,version])=>[name,{
+   schema:'okx.research.capability-section/v1',section:name,descriptor:{
+     action:name,version,available_result_views:['summary','variants','export'],
+     lifecycle:{submit:name,status:'status',result:'result',export:{action:'result',view:'export'},
+       required_fields:{status:['job_id'],result:['job_id','limit']},result_limit:{min:1,max:50},
+       source_reference_from_status:{job_id:'id',result_id:'artifact',required_state:'completed'}},
+     historical_publication_verified:false,statistical_significance_verified:false,
+     trading_authority:false,
+   },
+ }] as const),
 ] as const){
  let observedSection:string|undefined;
+ let observedRequestId:string|undefined;
+ let observedOwner:string|undefined;
+ let observedOperation:string|undefined;
+ let dispatches=0;
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
    const request=JSON.parse(String(init.body));
+   dispatches++;
+   observedRequestId=request.request_id;
+   observedOwner=request.target_owner;
+   observedOperation=request.operation?.type;
    observedSection=request.operation?.request?.section;
    return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
      status:'completed',quality:'FRESH',warnings:[],result});
@@ -1223,15 +1249,50 @@ for(const [section,result] of [
  const body=await response.json() as any;
  const projected=body.result?.structuredContent;
  const projectionBytes=new TextEncoder().encode(JSON.stringify(projected)).byteLength;
- if(body.error||observedSection!==section||projected?.status!=='completed'||
+ if(body.error||body.id!==501||dispatches!==1||observedSection!==section||
+    observedOwner!=='research'||observedOperation!=='research'||
+    typeof observedRequestId!=='string'||projected?.request_id!==observedRequestId||
+    projected?.status!=='completed'||
     projected?.data?.schema!==result.schema||projectionBytes>12_288||
     JSON.stringify(projected).includes('RESPONSE_BUDGET_EXCEEDED'))
    throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
+ if(section==='overview'&&
+    (projected.data.section_count!==30||
+     derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))))
+   throw Error('Derived Research capability sections were not discoverable in the overview');
+ if(derivedGraphCapabilitySections.some(([name])=>name===section)){
+   const descriptor=projected.data.descriptor;
+   if(descriptor?.action!==section||
+      descriptor?.version!==derivedGraphCapabilitySections.find(([name])=>name===section)?.[1]||
+      JSON.stringify(descriptor?.available_result_views)!==JSON.stringify(['summary','variants','export'])||
+      descriptor?.lifecycle?.status!=='status'||descriptor?.lifecycle?.result!=='result'||
+      descriptor?.lifecycle?.export?.view!=='export'||descriptor?.trading_authority!==false)
+     throw Error(`Derived Research ${section} recipe lost typed, read-only lifecycle details`);
+   if(JSON.stringify(descriptor?.lifecycle?.required_fields)!==
+        JSON.stringify({status:['job_id'],result:['job_id','limit']})||
+      descriptor?.lifecycle?.result_limit?.min!==1||descriptor?.lifecycle?.result_limit?.max!==50||
+      JSON.stringify(descriptor?.lifecycle?.source_reference_from_status)!==
+        JSON.stringify({job_id:'id',result_id:'artifact',required_state:'completed'})||
+      descriptor?.historical_publication_verified!==false||
+      descriptor?.statistical_significance_verified!==false)
+     throw Error(`Derived Research ${section} recipe overclaims provenance or lacks required read fields`);
+ }
  if(section==='retention'&&
     projected?.data?.descriptor?.startup_orphan_sweep?.readback!==
       'retention.collect.storage.orphan_sweep')
    throw Error('P1-E2 startup orphan sweep readback descriptor lost across MCP');
 }
+// An unknown future section is rejected by the public Edge schema before
+// dispatch. No fabricated native capability, guessed recipe or runtime read.
+const unknownCapabilitySection=await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:502,method:'tools/call',
+  params:{name:'research',arguments:{action:'capabilities',section:'PRIVATE_UNSUPPORTED_SECTION'}}})
+}),{} as any,ctx);
+const unknownCapabilityBody=await unknownCapabilitySection.json() as any;
+if(unknownCapabilityBody.id!==502||unknownCapabilityBody.error?.code!==-32602||
+ unknownCapabilityBody.error?.data?.field_path!=='section'||
+ JSON.stringify(unknownCapabilityBody).includes('PRIVATE_UNSUPPORTED_SECTION'))
+ throw Error('Unsupported Research capability section must fail before runtime without echoing values');
 console.log('research_bounded_capabilities_overview_and_section_mcp_projection PASS');
 
 // Worker MCP mutation routes through an in-memory DO with NO exchange access.

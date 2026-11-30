@@ -211,11 +211,29 @@ const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economic
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','retention','strategy_ids','graph_backtest',
- 'graph_grid','compare_results','joint_analysis','joint_graph_study',
+ 'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
+ 'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
+ 'graph_grid_anchor_transfer','compare_results','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
  'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
+const capabilitiesBranch=ACTION_SCHEMAS.research.find((branch:any)=>
+ branch.properties?.action?.const==='capabilities');
+fail(capabilitySections.length===31&&new Set(capabilitySections).size===31&&
+ JSON.stringify(capabilitiesBranch?.properties?.section?.enum)===JSON.stringify(capabilitySections),
+ 'Exactly 30 typed on-demand Research sections plus overview, no duplicate or unlisted names');
+const deepGraphSections=['graph_grid_cost_stress','graph_grid_oos_cost_stress',
+ 'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
+ 'graph_grid_anchor_transfer'];
+for(const section of deepGraphSections){
+ fail(ACTION_SCHEMAS.research.some((branch:any)=>branch.properties?.action?.const===section),
+  `${section} discovery must describe an executable strict native action`);
+ fail(validTool('research',{action:'capabilities',section})&&
+  !validTool('research',{action:'capabilities',section,idempotency_key:'frozen123'}),
+  `${section} on-demand capability is read-only and cannot accept mutation arguments`);
+}
+fail(PUBLIC_TOOLS.length===13,'Research discovery cannot add public MCP tools');
 fail(validTool('research',{action:'capabilities'}),
  'Legacy full Research capabilities remains valid');
 for(const section of capabilitySections)fail(
@@ -223,6 +241,9 @@ for(const section of capabilitySections)fail(
  `Named Research capabilities section ${section} accepted`);
 for(const bad of [
  {action:'capabilities',section:'all'},
+ {action:'capabilities',section:'graph_grid_cost_stress_export'},
+ {action:'capabilities',section:'GRAPH_GRID_OOS_COST_STRESS'},
+ {action:'capabilities',section:'graph_grid_anchor_transfer/../../finance'},
  {action:'capabilities',section:'../source_evidence'},
  {action:'capabilities',section:12},
  {action:'capabilities',section:null},
@@ -1588,8 +1609,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.406',
- 'P1-D1 model-visible joint-gate portfolio contract requires a new MCP release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.407',
+ 'P1 discovery extension requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
