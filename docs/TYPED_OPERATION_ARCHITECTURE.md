@@ -160,6 +160,27 @@ only a successfully published and verified result may be completed. The
 published result's hashes prove artifact integrity within their verification
 scope, not the full network or request history.
 
+### Research retention: operation-specific receipts
+
+Research alone owns `research.retention` and its `inspect`, `pin`, `unpin`
+and `collect` variants.
+Their catalog receipts, aggregate counts and SHA-storage observations must
+have finite, operation-specific Rust DTOs inside that owner. Convert those
+DTOs to JSON **once at the existing Research response boundary**, not during
+SQL admission, retention graph traversal or immutable-file deletion. Do not
+introduce a shared cross-owner registry or a second retention controller.
+
+Keep existing public `okx.research.retention/v1`,
+`okx.research.retention-collection/v1`,
+`okx.research.retention-stats/v1` and
+`okx.research.sha-payload-storage/v1` and nested
+`okx.research.startup-orphan-sweep/v1` wire shapes exactly: field names,
+numeric counts, nullable result/decision/expiry fields, finite reason codes
+and bounded failure responses. `collect(dry_run=true)` only reports planned
+work, with zero collected/removed counts and `side_effects: none`; real
+collection remains confined to Research catalog and immutable evidence.
+No receipt grants trading authority or changes Engine, CONTROL or Edge access.
+
 ### Independent Research export proof
 
 The existing native Research export returns separate, bounded verification

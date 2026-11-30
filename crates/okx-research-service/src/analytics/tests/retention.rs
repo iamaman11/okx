@@ -51,6 +51,212 @@ async fn collect(service: &AnalyticsService, dry_run: bool, limit: u16) -> Resul
     .await
 }
 
+#[test]
+fn retention_storage_dto_preserves_available_and_unavailable_wire_variants() {
+    use super::retention_dto::RetentionStorageStats;
+
+    let completed = StartupOrphanSweep::Completed { removed_files: 3 };
+    let available = RetentionStorageStats::available(
+        okx_research::ArtifactStorageStats {
+            used_bytes: 57,
+            max_bytes: 1024,
+            evidence_files: 2,
+            source_files: 1,
+        },
+        &completed,
+    );
+    let available = serde_json::to_value(available).unwrap();
+    assert_eq!(
+        available,
+        json!({
+            "schema":"okx.research.sha-payload-storage/v1",
+            "available":true,
+            "used_bytes":57,
+            "max_bytes":1024,
+            "evidence_files":2,
+            "source_files":1,
+            "scope":"research_evidence_and_source_cache_regular_file_lengths_only",
+            "orphan_sweep":{
+                "schema":"okx.research.startup-orphan-sweep/v1",
+                "status":"COMPLETED",
+                "removed_files":3,
+                "reason_code":null,
+                "scope":"research_evidence_json_only",
+            },
+        })
+    );
+    assert!(available["orphan_sweep"].get("reason_code").is_some());
+    assert!(available["orphan_sweep"]["reason_code"].is_null());
+
+    let deferred = StartupOrphanSweep::Deferred {
+        reason_code: "RESEARCH_ORPHAN_READ_BUDGET",
+    };
+    let unavailable = serde_json::to_value(RetentionStorageStats::unavailable(&deferred)).unwrap();
+    assert_eq!(
+        unavailable,
+        json!({
+            "schema":"okx.research.sha-payload-storage/v1",
+            "available":false,
+            "reason_code":"RESEARCH_STORAGE_STATS_UNAVAILABLE",
+            "orphan_sweep":{
+                "schema":"okx.research.startup-orphan-sweep/v1",
+                "status":"DEFERRED",
+                "removed_files":0,
+                "reason_code":"RESEARCH_ORPHAN_READ_BUDGET",
+                "scope":"research_evidence_json_only",
+            },
+        })
+    );
+    for key in ["scope", "used_bytes", "max_bytes", "evidence_files", "source_files"] {
+        assert!(unavailable.get(key).is_none(), "{key} must be absent on error");
+    }
+}
+
+#[test]
+fn retention_collection_dto_preserves_empty_dry_and_live_wire_without_authority() {
+    use super::retention_dto::{
+        RetentionCatalogStats, RetentionCollectionCounts, RetentionCollectionReceipt,
+        RetentionStorageStats,
+    };
+
+    let catalog = RetentionCatalogStats::new(1, 2);
+    let storage = RetentionStorageStats::available(
+        okx_research::ArtifactStorageStats {
+            used_bytes: 20,
+            max_bytes: 100,
+            evidence_files: 2,
+            source_files: 0,
+        },
+        &StartupOrphanSweep::Completed { removed_files: 0 },
+    );
+    let expected_catalog = json!({
+        "schema":"okx.research.retention-stats/v1",
+        "pinned_jobs":1,
+        "retained_result_jobs":2,
+        "pin_quota":1024,
+        "retention_days":7,
+        "trading_authority":false,
+    });
+    let expected_storage = json!({
+        "schema":"okx.research.sha-payload-storage/v1",
+        "available":true,
+        "used_bytes":20,
+        "max_bytes":100,
+        "evidence_files":2,
+        "source_files":0,
+        "scope":"research_evidence_and_source_cache_regular_file_lengths_only",
+        "orphan_sweep":{
+            "schema":"okx.research.startup-orphan-sweep/v1",
+            "status":"COMPLETED",
+            "removed_files":0,
+            "reason_code":null,
+            "scope":"research_evidence_json_only",
+        },
+    });
+    for dry_run in [true, false] {
+        let receipt = RetentionCollectionReceipt::new(
+            dry_run,
+            8,
+            RetentionCollectionCounts::default(),
+            catalog.clone(),
+            storage.clone(),
+        );
+        let wire = serde_json::to_value(receipt).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "schema":"okx.research.retention-collection/v1",
+                "dry_run":dry_run,
+                "limit":8,
+                "retention_days":7,
+                "expired_jobs":0,
+                "collected_jobs":0,
+                "planned_artifacts":0,
+                "removed_artifacts":0,
+                "examined_catalog_roots":0,
+                "catalog":expected_catalog,
+                "storage":expected_storage,
+                "side_effects":"none",
+                "trading_authority":false,
+            })
+        );
+        assert!(wire.get("operation").is_none());
+    }
+}
+
+#[test]
+fn retention_collection_dto_preserves_nonempty_preview_and_live_side_effect_contract() {
+    use super::retention_dto::{
+        RetentionCatalogStats, RetentionCollectionCounts, RetentionCollectionReceipt,
+        RetentionStorageStats,
+    };
+
+    let catalog = RetentionCatalogStats::new(0, 2);
+    let storage = RetentionStorageStats::unavailable(&StartupOrphanSweep::Deferred {
+        reason_code: "RESEARCH_ORPHAN_GRAPH_NODE_LIMIT",
+    });
+    for dry_run in [true, false] {
+        let counts = RetentionCollectionCounts {
+            expired_jobs: 1,
+            collected_jobs: if dry_run { 0 } else { 1 },
+            planned_artifacts: 2,
+            removed_artifacts: if dry_run { 0 } else { 2 },
+            examined_catalog_roots: 3,
+        };
+        let wire = serde_json::to_value(RetentionCollectionReceipt::new(
+            dry_run,
+            16,
+            counts,
+            catalog.clone(),
+            storage.clone(),
+        ))
+        .unwrap();
+        let side_effects = if dry_run {
+            "none"
+        } else {
+            "research_catalog_and_immutable_evidence_only"
+        };
+        assert_eq!(
+            wire,
+            json!({
+                "schema":"okx.research.retention-collection/v1",
+                "dry_run":dry_run,
+                "limit":16,
+                "retention_days":7,
+                "expired_jobs":1,
+                "collected_jobs":if dry_run {0} else {1},
+                "planned_artifacts":2,
+                "removed_artifacts":if dry_run {0} else {2},
+                "examined_catalog_roots":3,
+                "catalog":{
+                    "schema":"okx.research.retention-stats/v1",
+                    "pinned_jobs":0,
+                    "retained_result_jobs":2,
+                    "pin_quota":1024,
+                    "retention_days":7,
+                    "trading_authority":false,
+                },
+                "storage":{
+                    "schema":"okx.research.sha-payload-storage/v1",
+                    "available":false,
+                    "reason_code":"RESEARCH_STORAGE_STATS_UNAVAILABLE",
+                    "orphan_sweep":{
+                        "schema":"okx.research.startup-orphan-sweep/v1",
+                        "status":"DEFERRED",
+                        "removed_files":0,
+                        "reason_code":"RESEARCH_ORPHAN_GRAPH_NODE_LIMIT",
+                        "scope":"research_evidence_json_only",
+                    },
+                },
+                "side_effects":side_effects,
+                "trading_authority":false,
+            })
+        );
+        assert!(wire.get("operation").is_none());
+        assert_eq!(wire["trading_authority"], false);
+    }
+}
+
 #[tokio::test]
 async fn retention_dry_run_never_mutates_catalog_or_sha_evidence() {
     let (directory, service) = artifact_job_fixtures::service();
@@ -69,6 +275,10 @@ async fn retention_dry_run_never_mutates_catalog_or_sha_evidence() {
 
     let preview = collect(&service, true, 10).await.unwrap();
     assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["schema"], "okx.research.retention-collection/v1");
+    assert_eq!(preview["side_effects"], "none");
+    assert_eq!(preview["trading_authority"], false);
+    assert!(preview.get("operation").is_none());
     let after = service.jobs.get(&id).unwrap();
     assert_eq!(after.artifact, before.artifact);
     assert!(service.artifacts.read_evidence(&root).is_ok());
@@ -76,6 +286,12 @@ async fn retention_dry_run_never_mutates_catalog_or_sha_evidence() {
 
     let retired = collect(&service, false, 10).await.unwrap();
     assert_eq!(retired["dry_run"], false);
+    assert_eq!(
+        retired["side_effects"],
+        "research_catalog_and_immutable_evidence_only"
+    );
+    assert_eq!(retired["trading_authority"], false);
+    assert!(retired.get("operation").is_none());
     assert!(service.jobs.get(&id).unwrap().artifact.is_none());
     assert!(service.artifacts.read_evidence(&root).is_err());
     assert!(service.artifacts.read_evidence(&leaf).is_err());
