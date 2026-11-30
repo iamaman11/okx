@@ -227,7 +227,7 @@ fn check_periods(
         total_target_bars = total_target_bars
             .checked_add(range.expected_bars)
             .ok_or("PORTFOLIO_ANCHOR_TRANSFER_WORK_LIMIT")?;
-        if count > MAX_TARGET_BARS || count < MIN_SCORED_BARS {
+        if !(MIN_SCORED_BARS..=MAX_TARGET_BARS).contains(&count) {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_LIMIT".into());
         }
         let mut warmup = 0usize;

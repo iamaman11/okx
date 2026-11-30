@@ -179,6 +179,7 @@ fn weights(primary: u16, secondary: u16) -> (PortfolioSignalWeights, PortfolioSi
     )
 }
 
+#[allow(clippy::too_many_arguments)] // Explicit independent fixture inputs.
 fn anchor_request(
     key: &str,
     first: JointPinnedPort,
