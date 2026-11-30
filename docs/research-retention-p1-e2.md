@@ -4,9 +4,8 @@ Parent architecture and already accepted P1-E1 contract: [Research retention](re
 Governing feature plan: [#537](https://github.com/iamaman11/okx/issues/537).
 Physical evidence register: [P1-E2 acceptance](acceptance/537/research-retention-p1-e2.md).
 
-**Status: PENDING code CI, Windows Research installation and physical acceptance.**
-This document describes the P1-E2 scope. It does not revise P1-E1's previously
-accepted `inspect | pin | unpin | collect` behavior or claim a deployed feature.
+**Status: ACCEPTED — merged and physically validated, 2026-11-30 UTC.**
+The [sanitized P1-E2 acceptance summary](https://github.com/iamaman11/okx/issues/537#issuecomment-7268761645) records the canonical code, Windows Research-only installation, live Edge readback, isolated release canary and unchanged Engine identity. P1-E1's existing `inspect | pin | unpin | collect` request schema remains unchanged.
 
 ## One Research owner, two responsibilities
 
@@ -127,8 +126,4 @@ protocol, a general repair command, or proof that production can safely
 delete any particular user's historic result. Proof must be against
 synthetic disposable orphans and independently checked retained roots.
 
-Physical acceptance requires exact-tree Windows Research Ready CI, a
-Research-only CONTROL installation and restart, authenticated Edge
-read-only regression, file-byte witnesses, and independent before/after
-Engine process identity. The evidence register remains PENDING until those
-events have actually been observed.
+These acceptance steps are now **PASS**: exact-tree [Windows Research Ready CI](https://github.com/iamaman11/okx/actions/runs/46350359489), a [Research-only CONTROL installation](https://github.com/iamaman11/okx/issues/12#issuecomment-7268722889), [isolated release-executable file-byte witness](https://github.com/iamaman11/okx/pull/731#issuecomment-7268698421), authenticated Edge read-only regression and independent unchanged Engine identity. See the [acceptance register](acceptance/537/research-retention-p1-e2.md) for public evidence and explicit limits. The tests do not establish byte-for-byte identity of the Engine financial SQLite database.
