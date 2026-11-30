@@ -1013,7 +1013,7 @@ fn research_capabilities() -> Value {
             "oos":{"split":graph_oos_split,"selection":graph_oos_selection,
                 "train_hash_independent_of_holdout":true,"test_ledger":"fresh_on_holdout",
                 "holdout_causal_context":"closed_train_prefix_only"},
-            "grid_selection":"not_available_for_graph_backtest","trading_authority":false
+            "grid_selection":"none","trading_authority":false
         },
         "graph_grid":{
             "action":"graph_grid","version":"okx.research.graph-grid/v2",
@@ -1081,7 +1081,7 @@ fn research_capabilities() -> Value {
             "native_warmup":"each_independent_graph_on_own_closed_grid_before_join",
             "summary_native_warmup_fields":["primary_graph_native_warmup_bars","secondary_graph_native_warmup_bars"],
             "native_signal_unavailable":"null_during_native_warmup_or_missing_graph_value_never_converted_to_false",
-            "joined_signal_unavailable":"null_when_any_gate_operand_unknown;secondary_join_gap_has_typed_reason",
+            "joined_signal_unavailable":"null_on_unknown_typed_join_gap",
             "primary_and_secondary_signal_units":"boolean_or_event_only",
             "available_result_views":["summary","export"],
             "first_page_sample_rows_max":50,
@@ -1094,11 +1094,8 @@ fn research_capabilities() -> Value {
         },
         "portfolio_backtest":portfolio_backtest_capabilities,
         "portfolio_anchor_transfer":{
-            "action":"portfolio_anchor_transfer",
             "version":portfolio_anchor_transfer::ROOT_SCHEMA,
-            "anchor_kind":"portfolio_validation",
-            "targets":[2,4],"fixed_last_fold_winner":true,
-            "fresh_cash_each":true,"historical_publication_verified":false,
+            "targets":[2,4],"frozen":true,
             "trading_authority":false,
         },
         "pair_residual_study":{
@@ -1114,7 +1111,7 @@ fn research_capabilities() -> Value {
                 "sensitivity_walk_forward_v1",
                 "lagged_return_ols_v1"
             ],
-            "beta":"explicit_finite_caller_assumption_abs_max_1000_not_hedge_ratio_fit",
+            "beta":"fixed_abs_le_1000_no_fit",
             "ols":"single_train_prefix_fit_frozen_holdout_no_future_leakage",
             "train_fraction_bps":{"min":5000,"max":9000,"example":7000},
             "train_min_valid_pairs":30,
@@ -1143,7 +1140,7 @@ fn research_capabilities() -> Value {
             "secondary_return_unit":"ratio",
             "residual_unit":"ratio",
             "join_policy":"exact_closed_only_no_asof_or_cross_timeframe_resampling",
-            "missing":"first_bar_and_prev_or_current_source_gap_are_null_no_backfill",
+            "missing":"null_on_bar_or_gap_no_fill",
             "max_total_source_bars":1000000,
             "available_result_views":["summary","export"],
             "first_page_sample_rows_max":50,

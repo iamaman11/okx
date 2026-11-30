@@ -245,6 +245,34 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (Str
     (job_id, artifact)
 }
 
+// A Completed job is persisted before the asynchronous Research runner
+// releases its exclusive SQLite handle. On Windows this must be drained
+// before attempting to remove a fixture directory. Retrying the OS's
+// transient sharing-violation is the established Research-test convention.
+async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if service.begin_drain().await.unwrap().active_jobs == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("research drain");
+    drop(service);
+    for attempt in 0..20 {
+        match std::fs::remove_dir_all(&directory) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && attempt < 19 => {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(error) => panic!("cleanup {}: {error}", directory.display()),
+        }
+    }
+}
+
 async fn anchor(
     service: &AnalyticsService,
     key: &str,
@@ -429,8 +457,7 @@ async fn two_later_pairs_freeze_last_train_winner_even_when_eth_wins_in_target()
         false
     );
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(temp).unwrap();
+    cleanup(temp, service).await;
 }
 
 #[tokio::test]
@@ -516,8 +543,7 @@ async fn four_unequal_later_periods_have_independent_cash_and_no_future_suffix_l
         after["computed"]["targets"][3]
     );
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(temp).unwrap();
+    cleanup(temp, service).await;
 }
 
 #[tokio::test]
@@ -604,8 +630,7 @@ async fn foreign_overlap_and_tampered_sha_or_anchor_root_are_refused_before_work
             .is_err()
     );
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(temp).unwrap();
+    cleanup(temp, service).await;
 }
 
 #[tokio::test]
@@ -664,8 +689,7 @@ async fn inherited_microlot_fee_slippage_repeats_closed_form_money_oracle() {
         assert_eq!(fill["fee_exact"], "18.43142975");
     }
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(temp).unwrap();
+    cleanup(temp, service).await;
 }
 
 #[tokio::test]
@@ -735,6 +759,5 @@ async fn signed_trade_and_equity_pagination_rejects_forged_cursor() {
     assert_eq!(trades["view"], "trades");
     assert!(trades["total_rows"].as_u64().unwrap() >= 2);
     assert!(transport.routes.lock().unwrap().is_empty());
-    drop(service);
-    std::fs::remove_dir_all(temp).unwrap();
+    cleanup(temp, service).await;
 }

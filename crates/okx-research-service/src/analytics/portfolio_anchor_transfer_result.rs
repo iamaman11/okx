@@ -693,7 +693,12 @@ mod tests {
             report["selected_id"] = json!("S".repeat(32));
             report["cash_return_fraction"] = json!(0.0);
             for label in ["selected_summary", "buy_hold_summary"] {
-                for field in ["final_nav_exact", "net_pnl_exact", "fees_exact", "turnover_exact"] {
+                for field in [
+                    "final_nav_exact",
+                    "net_pnl_exact",
+                    "fees_exact",
+                    "turnover_exact",
+                ] {
                     report[label][field] = json!(long_exact);
                 }
                 report[label]["trades"] = json!(32_768);
@@ -731,7 +736,8 @@ mod tests {
             "view":"summary",
             "metadata":metadata("j".repeat(64).as_str(),"r".repeat(71).as_str(),Some(u64::MAX),&root),
             "anchor":root["anchor"],
-            "transfer":display,"side_effects":"none", "trading_authority":false,
+            "transfer":display,"semantic_reexecution_verified":false,
+            "side_effects":"none", "trading_authority":false,
             "next_cursor":null,
         }))
         .unwrap();
