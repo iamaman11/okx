@@ -5365,7 +5365,8 @@ mod joint_gate_portfolio_backtest_contract_tests {
 
     #[test]
     fn joint_gate_portfolio_prequeue_rejects_invalid_economics_and_sources() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        type CaseMutation = Box<dyn Fn(&mut Value)>;
+        let cases: Vec<(&str, CaseMutation)> = vec![
             (
                 "targets.on_true:OUT_OF_RANGE",
                 Box::new(|v| v["targets"]["on_true"]["primary_bps"] = json!(10_001)),
