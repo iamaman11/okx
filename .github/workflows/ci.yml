@@ -38,6 +38,11 @@ permissions:
   pull-requests: read
   actions: read
 
+# PR jobs can restore trusted compiler objects but cannot write cache entries
+# even if a future cache client regresses its READ_ONLY setting. Only the
+# explicit trusted-main prime job receives a writable cache token.
+cache-mode: read
+
 jobs:
   dependency-audit:
     name: dependency-audit
@@ -857,6 +862,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      # sccache cannot reuse incremental rustc objects; match trusted seed.
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -876,6 +883,34 @@ jobs:
           shared-key: trading-engine-tests-windows
           cache-workspace-crates: true
           save-if: false
+
+      - name: Export Windows test PR cache runtime credentials
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        id: windows-test-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable read-only Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $expected = '${{ github.event.pull_request.head.sha }}'
+          if ($expected -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $expected -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${expected}^{tree}").Trim()) {
+            throw 'UNTRUSTED_TEST_SCCACHE_READER'
+          }
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-test-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_ONLY' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
 
       # The Rust finance collector executes the retained workerd transport
       # witness via Node (Miniflare + esbuild). Its locked dependencies must
@@ -957,6 +992,25 @@ jobs:
             foreach ($group in $report.stages | Where-Object { $_.stage -eq 'libtest' }) {
               "- $($group.package) / $($group.group): $($group.wall_ms) ms" >> $env:GITHUB_STEP_SUMMARY
             }
+            # Four reviewed fixtures each carry nine validated phase timings.
+            # Print only bounded, finite labels and milliseconds, never raw
+            # libtest output, request bodies, account identifiers or secrets.
+            $clockReceipts = @($report.clock_sensitive_phase_timings)
+            if ($clockReceipts.Count -gt 0) {
+              'Clock-sensitive phase durations (diagnostic only):' >> $env:GITHUB_STEP_SUMMARY
+              foreach ($receipt in $clockReceipts | Select-Object -First 4) {
+                $fixture = [string]$receipt.test
+                if ($fixture -cnotmatch '^[a-z0-9_]{1,64}$') { continue }
+                foreach ($phase in @($receipt.phases) | Select-Object -First 9) {
+                  $label = [string]$phase.phase
+                  $elapsed = $phase.wall_ms -as [long]
+                  if ($label -cmatch '^[a-z0-9_]{1,48}$' -and
+                      $null -ne $elapsed -and $elapsed -ge 0 -and $elapsed -le 180000) {
+                    "- $fixture / ${label}: $elapsed ms" >> $env:GITHUB_STEP_SUMMARY
+                  }
+                }
+              }
+            }
             if ($report.overall -eq 'FAIL') {
               $diagnostics = @()
               foreach ($witness in @($report.failed_witnesses) | Select-Object -First 12) {
@@ -985,6 +1039,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Windows test compiler cache statistics
+        if: always() && steps.windows-test-sccache.outcome == 'success'
+        continue-on-error: true # Cache diagnostics never replace financial evidence.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_TEST_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
+
   trading_engine_isolation_windows:
     # Parallel Full/Engine proof: real Windows process, SQLite and MCP
     # isolation tests are independent from the financial property collector.
@@ -996,6 +1059,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1011,6 +1075,33 @@ jobs:
           shared-key: trading-engine-tests-windows
           cache-workspace-crates: true
           save-if: false
+      - name: Export Windows test PR cache runtime credentials
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        id: windows-test-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable read-only Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $expected = '${{ github.event.pull_request.head.sha }}'
+          if ($expected -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $expected -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${expected}^{tree}").Trim()) {
+            throw 'UNTRUSTED_TEST_SCCACHE_READER'
+          }
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-test-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_ONLY' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
       - name: Summarize independent isolation owner
         shell: pwsh
         run: |
@@ -1145,6 +1236,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Windows test compiler cache statistics
+        if: always() && steps.windows-test-sccache.outcome == 'success'
+        continue-on-error: true # Cache diagnostics never replace isolation witnesses.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_TEST_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
+
   trading_engine_regressions_windows:
     # The Windows aggregate requires every suite in this matrix. Clippy runs
     # after Host tests on its existing runner, without extra Engine jobs.
@@ -1159,6 +1259,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1175,6 +1276,34 @@ jobs:
           shared-key: trading-engine-tests-windows
           cache-workspace-crates: true
           save-if: false
+
+      - name: Export Windows test PR cache runtime credentials
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        id: windows-test-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable read-only Windows test compiler cache
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $expected = '${{ github.event.pull_request.head.sha }}'
+          if ($expected -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $expected -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${expected}^{tree}").Trim()) {
+            throw 'UNTRUSTED_TEST_SCCACHE_READER'
+          }
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-test-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_ONLY' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
 
       - name: Strategy Core and Research owner regressions on full Windows
         if: matrix.suite == 'research'
@@ -1430,6 +1559,15 @@ jobs:
           path: ${{ runner.temp }}\k9-native-evidence.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Windows test compiler cache statistics
+        if: always() && steps.windows-test-sccache.outcome == 'success'
+        continue-on-error: true # Rust regression coverage stays authoritative.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_TEST_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
 
   research_ipc_windows:
     # The ten real Windows child-process tests and the ignored live MCP/DO/WSS
@@ -2458,6 +2596,9 @@ jobs:
         # both expensive Windows profiles as an accidental fallback.
         profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '["tests"]' || inputs.cache_profile == 'release' && '["release"]' || inputs.cache_profile == 'research' && '["research"]' || inputs.cache_profile == 'both' && '["tests","release"]' || '[]') }}
     runs-on: windows-latest
+    # This entire job is reachable only from explicitly dispatched, already
+    # accepted main with a matching PR tree. Every other job is cache-read-only.
+    cache-mode: write
     env:
       # Cargo rejects an empty profile debug value, even during `--release`.
       # These valid test/dev settings do not override the release profile.
@@ -2477,6 +2618,11 @@ jobs:
           if ('${{ github.ref }}' -cne 'refs/heads/main' -or
               (git rev-parse HEAD).Trim() -cne '${{ github.sha }}' -or
               @(git status --porcelain).Count -ne 0) { throw 'UNTRUSTED_CACHE_SEED_CHECKOUT' }
+      - name: Match non-incremental Windows test compiler cache keys
+        if: matrix.profile == 'tests'
+        shell: pwsh
+        run: |
+          'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
@@ -2489,6 +2635,40 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
+      - name: Export trusted Windows test cache runtime credentials
+        if: matrix.profile == 'tests'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned trusted Windows test compiler cache
+        if: matrix.profile == 'tests'
+        id: prime-test-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable trusted main Windows test compiler cache writer
+        if: matrix.profile == 'tests'
+        shell: pwsh
+        run: |
+          $mainHead = '${{ github.sha }}'
+          if ('${{ github.event_name }}' -cne 'workflow_dispatch' -or
+              '${{ github.ref }}' -cne 'refs/heads/main' -or
+              '${{ matrix.profile }}' -cne 'tests' -or
+              '${{ inputs.prime_windows_cargo_cache }}' -cne 'true' -or
+              '${{ needs.component_impact.outputs.build_required }}' -cne 'false' -or
+              '${{ needs.component_impact.outputs.reason }}' -cne 'merged tree exactly matches successful PR head tree' -or
+              $mainHead -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $mainHead -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${mainHead}^{tree}").Trim() -or
+              @(git status --porcelain).Count -ne 0) {
+            throw 'UNTRUSTED_TEST_SCCACHE_WRITER'
+          }
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-test-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_WRITE' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
       - name: Export trusted Windows release cache runtime credentials
         if: matrix.profile == 'release'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
@@ -2548,11 +2728,19 @@ jobs:
           'SCCACHE_GHA_VERSION=okx-research-sccache-v1' >> $env:GITHUB_ENV
           'SCCACHE_GHA_RW_MODE=READ_WRITE' >> $env:GITHUB_ENV
           'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
-      - name: Seed only missing Windows debug/test outputs from trusted main
-        if: matrix.profile == 'tests' && steps.prime-cache.outputs.cache-hit != 'true'
+      - name: Prime Windows debug/test compiler cache from trusted main
+        if: matrix.profile == 'tests'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # An exact rust-cache hit otherwise elides every rustc invocation,
+          # yielding no sccache objects. Rebuild on this disposable runner in
+          # the SAME target/ directory used by PR readers; a temp target path
+          # would alter build-script and rustc fingerprints and defeat parity.
+          if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
+            cargo clean
+            if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_TEST_CLEAN_FAILED' }
+          }
           cargo clippy --locked -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-trade-execution --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_CLIPPY_BUILD_FAILED' }
           cargo test --locked --no-run --all-targets -p okx-trading-engine -p okx-trade-execution -p okx-host-controller -p okx-host-launcher -p okx-strategy-core -p okx-research -p okx-research-service
@@ -2564,16 +2752,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_COLLECTOR_BUILD_FAILED' }
           cargo test --locked --no-run -p okx-native-finance-check
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_COLLECTOR_LIBTEST_BUILD_FAILED' }
+          # Isolation / regression runners compile these Research-owned test
+          # binaries with narrower features than the broad all-targets seed.
+          # Prime their actual graph as well; do not run their timed witnesses.
+          cargo build --locked -p okx-research-service --bin okx-research-service --features test-isolated-singleton
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_ISOLATED_BIN_FAILED' }
+          cargo build --locked -p okx-research-service --bin okx-research-load-fixture --features test-fixture
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_LOAD_BIN_FAILED' }
+          cargo test --locked --no-run -p okx-research-service --lib
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_LIBTEST_FAILED' }
+          cargo test --locked --no-run -p okx-research-service --test ipc_process
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RESEARCH_IPCTEST_FAILED' }
+          cargo test --locked --no-run -p okx-trading-engine --lib
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_ENGINE_LIBTEST_FAILED' }
       - name: Prime Windows release compiler cache from trusted main
         if: matrix.profile == 'release'
         shell: pwsh
         run: |
-          # On a Cargo miss, build in the ordinary target directory so the
-          # original rust-cache seed still saves fresh release fingerprints.
-          # Only an exact hit needs a cold target to force compiler invocations
-          # for the separately requested sccache object-cache prime.
+          # A rust-cache exact hit already contains release outputs. Clear only
+          # this ephemeral runner's release build files to force sccache reads
+          # and writes with the same default target path as PR release builds.
           if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
-            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'okx-release-sccache-seed'
+            cargo clean --release
+            if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_CLEAN_FAILED' }
+          }
+          # Seed the exact standalone Engine PR package/feature selection first.
+          # Building all four owners together also enables Research-specific
+          # dependency features, so the resulting compiler-cache keys can
+          # differ from the separate Engine-only release invocation.
+          cargo build --locked --release -p okx-trading-engine --timings
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_ENGINE_ONLY_BUILD_FAILED' }
+          # Non-acceptance telemetry for this exact Engine-only selection,
+          # before the four-owner build can change the aggregate counters.
+          try {
+            $engineStats = @(& sccache --show-stats --stats-format=json 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+              "ENGINE_ONLY_RELEASE_CACHE_STATS=$($engineStats -join '')" | Out-Host
+            } else {
+              Write-Host 'ENGINE_ONLY_RELEASE_CACHE_STATS_UNAVAILABLE'
+            }
+          } catch {
+            Write-Host 'ENGINE_ONLY_RELEASE_CACHE_STATS_UNAVAILABLE'
           }
           cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_BUILD_FAILED' }
@@ -2601,6 +2820,14 @@ jobs:
           "MAIN_SHA=${{ github.sha }}" >> $env:GITHUB_STEP_SUMMARY
           "CACHE_PROFILE=${{ matrix.profile }} EXACT_HIT=${{ steps.prime-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
           "FINANCIAL_TESTS=NOT_EXECUTED; RELEASE=NOT_PUBLISHED; ENGINE=NOT_INSTALLED" >> $env:GITHUB_STEP_SUMMARY
+      - name: Trusted Windows test compiler cache statistics
+        if: always() && matrix.profile == 'tests' && steps.prime-test-sccache.outcome == 'success'
+        continue-on-error: true # Observability does not change trusted cache acceptance.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'TRUSTED_TEST_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
       - name: Trusted Research compiler cache statistics
         if: always() && matrix.profile == 'research' && steps.research-sccache.outcome == 'success'
         continue-on-error: true # Cache observability must not replace trust/prime checks.

@@ -244,17 +244,19 @@ pub(super) async fn opened_market_with_public_client(
     if earliest_opening_ms > observed_ms {
         tokio::time::sleep(Duration::from_millis(earliest_opening_ms - observed_ms)).await;
     }
-    // Account capture is independently scheduled every two seconds. Wait for
-    // that *production* source owner to advance all six durable frontiers
-    // through the opening cutoff. This synchronizes to actual source evidence
-    // rather than racing the scheduler or manufacturing SQL readiness.
+    // Account capture is independently scheduled every two seconds. Each
+    // outer attempt waits for that real source owner to cover a fixed point
+    // in the original opening interval. Recomputing this point on every poll
+    // would chase the moving clock and could miss completed captures on a
+    // contended Windows runner. The production installation still performs
+    // its own fresh-cutoff validation, so this is not a readiness grant.
     let opening_until = Instant::now() + Duration::from_secs(8);
     loop {
+        let through_ms = jiff::Timestamp::now()
+            .as_millisecond()
+            .saturating_sub(1_900);
         tokio::time::timeout_at(opening_until.into(), async {
             loop {
-                let through_ms = jiff::Timestamp::now()
-                    .as_millisecond()
-                    .saturating_sub(1_900);
                 let state = match fixture
                     ._account
                     .execution
@@ -607,6 +609,26 @@ pub(super) async fn close_market(
     socket: &RecordedWsConnector,
     public: &okx_market_runtime::PublicWsHandle,
 ) {
+    // Historical callers use exactly two inventory-triggered observations.
+    close_market_after_recorded_updates(socket, public, 2).await;
+}
+
+pub(super) async fn close_market_after_recorded_updates(
+    socket: &RecordedWsConnector,
+    public: &okx_market_runtime::PublicWsHandle,
+    prior_updates: usize,
+) {
+    // The raw snapshot starts at books seqId=10. Every subsequent recorded
+    // market observation advances this same parser-owned contiguous sequence.
+    // The first Execute may need finite additional observations on slow CI;
+    // its Close must continue from the actual last parsed book frame.
+    let prior_updates = i64::try_from(prior_updates).expect("bounded recorded market updates");
+    let previous_sequence = 10_i64
+        .checked_add(prior_updates)
+        .expect("bounded previous Close books sequence");
+    let sequence = previous_sequence
+        .checked_add(1)
+        .expect("bounded next Close books sequence");
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     let mut parsed = public.subscribe_market_updates();
     socket.send_public_frame(
@@ -628,7 +650,7 @@ pub(super) async fn close_market(
     socket.send_public_frame(
         json!({"arg":{"channel":"books","instId":INSTRUMENT},"action":"update","data":[{
         "asks":[["1000","10","0","1"]],"bids":[["999.9","10","0","1"]],
-        "seqId":13,"prevSeqId":12,"ts":at}]})
+        "seqId":sequence,"prevSeqId":previous_sequence,"ts":at}]})
         .to_string(),
     );
     tokio::time::timeout(Duration::from_secs(2), async {
