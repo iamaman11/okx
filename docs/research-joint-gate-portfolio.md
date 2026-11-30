@@ -6,11 +6,15 @@ The accepted predecessor contracts are the
 [P1-B1 portfolio](acceptance/537/portfolio-backtest.md), and
 [P1-C3 source intake](research-pinned-dataset-intake.md).
 
-**P1-D1 acceptance is PENDING.** A source implementation or local test result
-does not constitute a merged canonical commit, Windows Research Ready CI,
-CONTROL Research-only installation, authenticated production Edge execution,
-or independent physical Engine inspection. See the
-[P1-D1 acceptance checklist](acceptance/537/joint-gate-portfolio-backtest.md).
+**P1-D1 code and physical acceptance: PASS, 2026-11-30 UTC.**
+[PR #727](https://github.com/iamaman11/okx/pull/727) is merged;
+[Windows Research Ready](https://github.com/iamaman11/okx/actions/runs/46341605308),
+[CONTROL Research-only installation](https://github.com/iamaman11/okx/issues/12#issuecomment-7267202240),
+[guarded Edge deployment](https://github.com/iamaman11/okx/actions/runs/46342347954)
+and [authenticated two-source AND/OR canaries](https://github.com/iamaman11/okx/issues/537#issuecomment-7267272086)
+all passed independently. See the
+[exact-tree physical acceptance](acceptance/537/joint-gate-portfolio-backtest.md)
+for receipts and economic counterfactual limitations.
 
 ## One user-visible economic experiment
 
@@ -162,9 +166,8 @@ The new immutable root uses distinct versioned schema
 target-pair provenance, train/OOS leaf artifact references and two-source
 identities, and does not change existing P1-B1 result schema. It exposes
 `result(view="summary"|"trades"|"equity"|"export")`; rows are subject to
-the existing signed cursor and limit contract. The compact public view and
-schema still require exact-tree CI and physical acceptance before being
-marked live-supported. Export semantic verification must be independently
+the existing signed cursor and limit contract. Exact-tree CI and physical
+acceptance have passed. Export semantic verification was independently
 tested against changed-future data, unknown/false conflation, nonnegative
 cash/positions and source tampering. Neither source publication time nor a
 historical venue fill can be attested by a Research model.
@@ -180,6 +183,6 @@ bounded response; it does not calculate prices or economic signals.
 real order paths, account credentials, borrowing, shorts, margin, leverage,
 funding, derivatives, FX, a second database or service, live deployment
 authority, automatic strategy selection, a new graph DSL or future-profit
-claims. An independent installed-machine Engine PID/executable SHA check
-is required before physical PASS; such a check does not by itself prove
-byte-identical financial SQLite content.
+claims. The required independent installed-machine Engine PID/executable
+SHA check passed; it does not by itself prove byte-identical financial
+SQLite content.
