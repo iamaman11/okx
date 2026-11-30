@@ -4,7 +4,7 @@ use okx_research_domain::observation_model::{
 };
 use okx_research_protocol::{analytics::MarketRequest, edge::InstrumentTypeFilter};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -208,6 +208,26 @@ pub(crate) struct Catalog {
     pub(crate) observed_at: jiff::Timestamp,
 }
 
+#[derive(Serialize)]
+struct InstrumentMatches<'a> {
+    instruments: &'a [InstrumentSpec],
+    reference_generation: &'a str,
+}
+
+#[derive(Serialize)]
+struct UniversePage<'a> {
+    schema: &'static str,
+    source: &'static str,
+    reference_generation: &'a str,
+    reference_received_at: &'a str,
+    global_ranking: bool,
+    scope: &'static str,
+    has_more: bool,
+    next_after_instrument: Option<&'a str>,
+    universe_size: usize,
+    page_count: usize,
+}
+
 pub(crate) async fn catalog(source: &dyn PublicGet) -> Result<Catalog, String> {
     let observed_at = jiff::Timestamp::now();
     let (swap, futures) = tokio::try_join!(
@@ -258,7 +278,11 @@ pub(crate) async fn find_instruments(
         })
         .take(50)
         .collect();
-    Ok(json!({"instruments":instruments,"reference_generation":generation}))
+    serde_json::to_value(InstrumentMatches {
+        instruments: &instruments,
+        reference_generation: &generation,
+    })
+    .map_err(|_| "REFERENCE_SOURCE_INVALID".to_owned())
 }
 pub(crate) async fn resolve_universe(
     source: &IndependentOkxPublicSource,
@@ -339,24 +363,26 @@ fn resolve(
             names.last().filter(|_| more),
         )
     };
-    let page = json!({
-        "schema": "okx.market.universe-page/v1",
-        "source": "venue_reference_registry",
-        "reference_generation": generation,
-        "reference_received_at": received,
-        "global_ranking": universe.rank_globally,
-        "scope": scope,
-        "has_more": more,
-        "next_after_instrument": next,
-        "universe_size": size,
-        "page_count": count,
-    });
+    let page = serde_json::to_value(UniversePage {
+        schema: "okx.market.universe-page/v1",
+        source: "venue_reference_registry",
+        reference_generation: generation,
+        reference_received_at: received,
+        global_ranking: universe.rank_globally,
+        scope,
+        has_more: more,
+        next_after_instrument: next.map(|name| name.as_str()),
+        universe_size: size,
+        page_count: count,
+    })
+    .map_err(|_| "REFERENCE_SOURCE_INVALID")?;
     Ok((page, names))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     fn payload(kind: &str, ids: &[&str]) -> Vec<u8> {
         serde_json::to_vec(&json!({"code":"0","data":ids.iter().map(|id| json!({"instType":kind,"instId":id,"state":"live","tickSz":"1","lotSz":"1","minSz":"1","settleCcy":"USDT","ctValCcy":"BTC"})).collect::<Vec<_>>() })).unwrap()
     }
@@ -433,8 +459,24 @@ mod tests {
         let mut request: MarketRequest = serde_json::from_value(json!({"action":"screen","universe":{"instrument_type":"SWAP","limit":1,"after_instrument":"A"},"fields":["returns"],"timeframe_ms":60000,"start_ms":0,"end_ms":6000000})).unwrap();
         let (page, names) = resolve(&rows, &generation, "now", &request).unwrap();
         assert_eq!(names, vec!["B"]);
-        assert_eq!(page["next_after_instrument"], "B");
-        assert_eq!(page["universe_size"], 3);
+        assert_eq!(page, json!({
+            "schema":"okx.market.universe-page/v1",
+            "source":"venue_reference_registry",
+            "reference_generation":generation,
+            "reference_received_at":"now",
+            "global_ranking":false,
+            "scope":"bounded_market_page",
+            "has_more":true,
+            "next_after_instrument":"B",
+            "universe_size":3,
+            "page_count":1,
+        }));
+        request.universe.as_mut().unwrap().after_instrument = Some("B".into());
+        let (last_page, names) = resolve(&rows, &generation, "now", &request).unwrap();
+        assert_eq!(names, vec!["C"]);
+        assert_eq!(last_page["has_more"], false);
+        assert!(last_page.as_object().unwrap().contains_key("next_after_instrument"));
+        assert!(last_page["next_after_instrument"].is_null());
         request.universe.as_mut().unwrap().reference_generation = Some("old".into());
         assert_eq!(
             resolve(&rows, &generation, "now", &request).unwrap_err(),
