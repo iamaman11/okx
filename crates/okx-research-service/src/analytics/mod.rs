@@ -39,6 +39,7 @@ pub mod planner;
 mod portfolio_anchor_transfer;
 mod portfolio_anchor_transfer_result;
 mod portfolio_backtest;
+mod portfolio_joint_gate;
 mod portfolio_validation;
 mod portfolio_validation_result;
 mod research;
@@ -249,6 +250,8 @@ impl AnalyticsService {
             request.validate_joint_graph_study()?;
         } else if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
             request.validate_portfolio_backtest()?;
+        } else if matches!(&request, ResearchRequest::JointGatePortfolioBacktest { .. }) {
+            request.validate_joint_gate_portfolio_backtest()?;
         } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
             request.validate_portfolio_anchor_transfer()?;
         } else if matches!(&request, ResearchRequest::PinDataset { .. }) {
@@ -403,6 +406,9 @@ impl AnalyticsService {
                     self.cpu
                         .run(Default::default(), move |_| {
                             Ok(portfolio_backtest::is_portfolio_job(&service, &lookup)?
+                                || portfolio_joint_gate::is_joint_gate_portfolio_job(
+                                    &service, &lookup,
+                                )?
                                 || portfolio_anchor_transfer::is_transfer_job(&service, &lookup)?)
                         })
                         .await?
@@ -641,6 +647,7 @@ impl AnalyticsService {
             "source_oos_cost_stress_artifact",
             "train_result_artifact",
             "oos_result_artifact",
+            "gate_decisions_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
                 self.artifact_graph(child, seen)?;
@@ -697,6 +704,7 @@ impl AnalyticsService {
         if value["kind"] == "joint_series"
             || value["kind"] == "joint_graph"
             || value["kind"] == "portfolio_backtest"
+            || value["kind"] == "joint_gate_portfolio_backtest"
             || value["kind"] == "portfolio_validation"
             || value["kind"] == "pair_return_residual"
             || value["kind"] == "pair_return_walk_forward"
@@ -706,6 +714,9 @@ impl AnalyticsService {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("portfolio_backtest") => "PORTFOLIO_RESULT_MANIFEST_INVALID",
+                Some("joint_gate_portfolio_backtest") => {
+                    "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"
+                }
                 Some("portfolio_validation") => "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
@@ -788,6 +799,9 @@ mod artifact_job_fixtures;
 #[path = "tests/pinned_replay.rs"]
 mod pinned_replay;
 
+#[cfg(test)]
+#[path = "tests/joint_gate_portfolio.rs"]
+mod joint_gate_portfolio_tests;
 #[cfg(test)]
 #[path = "tests/portfolio_backtest.rs"]
 mod portfolio_backtest_tests;
@@ -1247,6 +1261,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::CompareResults,
         Section::JointAnalysis,
         Section::JointGraphStudy,
+        Section::JointGatePortfolioBacktest,
         Section::PortfolioBacktest,
         Section::PortfolioAnchorTransfer,
         Section::PairResidualStudy,
@@ -1280,7 +1295,30 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     let key = name
         .as_str()
         .expect("capability section is a snake_case name");
-    let descriptor = if section == Section::PinDataset {
+    let descriptor = if section == Section::JointGatePortfolioBacktest {
+        // Discovery is opt-in: the legacy no-section manifest is already
+        // close to Edge's size envelope and MUST stay byte-for-byte stable.
+        json!({
+            "action":"joint_gate_portfolio_backtest",
+            "version":okx_research_protocol::analytics::JOINT_GATE_PORTFOLIO_BACKTEST_VERSION,
+            "schema":portfolio_joint_gate::ROOT_SCHEMA,
+            "input":"two_sha_pinned_same_grid_spot_native_graph_sources",
+            "gates":["and","or"],
+            "signal":"strict_null_combined_boolean_or_event",
+            "targets":"one_true_or_false_pair_weight_bps_0_to_10000_total_each",
+            "missing_policy":"unknown_holds_existing_positions",
+            "pre_warmup":"no_trade",
+            "execution":"existing_shared_quote_cash_next_open_decimal_ledger",
+            "max_source_bars_each":8192,
+            "max_aggregate_graph_cells":8000000,
+            "train_oos":"frozen_graph_70_30_separate_ledger",
+            "baselines":["all_cash","equal_weight_50_50_buy_and_hold"],
+            "available_result_views":["summary","trades","equity","export"],
+            "semantic_export":"full_reexecution_two_money_windows",
+            "historical_publication_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::PinDataset {
         json!({
             "action":"pin_dataset",
             "artifact_schema":pinned_dataset::DATASET_SCHEMA,

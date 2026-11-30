@@ -68,6 +68,21 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.costs={maker_fee_bps:0,taker_fee_bps:5,slippage_bps:2,funding_mode:'zero_assumption'};
   good.data_mode='counterfactual';
  }
+ if(tool==='research'&&good.action==='joint_gate_portfolio_backtest'){
+  good.primary={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:120*60000,
+   artifact_id:'sha256:'+'a'.repeat(64)};
+  good.secondary={...good.primary,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)};
+  const predicate={version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',
+   steps:[{id:'above',op:'greater_than',input:'close',threshold:0}],result_steps:['above']},
+   signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
+  good.primary_graph=predicate;good.secondary_graph=predicate;
+  good.gate='and';
+  good.targets={on_true:{primary_bps:6000,secondary_bps:4000},
+   on_false:{primary_bps:2500,secondary_bps:2500}};
+  good.rules={primary_lot_size:'0.001',secondary_lot_size:'0.001',min_notional_quote:'1'};
+  good.costs={maker_fee_bps:0,taker_fee_bps:5,slippage_bps:2,funding_mode:'zero_assumption'};
+  good.data_mode='counterfactual';
+ }
  if(tool==='research'&&good.action==='graph_grid_cost_stress'){
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
   good.scenarios=[{id:'fee_up',taker_fee_delta_bps:10,slippage_delta_bps:0}];
@@ -118,7 +133,7 @@ const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===
 const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','strategy_ids','graph_backtest',
  'graph_grid','compare_results','joint_analysis','joint_graph_study',
- 'portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
+ 'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
  'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
@@ -1033,6 +1048,59 @@ jointStudyFixture.positive=jointGraphStudy;
 // trade on an unknown signal, read future bars or spend OOS to fit weights.
 const portfolioFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='portfolio_backtest')!;
 const portfolioBacktest=portfolioFixture.positive;
+const gatePortfolioFixture=payloadFixtures.find(x=>x.tool==='research'&&
+ x.action==='joint_gate_portfolio_backtest')!;
+const gatePortfolio=gatePortfolioFixture.positive;
+fail(validTool('research',gatePortfolio),
+ 'P1-D1 one causal gate controls two shared-cash SPOT allocations');
+fail(isExecutionMutation('research','joint_gate_portfolio_backtest'),
+ 'P1-D1 models immutable Research-only portfolio evidence');
+fail(validTool('research',{...gatePortfolio,gate:'or',
+ targets:{on_true:{primary_bps:0,secondary_bps:0},
+  on_false:{primary_bps:5000,secondary_bps:5000}}}),
+ 'P1-D1 supports OR, all-cash gate true and fully invested gate false');
+const gatePortfolioInvalid=[
+ {...gatePortfolio,gate:'xor'},
+ {...gatePortfolio,gate:'and',join:{kind:'exact_closed'}},
+ {...gatePortfolio,targets:{...gatePortfolio.targets,
+  on_true:{primary_bps:7000,secondary_bps:3001}}},
+ {...gatePortfolio,targets:{...gatePortfolio.targets,
+  on_false:{primary_bps:2500.5,secondary_bps:2500}}},
+ {...gatePortfolio,targets:{...gatePortfolio.targets,
+  on_true:{primary_bps:10001,secondary_bps:0}}},
+ {...gatePortfolio,targets:{...gatePortfolio.targets,
+  on_false:{primary_bps:-1,secondary_bps:0}}},
+ {...gatePortfolio,targets:{on_true:{primary_bps:5000,secondary_bps:4000}}},
+ {...gatePortfolio,targets:{...gatePortfolio.targets,on_true:{...gatePortfolio.targets.on_true,
+  quote_cash_bps:0}}},
+ {...gatePortfolio,primary:{...gatePortfolio.primary,
+  artifact_id:gatePortfolio.secondary.artifact_id}},
+ {...gatePortfolio,primary:gatePortfolio.secondary},
+ {...gatePortfolio,secondary:{...gatePortfolio.secondary,instrument:'ETH-USDC'}},
+ {...gatePortfolio,secondary:{...gatePortfolio.secondary,instrument:'ETH-USDT-SWAP'}},
+ {...gatePortfolio,secondary:{...gatePortfolio.secondary,timeframe_ms:300000}},
+ {...gatePortfolio,secondary:{...gatePortfolio.secondary,start_ms:60000}},
+ {...gatePortfolio,secondary:{...gatePortfolio.secondary,end_ms:121*60000}},
+ {...gatePortfolio,primary:{...gatePortfolio.primary,end_ms:8193*60000},
+  secondary:{...gatePortfolio.secondary,end_ms:8193*60000}},
+ {...gatePortfolio,primary_graph:{...gatePortfolio.primary_graph,target_if_true:-1}},
+ {...gatePortfolio,secondary_graph:{...gatePortfolio.secondary_graph,missing:'flat'}},
+ {...gatePortfolio,secondary_graph:{...gatePortfolio.secondary_graph,
+  graph:{...gatePortfolio.secondary_graph.graph,
+   steps:[{id:'future',op:'forward_return_label',input:'close',period:1,when:'above'}]}}},
+ {...gatePortfolio,rules:{...gatePortfolio.rules,secondary_lot_size:'0'}},
+ {...gatePortfolio,costs:{...gatePortfolio.costs,maker_fee_bps:1}},
+ {...gatePortfolio,costs:{...gatePortfolio.costs,slippage_bps:10000}},
+ {...gatePortfolio,costs:{...gatePortfolio.costs,funding_mode:'observed'}},
+ {...gatePortfolio,data_mode:'historical_observed'},
+ {...gatePortfolio,account:'live_account'},
+ {...gatePortfolio,real_order:true},
+];
+for(const [index,bad] of gatePortfolioInvalid.entries())
+ fail(!validTool('research',bad),
+  `P1-D1 rejects invalid causal gate, pinned port, cash weight or finance authority ${index}`);
+// The semantic negatives execute above; persist only the three standard
+// request-shape denials in the reproducible cross-language golden fixture.
 fail(validTool('research',portfolioBacktest),'P1-B1 two pinned sources and bounded quote-cash weights admitted');
 fail(isExecutionMutation('research','portfolio_backtest'),'P1-B1 enqueues a Research-only job');
 const fullPortfolio={...portfolioBacktest,
@@ -1403,8 +1471,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.405',
- 'model-visible OOS multi-period robustness requires a new MCP contract release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.406',
+ 'P1-D1 model-visible joint-gate portfolio contract requires a new MCP release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
@@ -1526,17 +1594,21 @@ for(const tool of PUBLIC_TOOLS as any[]){
      tool.inputSchema.properties.secondary_graph:rawJointGraph.properties.secondary_graph;
    const publishedPredicate=Object.keys(jointGraph.properties.primary_graph).length===0?
      expanded.properties.primary_graph:jointGraph.properties.primary_graph;
+   const publishedGate=Object.keys(jointGraph.properties.gate).length===0?
+     expanded.properties.gate:jointGraph.properties.gate;
    fail(rawPrimary.$ref==='#/$defs/G'&&
       rawSecondary.$ref==='#/$defs/G'&&
       publishedPredicate.properties.target_if_true.const===1&&
       publishedPredicate.properties.target_if_false.const===0&&
       publishedPredicate.properties.missing.const==='hold'&&
       !publishedPredicate.properties.graph.properties.steps.items.properties.op.enum.includes('forward_return_label')&&
-      JSON.stringify(jointGraph.properties.gate.enum)===JSON.stringify(['and','or']),
+      JSON.stringify(publishedGate.enum)===JSON.stringify(['and','or']),
       'P1-A2 public schema advertises only causal Boolean native graph predicates');
    const portfolio=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='portfolio_backtest')!;
    const pw=portfolio.properties.primary_weights,sw=portfolio.properties.secondary_weights;
-   const rules=portfolio.properties.rules,pcosts=portfolio.properties.costs;
+   const rules=Object.keys(portfolio.properties.rules).length===0?
+     expanded.properties.rules:portfolio.properties.rules;
+   const pcosts=portfolio.properties.costs;
    fail(portfolio.additionalProperties===false&&
      ['primary','secondary','primary_graph','secondary_graph','primary_weights',
       'secondary_weights','rules','costs','data_mode'].every(field=>portfolio.required.includes(field))&&
@@ -1551,6 +1623,32 @@ for(const tool of PUBLIC_TOOLS as any[]){
      pcosts.properties.slippage_bps.maximum===9999&&
      pcosts.properties.taker_fee_bps.maximum===10000,
      'P1-B1 public schema retains exact cash weights, lot size and positive-fill fee limits');
+   const gatePortfolioPublic=expanded.oneOf.find((branch:any)=>
+     branch.properties.action.const==='joint_gate_portfolio_backtest')!;
+   const gp=gatePortfolioPublic.properties;
+   const publicTargets=Object.keys(gp.targets).length===0?
+     expanded.properties.targets:gp.targets;
+   const publicGate=Object.keys(gp.gate).length===0?expanded.properties.gate:gp.gate;
+   const publicGateRules=Object.keys(gp.rules).length===0?expanded.properties.rules:gp.rules;
+   const targetTrue=publicTargets.properties.on_true;
+   const targetFalse=publicTargets.properties.on_false;
+   fail(gatePortfolioPublic.additionalProperties===false&&
+     ['idempotency_key','primary','secondary','primary_graph','secondary_graph',
+      'gate','targets','rules','costs','data_mode'].every(field=>
+       gatePortfolioPublic.required.includes(field))&&
+     JSON.stringify(publicGate.enum)===JSON.stringify(['and','or'])&&
+     publicTargets.additionalProperties===false&&
+     targetTrue.additionalProperties===false&&targetFalse.additionalProperties===false&&
+     targetTrue.required.includes('primary_bps')&&
+     targetTrue.required.includes('secondary_bps')&&
+     targetTrue.properties.primary_bps.type==='integer'&&
+     targetTrue.properties.primary_bps.maximum===10000&&
+     targetFalse.properties.secondary_bps.minimum===0&&
+     targetFalse.properties.secondary_bps.maximum===10000&&
+     publicGateRules.additionalProperties===false&&
+     !('account'in gp)&&!('order'in gp)&&
+     gp.data_mode.enum?.[0]==='counterfactual',
+     'P1-D1 public contract advertises only bounded Boolean-gated two-SPOT cash targets');
    const validation=portfolio.properties.validation;
    const candidate=validation.properties.candidates.items;
    fail(validation.additionalProperties===false&&validation.properties.kind.const==='expanding_walk_forward'&&

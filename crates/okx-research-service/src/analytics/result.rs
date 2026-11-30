@@ -6,7 +6,7 @@ use super::{
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
-    portfolio_validation_result, result_reexecution,
+    portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
@@ -1005,6 +1005,28 @@ impl AnalyticsService {
                 }
             }
             return portfolio_backtest::project(
+                self,
+                &job_id,
+                &artifact,
+                j.expires_at_ms,
+                &value,
+                signed.as_ref(),
+                limit,
+                view,
+                &signing_key,
+            );
+        }
+        if value["kind"] == "joint_gate_portfolio_backtest" {
+            if cursor.is_some() && signed.is_none() {
+                return Err("INVALID_CURSOR".into());
+            }
+            if let Some(token) = &signed {
+                token.matches(&job_id, &artifact, &artifact, view)?;
+                if token.instrument.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+            }
+            return portfolio_joint_gate::project(
                 self,
                 &job_id,
                 &artifact,
