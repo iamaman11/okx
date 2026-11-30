@@ -2116,7 +2116,12 @@ mod tests {
                 "risk_release_state":"NOT_RESERVED"
             })
         );
-        assert!(!central["data"].as_object().unwrap().contains_key("intent_id"));
+        assert!(
+            !central["data"]
+                .as_object()
+                .unwrap()
+                .contains_key("intent_id")
+        );
 
         let local = completed_no_send_rejection(
             Some("intent_bound"),
@@ -2159,10 +2164,12 @@ mod tests {
                 "central_reservation":null
             })
         );
-        assert!(no_central["data"]
-            .as_object()
-            .unwrap()
-            .contains_key("central_reservation"));
+        assert!(
+            no_central["data"]
+                .as_object()
+                .unwrap()
+                .contains_key("central_reservation")
+        );
 
         let bound = central_binding_fixture(RiskDecisionStatus::Held);
         let with_central =

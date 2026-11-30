@@ -89,7 +89,10 @@ mod strategy_response_wire_tests {
             configuration_restore_receipt: None,
         })
         .unwrap();
-        assert_eq!(wire, serde_json::json!({"account":"acct","instance":manual}));
+        assert_eq!(
+            wire,
+            serde_json::json!({"account":"acct","instance":manual})
+        );
     }
 
     #[test]
@@ -108,14 +111,17 @@ mod strategy_response_wire_tests {
             configuration_restore_receipt: None,
         })
         .unwrap();
-        assert_eq!(start, serde_json::json!({
-            "account":"acct", "instance":started,
-            "configuration_digest":"sha",
-            "activation_receipt":{
-                "operation_id":"start-1", "committed_at":7,
-                "confirmed_revision":2, "configuration_digest":"sha"
-            }
-        }));
+        assert_eq!(
+            start,
+            serde_json::json!({
+                "account":"acct", "instance":started,
+                "configuration_digest":"sha",
+                "activation_receipt":{
+                    "operation_id":"start-1", "committed_at":7,
+                    "confirmed_revision":2, "configuration_digest":"sha"
+                }
+            })
+        );
 
         let restored = instance("instance-1");
         let restore = serde_json::to_value(StrategyMutationResponse {
@@ -130,14 +136,17 @@ mod strategy_response_wire_tests {
             }),
         })
         .unwrap();
-        assert_eq!(restore, serde_json::json!({
-            "account":"acct", "instance":restored,
-            "configuration_digest":"sha",
-            "configuration_restore_receipt":{
-                "operation_id":"restore-1", "committed_at":8,
-                "source_revision":1
-            }
-        }));
+        assert_eq!(
+            restore,
+            serde_json::json!({
+                "account":"acct", "instance":restored,
+                "configuration_digest":"sha",
+                "configuration_restore_receipt":{
+                    "operation_id":"restore-1", "committed_at":8,
+                    "source_revision":1
+                }
+            })
+        );
     }
 }
 
@@ -662,31 +671,32 @@ impl TradeService {
             .transpose()
             .map_err(err)?;
         let activation_receipt = if receipt.kind == "STRATEGY_start" {
-            configuration_digest.as_ref().map(|digest| StrategyActivationReceipt {
-                operation_id: receipt.operation_id.clone(),
-                committed_at: receipt.committed_at,
-                confirmed_revision: instance.policy_revision - 1,
-                configuration_digest: digest.clone(),
-            })
+            configuration_digest
+                .as_ref()
+                .map(|digest| StrategyActivationReceipt {
+                    operation_id: receipt.operation_id.clone(),
+                    committed_at: receipt.committed_at,
+                    confirmed_revision: instance.policy_revision - 1,
+                    configuration_digest: digest.clone(),
+                })
         } else {
             None
         };
-        let configuration_restore_receipt = if configuration_digest.is_some()
-            && activation_receipt.is_none()
-        {
-            match request {
-                StrategyRequest::RestoreConfiguration { source_revision, .. } => {
-                    Some(StrategyConfigurationRestoreReceipt {
+        let configuration_restore_receipt =
+            if configuration_digest.is_some() && activation_receipt.is_none() {
+                match request {
+                    StrategyRequest::RestoreConfiguration {
+                        source_revision, ..
+                    } => Some(StrategyConfigurationRestoreReceipt {
                         operation_id: receipt.operation_id,
                         committed_at: receipt.committed_at,
                         source_revision: *source_revision,
-                    })
+                    }),
+                    _ => None,
                 }
-                _ => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let reply = StrategyMutationResponse {
             account: account_key,
             instance,

@@ -319,7 +319,13 @@ enum SqlPolicyReceipt {
 
 impl SqlPolicyReceipt {
     fn matches_governance(&self) -> bool {
-        matches!(self, Self::Observed { matches_governance: true, .. })
+        matches!(
+            self,
+            Self::Observed {
+                matches_governance: true,
+                ..
+            }
+        )
     }
 
     fn unavailable() -> Self {
@@ -393,7 +399,13 @@ enum ExecutorConfigReadback {
 
 impl ExecutorConfigReadback {
     fn verified(&self) -> bool {
-        matches!(self, Self::Observed { state: "verified", .. })
+        matches!(
+            self,
+            Self::Observed {
+                state: "verified",
+                ..
+            }
+        )
     }
 }
 
@@ -1515,12 +1527,8 @@ mod governance_sql_proof_tests {
             );
         }
         assert!(
-            !TradeService::sql_policy_receipt(
-                &original.clone().into(),
-                Some(&governance),
-                "wrong"
-            )
-            .matches_governance()
+            !TradeService::sql_policy_receipt(&original.clone().into(), Some(&governance), "wrong")
+                .matches_governance()
         );
         assert!(
             !TradeService::sql_policy_receipt(&original.clone().into(), None, &key)
