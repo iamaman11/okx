@@ -244,17 +244,19 @@ pub(super) async fn opened_market_with_public_client(
     if earliest_opening_ms > observed_ms {
         tokio::time::sleep(Duration::from_millis(earliest_opening_ms - observed_ms)).await;
     }
-    // Account capture is independently scheduled every two seconds. Wait for
-    // that *production* source owner to advance all six durable frontiers
-    // through the opening cutoff. This synchronizes to actual source evidence
-    // rather than racing the scheduler or manufacturing SQL readiness.
+    // Account capture is independently scheduled every two seconds. Each
+    // outer attempt waits for that real source owner to cover a fixed point
+    // in the original opening interval. Recomputing this point on every poll
+    // would chase the moving clock and could miss completed captures on a
+    // contended Windows runner. The production installation still performs
+    // its own fresh-cutoff validation, so this is not a readiness grant.
     let opening_until = Instant::now() + Duration::from_secs(8);
     loop {
+        let through_ms = jiff::Timestamp::now()
+            .as_millisecond()
+            .saturating_sub(1_900);
         tokio::time::timeout_at(opening_until.into(), async {
             loop {
-                let through_ms = jiff::Timestamp::now()
-                    .as_millisecond()
-                    .saturating_sub(1_900);
                 let state = match fixture
                     ._account
                     .execution

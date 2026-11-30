@@ -570,9 +570,12 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
     let mut stopped = fixture.owner.termination_signal();
     drop(original);
     drop(fixture);
-    tokio::time::timeout(Duration::from_secs(3), stopped.wait_for(|v| *v))
+    // This is test-harness teardown after all Native Close and release proofs,
+    // not a trading or SQL deadline. Match NativeFixture::finish's existing
+    // bounded owner-shutdown window before the cold reopen verification.
+    tokio::time::timeout(Duration::from_secs(10), stopped.wait_for(|v| *v))
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())")
         .unwrap();
     let owner = UnifiedFinanceHandle::open_native(root.clone(), installation)
         .await

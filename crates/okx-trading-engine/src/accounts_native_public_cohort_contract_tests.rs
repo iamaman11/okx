@@ -75,9 +75,10 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
         .market_updates_expected
         .store(4, Ordering::SeqCst);
     let at = jiff::Timestamp::now().as_millisecond().to_string();
-    fixture
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":at}])));
+    // Sample the real recorded exchange clock at HTTP delivery, after the
+    // preceding source setup. A pre-baked timestamp can age beyond the
+    // unchanged 5s mutation offset fence on a contended Windows worker.
+    fixture.feed.expect_current_public_clock();
     fee(&fixture.feed, "fixture-observer-a", &at);
     leverage(&fixture.feed, "fixture-observer-a");
     leverage(&fixture.feed, "fixture-observer-a");
@@ -567,9 +568,9 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at);
     leverage(&fixture.feed, "fixture-observer-a");
-    fixture
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":at}])));
+    // A resumes only after B's full cohort decision; clock evidence is sampled
+    // at HTTP delivery to preserve the unchanged five-second offset gate.
+    fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(), path: "/api/v5/trade/order".into(),
         expected_body: json!({"instId":"BTC-USDT-SWAP","tdMode":"cross","clOrdId":"__REQUEST_CL_ORD_ID__",
