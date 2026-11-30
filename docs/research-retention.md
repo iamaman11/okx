@@ -69,6 +69,10 @@ be committed; it must not silently evict another user's retained result.
 The quota covers **job pins**, not total filesystem bytes, and must not be
 represented as a proven disk-capacity bound. Existing active-job admission,
 CPU/RAM budgets and the **12 KiB MCP response ceiling** remain independent.
+Each collection bounds the graph to 96 levels and 65,536 SHA nodes per
+reachability set, and refuses deletion if more than 8,192 catalog roots
+would need checking. This is a fail-closed work budget, not a promise that
+every expired job is always collectible in one call.
 
 ## Conservative mark-and-sweep
 

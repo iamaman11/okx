@@ -592,6 +592,7 @@ impl AnalyticsService {
                 "collected_jobs":0,
                 "planned_artifacts":0,
                 "removed_artifacts":0,
+                "examined_catalog_roots":0,
                 "catalog":self.jobs.retention_stats()?,
                 "side_effects":"none",
                 "trading_authority":false,
@@ -612,11 +613,20 @@ impl AnalyticsService {
         for root in &expired_roots {
             self.artifact_graph(root, &mut garbage)?;
         }
+        // Bounded reachability: a single shared set avoids repeated SHA I/O
+        // for descendants held by several live jobs, while the root-page
+        // ceiling prevents an unbounded full-catalog scan on a large root.
+        let mut protected = std::collections::BTreeSet::new();
+        let mut scanned_roots = 0usize;
         let mut cursor: Option<String> = None;
         loop {
             let roots = self.jobs.artifact_roots_page(cursor.as_deref(), 64)?;
             if roots.is_empty() {
                 break;
+            }
+            scanned_roots += roots.len();
+            if scanned_roots > 8_192 {
+                return Err("RESEARCH_RETENTION_ROOT_SCAN_LIMIT".into());
             }
             for root in &roots {
                 let retiring_refs = expired
@@ -629,16 +639,15 @@ impl AnalyticsService {
                 // The same content-addressed artifact can be owned by
                 // multiple jobs. Retiring one must not delete a live twin.
                 if self.jobs.artifact_reference_count(root)? > retiring_refs {
-                    let mut shared = std::collections::BTreeSet::new();
-                    self.artifact_graph(root, &mut shared)?;
-                    garbage.retain(|id| !shared.contains(id));
+                    self.artifact_graph(root, &mut protected)?;
                 }
             }
             cursor = roots.last().cloned();
-            if roots.len() < 64 || garbage.is_empty() {
+            if roots.len() < 64 {
                 break;
             }
         }
+        garbage.retain(|id| !protected.contains(id));
         if !dry_run {
             // Mark jobs expired FIRST. Crashing before file deletion can leak
             // collectable files, but never leave an accepted job referring to
@@ -662,6 +671,7 @@ impl AnalyticsService {
             "collected_jobs":if dry_run {0} else {expired.len()},
             "planned_artifacts":garbage.len(),
             "removed_artifacts":if dry_run {0} else {garbage.len()},
+            "examined_catalog_roots":scanned_roots,
             "catalog":self.jobs.retention_stats()?,
             "side_effects":if dry_run {"none"} else {"research_catalog_and_immutable_evidence_only"},
             "trading_authority":false,
@@ -1442,7 +1452,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "pin_quota":jobs::MAX_PINNED_JOBS,
             "pin_target":"terminal_nonexpired_completed_jobs_only",
             "decision_pin":"protected_from_external_unpin",
-            "graph_limits":{"max_depth":96,"max_nodes":65536},
+            "graph_limits":{"max_depth":96,"max_nodes":65536,"max_catalog_roots":8192},
             "concurrency":"exclusive_catalog_admission_and_commit_fence",
             "orphan_reclamation":"not_supported",
             "storage":"research_sqlite_and_sha_evidence_only",

@@ -177,6 +177,29 @@ async fn retention_corrupt_child_fails_closed_before_deleting_any_root() {
 }
 
 #[tokio::test]
+async fn retention_deep_sha_chain_fails_closed_before_any_retirement() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (mut nested, _) = service.artifacts.publish_evidence(&json!([])).unwrap();
+    for _ in 0..100 {
+        nested = service
+            .artifacts
+            .publish_evidence(&json!({"chunks":[nested]}))
+            .unwrap()
+            .0;
+    }
+    let id = completed_root(&service, 113, &nested);
+    age_job(&directory, &id, 8);
+    assert_eq!(
+        collect(&service, false, 1).await.unwrap_err(),
+        "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT"
+    );
+    assert_eq!(service.jobs.get(&id).unwrap().artifact.as_deref(), Some(nested.as_str()));
+    assert!(service.artifacts.read_evidence(&nested).is_ok());
+    drop(service);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn retention_pin_is_durable_across_research_restart() {
     let (directory, service) = artifact_job_fixtures::service();
     let (root, _) = service.artifacts.publish_evidence(&json!({"kind":"source"})).unwrap();
