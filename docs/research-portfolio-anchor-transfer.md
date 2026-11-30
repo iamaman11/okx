@@ -6,11 +6,14 @@ Accepted P1-C1 source and economic contract:
 [`research-portfolio-validation.md`](research-portfolio-validation.md).
 Stage register: [`acceptance/537/portfolio-backtest.md`](acceptance/537/portfolio-backtest.md).
 
-**Status: proposed P1-C2 implementation. CODE, Research Ready CI, Windows
-INSTALLED, EDGE LIVE and PHYSICAL are all PENDING.** The accepted P1-B1 and
-P1-C1 proofs do not constitute acceptance of this new public action. Link its
-future PR, exact source tree, Windows CI, CONTROL receipt and authenticated
-canary only after each has independently passed.
+**Status: P1-C2 CODE, Research Ready CI, Windows INSTALLED, EDGE LIVE and
+PHYSICAL — all PASS on 2026-11-30 UTC.** This is an independent acceptance
+from P1-B1 and P1-C1: merged [PR #722](https://github.com/iamaman11/okx/pull/722),
+exact tree `17d6d2810f9e49c0e75e600be3e0755807044026`,
+[Windows CI #46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925),
+[CONTROL Research-only receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753),
+[guarded Edge deploy](https://github.com/iamaman11/okx/actions/runs/46329147574)
+and [live physical evidence](https://github.com/iamaman11/okx/issues/537#issuecomment-7265361911).
 
 ## One complete Research-only scenario
 
@@ -184,10 +187,24 @@ Before any P1-C2 **CODE PASS**, require executable tests for:
 4. Strict Rust/Edge action schema parity, Research-only dependency audit,
    bounded result-size tests and complete full-semantic Export.
 
-**CI / INSTALLED / EDGE LIVE / PHYSICAL remain PENDING** until exact-tree
-Windows Research Ready CI and IPC, a CONTROL **Research-only** installation,
-guarded Edge deployment, authenticated live later-period two-source test,
-negative cursor/input checks and independent unchanged Engine PID/executable
-SHA are recorded for P1-C2 itself. Engine process identity cannot prove
-byte-identical financial SQLite, historical exchange fills or publication
-timestamps. Do not transplant P1-C1's PASS badges to this slice.
+**Acceptance witnessed:** 379 Windows Research service tests passed, plus
+Rustfmt/Clippy, IPC, component build, strict Edge contracts and live schema.
+An accepted four-fold P1-C1 anchor's last TRAIN winner was held fixed over
+two later 58-bar public OKX BTC/ETH source pairs with 53 scored bars each.
+Authenticated transfer job `0736a6df0fed40049690eefcd94b96398e51f869c30735fb95e521d1d852252e`
+produced immutable result
+`sha256:53950da03b921029c8cb00fe778d9885a7a36861691395c9443c6641c26024cf`.
+Full `Export` reexecuted the anchor and both transfer periods, verified all
+source checksums and retained `semantic_reexecution_verified=true`. Both
+independent modelled PnLs were positive (+40.5226248319185 and
++14.6985560561651 USDT) yet **neither beat its 50/50 buy-and-hold**;
+adverse frozen costs made both negative. Signed cursor pagination read all
+61 trade, 106 equity and 56 P1-C1 `variants` economic rows, and a forged
+cursor failed with `INVALID_CURSOR`. Independent Engine PID/start/SHA were
+unchanged. Full numbers and source identities are recorded in the
+[P1-C2 acceptance register](acceptance/537/portfolio-backtest.md) and
+[physical receipt](https://github.com/iamaman11/okx/issues/537#issuecomment-7265361911).
+This proves counterfactual economics and process isolation only, **not**
+historical publication timestamps, real fills, financial-SQLite byte identity,
+pooled significance or prospective performance. `quality=partial` remains
+correct, and no trading authority is granted.
