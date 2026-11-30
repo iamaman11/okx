@@ -272,7 +272,9 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  // `screen` can persist a Research job. A multi-action descriptor must not
  // claim that every action is read-only; it still has no destructive effect.
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
- research:{description:'Study',readOnlyHint:false,destructiveHint:true},
+ // Mixed Research actions: job creation and retention mutation share the
+ // descriptor with harmless catalog/result reads. Never mark all as read-only.
+ research:{description:'Research reads: list/status/result/capabilities/decision; writes: jobs/retention',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
@@ -435,14 +437,17 @@ export const PUBLIC_TOOLS:Json[]=[
 export function matches(s:Schema,v:unknown):boolean {
  if(s.allOf&&!s.allOf.every((x:Schema)=>matches(x,v)))return false;
  if(s.if&&matches(s.if,v)&&s.then&&!matches(s.then,v))return false;
- if(s.required&&(!isObject(v)||!s.required.every((k:string)=>k in v)))return false;
- if(!s.type&&s.properties&&isObject(v)&&((s.additionalProperties===false&&Object.keys(v).some(k=>!(k in s.properties)))||!Object.entries(s.properties).every(([k,x])=>!(k in v)||matches(x as Schema,v[k]))))return false;
+ if(s.required&&(!isObject(v)||!s.required.every((k:string)=>Object.hasOwn(v,k))))return false;
+ // `in` treats inherited JS prototype names as declared schema fields.
+ // JSON objects may own "constructor", "toString" and "__proto__"; only
+ // exact own members of the schema grant admission to native dispatch.
+ if(!s.type&&s.properties&&isObject(v)&&((s.additionalProperties===false&&Object.keys(v).some(k=>!Object.hasOwn(s.properties,k)))||!Object.entries(s.properties).every(([k,x])=>!Object.hasOwn(v,k)||matches(x as Schema,v[k]))))return false;
  if(s.oneOf)return s.oneOf.filter((x:Schema)=>matches(x,v)).length===1;
  if(s.anyOf)return s.anyOf.some((x:Schema)=>matches(x,v));
  if('const'in s&&v!==s.const)return false;
  if(s.enum&&!s.enum.includes(v))return false;
  if(s.type==='null')return v===null;
- if(s.type==='object')return isObject(v)&&Object.keys(v).every(k=>k in s.properties)&&s.required.every((k:string)=>k in v)&&Object.entries(v).every(([k,x])=>matches(s.properties[k],x));
+ if(s.type==='object')return isObject(v)&&Object.keys(v).every(k=>Object.hasOwn(s.properties,k))&&s.required.every((k:string)=>Object.hasOwn(v,k))&&Object.entries(v).every(([k,x])=>matches(s.properties[k],x));
  if(s.type==='array')return Array.isArray(v)&&v.length>=(s.minItems??0)&&v.length<=(s.maxItems??100)&&(!s.uniqueItems||new Set(v.map(x=>JSON.stringify(x))).size===v.length)&&v.every(x=>matches(s.items,x));
  if(s.type==='string')return typeof v==='string'&&v.length>=(s.minLength??0)&&v.length<=(s.maxLength??Infinity)&&(!s.pattern||new RegExp(s.pattern).test(v));
  if(s.type==='integer'||s.type==='number')return typeof v==='number'&&Number.isFinite(v)&&(s.type!=='integer'||Number.isSafeInteger(v))&&v>=(s.minimum??-Infinity)&&v<=(s.maximum??Infinity);
@@ -458,10 +463,30 @@ export type InvalidToolDiagnostic={
   'INVALID_FIELD_TYPE'|'INVALID_FIELD_VALUE'|'INCOMPATIBLE_FIELDS';
  field_path:string;
  expected:string;
+ allowed?:string[];
+ next_action:'use_declared_action'|'supply_required_field'|'remove_unrecognized_field'|
+  'correct_field_type'|'choose_allowed_value'|'respect_field_constraints'|
+  'review_action_requirements';
 };
 function diagnostic(reason_code:InvalidToolDiagnostic['reason_code'],field_path:string,
- expected:string):InvalidToolDiagnostic {
- return {reason_code,field_path:field_path.slice(0,96)||'$',expected:expected.slice(0,64)};
+ expected:string,schema?:Schema):InvalidToolDiagnostic {
+ const choices:unknown[]|undefined=schema?.enum??('const'in (schema??{})?[schema?.const]:undefined);
+ // Only schema-owned, short public constants may be suggested. Never include
+ // caller values, unknown field names or raw schema regexes in the reply.
+ const allowed=choices&&choices.length<=6&&choices.every(v=>
+   (typeof v==='string'||typeof v==='number')&&String(v).length<=32&&
+   /^[A-Za-z0-9._/-]+$/.test(String(v)))?choices.map(String):undefined;
+ const next_action:InvalidToolDiagnostic['next_action']=
+   reason_code==='UNSUPPORTED_ACTION'?'use_declared_action':
+   reason_code==='MISSING_REQUIRED_FIELD'?'supply_required_field':
+   reason_code==='UNRECOGNIZED_FIELD'?'remove_unrecognized_field':
+   reason_code==='INVALID_FIELD_TYPE'?'correct_field_type':
+   reason_code==='INCOMPATIBLE_FIELDS'?'review_action_requirements':
+   allowed?'choose_allowed_value':'respect_field_constraints';
+ const result:InvalidToolDiagnostic={reason_code,field_path:field_path.slice(0,96)||'$',
+   expected:expected.slice(0,64),next_action};
+ if(allowed&&JSON.stringify({...result,allowed}).length<=320)result.allowed=allowed;
+ return result;
 }
 function schemaExpectation(schema:Schema):string {
  if(schema.type==='integer'||schema.type==='number'){
@@ -497,11 +522,11 @@ function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):
  // Other malformed shapes receive a safe generic fallback from the caller.
  if(depth>=9)return diagnostic('INVALID_FIELD_VALUE',path,'declared nested shape');
  if(!schemaTypeMatches(schema,value))
-  return diagnostic('INVALID_FIELD_TYPE',path,schemaExpectation(schema));
+  return diagnostic('INVALID_FIELD_TYPE',path,schemaExpectation(schema),schema);
  if(schema.enum&&!schema.enum.includes(value))
-  return diagnostic('INVALID_FIELD_VALUE',path,'one declared enum value');
+  return diagnostic('INVALID_FIELD_VALUE',path,'one declared enum value',schema);
  if('const'in schema&&value!==schema.const)
-  return diagnostic('INVALID_FIELD_VALUE',path,'declared fixed value');
+  return diagnostic('INVALID_FIELD_VALUE',path,'declared fixed value',schema);
  if(schema.oneOf||schema.anyOf){
   const branches:Schema[]=schema.oneOf||schema.anyOf;
   const matched=branches.filter(branch=>matches(branch,value));
@@ -510,7 +535,7 @@ function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):
   // alternative would incorrectly recommend irrelevant fields.
   if(isObject(value)){
    const candidates=branches.filter(branch=>branch.properties&&
-    (!branch.required||branch.required.every((key:string)=>key in value))&&
+    (!branch.required||branch.required.every((key:string)=>Object.hasOwn(value,key)))&&
     (!('kind'in branch.properties)||branch.properties.kind.const===value.kind));
    if(candidates.length===1)
     return firstSchemaIssue(candidates[0],value,path,depth+1)||
@@ -518,18 +543,18 @@ function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):
   }
   return diagnostic('INVALID_FIELD_VALUE',path,'one supported shape');
  }
- if(schema.required&&(!isObject(value)||schema.required.some((key:string)=>!(key in value)))){
+ if(schema.required&&(!isObject(value)||schema.required.some((key:string)=>!Object.hasOwn(value,key)))){
   if(!isObject(value))return diagnostic('INVALID_FIELD_TYPE',path,'object with declared fields');
-  const missing=(schema.required as string[]).find(key=>!(key in value))!;
+  const missing=(schema.required as string[]).find(key=>!Object.hasOwn(value,key))!;
   return diagnostic('MISSING_REQUIRED_FIELD',path?`${path}.${missing}`:missing,
-   schemaExpectation(schema.properties?.[missing]||{}));
+   schemaExpectation(schema.properties?.[missing]||{}),schema.properties?.[missing]);
  }
  if(schema.properties){
   if(!isObject(value))return diagnostic('INVALID_FIELD_TYPE',path,'object with declared fields');
-  if(schema.additionalProperties===false&&Object.keys(value).some(key=>!(key in schema.properties)))
+  if(schema.additionalProperties===false&&Object.keys(value).some(key=>!Object.hasOwn(schema.properties,key)))
    return diagnostic('UNRECOGNIZED_FIELD',path,'declared fields only');
   for(const [key,child]of Object.entries(schema.properties)){
-   if(key in value){
+   if(Object.hasOwn(value,key)){
     const issue=firstSchemaIssue(child as Schema,value[key],path?`${path}.${key}`:key,depth+1);
     if(issue)return issue;
    }
@@ -537,7 +562,8 @@ function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):
  }
  if(schema.type==='array'&&Array.isArray(value)){
   if(value.length<(schema.minItems??0)||value.length>(schema.maxItems??100))
-   return diagnostic('INVALID_FIELD_VALUE',path,'array within declared length bounds');
+   return diagnostic('INVALID_FIELD_VALUE',path,
+    `array length ${schema.minItems??0}..${schema.maxItems??100}`);
   if(schema.uniqueItems&&new Set(value.map(item=>JSON.stringify(item))).size!==value.length)
    return diagnostic('INVALID_FIELD_VALUE',path,'array of unique items');
   for(let i=0;schema.items&&i<Math.min(value.length,8);i++){
@@ -552,12 +578,14 @@ function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):
 }
 export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagnostic|null {
  if(validTool(name,args))return null;
+ if(!Object.hasOwn(ACTION_SCHEMAS,name))return null;
  const branches=ACTION_SCHEMAS[name];
  if(!branches)return null;
  if(!isObject(args))return diagnostic('INVALID_FIELD_TYPE','$','object with action');
- if(!('action'in args))return diagnostic('MISSING_REQUIRED_FIELD','action','declared tool action');
+ if(!Object.hasOwn(args,'action'))return diagnostic('MISSING_REQUIRED_FIELD','action','declared tool action');
  const branch=branches.find(schema=>schema.properties?.action&&matches(schema.properties.action,args.action));
- if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action');
+ if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action',
+  {enum:branches.flatMap(schema=>schema.properties.action.enum??[schema.properties.action.const])});
  return firstSchemaIssue(branch,args,'',0)||
   diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
 }
@@ -902,6 +930,7 @@ function validGraphGridCostStress(args:Record<string,unknown>):boolean {
  return true;
 }
 export function validTool(name:string,args:unknown):boolean {
+ if(!Object.hasOwn(ACTION_SCHEMAS,name))return false;
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
      typeof args.expected_revision!=='number'||args.source_revision>=args.expected_revision))return false;

@@ -12,6 +12,15 @@ The **current normative specification** is [#537](https://github.com/iamaman11/o
 
 **MCP tools:** `accounts`, `strategies`, `market`, `research`, `portfolio`, `diagnostics` and seven explicit `trade.preview/execute/status/cancel/close/capabilities/preflight` tools. The financial mutation tools have separate risk annotations; never disguise a real trade as a read. Keep finite versioned DTO actions, not a free-form shell/SQL/venue gateway. Extend supported capabilities within existing owners rather than multiplying transports or services. Do not restore legacy begin/finalize/rearm ceremonies as trading prerequisites.
 
+MCP tool annotations describe the **whole public tool**, not every `action`
+inside it. The mixed `research` tool includes read-only `capabilities`,
+`list`, `status`, `result`, and `retention.inspect` / `collect(dry_run=true)`
+alongside mutating actions; its tool-level read-only hint must therefore remain
+conservative. Operation-level dispatch and uncertainty classification use the
+exact action and retention mode, not that coarse annotation. An invalid
+argument is a bounded Edge schema refusal, not proof of a native result; see
+[Operation diagnostics](OPERATION_DIAGNOSTICS.md#invalid-mcp-arguments-repair-the-call-not-the-operation).
+
 **Risk and durability:** persistent account access does not grant per-order permission. Central USD10 aggregate Real loss including costs and held modeled risk is global across accounts, instances and restarts; profits never replenish it, and owner-only lowering cannot reset/increase it. Every risk-increasing POST requires fresh UID/account/market/venue evidence, source generation, fees, position mode, central CAS reservation, protection and STOP/UNKNOWN gates. Begin-post commits durably before the single exchange call; UNKNOWN is reconciled by exact intent identity, never reposted. Owner-proven safe exits remain available on pause. Restart preserves SQL, policy and uncertain outcomes without InitializeInstallation/InitializeAccount.
 
 Read [operator contract](chatgpt-operator-contract.md) for actions, [product acceptance](PRODUCT_ACCEPTANCE.md) for CONTROL/test gates, and [status ledger](ROADMAP.md) for dated verified progress. `CODE_PASSED`, `INSTALLED_MATCHED`, `CAPABILITY_PARITY` and Real physical evidence are independent.

@@ -107,4 +107,43 @@ Recommended incident sequence:
    with read-only owner-specific diagnostics. This endpoint never authorizes
    trading or retries a Research mutation.
 
-Routing and the existing 13 MCP tool descriptors remain unchanged.
+## Invalid MCP arguments: repair the call, not the operation
+
+A rejected `tools/call` argument fails at the Edge with JSON-RPC error
+`-32602` before reaching the native owner. Its optional bounded `error.data`
+explains **the supplied shape**, not an Engine or Research execution result:
+
+| Field | Meaning for the operator |
+| --- | --- |
+| `reason_code` | A finite code distinguishing an unsupported action, missing or unrecognized field, wrong type/value or incompatible field combination. |
+| `field_path` | The declared schema field to correct (possibly with a bounded array index); `$` means the object or combination as a whole. It never contains an unknown caller-supplied key. |
+| `expected` | Short description of the required type, fixed shape or constraint; it is not a verbatim validation exception. |
+| `allowed` | When present, a short list of safe schema-declared enum/fixed values; it is intentionally not a complete on-demand capabilities catalog. |
+| `next_action` | Finite machine-readable correction hint, not an automatically executed action. |
+
+Field-level `next_action` values are `use_declared_action`,
+`supply_required_field`, `remove_unrecognized_field`, `correct_field_type`,
+`choose_allowed_value`, `respect_field_constraints`, and
+`review_action_requirements`. Call-level values are
+`supply_tool_name_and_arguments`, `consult_tools_list`,
+`supply_tool_arguments_object`, `inspect_strategy_status_then_supply_confirmation`,
+`omit_action_selector`, and `review_declared_tool_schema`.
+
+For example, a rejected `research` invocation may identify `action` with
+`reason_code: "UNSUPPORTED_ACTION"` and
+`next_action: "use_declared_action"`. Correct the specific field against the
+current `tools/list` descriptor, or ask the relevant read-only `capabilities`
+action for detailed Research schemas. Do not infer that a **valid** request is
+also authorized, admitted, executed or physically accepted: those outcomes
+have separate native response fields and diagnostics.
+
+The Edge deliberately omits offending values, arbitrary field names, raw
+exceptions, credentials, unknown `oneOf` alternatives and unlimited option
+lists from these errors. The fixed `-32602` class applies only to a rejected
+call; it is **not** a reason to retry a previously submitted financial or
+Research mutation whose outcome is `UNKNOWN`. First inspect the original
+intent, idempotency receipt or Research job via read-only owner diagnostics.
+
+Routing and the total of 13 public MCP tools remain unchanged. Changes to
+their descriptions or bounded schema diagnostics do not introduce a new
+transport, operation or trading authority.

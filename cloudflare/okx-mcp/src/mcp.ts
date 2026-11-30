@@ -1,4 +1,4 @@
-import {PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool} from './execution_tools.js';
+import {PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
 import {CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
 import type {OAuthResourceContext} from '@cloudflare/workers-oauth-provider';
 const NORMAL_RESULT_BYTES=12_288;
@@ -15,6 +15,22 @@ function hasMcpScope(ctx:McpContext):boolean{
 }
 function publishedToolName(tool:Json):string|null{
  return isObject(tool)&&typeof tool.name==='string'?tool.name:null;
+}
+// JSON-RPC input errors are operator-facing, not a copy of native exceptions
+// or caller-supplied values. Only bounded, schema-owned diagnostic facts are
+// sent. A rejected invocation never reaches the native dispatch boundary.
+function invalidCall(id:Json,diagnostic:{reason_code:string;field_path:string;
+ expected:string;next_action:string;allowed?:readonly string[]},message='invalid tool action payload'):Response{
+ const allowed=diagnostic.allowed?.slice(0,6).filter(value=>/^[a-zA-Z0-9_.-]{1,32}$/.test(value));
+ const data={reason_code:/^[A-Z][A-Z0-9_]{1,63}$/.test(diagnostic.reason_code)
+     ?diagnostic.reason_code:'INVALID_TOOL_ACTION_PAYLOAD',
+   field_path:/^(?:\$|[a-z][a-z0-9_]*(?:(?:\.[a-z][a-z0-9_]*)|(?:\[[0-9]{1,3}\]))*)$/.test(diagnostic.field_path)
+     &&diagnostic.field_path.length<=96?diagnostic.field_path:'arguments',
+   expected:diagnostic.expected.slice(0,96),
+   ...(allowed?.length?{allowed}:{}),
+   next_action:/^[a-z][a-z_]{0,95}$/.test(diagnostic.next_action)
+     ?diagnostic.next_action:'review_declared_tool_schema'};
+ return Response.json({jsonrpc:'2.0',id,error:{code:-32602,message,data}});
 }
 // An on-demand, read-only operator catalogue includes all versioned type and
 // provenance descriptors. It is not a normal Research decision packet; keep
@@ -493,9 +509,15 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
     page===2?{tools,nextCursor:thirdCursor}:{tools});
  }
  if(rpc.method!=='tools/call')return jsonRpcError(id,-32601,'method not found');
- if(!isObject(rpc.params))return jsonRpcError(id,-32602,'invalid params');
+ if(!isObject(rpc.params))return invalidCall(id,{reason_code:'INVALID_TOOL_CALL_PARAMS',
+   field_path:'params',expected:'object with name and arguments',
+   next_action:'supply_tool_name_and_arguments'},'invalid params');
  const name=rpc.params.name,args=rpc.params.arguments;
- if(typeof name!=='string'||!isObject(args))return jsonRpcError(id,-32602,'invalid tool action payload');
+ if(typeof name!=='string')return invalidCall(id,{reason_code:'INVALID_TOOL_NAME',
+   field_path:'name',expected:'published MCP tool name',next_action:'consult_tools_list'});
+ if(!isObject(args))return invalidCall(id,{reason_code:'INVALID_TOOL_ARGUMENTS',
+   field_path:'arguments',expected:'object of declared tool arguments',
+   next_action:'supply_tool_arguments_object'});
  // Validate the actual public descriptor first. Retired generic "trade"
  // is not a hidden mutation route; trade.execute remains explicitly high-risk.
  const published=PUBLIC_TOOLS.some(tool=>publishedToolName(tool)===name);
@@ -504,16 +526,21 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
  const nativeArgs=scopedAction===null?args:{...args,action:scopedAction};
  if(name==='strategies'&&isObject(args)&&args.action==='start'&&
     (!('expected_revision' in args)||!('configuration_digest' in args)))
-   return jsonRpcError(id,-32602,'strategy start requires expected_revision and configuration_digest from status');
- if(!published||(scopedAction!==null&&'action' in args))
-   return jsonRpcError(id,-32602,'invalid tool action payload');
+   return invalidCall(id,{reason_code:'STRATEGY_CONFIRMATION_REQUIRED',
+     field_path:'arguments',expected:'expected_revision and configuration_digest from strategies.status',
+     next_action:'inspect_strategy_status_then_supply_confirmation'},
+    'strategy start requires expected_revision and configuration_digest from status');
+ if(!published)return invalidCall(id,{reason_code:'UNKNOWN_TOOL',field_path:'name',
+   expected:'one of the published tool names',next_action:'consult_tools_list'});
+ if(scopedAction!==null&&'action' in args)
+   return invalidCall(id,{reason_code:'FORBIDDEN_ACTION_SELECTOR',field_path:'arguments.action',
+     expected:'trade action is selected by the tool name',
+     next_action:'omit_action_selector'});
  if(!validTool(nativeName,nativeArgs)){
-   const diagnostic=invalidToolDiagnostic(nativeName,nativeArgs);
-   return Response.json({jsonrpc:'2.0',id,error:{code:-32602,
-     message:'invalid tool action payload',
-     data:{reason_code:diagnostic?.reason_code??'INVALID_TOOL_ACTION_PAYLOAD',
-       field_path:diagnostic?.field_path??'arguments',
-       expected:diagnostic?.expected??'valid public tool arguments'}}});
+   const diagnostic:InvalidToolDiagnostic|undefined=invalidToolDiagnostic(nativeName,nativeArgs)??undefined;
+   return invalidCall(id,diagnostic??{reason_code:'INVALID_TOOL_ACTION_PAYLOAD',
+     field_path:'arguments',expected:'valid public tool arguments',
+     next_action:'review_declared_tool_schema'});
  }
  const edgeRequestId=requestId();
  try{

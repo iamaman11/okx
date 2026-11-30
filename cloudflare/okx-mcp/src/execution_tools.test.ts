@@ -132,29 +132,29 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
 // caller-controlled values or unrecognized property names into its response.
 const graphGridDiagnosticFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid')!.positive;
 const costDiagnosticFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!.positive;
-const diagnosticCases:[any,{reason_code:string;field_path:string;expected:string}][]=[
+const diagnosticCases:[any,{reason_code:string;field_path:string;expected:string;next_action:string}][]=[
  [{...costDiagnosticFixture,scenarios:undefined},
-  {reason_code:'INVALID_FIELD_TYPE',field_path:'scenarios',expected:'array matching declared item constraints'}],
+  {reason_code:'INVALID_FIELD_TYPE',field_path:'scenarios',expected:'array matching declared item constraints',next_action:'correct_field_type'}],
  [{...costDiagnosticFixture,source:{...costDiagnosticFixture.source,job_id:'BAD'}},
-  {reason_code:'INVALID_FIELD_VALUE',field_path:'source.job_id',expected:'64 lowercase hex chars'}],
+  {reason_code:'INVALID_FIELD_VALUE',field_path:'source.job_id',expected:'64 lowercase hex chars',next_action:'respect_field_constraints'}],
  [{...costDiagnosticFixture,source:{...costDiagnosticFixture.source,client_token:'secret-value'}},
-  {reason_code:'UNRECOGNIZED_FIELD',field_path:'source',expected:'declared fields only'}],
+  {reason_code:'UNRECOGNIZED_FIELD',field_path:'source',expected:'declared fields only',next_action:'remove_unrecognized_field'}],
  [{...graphGridDiagnosticFixture,graph_signal:'secret-value'},
-  {reason_code:'INVALID_FIELD_TYPE',field_path:'graph_signal',expected:'object with declared fields'}],
+  {reason_code:'INVALID_FIELD_TYPE',field_path:'graph_signal',expected:'object with declared fields',next_action:'correct_field_type'}],
  [{...graphGridDiagnosticFixture,graph_signal:{...graphGridDiagnosticFixture.graph_signal,
    graph:{...graphGridDiagnosticFixture.graph_signal.graph,steps:[
     {...graphGridDiagnosticFixture.graph_signal.graph.steps[0],period:'secret-value'},
     ...graphGridDiagnosticFixture.graph_signal.graph.steps.slice(1)]}}},
-  {reason_code:'INVALID_FIELD_TYPE',field_path:'graph_signal.graph.steps[0].period',expected:'integer in [1, 1000]'}],
+  {reason_code:'INVALID_FIELD_TYPE',field_path:'graph_signal.graph.steps[0].period',expected:'integer in [1, 1000]',next_action:'correct_field_type'}],
  [{action:'secret-value'},
-  {reason_code:'UNSUPPORTED_ACTION',field_path:'action',expected:'declared tool action'}],
+  {reason_code:'UNSUPPORTED_ACTION',field_path:'action',expected:'declared tool action',next_action:'use_declared_action'}],
 ];
 for(const [invalid,want]of diagnosticCases){
  fail(!validTool('research',invalid),'Research diagnostic fixture is rejected');
  const actual=invalidToolDiagnostic('research',invalid);
  fail(JSON.stringify(actual)===JSON.stringify(want),
   `Research diagnostic is schema-owned and precise: ${JSON.stringify(actual)} versus ${JSON.stringify(want)}`);
- fail(JSON.stringify(actual).length<=192,'Research diagnostic has bounded response footprint');
+ fail(JSON.stringify(actual).length<=320,'Research diagnostic has bounded response footprint');
  fail(!JSON.stringify(actual).includes('secret-value'),'Research diagnostic never echoes input values');
 }
 fail(invalidToolDiagnostic('research',graphGridDiagnosticFixture)===null,
@@ -164,9 +164,40 @@ fail(invalidToolDiagnostic('research',{action:'graph_grid',client_token:'secret-
 const missingScenario={...costDiagnosticFixture};delete missingScenario.scenarios;
 fail(invalidToolDiagnostic('research',missingScenario)?.field_path==='scenarios',
  'Research diagnostics identify a required array omitted by the caller');
+const resultFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='result')!.positive;
+const invalidView=invalidToolDiagnostic('research',{...resultFixture,view:'SECRET'});
+fail(invalidView?.reason_code==='INVALID_FIELD_VALUE'&&invalidView.field_path==='view'&&
+ invalidView.next_action==='choose_allowed_value'&&
+ JSON.stringify(invalidView.allowed)===JSON.stringify(['summary','trades','equity','variants','export']),
+ 'Small schema-owned enum provides actionable finite allowed values');
+const shortScenarios=invalidToolDiagnostic('research',{...costDiagnosticFixture,scenarios:[]});
+fail(shortScenarios?.reason_code==='INVALID_FIELD_VALUE'&&
+ shortScenarios.field_path==='scenarios'&&shortScenarios.expected==='array length 1..4'&&
+ shortScenarios.next_action==='respect_field_constraints',
+ 'Bounded array cardinality failure reports exact schema-owned limits');
+for(const name of ['constructor','toString','__proto__']){
+ fail(!validTool(name,{})&&invalidToolDiagnostic(name,{})===null,
+  `Inherited tool-registry name ${name} never resolves to a public schema`);
+ // JSON.parse creates literal own keys; object literals treat __proto__ as a
+ // prototype setter and cannot exercise this user-controlled wire boundary.
+ for(const action of ['capabilities','graph_grid_cost_stress']){
+  const value=action==='capabilities'?JSON.parse('{"action":"capabilities"}'):
+   JSON.parse(JSON.stringify(costDiagnosticFixture));
+  const nested=action==='capabilities'?value:value.source;
+  Object.defineProperty(nested,name,{value:'PRIVATE_ACCESS_TOKEN_SHOULD_NOT_APPEAR',
+   enumerable:true,configurable:true});
+  fail(!validTool('research',value),`Prototype-name own key ${name} is never admitted`);
+  const explanation=invalidToolDiagnostic('research',value);
+  fail(explanation?.reason_code==='UNRECOGNIZED_FIELD'&&
+   explanation?.field_path===(action==='capabilities'?'$':'source'),
+   `Prototype-name own key ${name} fails with bounded schema-owned diagnostic`);
+  fail(!JSON.stringify(explanation).includes('PRIVATE_ACCESS_TOKEN_SHOULD_NOT_APPEAR'),
+   `Prototype-name own key ${name} cannot echo secrets`);
+ }
+}
 for(const fixture of payloadFixtures)for(const invalid of fixture.negative){
  const explanation=invalidToolDiagnostic(fixture.tool,invalid);
- fail(!!explanation&&JSON.stringify(explanation).length<=192,
+ fail(!!explanation&&JSON.stringify(explanation).length<=320,
   `Every ${fixture.tool}.${fixture.action} schema rejection receives a bounded diagnostic`);
 }
 // A deterministic negative corpus spans nested shapes, union alternatives,
@@ -203,7 +234,7 @@ for(const invalid of diagnosticAdversaries){
  const explanation=invalidToolDiagnostic('research',invalid);
  fail(!!explanation,'Diagnostic must never throw or omit the invalid-request fallback');
  const encoded=JSON.stringify(explanation);
- fail(encoded.length<=192&&!encoded.includes(secret)&&
+ fail(encoded.length<=320&&!encoded.includes(secret)&&
   !encoded.includes('^sha256')&&!encoded.includes('\\d')&&!encoded.includes('(?'),
   'Diagnostic has bounded, schema-owned path and expectation without leaked values or raw patterns');
 }
@@ -1609,7 +1640,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.407',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.408',
  'P1 discovery extension requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
