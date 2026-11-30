@@ -123,6 +123,40 @@ concurrently. Pin before the seven-day deadline when repeatable long-running
 exports are required. A still-retained, nonexpired or pinned result is not a
 collection candidate and its shared SHA witnesses remain protected.
 
+## Shared SHA dependency traversal (P2 follow-on)
+
+The live retention collector and the startup-only orphan sweep use one
+Research-owned SHA traversal with the same typed manifest dependencies.
+Each visited evidence object is decoded and its known typed references
+validated even when it was first discovered through an unfamiliar nested
+field. The two callers retain deliberately different deletion authority:
+
+- A live `collect` builds its **candidate garbage** from the known typed
+  dependencies of expired, terminal, unpinned jobs. Before deleting any
+  candidate, it protects the union of typed dependencies **and existing
+  canonical evidence SHA links anywhere in the JSON** of every surviving
+  root, including pinned jobs and roots shared with retiring jobs. A new
+  legacy/future field must not make a still-retained SHA descendant eligible
+  for collection merely because the current typed graph does not name it.
+- Startup orphan reconciliation has no concurrent publisher. It follows both
+  known typed dependencies and existing canonical SHA evidence links from
+  **all** surviving catalog roots before comparing against the complete
+  bounded evidence inventory. It never deletes source-cache binaries or
+  catalog rows. Unrecognized strings and hashes without an existing regular
+  evidence object are not arbitrary filesystem links.
+
+Both paths fail closed if a mandatory typed child is absent or corrupt,
+any canonical evidence link is unsafe, or their bounded proof is incomplete.
+The live collector keeps its 8,192-root, 65,536-node and 96-level limits.
+Both its retained-root protection pass and startup cap the generic nested-JSON
+scan at 1,048,576 values and verified evidence reads at 64 MiB. Startup also
+caps the evidence inventory at 8,192 files and removals at 128. Exceeding any
+bound authorizes **no speculative deletion**. This is an implementation
+simplification and stronger retained-root safety proof, not another database, a public repair
+command or a new permission to issue trading operations. P1-E2's previously
+accepted physical evidence remains scoped to its original release; the P2
+change requires its own code/CI and deployment evidence.
+
 ## Acceptance is evidence, not a status label
 
 CODE acceptance requires Rust protocol negative tests, SQLite migration and

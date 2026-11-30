@@ -154,6 +154,126 @@ async fn orphan_reclamation_protects_transitively_referenced_and_pinned_sha_file
 }
 
 #[tokio::test]
+async fn online_collect_preserves_shared_sha_referenced_through_unknown_nested_manifest_fields() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (shared, _) = service
+        .artifacts
+        .publish_evidence(&json!({"source":"shared-across-schema-generations"}))
+        .unwrap();
+    let (expired_root, _) = service
+        .artifacts
+        .publish_evidence(&json!({"chunks":[shared],"generation":"retired"}))
+        .unwrap();
+    let (retained_root, _) = service
+        .artifacts
+        .publish_evidence(&json!({
+            "schema":"future-research-manifest/v7",
+            "unknown_extension":{"nested_port":{"evidence_artifact":shared}}
+        }))
+        .unwrap();
+    let expired_job = completed_root(&service, 421, &expired_root);
+    let retained_job = completed_root(&service, 422, &retained_root);
+    service.jobs.retention_pin(&retained_job, true).unwrap();
+    age_job(&directory, &expired_job);
+
+    // The obsolete root and the pinned root both own the same leaf, but the
+    // pinned owner's link is stored under an unfamiliar, nested key. A typed
+    // known-fields-only collect would incorrectly delete that shared leaf.
+    let preview = collect(&service, true, 16).await.unwrap();
+    assert_eq!(preview["expired_jobs"], 1);
+    assert_eq!(preview["planned_artifacts"], 1);
+    assert!(service.artifacts.read_evidence(&expired_root).is_ok());
+    assert!(service.artifacts.read_evidence(&shared).is_ok());
+
+    let applied = collect(&service, false, 16).await.unwrap();
+    assert_eq!(applied["collected_jobs"], 1);
+    assert_eq!(applied["removed_artifacts"], 1);
+    assert!(service.artifacts.read_evidence(&expired_root).is_err());
+    assert!(service.artifacts.read_evidence(&retained_root).is_ok());
+    assert!(service.artifacts.read_evidence(&shared).is_ok());
+    assert_eq!(service.jobs.get(&expired_job).unwrap().artifact, None);
+    assert_eq!(
+        service.jobs.get(&retained_job).unwrap().artifact.as_deref(),
+        Some(retained_root.as_str())
+    );
+    drop(service);
+
+    // Startup uses the same reachability semantics after the online pass.
+    let restarted = restart(&directory);
+    assert!(restarted.artifacts.read_evidence(&retained_root).is_ok());
+    assert!(restarted.artifacts.read_evidence(&shared).is_ok());
+    drop(restarted);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn invalid_live_dependency_aborts_online_collect_before_catalog_or_sha_changes() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (expired_root, _) = service
+        .artifacts
+        .publish_evidence(&json!({"retire":"only-after-complete-proof"}))
+        .unwrap();
+    let missing_child = format!("sha256:{}", "d".repeat(64));
+    let (pinned_broken_root, _) = service
+        .artifacts
+        .publish_evidence(&json!({"chunks":[missing_child]}))
+        .unwrap();
+    let expired_job = completed_root(&service, 423, &expired_root);
+    let pinned_job = completed_root(&service, 424, &pinned_broken_root);
+    service.jobs.retention_pin(&pinned_job, true).unwrap();
+    age_job(&directory, &expired_job);
+
+    // A damaged retained graph must reject the entire reclamation attempt.
+    // In particular, a valid expired candidate is not retired first.
+    assert!(collect(&service, false, 16).await.is_err());
+    assert_eq!(
+        service.jobs.get(&expired_job).unwrap().artifact.as_deref(),
+        Some(expired_root.as_str())
+    );
+    assert!(service.artifacts.read_evidence(&expired_root).is_ok());
+    assert!(service.artifacts.read_evidence(&pinned_broken_root).is_ok());
+    assert!(service.jobs.get(&pinned_job).unwrap().pinned);
+    drop(service);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn online_collect_does_not_delete_unknown_only_expired_sha_children() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (opaque_child, _) = service
+        .artifacts
+        .publish_evidence(&json!({"source":"opaque-future-evidence"}))
+        .unwrap();
+    let (expired_root, _) = service
+        .artifacts
+        .publish_evidence(&json!({
+            "schema":"future-research-manifest/v7",
+            "unexpected":{"nested":{"evidence_artifact":opaque_child}}
+        }))
+        .unwrap();
+    let expired_job = completed_root(&service, 425, &expired_root);
+    age_job(&directory, &expired_job);
+
+    // Live collect may retire only proven, typed garbage edges. An unknown
+    // future field in an expired manifest does not authorize deleting its
+    // child while a producer could still be linking new evidence.
+    let applied = collect(&service, false, 16).await.unwrap();
+    assert_eq!(applied["collected_jobs"], 1);
+    assert_eq!(applied["removed_artifacts"], 1);
+    assert!(service.artifacts.read_evidence(&expired_root).is_err());
+    assert!(service.artifacts.read_evidence(&opaque_child).is_ok());
+    assert!(service.jobs.get(&expired_job).unwrap().artifact.is_none());
+    drop(service);
+
+    // Once startup has the exclusive root lock and proved full reachability,
+    // the truly unowned child becomes safe to reclaim.
+    let restarted = restart(&directory);
+    assert!(restarted.artifacts.read_evidence(&opaque_child).is_err());
+    drop(restarted);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
 async fn orphan_preview_never_changes_any_canonical_sha_file() {
     let (directory, service) = artifact_job_fixtures::service();
     let (orphan, _) = service

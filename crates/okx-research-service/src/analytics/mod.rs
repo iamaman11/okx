@@ -93,6 +93,43 @@ enum StartupOrphanSweep {
     Completed { removed_files: usize },
     Deferred { reason_code: &'static str },
 }
+
+/// Immutable evidence is parsed by one walker. Expired roots contribute only
+/// known typed dependencies to the garbage set; protected and startup roots
+/// additionally protect existing SHA evidence referenced by legacy or future
+/// fields. Missing generic hash strings are often domain-result hashes, not
+/// artifact links; missing mandatory typed dependencies always fail closed.
+#[derive(Default)]
+struct ShaReachabilityScan {
+    json_values: usize,
+    verified_bytes: u64,
+}
+
+enum ShaWalk<'a> {
+    Expired,
+    Protected(&'a mut ShaReachabilityScan),
+    Startup(&'a mut ShaReachabilityScan),
+}
+
+impl ShaWalk<'_> {
+    fn is_startup(&self) -> bool {
+        matches!(self, Self::Startup(_))
+    }
+    fn generic_scan(&mut self) -> Option<&mut ShaReachabilityScan> {
+        match self {
+            Self::Expired => None,
+            Self::Protected(scan) | Self::Startup(scan) => Some(&mut **scan),
+        }
+    }
+    fn failure(&self, startup: &'static str, retention: &'static str) -> String {
+        if self.is_startup() {
+            startup.into()
+        } else {
+            retention.into()
+        }
+    }
+}
+
 impl StartupOrphanSweep {
     fn as_value(&self) -> Value {
         match self {
@@ -672,56 +709,33 @@ impl AnalyticsService {
         const MAX_STARTUP_VERIFY_BYTES: u64 = 64 * 1024 * 1024;
 
         let _lease = self.jobs.begin_retention()?;
-        // Discover generic SHA links FIRST. The 64-MiB read budget bounds
-        // retained evidence before the existing typed traversal rereads its
-        // subset to enforce mandatory semantic dependencies.
-        let mut nested_values = 0usize;
-        let mut verified_bytes = 0u64;
-        let mut generic_reachable = std::collections::BTreeSet::new();
-        let mut root_cursor: Option<String> = None;
+        // One per-node read proves mandatory typed dependencies and protects
+        // all existing nested SHA evidence. Do not reread the same graph in
+        // separate generic/typed passes: both proofs share one visited set.
+        let mut scan = ShaReachabilityScan::default();
+        let mut reachable = std::collections::BTreeSet::new();
         let mut scanned_roots = 0usize;
-        loop {
-            let roots = self.jobs.artifact_roots_page(root_cursor.as_deref(), 64)?;
-            if roots.is_empty() {
-                break;
-            }
-            scanned_roots += roots.len();
-            if scanned_roots > MAX_ROOTS {
-                return Err("RESEARCH_ORPHAN_ROOT_SCAN_LIMIT".into());
-            }
-            for root in &roots {
-                self.startup_discover_all_sha_links(
-                    root,
-                    &mut generic_reachable,
-                    &mut nested_values,
-                    &mut verified_bytes,
-                )?;
-            }
-            root_cursor = roots.last().cloned();
-            if roots.len() < 64 {
-                break;
-            }
-        }
-
-        // Known semantic links are mandatory: a broken typed child keeps
-        // the sweep from changing anything. The generic pass above also
-        // protects evidence linked by unfamiliar legacy or future fields.
-        let mut typed_reachable = std::collections::BTreeSet::new();
-        root_cursor = None;
-        loop {
-            let roots = self.jobs.artifact_roots_page(root_cursor.as_deref(), 64)?;
-            if roots.is_empty() {
-                break;
-            }
-            for root in &roots {
-                self.artifact_graph(root, &mut typed_reachable)?;
-            }
-            root_cursor = roots.last().cloned();
-            if roots.len() < 64 {
-                break;
+        {
+            let mut mode = ShaWalk::Startup(&mut scan);
+            let mut cursor: Option<String> = None;
+            loop {
+                let roots = self.jobs.artifact_roots_page(cursor.as_deref(), 64)?;
+                if roots.is_empty() {
+                    break;
+                }
+                scanned_roots += roots.len();
+                if scanned_roots > MAX_ROOTS {
+                    return Err("RESEARCH_ORPHAN_ROOT_SCAN_LIMIT".into());
+                }
+                for root in &roots {
+                    self.artifact_graph_bounded(root, &mut reachable, 0, &mut mode)?;
+                }
+                cursor = roots.last().cloned();
+                if roots.len() < 64 {
+                    break;
+                }
             }
         }
-        generic_reachable.extend(typed_reachable);
         // The store enforces canonical `<sha256>.json` filenames, excludes
         // symlinks, and inventories the complete bounded directory in one
         // ordered snapshot. No partial inventory may authorize deletion.
@@ -734,7 +748,7 @@ impl AnalyticsService {
             .map_err(|e| e.to_string())?;
         let mut orphans = Vec::new();
         for id in &files {
-            if !generic_reachable.contains(id) && orphans.len() < MAX_DELETIONS {
+            if !reachable.contains(id) && orphans.len() < MAX_DELETIONS {
                 // The file path is constructed only after the store has
                 // validated its canonical SHA identity and file type.
                 // Avoid unbounded reads while verifying immutable bytes.
@@ -750,7 +764,8 @@ impl AnalyticsService {
                 if !metadata.file_type().is_file() {
                     return Err("RESEARCH_ORPHAN_EVIDENCE_UNSAFE".into());
                 }
-                verified_bytes = verified_bytes
+                scan.verified_bytes = scan
+                    .verified_bytes
                     .checked_add(metadata.len())
                     .filter(|sum| *sum <= MAX_STARTUP_VERIFY_BYTES)
                     .ok_or("RESEARCH_ORPHAN_READ_BUDGET")?;
@@ -766,96 +781,6 @@ impl AnalyticsService {
         Ok(orphans.len())
     }
 
-    /// Generic, bounded protection for SHA evidence embedded in unforeseen
-    /// nested JSON fields. This is deliberately *not* a public graph query:
-    /// it only broadens the startup deletion exclusion set.
-    fn startup_discover_all_sha_links(
-        &self,
-        root: &str,
-        seen: &mut std::collections::BTreeSet<String>,
-        visited_json_values: &mut usize,
-        verified_bytes: &mut u64,
-    ) -> Result<(), String> {
-        const MAX_JSON_VALUES: usize = 1_048_576;
-        const MAX_VERIFY_BYTES: u64 = 64 * 1024 * 1024;
-        let mut pending = vec![(root.to_string(), 0usize)];
-        while let Some((id, depth)) = pending.pop() {
-            if seen.contains(&id) {
-                continue;
-            }
-            if depth > 96 {
-                return Err("RESEARCH_ORPHAN_GRAPH_DEPTH_LIMIT".into());
-            }
-            if seen.len() >= 65_536 {
-                return Err("RESEARCH_ORPHAN_GRAPH_NODE_LIMIT".into());
-            }
-            let hex = id
-                .strip_prefix("sha256:")
-                .ok_or("RESEARCH_ORPHAN_INVALID_ID")?;
-            // A catalog root may predate current validation rules. Never
-            // construct a filesystem path from an unverified catalog value.
-            if hex.len() != 64
-                || !hex
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            {
-                return Err("RESEARCH_ORPHAN_INVALID_ID".into());
-            }
-            let path = self.artifacts.evidence_dir().join(format!("{hex}.json"));
-            let metadata = std::fs::symlink_metadata(&path)
-                .map_err(|_| "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID")?;
-            if !metadata.file_type().is_file() {
-                return Err("RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID".into());
-            }
-            *verified_bytes = (*verified_bytes)
-                .checked_add(metadata.len())
-                .filter(|sum| *sum <= MAX_VERIFY_BYTES)
-                .ok_or("RESEARCH_ORPHAN_READ_BUDGET")?;
-            let value: Value = self
-                .artifacts
-                .read_evidence_json(&id)
-                .map_err(|_| "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID")?;
-            seen.insert(id);
-            let mut json_stack = vec![&value];
-            while let Some(node) = json_stack.pop() {
-                *visited_json_values += 1;
-                if *visited_json_values > MAX_JSON_VALUES {
-                    return Err("RESEARCH_ORPHAN_JSON_SCAN_LIMIT".into());
-                }
-                match node {
-                    Value::Array(items) => json_stack.extend(items.iter()),
-                    Value::Object(items) => json_stack.extend(items.values()),
-                    Value::String(value) => {
-                        let Some(hex) = value.strip_prefix("sha256:") else {
-                            continue;
-                        };
-                        if hex.len() != 64
-                            || !hex
-                                .bytes()
-                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                        {
-                            continue;
-                        }
-                        let candidate = self.artifacts.evidence_dir().join(format!("{hex}.json"));
-                        match std::fs::symlink_metadata(&candidate) {
-                            Ok(metadata) if metadata.file_type().is_file() => {
-                                pending.push((value.clone(), depth + 1));
-                            }
-                            Ok(_) => return Err("RESEARCH_ORPHAN_EVIDENCE_UNSAFE".into()),
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                                // Many Research manifests also contain
-                                // domain-result hashes without a .json
-                                // evidence object. They are not file links.
-                            }
-                            Err(_) => return Err("RESEARCH_ORPHAN_EVIDENCE_STAT_FAILED".into()),
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
-    }
     /// Seven-day default retention. Active jobs protect their complete working set.
     pub fn apply_retention(&self, now_ms: u64) -> Result<usize, String> {
         match self.collect_retention(now_ms, 128, false) {
@@ -872,6 +797,12 @@ impl AnalyticsService {
                     "RESEARCH_RETENTION_ROOT_SCAN_LIMIT"
                         | "RESEARCH_RETENTION_GRAPH_NODE_LIMIT"
                         | "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT"
+                        | "RESEARCH_RETENTION_JSON_SCAN_LIMIT"
+                        | "RESEARCH_RETENTION_READ_BUDGET"
+                        | "RESEARCH_RETENTION_INVALID_ID"
+                        | "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID"
+                        | "RESEARCH_RETENTION_EVIDENCE_UNSAFE"
+                        | "RESEARCH_RETENTION_EVIDENCE_STAT_FAILED"
                 ) =>
             {
                 tracing::warn!(reason_code = %reason, "research startup retention safely deferred");
@@ -928,6 +859,8 @@ impl AnalyticsService {
         // for descendants held by several live jobs, while the root-page
         // ceiling prevents an unbounded full-catalog scan on a large root.
         let mut protected = std::collections::BTreeSet::new();
+        let mut protected_scan = ShaReachabilityScan::default();
+        let mut protected_walk = ShaWalk::Protected(&mut protected_scan);
         let mut scanned_roots = 0usize;
         let mut cursor: Option<String> = None;
         loop {
@@ -950,7 +883,7 @@ impl AnalyticsService {
                 // The same content-addressed artifact can be owned by
                 // multiple jobs. Retiring one must not delete a live twin.
                 if self.jobs.artifact_reference_count(root)? > retiring_refs {
-                    self.artifact_graph(root, &mut protected)?;
+                    self.artifact_graph_bounded(root, &mut protected, 0, &mut protected_walk)?;
                 }
             }
             cursor = roots.last().cloned();
@@ -994,28 +927,151 @@ impl AnalyticsService {
         id: &str,
         seen: &mut std::collections::BTreeSet<String>,
     ) -> Result<(), String> {
-        self.artifact_graph_bounded(id, seen, 0)
+        let mut walk = ShaWalk::Expired;
+        self.artifact_graph_bounded(id, seen, 0, &mut walk)
     }
     fn artifact_graph_bounded(
         &self,
         id: &str,
         seen: &mut std::collections::BTreeSet<String>,
         depth: usize,
+        walk: &mut ShaWalk<'_>,
     ) -> Result<(), String> {
         if depth > 96 {
-            return Err("RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT".into());
+            return Err(walk.failure(
+                "RESEARCH_ORPHAN_GRAPH_DEPTH_LIMIT",
+                "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT",
+            ));
         }
         if seen.contains(id) {
             return Ok(());
         }
         if seen.len() >= 65_536 {
-            return Err("RESEARCH_RETENTION_GRAPH_NODE_LIMIT".into());
+            return Err(walk.failure(
+                "RESEARCH_ORPHAN_GRAPH_NODE_LIMIT",
+                "RESEARCH_RETENTION_GRAPH_NODE_LIMIT",
+            ));
         }
+        let startup = walk.is_startup();
+        if let Some(scan) = walk.generic_scan() {
+            // Catalog roots can predate current validation. Never build a
+            // candidate path from unchecked catalog or JSON text.
+            let valid = id.strip_prefix("sha256:").is_some_and(|hex| {
+                hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            });
+            if !valid {
+                return Err(if startup {
+                    "RESEARCH_ORPHAN_INVALID_ID"
+                } else {
+                    "RESEARCH_RETENTION_INVALID_ID"
+                }
+                .into());
+            }
+            let path = self
+                .artifacts
+                .evidence_dir()
+                .join(format!("{}.json", &id[7..]));
+            let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
+                if startup {
+                    "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID"
+                } else {
+                    "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID"
+                }
+            })?;
+            if !metadata.file_type().is_file() {
+                return Err(if startup {
+                    "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID"
+                } else {
+                    "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID"
+                }
+                .into());
+            }
+            scan.verified_bytes = scan
+                .verified_bytes
+                .checked_add(metadata.len())
+                .filter(|sum| *sum <= 64 * 1024 * 1024)
+                .ok_or(if startup {
+                    "RESEARCH_ORPHAN_READ_BUDGET"
+                } else {
+                    "RESEARCH_RETENTION_READ_BUDGET"
+                })?;
+        }
+        let value: Value = self.artifacts.read_evidence_json(id).map_err(|error| {
+            if startup {
+                "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID".into()
+            } else if matches!(&*walk, ShaWalk::Protected(_)) {
+                "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID".into()
+            } else {
+                error.to_string()
+            }
+        })?;
         seen.insert(id.into());
-        let value: Value = self
-            .artifacts
-            .read_evidence_json(id)
-            .map_err(|e| e.to_string())?;
+        // Broad references protect retained and startup evidence only. The
+        // expired garbage pass stays typed-only: a future JSON extension may
+        // protect a file but cannot newly authorize its deletion.
+        let mut generic_links = std::collections::BTreeSet::new();
+        if let Some(scan) = walk.generic_scan() {
+            let mut stack = vec![&value];
+            while let Some(node) = stack.pop() {
+                scan.json_values = scan.json_values.checked_add(1).ok_or(if startup {
+                    "RESEARCH_ORPHAN_JSON_SCAN_LIMIT"
+                } else {
+                    "RESEARCH_RETENTION_JSON_SCAN_LIMIT"
+                })?;
+                if scan.json_values > 1_048_576 {
+                    return Err(if startup {
+                        "RESEARCH_ORPHAN_JSON_SCAN_LIMIT"
+                    } else {
+                        "RESEARCH_RETENTION_JSON_SCAN_LIMIT"
+                    }
+                    .into());
+                }
+                match node {
+                    Value::Array(items) => stack.extend(items),
+                    Value::Object(items) => stack.extend(items.values()),
+                    Value::String(candidate) => {
+                        let Some(hex) = candidate.strip_prefix("sha256:") else {
+                            continue;
+                        };
+                        if hex.len() != 64
+                            || !hex
+                                .bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                            || !generic_links.insert(candidate.clone())
+                        {
+                            continue;
+                        }
+                        let path = self.artifacts.evidence_dir().join(format!("{hex}.json"));
+                        match std::fs::symlink_metadata(path) {
+                            Ok(meta) if meta.file_type().is_file() => {}
+                            Ok(_) => {
+                                return Err(if startup {
+                                    "RESEARCH_ORPHAN_EVIDENCE_UNSAFE"
+                                } else {
+                                    "RESEARCH_RETENTION_EVIDENCE_UNSAFE"
+                                }
+                                .into());
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                generic_links.remove(candidate);
+                            }
+                            Err(_) => {
+                                return Err(if startup {
+                                    "RESEARCH_ORPHAN_EVIDENCE_STAT_FAILED"
+                                } else {
+                                    "RESEARCH_RETENTION_EVIDENCE_STAT_FAILED"
+                                }
+                                .into());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         for key in [
             "trade_pages",
             "equity_curve_pages",
@@ -1026,7 +1082,7 @@ impl AnalyticsService {
         ] {
             if let Some(ids) = value.get(key).and_then(Value::as_array) {
                 for child in ids.iter().filter_map(Value::as_str) {
-                    self.artifact_graph_bounded(child, seen, depth + 1)?;
+                    self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
                 }
             }
         }
@@ -1043,7 +1099,7 @@ impl AnalyticsService {
                         if let Some(child) =
                             capture.get("evidence_artifact").and_then(Value::as_str)
                         {
-                            self.artifact_graph_bounded(child, seen, depth + 1)?;
+                            self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
                         }
                     }
                 }
@@ -1065,7 +1121,7 @@ impl AnalyticsService {
             "gate_decisions_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
         // A sensitivity root owns up to eight independently verified
@@ -1080,7 +1136,7 @@ impl AnalyticsService {
                 let child = case["result_artifact"]
                     .as_str()
                     .ok_or("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
         // Multi-period descriptive reports own every SHA-bound temporal
@@ -1094,14 +1150,14 @@ impl AnalyticsService {
                 let child = source["result_artifact"]
                     .as_str()
                     .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
         if value["kind"] == "graph_grid_anchor_transfer" {
             let anchor = value["anchor"]["result_artifact"]
                 .as_str()
                 .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-            self.artifact_graph_bounded(anchor, seen, depth + 1)?;
+            self.artifact_graph_bounded(anchor, seen, depth + 1, walk)?;
             let targets = value["targets"]
                 .as_array()
                 .filter(|rows| (1..=8).contains(&rows.len()))
@@ -1110,7 +1166,7 @@ impl AnalyticsService {
                 let child = source["result_artifact"]
                     .as_str()
                     .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
         // A two-port descriptive result owns both source datasets. Retention
@@ -1144,7 +1200,7 @@ impl AnalyticsService {
                     .pointer(&format!("/{side}/dataset_artifact"))
                     .and_then(Value::as_str)
                     .ok_or(missing_port_reason)?;
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
         if value["kind"] == "portfolio_validation" {
@@ -1156,14 +1212,14 @@ impl AnalyticsService {
                 let id = child
                     .as_str()
                     .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph_bounded(id, seen, depth + 1)?;
+                self.artifact_graph_bounded(id, seen, depth + 1, walk)?;
             }
         }
         if value["kind"] == "portfolio_anchor_transfer" {
             let anchor = value["anchor"]["result_id"]
                 .as_str()
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-            self.artifact_graph_bounded(anchor, seen, depth + 1)?;
+            self.artifact_graph_bounded(anchor, seen, depth + 1, walk)?;
             let periods = value["computed"]["targets"]
                 .as_array()
                 .filter(|rows| (2..=4).contains(&rows.len()))
@@ -1173,7 +1229,7 @@ impl AnalyticsService {
                     let source = target[side]["dataset_artifact"]
                         .as_str()
                         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-                    self.artifact_graph_bounded(source, seen, depth + 1)?;
+                    self.artifact_graph_bounded(source, seen, depth + 1, walk)?;
                 }
             }
             let leaves = value["target_artifacts"]
@@ -1186,6 +1242,7 @@ impl AnalyticsService {
                         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?,
                     seen,
                     depth + 1,
+                    walk,
                 )?;
             }
         }
@@ -1194,8 +1251,13 @@ impl AnalyticsService {
                 .pointer(&format!("/economic_basis/{key}"))
                 .and_then(Value::as_str)
             {
-                self.artifact_graph_bounded(child, seen, depth + 1)?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
+        }
+        // Always validate typed semantics before following generic links.
+        // A legacy field cannot mark a malformed known manifest as healthy.
+        for child in generic_links {
+            self.artifact_graph_bounded(&child, seen, depth + 1, walk)?;
         }
         Ok(())
     }
