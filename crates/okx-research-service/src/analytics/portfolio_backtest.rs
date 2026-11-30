@@ -23,18 +23,6 @@ const BAD_ROOT: &str = "PORTFOLIO_RESULT_MANIFEST_INVALID";
 const MAX_BARS: usize = 8192;
 pub(super) const MAX_PAGE: usize = 20;
 
-/// A tiny immutable-root dispatch check lets only this new full-replay
-/// Export reserve the existing Research heavy/RAM lease. Other result views
-/// and older result kinds retain their established cheap read path.
-pub(super) fn is_portfolio_job(service: &AnalyticsService, job_id: &str) -> Result<bool, String> {
-    let job = service.jobs.get(job_id)?;
-    let Some(root_id) = job.artifact.as_deref() else {
-        return Ok(false);
-    };
-    let root: Value = read_verified_result(&service.artifacts, root_id)?;
-    Ok(root["kind"] == "portfolio_backtest" || root["kind"] == "portfolio_validation")
-}
-
 pub(super) struct ComputedPortfolio {
     pub(super) primary: Value,
     pub(super) secondary: Value,

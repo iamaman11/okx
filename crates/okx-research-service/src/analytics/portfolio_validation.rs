@@ -2,9 +2,7 @@
 //! existing two-SPOT, single-cash portfolio. Graphs are evaluated once and
 //! replayed with the same Decimal ledger as P1-B1; no trading path exists.
 
-use super::{
-    AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, result::read_verified_result,
-};
+use super::{AnalyticsService, cpu_executor, pair_sources, portfolio_backtest};
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
     PortfolioSignalWeights, PortfolioValidationSpec, ResearchRequest, TargetExposureV1,
@@ -31,15 +29,6 @@ const MAX_PORTFOLIO_BARS: usize = portfolio_replay::MAX_PORTFOLIO_BARS;
 pub(super) struct ValidationComputed {
     pub summary: Value,
     pub fold_evidence: Vec<Value>,
-}
-
-pub(super) fn is_validation_job(service: &AnalyticsService, job_id: &str) -> Result<bool, String> {
-    let job = service.jobs.get(job_id)?;
-    let Some(root_id) = job.artifact.as_deref() else {
-        return Ok(false);
-    };
-    let root: Value = read_verified_result(&service.artifacts, root_id)?;
-    Ok(root["kind"] == "portfolio_validation")
 }
 
 fn target_from_signals(

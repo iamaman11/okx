@@ -185,6 +185,32 @@ A successfully published `Completed` job therefore does **not** by itself
 claim an independently verified export. No export quality proves historical
 venue fees, mark prices or the actual publication time of observations.
 
+### Research export resolution and resource admission
+
+`research.result(view=export)` uses the existing Research owner to authenticate
+the job, verify its immutable result root and optional leaf, and classify the
+verified result through a finite internal `ResultKind`. The classification
+must come from the verified evidence, not a separately inferred job label.
+Its resolved root/leaf is the input to result presentation; another SQLite
+lookup or duplicate SHA load must not silently replace that evidence.
+
+**Every** Export first acquires the existing Research heavy slot and a 256 MiB
+memory reservation **before** resolving its SQL job and immutable SHA evidence.
+The verified `ResultKind` then determines whether the same held reservation
+must grow: portfolio validation requires 2,304 MiB and portfolio anchor
+transfer 3,072 MiB; ordinary and other portfolio exports retain 256 MiB.
+The upgrade keeps the original heavy admission in place, including while
+waiting for additional RAM; cancellation must release all held permits.
+This deliberately moves formerly cheap Export reads onto the shared heavy
+queue. It trades potentially greater latency and less cheap-read concurrency
+for one verified root/leaf resolution without a pre-admission expiry race.
+No wall-time or throughput improvement is claimed without measurement.
+
+Cursor authentication, expired/not-ready denials, failed-batch diagnostics,
+SHA identity verification and the previously published export JSON contracts
+must remain unchanged. This is a single Research read/presentation boundary,
+not a new data cache, execution owner, public API version or trading authority.
+
 ## Acceptance rule for one more building block
 
 An operation is *available* only after the following changes land together:

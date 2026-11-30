@@ -74,17 +74,106 @@ pub(super) fn read_verified_result<T: DeserializeOwned>(
 ) -> Result<T, String> {
     store
         .read_evidence_json(artifact)
-        .map_err(|error| match error {
-            okx_research::ResearchError::ArtifactIdentityMismatch
-            | okx_research::ResearchError::InvalidArtifactId
-            | okx_research::ResearchError::Serialization(_) => "ARTIFACT_CORRUPT".into(),
-            okx_research::ResearchError::Io(ref source)
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                "ARTIFACT_CORRUPT".into()
-            }
-            other => other.to_string(),
+        .map_err(artifact_read_error)
+}
+
+fn artifact_read_error(error: okx_research::ResearchError) -> String {
+    match error {
+        okx_research::ResearchError::ArtifactIdentityMismatch
+        | okx_research::ResearchError::InvalidArtifactId
+        | okx_research::ResearchError::Serialization(_) => "ARTIFACT_CORRUPT".into(),
+        okx_research::ResearchError::Io(ref source)
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            "ARTIFACT_CORRUPT".into()
+        }
+        other => other.to_string(),
+    }
+}
+
+// Export preflight runs under the shared 256-MiB Research reservation, prior
+// to any larger semantic replay. Bound each verified JSON allocation before
+// parsing; the full immutable SHA digest is still checked by the store.
+const MAX_EXPORT_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+fn read_bounded_export_manifest(
+    store: &ResearchArtifactStore,
+    artifact: &str,
+) -> Result<Value, String> {
+    let hex = artifact
+        .strip_prefix("sha256:")
+        .filter(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         })
+        .ok_or("ARTIFACT_CORRUPT")?;
+    let path = store.evidence_dir().join(format!("{hex}.json"));
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| "ARTIFACT_CORRUPT")?;
+    if !metadata.file_type().is_file() {
+        return Err("ARTIFACT_CORRUPT".into());
+    }
+    if metadata.len() > MAX_EXPORT_MANIFEST_BYTES {
+        return Err("RESULT_MANIFEST_TOO_LARGE".into());
+    }
+    let bytes = store.read_evidence(artifact).map_err(artifact_read_error)?;
+    if bytes.len() as u64 > MAX_EXPORT_MANIFEST_BYTES {
+        return Err("RESULT_MANIFEST_TOO_LARGE".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
+}
+
+/// The replay's memory requirement is determined by the verified immutable
+/// result kind, not by repeated speculative catalog/SHA probes. A wrapper
+/// may name a separate leaf; conservatively use the larger requirement from
+/// either manifest so an indirect heavy replay cannot bypass admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultKind {
+    Other,
+    PortfolioBacktest,
+    JointGatePortfolioBacktest,
+    PortfolioValidation,
+    PortfolioAnchorTransfer,
+}
+
+impl ResultKind {
+    pub(super) fn from_manifest(manifest: &Value) -> Self {
+        match manifest["kind"].as_str() {
+            Some("portfolio_backtest") => Self::PortfolioBacktest,
+            Some("joint_gate_portfolio_backtest") => Self::JointGatePortfolioBacktest,
+            Some("portfolio_validation") => Self::PortfolioValidation,
+            Some("portfolio_anchor_transfer") => Self::PortfolioAnchorTransfer,
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn export_mib(self) -> u32 {
+        match self {
+            Self::PortfolioAnchorTransfer => 3072,
+            Self::PortfolioValidation => 2304,
+            Self::Other | Self::PortfolioBacktest | Self::JointGatePortfolioBacktest => 256,
+        }
+    }
+
+    fn larger(self, other: Self) -> Self {
+        if other.export_mib() > self.export_mib() || (self == Self::Other && other != Self::Other) {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// One SQL job row, immutable root identity and its (optional) verified leaf.
+/// This owned snapshot is prepared only after Export acquires Research's
+/// existing shared heavy/RAM lease, then consumed in the same CPU task.
+pub(super) struct PreparedResult {
+    pub(super) job: jobs::Job,
+    pub(super) root_id: String,
+    pub(super) leaf_id: String,
+    pub(super) value: Value,
+    selected_instrument: Option<(u64, String, Value)>,
+    pub(super) kind: ResultKind,
 }
 
 // GraphGrid stores exactly eight compact variant rows per artifact. Unlike
@@ -729,6 +818,110 @@ fn verify_experiment_dataset(
 }
 
 impl AnalyticsService {
+    /// Resolve the catalog row and the immutable root/leaf exactly once for an
+    /// admitted Export. Replaying an expensive kind must not query the same
+    /// job or decode the same SHA manifest again after choosing its RAM gate.
+    pub(super) fn prepare_result(
+        &self,
+        job_id: &str,
+        view: ResearchResultView,
+        cursor: Option<&str>,
+    ) -> Result<PreparedResult, String> {
+        let job = self.jobs.get(job_id)?;
+        if job.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION")
+            || job.expires_at_ms.is_some_and(|expiry| {
+                expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
+            })
+        {
+            return Err("RESULT_EXPIRED".into());
+        }
+        let root_id = job.artifact.clone().ok_or("RESULT_NOT_READY")?;
+        let failed_batch_diagnostic = job.state == jobs::State::Failed
+            && matches!(
+                job.error.as_deref(),
+                Some("RESEARCH_BATCH_ALL_INSTRUMENTS_FAILED" | "RESEARCH_BATCH_SOURCE_RETRYABLE")
+            )
+            && matches!(
+                view,
+                ResearchResultView::Summary | ResearchResultView::Export
+            );
+        if job.state != jobs::State::Completed && !failed_batch_diagnostic {
+            return Err("RESULT_NOT_READY".into());
+        }
+
+        let root = read_bounded_export_manifest(&self.artifacts, &root_id)?;
+        let root_kind = ResultKind::from_manifest(&root);
+        let (leaf_id, value) = if let Some(id) = root
+            .get("result_artifact")
+            .and_then(Value::as_str)
+            .filter(|id| *id != root_id.as_str())
+        {
+            (
+                id.to_owned(),
+                read_bounded_export_manifest(&self.artifacts, id)?,
+            )
+        } else {
+            (root_id.clone(), root)
+        };
+        let mut kind = root_kind.larger(ResultKind::from_manifest(&value));
+        // The existing public instrument:INDEX:0 selector permits a batch
+        // Export of exactly one leaf. Verify that leaf under the same RAM
+        // reservation now, rather than reading it a second time in projection.
+        let selected_instrument = match cursor.filter(|s| s.starts_with("instrument:")) {
+            Some(token) => {
+                let parts = token.split(':').collect::<Vec<_>>();
+                if parts.len() != 3 || parts[2] != "0" {
+                    return Err("INVALID_CURSOR".into());
+                }
+                let index = parts[1].parse::<u64>().map_err(|_| "INVALID_CURSOR")?;
+                let row = value
+                    .get("instruments")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|row| row["index"].as_u64() == Some(index)))
+                    .ok_or("INVALID_CURSOR")?;
+                let id = row["artifact"]
+                    .as_str()
+                    .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
+                let child = read_bounded_export_manifest(&self.artifacts, id)?;
+                kind = kind.larger(ResultKind::from_manifest(&child));
+                Some((index, id.to_owned(), child))
+            }
+            None => None,
+        };
+        Ok(PreparedResult {
+            job,
+            root_id,
+            leaf_id,
+            value,
+            selected_instrument,
+            kind,
+        })
+    }
+
+    /// A larger replay can wait for an additional RAM reservation. Its owned
+    /// evidence snapshot must not outlive a concurrent retention transition
+    /// during that wait: recheck the exact catalog identity before rendering.
+    /// Immutable SHA payloads are not reread or rewritten.
+    pub(super) fn validate_prepared_job(&self, prepared: &PreparedResult) -> Result<(), String> {
+        let current = self.jobs.get(&prepared.job.id)?;
+        if current.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION")
+            || current.expires_at_ms.is_some_and(|expiry| {
+                expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
+            })
+        {
+            return Err("RESULT_EXPIRED".into());
+        }
+        if current.artifact.as_deref() != Some(prepared.root_id.as_str())
+            || current.state != prepared.job.state
+            || current.error != prepared.job.error
+            || current.expires_at_ms != prepared.job.expires_at_ms
+            || current.pinned != prepared.job.pinned
+        {
+            return Err("RESULT_NOT_READY".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn result_page(
         &self,
         job_id: String,
@@ -736,7 +929,45 @@ impl AnalyticsService {
         limit: u16,
         view: ResearchResultView,
     ) -> Result<Value, String> {
-        let j = self.jobs.get(&job_id)?;
+        self.result_page_inner(job_id, cursor, limit, view, None)
+    }
+
+    pub(super) fn result_page_prepared(
+        &self,
+        job_id: String,
+        cursor: Option<String>,
+        limit: u16,
+        view: ResearchResultView,
+        prepared: PreparedResult,
+    ) -> Result<Value, String> {
+        self.result_page_inner(job_id, cursor, limit, view, Some(prepared))
+    }
+
+    fn result_page_inner(
+        &self,
+        job_id: String,
+        cursor: Option<String>,
+        limit: u16,
+        view: ResearchResultView,
+        prepared: Option<PreparedResult>,
+    ) -> Result<Value, String> {
+        let (j, cached) = match prepared {
+            Some(prepared) => {
+                if prepared.job.id != job_id {
+                    return Err("RESULT_NOT_READY".into());
+                }
+                (
+                    prepared.job,
+                    Some((
+                        prepared.root_id,
+                        prepared.leaf_id,
+                        prepared.value,
+                        prepared.selected_instrument,
+                    )),
+                )
+            }
+            None => (self.jobs.get(&job_id)?, None),
+        };
         if j.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION") {
             return Err("RESULT_EXPIRED".into());
         }
@@ -780,12 +1011,23 @@ impl AnalyticsService {
             Some(_) => return Err("INVALID_CURSOR".into()),
             None => None,
         };
-        let mut leaf_artifact = artifact.clone();
-        let mut value: Value = read_verified_result(&self.artifacts, &artifact)?;
-        if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
-            leaf_artifact = id.to_owned();
-            value = read_verified_result(&self.artifacts, id)?;
-        }
+        let (mut leaf_artifact, mut value, mut selected_cache) = match cached {
+            Some((root_id, leaf_id, value, selected)) => {
+                if root_id != artifact {
+                    return Err("RESULT_NOT_READY".into());
+                }
+                (leaf_id, value, selected)
+            }
+            None => {
+                let mut leaf_artifact = artifact.clone();
+                let mut value: Value = read_verified_result(&self.artifacts, &artifact)?;
+                if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
+                    leaf_artifact = id.to_owned();
+                    value = read_verified_result(&self.artifacts, id)?;
+                }
+                (leaf_artifact, value, None)
+            }
+        };
         if cursor
             .as_deref()
             .is_some_and(|token| token.starts_with("case:"))
@@ -1109,6 +1351,12 @@ impl AnalyticsService {
         {
             return Err("RESULT_NOT_READY".into());
         }
+        // Specialized projectors above retain their established cursor
+        // contracts. The generic Export below rejects authenticated page
+        // cursors; reject before loading an unbounded batch instrument leaf.
+        if view == ResearchResultView::Export && signed.is_some() {
+            return Err("INVALID_CURSOR".into());
+        }
         let batch = value.get("instruments").and_then(Value::as_array).is_some();
         let instrument_index = signed.as_ref().and_then(|s| s.instrument).or(selector);
         if let Some(index) = instrument_index {
@@ -1121,7 +1369,14 @@ impl AnalyticsService {
                 .as_str()
                 .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
             leaf_artifact = id.to_owned();
-            value = read_verified_result(&self.artifacts, id)?;
+            value = if let Some((cached_index, cached_id, cached_value)) = selected_cache.take() {
+                if cached_index != index || cached_id != id {
+                    return Err("INVALID_CURSOR".into());
+                }
+                cached_value
+            } else {
+                read_verified_result(&self.artifacts, id)?
+            };
         }
         if let Some(signed) = &signed {
             signed.matches(&job_id, &artifact, &leaf_artifact, view)?;

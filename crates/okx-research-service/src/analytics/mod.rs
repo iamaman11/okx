@@ -539,66 +539,38 @@ impl AnalyticsService {
                 if limit == 0 || limit > 50 {
                     return Err("RESULT_PAGE_LIMIT:1..50".into());
                 }
-                // P1-B1 Export replays both complete graph streams, two money
-                // windows and two baselines. It already uses our CPU worker,
-                // but must also share the SAME heavy/RAM admission with jobs.
-                // Only the new portfolio kind enters this path; existing
-                // Result views and older export contracts remain unchanged.
-                let full_portfolio_export = if view == ResearchResultView::Export {
-                    let service = self.clone();
-                    let lookup = job_id.clone();
-                    self.cpu
-                        .run(Default::default(), move |_| {
-                            Ok(portfolio_backtest::is_portfolio_job(&service, &lookup)?
-                                || portfolio_joint_gate::is_joint_gate_portfolio_job(
-                                    &service, &lookup,
-                                )?
-                                || portfolio_anchor_transfer::is_transfer_job(&service, &lookup)?)
-                        })
-                        .await?
-                } else {
-                    false
-                };
-                if full_portfolio_export {
+                if view == ResearchResultView::Export {
+                    // All exports now enter the existing Research heavy/RAM
+                    // owner before decoding any unbounded artifact. One
+                    // verified job/root/leaf chooses the exact additional
+                    // replay reservation; no repeated SQL/SHA kind probes,
+                    // unmetered queued manifest or second executor exists.
                     let cancel = Arc::new(cpu_executor::Cancel::default());
-                    // The P1-C1 fold/candidate replay retains more bounded
-                    // evidence than P1-B1. Both use the *same* heavy/RAM
-                    // resource gate, never a separate worker or executor.
+                    let mut lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
                     let lookup = job_id.clone();
+                    let selection = cursor.clone();
                     let service = self.clone();
-                    let is_validation = self
+                    let prepared = self
                         .cpu
-                        .run(Default::default(), move |_| {
-                            portfolio_validation::is_validation_job(&service, &lookup)
+                        .run(cancel.clone(), move |_| {
+                            service.prepare_result(&lookup, view, selection.as_deref())
                         })
                         .await?;
-                    let lookup = job_id.clone();
-                    let service = self.clone();
-                    let is_transfer = self
-                        .cpu
-                        .run(Default::default(), move |_| {
-                            portfolio_anchor_transfer::is_transfer_job(&service, &lookup)
-                        })
+                    lease
+                        .extend_memory(&self.research_memory, prepared.kind.export_mib(), &cancel)
                         .await?;
-                    let export_mib = if is_transfer {
-                        3072
-                    } else if is_validation {
-                        2304
-                    } else {
-                        256
-                    };
-                    let _lease = resource_gate::acquire(
-                        &self.heavy,
-                        &self.research_memory,
-                        export_mib,
-                        &cancel,
-                    )
-                    .await?;
+                    let _lease = lease;
                     let service = self.clone();
                     return self
                         .cpu
                         .run(cancel, move |_| {
-                            service.result_page(job_id, cursor, limit, view)
+                            // A memory upgrade or another queued CPU turn
+                            // can overlap retention on the second heavy
+                            // slot. Never project a stale catalog receipt.
+                            service.validate_prepared_job(&prepared)?;
+                            service.result_page_prepared(job_id, cursor, limit, view, prepared)
                         })
                         .await;
                 }

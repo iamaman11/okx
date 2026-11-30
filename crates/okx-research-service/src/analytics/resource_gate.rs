@@ -10,8 +10,45 @@ use super::{budget, cpu_executor};
 pub(super) struct Lease {
     _heavy: OwnedSemaphorePermit,
     _memory: OwnedSemaphorePermit,
+    _memory_extensions: Vec<OwnedSemaphorePermit>,
     pub(super) wait_ms: u64,
     pub(super) reserved_mib: u32,
+}
+
+impl Lease {
+    /// Keep the original heavy slot and initial memory reservation while
+    /// admitting a more expensive verified Export kind. Never release the
+    /// baseline reservation or leave a decoded manifest unmetered in a queue.
+    pub(super) async fn extend_memory(
+        &mut self,
+        memory: &Arc<Semaphore>,
+        required_mib: u32,
+        cancel: &Arc<cpu_executor::Cancel>,
+    ) -> Result<(), String> {
+        if required_mib > budget::MEMORY_TOTAL_MIB {
+            return Err("LIMIT_EXCEEDED:RESEARCH_MEMORY".into());
+        }
+        let additional = required_mib.saturating_sub(self.reserved_mib);
+        if additional == 0 {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let extra = tokio::select! {
+            biased;
+            _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
+            permit = memory.clone().acquire_many_owned(additional) =>
+                permit.map_err(|_| "RESEARCH_MEMORY_POOL_CLOSED")?,
+        };
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("CANCELLED".into());
+        }
+        self._memory_extensions.push(extra);
+        self.reserved_mib = required_mib;
+        self.wait_ms = self
+            .wait_ms
+            .saturating_add(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        Ok(())
+    }
 }
 
 pub(super) async fn acquire(
@@ -43,6 +80,7 @@ pub(super) async fn acquire(
     Ok(Lease {
         _heavy: heavy,
         _memory: memory,
+        _memory_extensions: Vec::new(),
         wait_ms: elapsed,
         reserved_mib,
     })
@@ -187,6 +225,95 @@ mod tests {
             memory.available_permits(),
             budget::MEMORY_TOTAL_MIB as usize
         );
+    }
+
+    #[tokio::test]
+    async fn export_memory_upgrade_is_bounded_and_live_with_two_heavy_slots() {
+        let heavy = Arc::new(Semaphore::new(2));
+        let memory = Arc::new(Semaphore::new(budget::MEMORY_TOTAL_MIB as usize));
+        let cancel = Arc::new(cpu_executor::Cancel::default());
+        let first = acquire(&heavy, &memory, 256, &cancel).await.unwrap();
+        let second = acquire(&heavy, &memory, 256, &cancel).await.unwrap();
+        assert_eq!(memory.available_permits(), 4096 - 512);
+
+        // Each export holds the original heavy slot + 256-MiB baseline.
+        // One upgrade must fit, finish, and unblock its peer on drop; neither
+        // can deadlock while awaiting the other's retained memory.
+        let mut a = {
+            let memory = memory.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                let mut lease = first;
+                lease.extend_memory(&memory, 3072, &cancel).await.unwrap();
+                lease
+            })
+        };
+        let mut b = {
+            let memory = memory.clone();
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                let mut lease = second;
+                lease.extend_memory(&memory, 3072, &cancel).await.unwrap();
+                lease
+            })
+        };
+        let (first_won, completed) = timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                result = &mut a => (true, result.unwrap()),
+                result = &mut b => (false, result.unwrap()),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(completed.reserved_mib, 3072);
+        drop(completed);
+        let other = if first_won {
+            timeout(Duration::from_secs(2), b).await.unwrap().unwrap()
+        } else {
+            timeout(Duration::from_secs(2), a).await.unwrap().unwrap()
+        };
+        assert_eq!(other.reserved_mib, 3072);
+        drop(other);
+        assert_eq!(heavy.available_permits(), 2);
+        assert_eq!(memory.available_permits(), 4096);
+    }
+
+    #[tokio::test]
+    async fn cancelling_export_memory_upgrade_releases_both_reservations() {
+        let heavy = Arc::new(Semaphore::new(2));
+        let memory = Arc::new(Semaphore::new(budget::MEMORY_TOTAL_MIB as usize));
+        let running_token = Arc::new(cpu_executor::Cancel::default());
+        let running = acquire(&heavy, &memory, 3072, &running_token)
+            .await
+            .unwrap();
+        let waiting_token = Arc::new(cpu_executor::Cancel::default());
+        let waiting = acquire(&heavy, &memory, 256, &waiting_token).await.unwrap();
+        let mut upgrade = {
+            let memory = memory.clone();
+            let token = waiting_token.clone();
+            tokio::spawn(async move {
+                let mut lease = waiting;
+                lease.extend_memory(&memory, 3072, &token).await
+            })
+        };
+        assert!(
+            timeout(Duration::from_millis(200), &mut upgrade)
+                .await
+                .is_err()
+        );
+        waiting_token.store(true, Ordering::Release);
+        assert_eq!(
+            timeout(Duration::from_secs(2), upgrade)
+                .await
+                .unwrap()
+                .unwrap()
+                .err()
+                .as_deref(),
+            Some("CANCELLED")
+        );
+        drop(running);
+        assert_eq!(heavy.available_permits(), 2);
+        assert_eq!(memory.available_permits(), 4096);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
