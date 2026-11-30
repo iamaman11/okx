@@ -459,23 +459,31 @@ mod tests {
         let mut request: MarketRequest = serde_json::from_value(json!({"action":"screen","universe":{"instrument_type":"SWAP","limit":1,"after_instrument":"A"},"fields":["returns"],"timeframe_ms":60000,"start_ms":0,"end_ms":6000000})).unwrap();
         let (page, names) = resolve(&rows, &generation, "now", &request).unwrap();
         assert_eq!(names, vec!["B"]);
-        assert_eq!(page, json!({
-            "schema":"okx.market.universe-page/v1",
-            "source":"venue_reference_registry",
-            "reference_generation":generation,
-            "reference_received_at":"now",
-            "global_ranking":false,
-            "scope":"bounded_market_page",
-            "has_more":true,
-            "next_after_instrument":"B",
-            "universe_size":3,
-            "page_count":1,
-        }));
+        assert_eq!(
+            page,
+            json!({
+                "schema":"okx.market.universe-page/v1",
+                "source":"venue_reference_registry",
+                "reference_generation":generation,
+                "reference_received_at":"now",
+                "global_ranking":false,
+                "scope":"bounded_market_page",
+                "has_more":true,
+                "next_after_instrument":"B",
+                "universe_size":3,
+                "page_count":1,
+            })
+        );
         request.universe.as_mut().unwrap().after_instrument = Some("B".into());
         let (last_page, names) = resolve(&rows, &generation, "now", &request).unwrap();
         assert_eq!(names, vec!["C"]);
         assert_eq!(last_page["has_more"], false);
-        assert!(last_page.as_object().unwrap().contains_key("next_after_instrument"));
+        assert!(
+            last_page
+                .as_object()
+                .unwrap()
+                .contains_key("next_after_instrument")
+        );
         assert!(last_page["next_after_instrument"].is_null());
         request.universe.as_mut().unwrap().reference_generation = Some("old".into());
         assert_eq!(

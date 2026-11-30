@@ -323,7 +323,11 @@ mod tests {
     }
 
     fn levels(ascending: bool) -> Vec<BookLevel> {
-        let prices = if ascending { ["101", "102"] } else { ["99", "98"] };
+        let prices = if ascending {
+            ["101", "102"]
+        } else {
+            ["99", "98"]
+        };
         prices
             .into_iter()
             .map(|price| BookLevel {

@@ -2576,7 +2576,10 @@ mod tests {
                 "public_key":""}),
         ] {
             let identity: NativeAgentIdentity = serde_json::from_value(invalid).unwrap();
-            assert!(!identity.verified(), "invalid native identity cannot be reported");
+            assert!(
+                !identity.verified(),
+                "invalid native identity cannot be reported"
+            );
         }
     }
 

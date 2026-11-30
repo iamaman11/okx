@@ -1172,7 +1172,15 @@ impl TradeService {
         } else {
             // Demo and native-confirmed reductions use the same durable marker; no Real global capacity is minted.
             native_send_claim = self
-                .claim_local_reduction_send(r, &state, &plan, &prepared, strategy_instance, &id, until)
+                .claim_local_reduction_send(
+                    r,
+                    &state,
+                    &plan,
+                    &prepared,
+                    strategy_instance,
+                    &id,
+                    until,
+                )
                 .await?;
             if native_send_claim.is_none() {
                 return Ok(uncertain(
