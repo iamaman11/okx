@@ -59,7 +59,7 @@ fn target_from_signals(
             primary_bps,
             secondary_bps,
         },
-        TargetExposureV1::NoTrade => portfolio_replay::PortfolioTargetExposure::NoTrade,
+        TargetExposureV1::NoTrade {} => portfolio_replay::PortfolioTargetExposure::NoTrade,
         TargetExposureV1::Unknown { reason } => {
             portfolio_replay::PortfolioTargetExposure::Unknown { reason }
         }
