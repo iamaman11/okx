@@ -68,10 +68,10 @@ fn response_for_operation(
     // A deferred source read may be retried, but a financial mutation with an
     // uncertain outcome must never acquire retry permission from an error's
     // text. In particular, neither Trade nor ConnectAccount is resubmitted.
-    if !operation.direct_transport_read_only() {
-        if let Some(failure) = reply.failure.as_mut() {
-            failure.retryable = false;
-        }
+    if !operation.direct_transport_read_only()
+        && let Some(failure) = reply.failure.as_mut()
+    {
+        failure.retryable = false;
     }
     reply
 }
