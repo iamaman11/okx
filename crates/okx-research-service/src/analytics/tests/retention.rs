@@ -22,11 +22,12 @@ fn completed_root(service: &AnalyticsService, n: u8, root: &str) -> String {
 
 fn age_job(root: &std::path::Path, id: &str, days: u64) {
     let timestamp = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    let aged_ms = i64::try_from(timestamp.saturating_sub(days * DAY_MS)).unwrap();
     let db = rusqlite::Connection::open(root.join("research-catalog.sqlite")).unwrap();
     assert_eq!(
         db.execute(
             "UPDATE research_jobs SET created_ms=?2 WHERE id=?1",
-            rusqlite::params![id, timestamp.saturating_sub(days * DAY_MS)],
+            rusqlite::params![id, aged_ms],
         )
         .unwrap(),
         1
@@ -204,9 +205,21 @@ async fn retention_deep_sha_chain_fails_closed_before_any_retirement() {
         collect(&service, false, 1).await.unwrap_err(),
         "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT"
     );
-    assert_eq!(service.jobs.get(&id).unwrap().artifact.as_deref(), Some(nested.as_str()));
+    assert_eq!(
+        service.jobs.get(&id).unwrap().artifact.as_deref(),
+        Some(nested.as_str())
+    );
     assert!(service.artifacts.read_evidence(&nested).is_ok());
     drop(service);
+    // Resource-budget refusal may never make Research fail to start. The
+    // old immutable job stays present and can be inspected after restart.
+    let transport = crate::independent_source::test_support::RecordedGet::new(vec![]);
+    let restarted = AnalyticsService::new(directory.clone(), transport.client()).unwrap();
+    assert_eq!(
+        restarted.jobs.get(&id).unwrap().artifact.as_deref(),
+        Some(nested.as_str())
+    );
+    drop(restarted);
     std::fs::remove_dir_all(directory).unwrap();
 }
 

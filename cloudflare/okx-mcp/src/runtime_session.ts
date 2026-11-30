@@ -879,6 +879,24 @@ export class RuntimeSession {
       // even when this HTTP/WS envelope loses ACK or response. Returning a
       // retryable failure would tempt blind duplicate sends. Require an exact
       // read-only intent/ledger reconciliation, never auto-retry the mutation.
+      // Retention is multiplexed under one public action, but inspect and
+      // dry-run collect have no catalog write. A lost write acknowledgement
+      // must instead be reconciled against the durable Research catalog;
+      // unlike a backtest, it does not create a job/idempotency receipt.
+      if (request.operation?.type === "research" &&
+          request.operation?.request?.action === "retention") {
+        const operation = request.operation.request.operation;
+        if (isObject(operation) && (operation.type === "inspect" ||
+            (operation.type === "collect" &&
+             (operation.dry_run === undefined || operation.dry_run === true)))) {
+          return transportFailure(error instanceof Error ? error.message : "TRANSPORT_FAILURE");
+        }
+        // Fail closed for malformed/unknown direct-native retention requests.
+        // Only a positively identified read may be safely retried.
+        return {schema:"okx.direct-transport.result/v1",status:"UNKNOWN",
+          reason:"RESEARCH_RETENTION_OUTCOME_UNKNOWN_RECONCILE_CATALOG",scope:"research",
+          retryable:false,next_action:"inspect_retention_or_collect_dry_run_before_retry"};
+      }
       if (request.operation?.type === "research" &&
           isExecutionMutation("research", request.operation?.request?.action)) {
         // Backtest/grid/benchmark create durable jobs; cancel/record_decision

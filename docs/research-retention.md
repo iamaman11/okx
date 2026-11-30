@@ -72,7 +72,9 @@ CPU/RAM budgets and the **12 KiB MCP response ceiling** remain independent.
 Each collection bounds the graph to 96 levels and 65,536 SHA nodes per
 reachability set, and refuses deletion if more than 8,192 catalog roots
 would need checking. This is a fail-closed work budget, not a promise that
-every expired job is always collectible in one call.
+every expired job is always collectible in one call. Explicit collection
+returns a typed refusal on budget exhaustion; startup logs the refusal and
+defers reclamation without withholding Research service availability.
 
 ## Conservative mark-and-sweep
 
@@ -110,6 +112,12 @@ source proof. They do not claim complete disk reclamation after every crash;
 the canonical Research catalog and sealed SHA result identities take
 precedence over reclamation speed. No startup action may inspect or mutate
 Engine's financial SQLite.
+
+An export that began reading an **already expired, unpinned** result may
+receive a typed missing-evidence error if collection retires that result
+concurrently. Pin before the seven-day deadline when repeatable long-running
+exports are required. A still-retained, nonexpired or pinned result is not a
+collection candidate and its shared SHA witnesses remain protected.
 
 ## Acceptance is evidence, not a status label
 

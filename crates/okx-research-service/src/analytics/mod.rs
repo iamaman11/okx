@@ -563,6 +563,21 @@ impl AnalyticsService {
             Ok(report) => Ok(report["collected_jobs"].as_u64().unwrap_or(0) as usize),
             // Startup and test compatibility: never collect while work runs.
             Err(reason) if reason == "RESEARCH_RETENTION_ACTIVE_JOBS" => Ok(0),
+            // A very old or unusually large catalog must not turn a safe
+            // reclamation budget into a Research availability failure.
+            // Explicit collect still receives the typed refusal, and no
+            // candidate is retired when the graph scan exceeds its budget.
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "RESEARCH_RETENTION_ROOT_SCAN_LIMIT"
+                        | "RESEARCH_RETENTION_GRAPH_NODE_LIMIT"
+                        | "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT"
+                ) =>
+            {
+                tracing::warn!(reason_code = %reason, "research startup retention safely deferred");
+                Ok(0)
+            }
             Err(reason) => Err(reason),
         }
     }
