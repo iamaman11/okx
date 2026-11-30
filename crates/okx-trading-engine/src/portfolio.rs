@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use okx_ipc_contracts::trading::{PortfolioAction, PortfolioRequest};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +21,242 @@ struct Cursor {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
+}
+
+type FinancialRisk = okx_trade_execution::FinancialRisk;
+type NavWindow = okx_trade_execution::NavWindow;
+
+// These projections are typed until the public IPC JSON boundary. Their wire
+// fields intentionally match the original portfolio response, including
+// explicit nulls for unavailable values and absent fields for other variants.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum ReadinessRow {
+    Missing {
+        account_requested: String,
+        quality: &'static str,
+        reason: &'static str,
+        financial_risk: (),
+    },
+    SqlFailed {
+        account: String,
+        account_name: String,
+        quality: &'static str,
+        reason: &'static str,
+        error: String,
+        financial_risk: (),
+    },
+    Ready {
+        account: String,
+        account_name: String,
+        t0: i64,
+        financial_risk: FinancialRisk,
+    },
+}
+impl ReadinessRow {
+    fn snapshot_source(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
+        match self {
+            Self::Missing {
+                account_requested,
+                reason,
+                ..
+            } => (None, Some(account_requested.as_str()), Some(*reason)),
+            Self::SqlFailed {
+                account, reason, ..
+            } => (Some(account.as_str()), None, Some(*reason)),
+            Self::Ready { account, .. } => (Some(account.as_str()), None, None),
+        }
+    }
+
+    fn nav_complete(&self) -> bool {
+        matches!(self, Self::Ready { financial_risk, .. } if financial_risk.nav_complete)
+    }
+}
+
+#[derive(Serialize)]
+struct HistoryRow {
+    time: i64,
+    account: String,
+    account_name: String,
+    component: String,
+    amount: String,
+    currency: String,
+    strategy_instance: Option<String>,
+    reference: String,
+}
+
+#[derive(Clone, Serialize)]
+struct ComponentRow {
+    kind: &'static str,
+    environment: String,
+    currency: String,
+    component: String,
+    amount: String,
+}
+
+#[derive(Clone, Serialize)]
+struct AccountComponentRow {
+    kind: &'static str,
+    account_name: Option<String>,
+    account: String,
+    environment: String,
+    strategy_instance: Option<String>,
+    currency: String,
+    component: String,
+    amount: String,
+    view: &'static str,
+    additive_with_rollup: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+enum CoverageReason {
+    #[serde(rename = "UNAVAILABLE_BEFORE_T0")]
+    UnavailableBeforeT0,
+    #[serde(rename = "MANUAL_USES_ACCOUNT_CAPITAL")]
+    ManualUsesAccountCapital,
+    #[serde(rename = "STRATEGY_CAPITAL_PROVENANCE_MISSING")]
+    StrategyCapitalProvenanceMissing,
+    #[serde(rename = "NAV_SOURCE_INCOMPLETE")]
+    NavSourceIncomplete,
+    #[serde(rename = "NAV_COVERAGE_INVALID")]
+    NavCoverageInvalid,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum CapitalScope {
+    Account,
+    Strategy,
+}
+
+#[derive(Clone, Serialize)]
+struct RequestedRange {
+    start_ms: i64,
+    end_ms: i64,
+}
+
+#[derive(Clone, Serialize)]
+struct CoveredRange {
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+}
+
+#[derive(Clone, Serialize)]
+struct NavProjection {
+    kind: &'static str,
+    account: String,
+    account_name: String,
+    pnl_interpretation: &'static str,
+    requested_range: RequestedRange,
+    covered_range: CoveredRange,
+    t0: i64,
+    coverage_reason: Option<CoverageReason>,
+    capital_scope: CapitalScope,
+    additive_with_account_nav: bool,
+    as_of_ms: Option<i64>,
+    window: NavWindow,
+}
+impl NavProjection {
+    fn coverage_complete(&self) -> bool {
+        self.window.coverage == "COMPLETE"
+            || (self.window.scope_id == "strategy:manual"
+                && self.coverage_reason == Some(CoverageReason::ManualUsesAccountCapital))
+    }
+
+    fn diagnostic(&self) -> NavDiagnostic {
+        NavDiagnostic {
+            account: self.account.clone(),
+            coverage_reason: self.coverage_reason,
+            requested_range: self.requested_range.clone(),
+            covered_range: self.covered_range.clone(),
+            t0: self.t0,
+            as_of_ms: self.as_of_ms,
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum SummaryRow {
+    Component(ComponentRow),
+    AccountComponent(AccountComponentRow),
+    Nav(NavProjection),
+}
+impl SummaryRow {
+    fn cursor_key(&self) -> String {
+        match self {
+            Self::Component(r) => {
+                format!("component|{}|{}|{}", r.environment, r.currency, r.component)
+            }
+            Self::AccountComponent(r) => format!(
+                "account_component|{}|{}|{}|{}|{}",
+                r.account,
+                r.environment,
+                r.strategy_instance.as_deref().unwrap_or(""),
+                r.currency,
+                r.component
+            ),
+            Self::Nav(r) => format!(
+                "nav|{}|{}|{}",
+                r.account, r.window.scope_id, r.window.currency
+            ),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NavDiagnostic {
+    account: String,
+    coverage_reason: Option<CoverageReason>,
+    requested_range: RequestedRange,
+    covered_range: CoveredRange,
+    t0: i64,
+    as_of_ms: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct CentralBudgetDiagnostic {
+    central_budget: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SummaryDiagnostic {
+    Readiness(ReadinessRow),
+    Nav(NavDiagnostic),
+    CentralBudget(CentralBudgetDiagnostic),
+}
+
+#[derive(Serialize)]
+struct HistoryPage<'a> {
+    rows: Vec<HistoryRow>,
+    next_cursor: Option<String>,
+    central_budget: Option<&'a Value>,
+    central_budget_error: Option<&'a String>,
+    as_of_ms: i64,
+}
+
+#[derive(Serialize)]
+struct SummaryPage<'a> {
+    rows: Vec<SummaryRow>,
+    next_cursor: Option<String>,
+    pagination_complete: bool,
+    central_budget: Option<&'a Value>,
+    central_budget_error: Option<&'a String>,
+    account_count: usize,
+    quality: &'static str,
+    diagnostics: Vec<SummaryDiagnostic>,
+    as_of_ms: i64,
+}
+
+fn to_wire_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+fn wire_size<T: Serialize + ?Sized>(row: &T) -> Result<usize, String> {
+    let value = to_wire_value(row)?;
+    serde_json::to_vec(&value)
+        .map(|encoded| encoded.len())
+        .map_err(|e| e.to_string())
 }
 fn history_after(key: &str, cursor: Option<&Cursor>, from: i64) -> (i64, String) {
     match cursor {
@@ -40,15 +276,19 @@ fn hash(v: &impl Serialize) -> Result<String, String> {
 /// point or newly reachable account invalidates the prior snapshot, not skips rows.
 fn summary_snapshot(
     query: &str,
-    rows: &[Value],
-    readiness: &[Value],
+    rows: &[SummaryRow],
+    readiness: &[ReadinessRow],
     central_budget_available: bool,
 ) -> Result<String, String> {
+    // Historic cursors hashed serde_json::Value objects whose map keys are
+    // lexicographically sorted. Preserve those exact bytes while keeping all
+    // sorting, quality and diagnostic decisions on typed projections.
+    let rows_wire = to_wire_value(rows)?;
     let sources = readiness
         .iter()
-        .map(|r| (&r["account"], &r["account_requested"], &r["reason"]))
+        .map(ReadinessRow::snapshot_source)
         .collect::<Vec<_>>();
-    hash(&(query, rows, sources, central_budget_available))
+    hash(&(query, rows_wire, sources, central_budget_available))
 }
 
 fn require_cursor_snapshot(cursor: Option<&Cursor>, snapshot: &str) -> Result<(), String> {
@@ -128,13 +368,11 @@ pub async fn portfolio(
     let mut finance_revisions = BTreeMap::new();
     let mut readiness = missing
         .into_iter()
-        .map(|requested| {
-            json!({
-                "account_requested":requested,
-                "quality":"unavailable",
-                "reason":"ACCOUNT_UNAVAILABLE",
-                "financial_risk":null
-            })
+        .map(|account_requested| ReadinessRow::Missing {
+            account_requested,
+            quality: "unavailable",
+            reason: "ACCOUNT_UNAVAILABLE",
+            financial_risk: (),
         })
         .collect::<Vec<_>>();
     let mut navigation = Vec::new();
@@ -175,14 +413,14 @@ pub async fn portfolio(
         let page = match page {
             Ok(page) => page,
             Err(err) if !history => {
-                readiness.push(json!({
-                    "account":key,
-                    "account_name":alias,
-                    "quality":"unavailable",
-                    "reason":"ACCOUNT_SQL_READ_FAILED",
-                    "error":err.to_string(),
-                    "financial_risk":null
-                }));
+                readiness.push(ReadinessRow::SqlFailed {
+                    account: key,
+                    account_name: alias,
+                    quality: "unavailable",
+                    reason: "ACCOUNT_SQL_READ_FAILED",
+                    error: err.to_string(),
+                    financial_risk: (),
+                });
                 continue;
             }
             Err(err) => return Err(err.to_string()),
@@ -198,10 +436,28 @@ pub async fn portfolio(
                 page.initialized_at,
             ));
         }
-        readiness
-            .push(json!({"account":key,"account_name":alias,"t0":page.initialized_at,"financial_risk":page.financial_risk}));
+        readiness.push(ReadinessRow::Ready {
+            account: key.clone(),
+            account_name: alias.clone(),
+            t0: page.initialized_at,
+            financial_risk: page.financial_risk,
+        });
         for entry in page.entries {
-            rows.push((entry.time,key.clone(),entry.entry_id.clone(),json!({"time":entry.time,"account":key,"account_name":alias,"component":entry.component,"amount":entry.amount.normalize().to_string(),"currency":entry.currency,"strategy_instance":entry.instance_id,"reference":entry.entry_id})));
+            rows.push((
+                entry.time,
+                key.clone(),
+                entry.entry_id.clone(),
+                HistoryRow {
+                    time: entry.time,
+                    account: key.clone(),
+                    account_name: alias.clone(),
+                    component: entry.component,
+                    amount: entry.amount.normalize().to_string(),
+                    currency: entry.currency,
+                    strategy_instance: entry.instance_id,
+                    reference: entry.entry_id,
+                },
+            ));
         }
         accumulate_finance(
             &key,
@@ -221,8 +477,8 @@ pub async fn portfolio(
         let mut last = None;
         let mut bytes = 0;
         let mut truncated = false;
-        for (time, account, id, value) in rows {
-            let size = serde_json::to_vec(&value).map_err(|e| e.to_string())?.len();
+        for (time, account, id, row) in rows {
+            let size = wire_size(&row)?;
             if bytes + size > 7000 {
                 if output.is_empty() {
                     return Err("HISTORY_ROW_TOO_LARGE".into());
@@ -238,7 +494,7 @@ pub async fn portfolio(
                 id,
                 snapshot: Some(history_snapshot.clone()),
             });
-            output.push(value);
+            output.push(row);
         }
         let next = if more || truncated {
             last.map(|c| serde_json::to_vec(&c).map(|v| URL_SAFE_NO_PAD.encode(v)))
@@ -247,28 +503,43 @@ pub async fn portfolio(
         } else {
             None
         };
-        Ok(
-            json!({"rows":output,"next_cursor":next,"central_budget":central_budget.as_ref().ok(),"central_budget_error":central_budget.as_ref().err(),"as_of_ms":Timestamp::now().as_millisecond()}),
-        )
+        to_wire_value(&HistoryPage {
+            rows: output,
+            next_cursor: next,
+            central_budget: central_budget.as_ref().ok(),
+            central_budget_error: central_budget.as_ref().err(),
+            as_of_ms: Timestamp::now().as_millisecond(),
+        })
     } else {
-        let mut all=totals.into_iter().map(|((environment,currency,component),amount)|json!({"kind":"component","environment":environment,"currency":currency,"component":component,"amount":amount.normalize().to_string()})).collect::<Vec<_>>();
+        let mut all = totals
+            .into_iter()
+            .map(|((environment, currency, component), amount)| {
+                SummaryRow::Component(ComponentRow {
+                    kind: "component",
+                    environment,
+                    currency,
+                    component,
+                    amount: amount.normalize().to_string(),
+                })
+            })
+            .collect::<Vec<_>>();
         all.extend(attribution.into_iter().map(
             |((account, environment, instance, currency, component), amount)| {
-                json!({
-                    "kind":"account_component",
-                    "account_name":account_names.get(&account).map(String::as_str),
-                    "account":account,
-                    "environment":environment,
-                    "strategy_instance":instance,
-                    "currency":currency,
-                    "component":component,
-                    "amount":amount.normalize().to_string(),
-                    "view":"detail_of_environment_component",
-                    "additive_with_rollup":false
+                SummaryRow::AccountComponent(AccountComponentRow {
+                    kind: "account_component",
+                    account_name: account_names.get(&account).cloned(),
+                    account,
+                    environment,
+                    strategy_instance: instance,
+                    currency,
+                    component,
+                    amount: amount.normalize().to_string(),
+                    view: "detail_of_environment_component",
+                    additive_with_rollup: false,
                 })
             },
         ));
-        all.extend(navigation.iter().cloned());
+        all.extend(navigation.iter().cloned().map(SummaryRow::Nav));
         let snapshot = summary_snapshot(&query, &all, &readiness, central_budget.is_ok())?;
         if cursor.as_ref().is_some_and(|c| c.account != "summary") {
             return Err("INVALID_CURSOR".into());
@@ -277,7 +548,7 @@ pub async fn portfolio(
         let last_id = cursor.as_ref().map(|c| c.id.as_str()).unwrap_or("");
         let mut ordered = all
             .into_iter()
-            .map(|v| (summary_key(&v), v))
+            .map(|row| (summary_key(&row), row))
             .filter(|(key, _)| key.as_str() > last_id)
             .collect::<Vec<_>>();
         ordered.sort_by(|a, b| a.0.cmp(&b.0));
@@ -285,8 +556,8 @@ pub async fn portfolio(
         let mut output = Vec::new();
         let mut bytes = 0;
         let mut last = None;
-        for (key, value) in ordered.into_iter().take(usize::from(request.limit).min(50)) {
-            let size = serde_json::to_vec(&value).map_err(|e| e.to_string())?.len();
+        for (key, row) in ordered.into_iter().take(usize::from(request.limit).min(50)) {
+            let size = wire_size(&row)?;
             if bytes + size > 5500 {
                 if output.is_empty() {
                     return Err("SUMMARY_ROW_TOO_LARGE".into());
@@ -295,7 +566,7 @@ pub async fn portfolio(
             }
             bytes += size;
             last = Some(key);
-            output.push(value);
+            output.push(row);
         }
         let next = if output.len() < total {
             last.map(|id| {
@@ -319,9 +590,21 @@ pub async fn portfolio(
             central_budget.is_ok(),
             next.is_none(),
         );
-        Ok(
-            json!({"rows":output,"next_cursor":next,"pagination_complete":next.is_none(),"central_budget":central_budget.as_ref().ok(),"central_budget_error":central_budget.as_ref().err(),"account_count":readiness.len(),"quality":if complete{"complete"}else{"partial"},"diagnostics":summary_diagnostics(readiness, &navigation, central_budget.as_ref().err()),"as_of_ms":Timestamp::now().as_millisecond()}),
-        )
+        to_wire_value(&SummaryPage {
+            rows: output,
+            pagination_complete: next.is_none(),
+            next_cursor: next,
+            central_budget: central_budget.as_ref().ok(),
+            central_budget_error: central_budget.as_ref().err(),
+            account_count: readiness.len(),
+            quality: if complete { "complete" } else { "partial" },
+            diagnostics: summary_diagnostics(
+                &readiness,
+                &navigation,
+                central_budget.as_ref().err(),
+            ),
+            as_of_ms: Timestamp::now().as_millisecond(),
+        })
     }
 }
 
@@ -360,111 +643,94 @@ fn accumulate_finance(
 fn nav_projection(
     account: &str,
     account_name: &str,
-    nav: okx_trade_execution::NavWindow,
+    nav: NavWindow,
     from: i64,
     through: i64,
     t0: i64,
-) -> Value {
+) -> NavProjection {
     let manual = nav.scope_id == "strategy:manual";
     let coverage_reason = match nav.coverage.as_str() {
-        "COMPLETE" => Value::Null,
-        "UNAVAILABLE_BEFORE_T0" => json!("UNAVAILABLE_BEFORE_T0"),
-        "NOT_APPLICABLE" if manual => json!("MANUAL_USES_ACCOUNT_CAPITAL"),
+        "COMPLETE" => None,
+        "UNAVAILABLE_BEFORE_T0" => Some(CoverageReason::UnavailableBeforeT0),
+        "NOT_APPLICABLE" if manual => Some(CoverageReason::ManualUsesAccountCapital),
         "PARTIAL" if nav.scope_id.starts_with("strategy:") => {
-            json!("STRATEGY_CAPITAL_PROVENANCE_MISSING")
+            Some(CoverageReason::StrategyCapitalProvenanceMissing)
         }
-        "PARTIAL" => json!("NAV_SOURCE_INCOMPLETE"),
-        _ => json!("NAV_COVERAGE_INVALID"),
+        "PARTIAL" => Some(CoverageReason::NavSourceIncomplete),
+        _ => Some(CoverageReason::NavCoverageInvalid),
     };
-    json!({
-        "kind":"nav",
-        "account":account,
-        "account_name":account_name,
-        "pnl_interpretation":"equity_change_less_external_flows_includes_valuation_fx_not_necessarily_realized_trade_pnl",
-        "requested_range":{"start_ms":from,"end_ms":through},
-        "covered_range":{"start_ms":nav.opening_as_of,"end_ms":nav.current_as_of},
-        "t0":t0,
-        "coverage_reason":coverage_reason,
-        "capital_scope":if manual {"account"} else if nav.scope_id.starts_with("strategy:") {"strategy"} else {"account"},
-        "additive_with_account_nav":false,
-        "as_of_ms":nav.current_as_of,
-        "window":nav
-    })
+    NavProjection {
+        kind: "nav",
+        account: account.to_owned(),
+        account_name: account_name.to_owned(),
+        pnl_interpretation: "equity_change_less_external_flows_includes_valuation_fx_not_necessarily_realized_trade_pnl",
+        requested_range: RequestedRange {
+            start_ms: from,
+            end_ms: through,
+        },
+        covered_range: CoveredRange {
+            start_ms: nav.opening_as_of,
+            end_ms: nav.current_as_of,
+        },
+        t0,
+        coverage_reason,
+        capital_scope: if manual || !nav.scope_id.starts_with("strategy:") {
+            CapitalScope::Account
+        } else {
+            CapitalScope::Strategy
+        },
+        additive_with_account_nav: false,
+        as_of_ms: nav.current_as_of,
+        window: nav,
+    }
 }
 
 fn summary_is_complete(
-    readiness: &[Value],
-    navigation: &[Value],
+    readiness: &[ReadinessRow],
+    navigation: &[NavProjection],
     central_budget_available: bool,
     pagination_complete: bool,
 ) -> bool {
     !navigation.is_empty()
         && central_budget_available
         && pagination_complete
-        && readiness
-            .iter()
-            .all(|r| r["financial_risk"]["nav_complete"] == true)
-        && navigation.iter().all(|row| {
-            row["window"]["coverage"] == "COMPLETE"
-                || (row["window"]["scope_id"] == "strategy:manual"
-                    && row["coverage_reason"] == "MANUAL_USES_ACCOUNT_CAPITAL")
-        })
+        && readiness.iter().all(ReadinessRow::nav_complete)
+        && navigation.iter().all(NavProjection::coverage_complete)
 }
 
 fn summary_diagnostics(
-    readiness: Vec<Value>,
-    navigation: &[Value],
+    readiness: &[ReadinessRow],
+    navigation: &[NavProjection],
     central_budget_error: Option<&String>,
-) -> Vec<Value> {
+) -> Vec<SummaryDiagnostic> {
     let mut diagnostics = readiness
-        .into_iter()
-        .filter(|r| r["financial_risk"]["nav_complete"] != true)
+        .iter()
+        .filter(|r| !r.nav_complete())
         .take(4)
+        .cloned()
+        .map(SummaryDiagnostic::Readiness)
         .collect::<Vec<_>>();
     diagnostics.extend(
         navigation
             .iter()
-            .filter(|row| {
-                row["window"]["coverage"] != "COMPLETE"
-                    && row["coverage_reason"] != "MANUAL_USES_ACCOUNT_CAPITAL"
-            })
+            .filter(|row| !row.coverage_complete())
             .take(4)
-            .map(|row| {
-                json!({"account":row["account"],"coverage_reason":row["coverage_reason"],"requested_range":row["requested_range"],"covered_range":row["covered_range"],"t0":row["t0"],"as_of_ms":row["as_of_ms"]})
-            }),
+            .map(|row| SummaryDiagnostic::Nav(row.diagnostic())),
     );
     if central_budget_error.is_some() {
-        diagnostics.push(json!({"central_budget":"UNAVAILABLE"}));
+        diagnostics.push(SummaryDiagnostic::CentralBudget(CentralBudgetDiagnostic {
+            central_budget: "UNAVAILABLE",
+        }));
     }
     diagnostics.truncate(4);
     diagnostics
 }
-fn summary_key(value: &Value) -> String {
-    if value["kind"] == "component" {
-        format!(
-            "component|{}|{}|{}",
-            value["environment"].as_str().unwrap_or_default(),
-            value["currency"].as_str().unwrap_or_default(),
-            value["component"].as_str().unwrap_or_default()
-        )
-    } else if value["kind"] == "account_component" {
-        format!(
-            "account_component|{}|{}|{}|{}|{}",
-            value["account"].as_str().unwrap_or_default(),
-            value["environment"].as_str().unwrap_or_default(),
-            value["strategy_instance"].as_str().unwrap_or(""),
-            value["currency"].as_str().unwrap_or_default(),
-            value["component"].as_str().unwrap_or_default()
-        )
-    } else {
-        format!(
-            "nav|{}|{}|{}",
-            value["account"].as_str().unwrap_or_default(),
-            value["window"]["scope_id"].as_str().unwrap_or_default(),
-            value["window"]["currency"].as_str().unwrap_or_default()
-        )
-    }
+fn summary_key(value: &SummaryRow) -> String {
+    value.cursor_key()
 }
+#[cfg(test)]
+mod contract_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,6 +871,51 @@ mod tests {
         account
             .finance_attribution_filtered(12, 12, &[], &["USD".into()])
             .unwrap()
+    }
+
+    fn ready(account: &str) -> ReadinessRow {
+        ReadinessRow::Ready {
+            account: account.into(),
+            account_name: "Acceptance".into(),
+            t0: 1,
+            financial_risk: FinancialRisk {
+                daily_loss_usd: Decimal::ZERO,
+                drawdown_ratio: Decimal::ZERO,
+                nav_complete: true,
+                source_as_of: 1,
+            },
+        }
+    }
+
+    fn component(environment: &str, amount: &str) -> SummaryRow {
+        SummaryRow::Component(ComponentRow {
+            kind: "component",
+            environment: environment.into(),
+            currency: "USD".into(),
+            component: "FEE".into(),
+            amount: amount.into(),
+        })
+    }
+
+    fn nav_row(account: &str, scope: &str, coverage: &str) -> NavProjection {
+        nav_projection(
+            account,
+            "Acceptance",
+            NavWindow {
+                scope_id: scope.into(),
+                currency: "USD".into(),
+                opening_equity: None,
+                current_equity: None,
+                flows: None,
+                pnl: None,
+                opening_as_of: None,
+                current_as_of: None,
+                coverage: coverage.into(),
+            },
+            1,
+            10,
+            1,
+        )
     }
 
     #[test]
@@ -813,9 +1124,8 @@ mod tests {
 
     #[test]
     fn summary_cursor_rejects_changed_finance_or_account_availability() {
-        let base = vec![json!({"kind":"component","amount":"13"})];
-        let available =
-            vec![json!({"account":"okx:real:a","financial_risk":{"nav_complete":true}})];
+        let base = vec![component("real", "13")];
+        let available = vec![ready("okx:real:a")];
         let snapshot = summary_snapshot("request", &base, &available, true).unwrap();
         let cursor = Cursor {
             query: "request".into(),
@@ -825,13 +1135,18 @@ mod tests {
             snapshot: Some(snapshot.clone()),
         };
         require_cursor_snapshot(Some(&cursor), &snapshot).unwrap();
-        let changed = vec![json!({"kind":"component","amount":"15"})];
+        let changed = vec![component("real", "15")];
         let updated = summary_snapshot("request", &changed, &available, true).unwrap();
         assert_eq!(
             require_cursor_snapshot(Some(&cursor), &updated),
             Err("CURSOR_SNAPSHOT_CHANGED".into())
         );
-        let missing = vec![json!({"account_requested":"a","reason":"ACCOUNT_UNAVAILABLE"})];
+        let missing = vec![ReadinessRow::Missing {
+            account_requested: "a".into(),
+            quality: "unavailable",
+            reason: "ACCOUNT_UNAVAILABLE",
+            financial_risk: (),
+        }];
         let unavailable = summary_snapshot("request", &base, &missing, true).unwrap();
         assert_eq!(
             require_cursor_snapshot(Some(&cursor), &unavailable),
@@ -893,10 +1208,8 @@ mod tests {
 
     #[test]
     fn real_and_demo_components_have_distinct_summary_keys() {
-        let real =
-            json!({"kind":"component","environment":"real","currency":"USD","component":"FEE"});
-        let demo =
-            json!({"kind":"component","environment":"demo","currency":"USD","component":"FEE"});
+        let real = component("real", "0");
+        let demo = component("demo", "0");
         assert_ne!(summary_key(&real), summary_key(&demo));
     }
 
@@ -914,23 +1227,23 @@ mod tests {
             coverage: "NOT_APPLICABLE".into(),
         };
         let manual = nav_projection("okx:real:a", "A", nav, 2, 10, 1);
-        assert_eq!(manual["capital_scope"], "account");
-        assert_eq!(manual["coverage_reason"], "MANUAL_USES_ACCOUNT_CAPITAL");
-        assert_eq!(manual["additive_with_account_nav"], false);
-        assert!(manual["window"]["opening_equity"].is_null());
-        let account = json!({
-            "kind":"nav",
-            "window":{"scope_id":"account","coverage":"COMPLETE"},
-            "coverage_reason":null
-        });
-        let readiness = vec![json!({"financial_risk":{"nav_complete":true}})];
+        let manual_wire = to_wire_value(&manual).unwrap();
+        assert_eq!(manual_wire["capital_scope"], "account");
+        assert_eq!(
+            manual_wire["coverage_reason"],
+            "MANUAL_USES_ACCOUNT_CAPITAL"
+        );
+        assert_eq!(manual_wire["additive_with_account_nav"], false);
+        assert!(manual_wire["window"]["opening_equity"].is_null());
+        let account = nav_row("okx:real:a", "account", "COMPLETE");
+        let readiness = vec![ready("okx:real:a")];
         assert!(summary_is_complete(
             &readiness,
             &[account, manual.clone()],
             true,
             true
         ));
-        assert!(summary_diagnostics(readiness, &[manual], None).is_empty());
+        assert!(summary_diagnostics(&readiness, &[manual], None).is_empty());
     }
 
     #[test]
@@ -947,50 +1260,45 @@ mod tests {
             coverage: "PARTIAL".into(),
         };
         let row = nav_projection("okx:real:verified", "Acceptance", nav, 1, 10, 1);
+        let wire = to_wire_value(&row).unwrap();
         assert_eq!(
-            row["coverage_reason"],
+            wire["coverage_reason"],
             "STRATEGY_CAPITAL_PROVENANCE_MISSING"
         );
-        assert!(row["window"]["opening_equity"].is_null());
-        assert!(row["window"]["pnl"].is_null());
+        assert!(wire["window"]["opening_equity"].is_null());
+        assert!(wire["window"]["pnl"].is_null());
     }
     #[test]
     fn portfolio_before_t0_is_partial() {
-        let readiness = vec![json!({"financial_risk":{"nav_complete":true}})];
-        let navigation = vec![json!({
-            "kind":"nav",
-            "account":"A",
-            "window":{"coverage":"UNAVAILABLE_BEFORE_T0"}
-        })];
+        let readiness = vec![ready("A")];
+        let navigation = vec![nav_row("A", "account", "UNAVAILABLE_BEFORE_T0")];
         assert!(!summary_is_complete(&readiness, &navigation, true, true));
     }
 
     #[test]
     fn unavailable_account_cannot_be_misreported_as_zero_or_complete() {
         let readiness = vec![
-            json!({"account":"okx:real:healthy","financial_risk":{"nav_complete":true}}),
-            json!({"account_requested":"offline","quality":"unavailable","reason":"ACCOUNT_UNAVAILABLE","financial_risk":null}),
+            ready("okx:real:healthy"),
+            ReadinessRow::Missing {
+                account_requested: "offline".into(),
+                quality: "unavailable",
+                reason: "ACCOUNT_UNAVAILABLE",
+                financial_risk: (),
+            },
         ];
-        let navigation = vec![json!({
-            "kind":"nav",
-            "account":"okx:real:healthy",
-            "window":{"coverage":"COMPLETE"}
-        })];
+        let navigation = vec![nav_row("okx:real:healthy", "account", "COMPLETE")];
         assert!(!summary_is_complete(&readiness, &navigation, true, true));
-        let diagnostics = summary_diagnostics(readiness, &navigation, None);
+        let diagnostics = summary_diagnostics(&readiness, &navigation, None);
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0]["reason"], "ACCOUNT_UNAVAILABLE");
-        assert!(diagnostics[0]["financial_risk"].is_null());
+        let diagnostic = to_wire_value(&diagnostics[0]).unwrap();
+        assert_eq!(diagnostic["reason"], "ACCOUNT_UNAVAILABLE");
+        assert!(diagnostic["financial_risk"].is_null());
     }
 
     #[test]
     fn summary_requires_complete_requested_window_and_fresh_account_nav() {
-        let readiness = vec![json!({"financial_risk":{"nav_complete":true}})];
-        let navigation = vec![json!({
-            "kind":"nav",
-            "account":"A",
-            "window":{"coverage":"COMPLETE"}
-        })];
+        let readiness = vec![ready("A")];
+        let navigation = vec![nav_row("A", "account", "COMPLETE")];
         assert!(summary_is_complete(&readiness, &navigation, true, true));
     }
 }
