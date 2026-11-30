@@ -8,6 +8,43 @@ mod strategy_contract_tests;
 const MAX_STRATEGY_OBSERVATIONS: usize = 2_048;
 const STRATEGY_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
+// The SQL owner reports the durable status, while the Engine adds only its
+// bounded, non-authoritative runtime observation at the response boundary.
+#[derive(serde::Serialize)]
+struct StrategyStatusResponse {
+    #[serde(flatten)]
+    owner: okx_trade_execution::StrategyStatusResult,
+    runtime_observation: StrategyRuntimeObservation,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum StrategyRuntimeObservation {
+    Missing(MissingRuntimeObservation),
+    Observed(ObservedRuntimeObservation),
+}
+
+#[derive(serde::Serialize)]
+struct MissingRuntimeObservation {
+    state: &'static str,
+    history: &'static str,
+    durable: bool,
+    financial_effect: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ObservedRuntimeObservation {
+    state: &'static str,
+    history: &'static str,
+    durable: bool,
+    financial_effect: &'static str,
+    policy_revision: i64,
+    last_attempt_ms: i64,
+    last_success_ms: Option<i64>,
+    last_failure_ms: Option<i64>,
+    last_failure_reason: Option<String>,
+}
+
 fn safe_strategy_reason(reason: &str) -> String {
     if reason.len() <= 80
         && !reason.is_empty()
@@ -22,22 +59,34 @@ fn safe_strategy_reason(reason: &str) -> String {
 }
 
 impl TradeService {
-    async fn strategy_runtime_observation(&self, account: &str, instance: &str) -> Value {
+    async fn strategy_runtime_observation(
+        &self,
+        account: &str,
+        instance: &str,
+    ) -> StrategyRuntimeObservation {
         let observations = self.strategy_observations.lock().await;
         let Some(value) = observations.get(&(account.to_owned(), instance.to_owned())) else {
-            return json!({"state":"NOT_OBSERVED","history":"UNKNOWN","durable":false,
-                "financial_effect":"NOT_EVALUATED"});
+            return StrategyRuntimeObservation::Missing(MissingRuntimeObservation {
+                state: "NOT_OBSERVED",
+                history: "UNKNOWN",
+                durable: false,
+                financial_effect: "NOT_EVALUATED",
+            });
         };
-        json!({
-            "state":if value.last_turn_ok {"TURN_RETURNED_OK"} else {"TURN_RETURNED_ERROR"},
-            "history":"UNKNOWN",
-            "durable":false,
-            "financial_effect":"NOT_EVALUATED",
-            "policy_revision":value.policy_revision,
-            "last_attempt_ms":value.last_attempt_ms,
-            "last_success_ms":value.last_success_ms,
-            "last_failure_ms":value.last_failure_ms,
-            "last_failure_reason":value.last_failure_reason
+        StrategyRuntimeObservation::Observed(ObservedRuntimeObservation {
+            state: if value.last_turn_ok {
+                "TURN_RETURNED_OK"
+            } else {
+                "TURN_RETURNED_ERROR"
+            },
+            history: "UNKNOWN",
+            durable: false,
+            financial_effect: "NOT_EVALUATED",
+            policy_revision: value.policy_revision,
+            last_attempt_ms: value.last_attempt_ms,
+            last_success_ms: value.last_success_ms,
+            last_failure_ms: value.last_failure_ms,
+            last_failure_reason: value.last_failure_reason.clone(),
         })
     }
 
@@ -112,16 +161,19 @@ impl TradeService {
             let result = match request {
                 StrategyRequest::Status { instance_id } => {
                     let instance_id = instance_id.clone();
-                    let mut status = r
+                    let status = r
                         .execution
                         .store
                         .strategy_status(deadline(), instance_id.clone(), now())
                         .await
                         .map_err(err)?;
-                    status["runtime_observation"] = self
-                        .strategy_runtime_observation(&account_key, &instance_id)
-                        .await;
-                    status
+                    serde_json::to_value(StrategyStatusResponse {
+                        owner: status,
+                        runtime_observation: self
+                            .strategy_runtime_observation(&account_key, &instance_id)
+                            .await,
+                    })
+                    .map_err(err)?
                 }
                 _ => {
                     json!({"instances":r.execution.store.strategy_instances(deadline()).await.map_err(err)?})

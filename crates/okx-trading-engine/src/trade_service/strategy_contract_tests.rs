@@ -527,14 +527,29 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
     );
     assert_eq!(status["runtime_observation"]["policy_revision"], 2);
     assert_eq!(status["runtime_observation"]["durable"], false);
+    assert!(
+        status["runtime_observation"]
+            .get("last_success_ms")
+            .is_some()
+    );
+    assert!(status["runtime_observation"]["last_success_ms"].is_null());
     assert_eq!(
         status["runtime_observation"]["financial_effect"],
         "NOT_EVALUATED"
     );
-    let unknown = engine
-        .strategy_runtime_observation(&account, "unknown_strategy")
-        .await;
-    assert_eq!(unknown["state"], "NOT_OBSERVED");
+    let unknown = serde_json::to_value(
+        engine
+            .strategy_runtime_observation(&account, "unknown_strategy")
+            .await,
+    )
+    .unwrap();
+    assert_eq!(
+        unknown,
+        json!({
+            "state": "NOT_OBSERVED", "history": "UNKNOWN", "durable": false,
+            "financial_effect": "NOT_EVALUATED"
+        })
+    );
     assert_eq!(money(&fixture).await, financial_before);
     assert_eq!(*fixture.feed.requests.lock().unwrap(), requests_before);
     assert_eq!(*fixture.feed.outbound_posts.lock().unwrap(), posts_before);

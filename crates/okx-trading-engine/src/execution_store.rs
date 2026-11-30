@@ -84,7 +84,7 @@ impl ExecutionStore {
         deadline: Instant,
         instance: String,
         time: i64,
-    ) -> StoreResult<serde_json::Value> {
+    ) -> StoreResult<okx_trade_execution::StrategyStatusResult> {
         let Self { owner, account } = self;
         owner
             .strategy_status(deadline, account.wire.clone(), instance, time)

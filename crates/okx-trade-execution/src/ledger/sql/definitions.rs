@@ -66,7 +66,7 @@ impl AccountStore {
 }
 
 impl AccountStore {
-    pub fn strategy_status(&self, id: &str, now: i64) -> StoreResult<serde_json::Value> {
+    pub fn strategy_status(&self, id: &str, now: i64) -> StoreResult<StrategyStatusResult> {
         Self::strategy_status_sql(&self.connection, None, id, now)
     }
 }

@@ -1,6 +1,8 @@
 //! Typed strategy commands on the existing installation SQL owner.
 use super::UnifiedFinanceHandle;
-use crate::{AccountStore, OperationReceipt, StoreError, StoreResult, StrategyInstance};
+use crate::{
+    AccountStore, OperationReceipt, StoreError, StoreResult, StrategyInstance, StrategyStatusResult,
+};
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -49,7 +51,7 @@ impl UnifiedFinanceHandle {
         account: String,
         instance: String,
         time: i64,
-    ) -> StoreResult<serde_json::Value> {
+    ) -> StoreResult<StrategyStatusResult> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;

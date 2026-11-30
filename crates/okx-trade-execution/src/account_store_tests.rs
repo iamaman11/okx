@@ -5586,13 +5586,16 @@ fn unverified_strategy_budget_is_never_strategy_nav() {
     }
     assert!(s.financial_risk(5, None).unwrap().nav_complete);
     let manual_status = s.strategy_status("manual", 5).unwrap();
-    assert_eq!(manual_status["capital_scope"], "account");
-    assert_eq!(manual_status["risk"]["nav_complete"], true);
-    assert_eq!(manual_status["nav"][0]["coverage"], "NOT_APPLICABLE");
+    assert_eq!(manual_status.capital_scope, StrategyCapitalScope::Account);
+    assert!(manual_status.risk.nav_complete);
+    assert_eq!(manual_status.nav[0].coverage, "NOT_APPLICABLE");
     let funded_without_proof = s.strategy_status("a", 5).unwrap();
-    assert_eq!(funded_without_proof["capital_scope"], "strategy");
-    assert_eq!(funded_without_proof["risk"]["nav_complete"], false);
-    assert_eq!(funded_without_proof["nav"][0]["coverage"], "PARTIAL");
+    assert_eq!(
+        funded_without_proof.capital_scope,
+        StrategyCapitalScope::Strategy
+    );
+    assert!(!funded_without_proof.risk.nav_complete);
+    assert_eq!(funded_without_proof.nav[0].coverage, "PARTIAL");
 }
 #[test]
 fn funding_at_event_respects_opposite_instances_and_later_fills() {
@@ -8063,10 +8066,7 @@ fn strategy_create_sql_persists_receipt_replay_and_rejects_conflicts() {
     let definition = s.strategy_definition("ema_398").unwrap();
     assert_eq!(definition.parameters, persisted.parameters);
     assert_eq!(definition.version, persisted.definition_version);
-    assert_eq!(
-        s.strategy_status("ema_398", 101).unwrap()["instance"]["enabled"],
-        false
-    );
+    assert!(!s.strategy_status("ema_398", 101).unwrap().instance.enabled);
     let allocation_count: i64 = s
         .connection
         .query_row(
@@ -8448,8 +8448,8 @@ fn immutable_strategy_versions_bind_old_intent_and_cas_start_stop() {
     assert_eq!(s.instance("manual").unwrap().unwrap().policy_revision, 5);
     assert!(!s.instance("manual").unwrap().unwrap().enabled);
     let status = s.strategy_status("manual", 10).unwrap();
-    assert_eq!(status["limits"]["policy_revision"], 5);
-    assert!(status["positions"].as_array().unwrap().is_empty());
+    assert_eq!(status.limits.policy_revision, 5);
+    assert!(status.positions.is_empty());
 }
 
 #[test]
@@ -8459,11 +8459,83 @@ fn strategy_status_bounds_owned_positions_and_uses_instance_index() {
         s.connection.execute("INSERT INTO position_lots VALUES(?1,'manual',NULL,NULL,'BTC-USDT-SWAP','long','1','100',?2)",params![format!("lot-{n:03}"),n]).unwrap();
     }
     let status = s.strategy_status("manual", 60).unwrap();
-    assert_eq!(status["positions"].as_array().unwrap().len(), 50);
-    assert_eq!(status["positions_partial"], true);
-    assert_eq!(status["positions"][0]["instance_id"], "manual");
+    assert_eq!(status.positions.len(), 50);
+    assert!(status.positions_partial);
+    assert_eq!(status.positions[0].instance_id.as_deref(), Some("manual"));
     let plan:String=s.connection.query_row("EXPLAIN QUERY PLAN SELECT lot_id FROM position_lots WHERE instance_id='manual' AND remaining_qty<>'0' ORDER BY instrument_id,side,opened_at,lot_id LIMIT 51",[],|r|r.get(3)).unwrap();
     assert!(plan.contains("idx_lots_instance_active"));
+}
+
+#[test]
+fn strategy_status_typed_wire_golden_preserves_null_and_scoped_omission() {
+    let mut status = StrategyStatusResult {
+        instance: StrategyInstance {
+            instance_id: "manual".into(),
+            definition_id: "manual".into(),
+            definition_version: "1".into(),
+            parameters: "{\"kind\":\"manual\"}".into(),
+            enabled: false,
+            policy_revision: 2,
+            budget: Decimal::ONE,
+            last_decision_key: None,
+        },
+        definition: StrategyDefinitionVersion {
+            definition_id: "manual".into(),
+            version: "2-digest".into(),
+            parameters: "{\"kind\":\"manual\"}".into(),
+            parameters_digest: "digest".into(),
+            created_at: 4,
+        },
+        positions: vec![],
+        positions_partial: false,
+        limits: StrategyStatusLimits {
+            allocated_budget_usd: Decimal::ONE,
+            policy_revision: 2,
+        },
+        nav: vec![],
+        capital_scope: StrategyCapitalScope::Account,
+        risk: FinancialRisk {
+            daily_loss_usd: Decimal::ZERO,
+            drawdown_ratio: Decimal::ZERO,
+            nav_complete: false,
+            source_as_of: 0,
+        },
+        account: None,
+        configuration_digest: None,
+    };
+    let unscoped = serde_json::to_value(&status).unwrap();
+    assert_eq!(
+        unscoped,
+        serde_json::json!({
+            "instance": {
+                "instance_id": "manual", "definition_id": "manual",
+                "definition_version": "1", "parameters": "{\"kind\":\"manual\"}",
+                "enabled": false, "policy_revision": 2, "budget": "1",
+                "last_decision_key": null
+            },
+            "definition": {
+                "definition_id": "manual", "version": "2-digest",
+                "parameters": "{\"kind\":\"manual\"}",
+                "parameters_digest": "digest", "created_at": 4
+            },
+            "positions": [], "positions_partial": false,
+            "limits": {"allocated_budget_usd": "1", "policy_revision": 2},
+            "nav": [], "capital_scope": "account",
+            "risk": {"daily_loss_usd": "0", "drawdown_ratio": "0",
+                     "nav_complete": false, "source_as_of": 0}
+        })
+    );
+    assert!(unscoped.get("account").is_none());
+    assert!(unscoped.get("configuration_digest").is_none());
+    assert!(unscoped["instance"].get("last_decision_key").is_some());
+
+    status.capital_scope = StrategyCapitalScope::Strategy;
+    status.account = Some("account".into());
+    status.configuration_digest = Some("digest".into());
+    let scoped = serde_json::to_value(status).unwrap();
+    assert_eq!(scoped["capital_scope"], "strategy");
+    assert_eq!(scoped["account"], "account");
+    assert_eq!(scoped["configuration_digest"], "digest");
 }
 
 #[test]
