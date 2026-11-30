@@ -909,7 +909,7 @@
     },
     {
       "name": "research",
-      "description": "Study",
+      "description": "Research reads: list/status/result/capabilities/decision; writes: jobs/retention",
       "inputSchema": {
         "properties": {
           "job_id": {

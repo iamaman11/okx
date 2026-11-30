@@ -239,7 +239,11 @@ for(const malformed of [null,[],42,{method:'tools/list',id:1},
 const notification=await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})}),{} as any,ctx);
 if(notification.status!==202)throw Error('proper JSON-RPC notification was rejected');
 const missingParams:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call'})}),{} as any,ctx)).json();
-if(missingParams.error?.code!==-32602)throw Error('missing tools/call params must be invalid params, not unknown method');
+if(missingParams.error?.code!==-32602||
+ missingParams.error?.data?.reason_code!=='INVALID_TOOL_CALL_PARAMS'||
+ missingParams.error?.data?.field_path!=='params'||
+ missingParams.error?.data?.next_action!=='supply_tool_name_and_arguments')
+ throw Error('missing tools/call params must explain the rejected shape');
 const oversizedRequest=await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:'x'.repeat(MAX_BODY_BYTES+1)}),{} as any,ctx);
 if(oversizedRequest.status!==413)throw Error('oversized MCP request was buffered or parsed');
 console.log('mcp_bounded_input_and_strict_jsonrpc PASS');
@@ -308,12 +312,68 @@ if(!rollingStep?.properties?.op?.enum?.includes('rolling_quantile')||
 
 if(body.result.tools.length!==13||[firstBytes,secondBytes,thirdBytes].some(size=>size>24576-512))
  throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}`);
-for(const fixture of payloadFixtures){const r:any=await(await call('tools/call',publicArgs(fixture.tool,fixture.negative[0]))).json();if(r.error?.code!==-32602)throw Error('negative dispatched');}
+for(const fixture of payloadFixtures){
+ const r:any=await(await call('tools/call',publicArgs(fixture.tool,fixture.negative[0]))).json();
+ const data=r.error?.data;
+ if(r.error?.code!==-32602||!data||
+   !/^[A-Z][A-Z0-9_]+$/.test(data.reason_code)||
+   !/^[a-z_.$\[\]0-9]+$/.test(data.field_path)||
+   typeof data.expected!=='string'||!data.expected||data.expected.length>96||
+   !/^[a-z_]+$/.test(data.next_action)||
+   JSON.stringify(data).length>512)
+  throw Error(`schema error is not bounded or operator-actionable: ${fixture.tool}.${fixture.action}`);
+}
 const unconfirmedStart:any=await(await call('tools/call',{name:'strategies',arguments:{
  action:'start',account:'fixture',instance_id:'alpha',idempotency_key:'start_fixture'
 }})).json();
-if(unconfirmedStart.error?.code!==-32602||!unconfirmedStart.error.message.includes('configuration_digest'))
+if(unconfirmedStart.error?.code!==-32602||!unconfirmedStart.error.message.includes('configuration_digest')||
+ unconfirmedStart.error.data.reason_code!=='STRATEGY_CONFIRMATION_REQUIRED'||
+ unconfirmedStart.error.data.next_action!=='inspect_strategy_status_then_supply_confirmation')
  throw Error('old strategy start must explain the missing confirmation');
+const schemaError=(input:unknown,blockedEnv:unknown)=>mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:23,method:'tools/call',params:input})}),
+ blockedEnv as Parameters<typeof mcpApi.fetch>[1],ctx);
+const forbiddenDispatch={RUNTIME:{idFromName:()=>{throw Error('INVALID_RPC_DISPATCH_REACHED_NATIVE');}}};
+for(const [label,params,reason,next_action] of [
+ ['bad name',{name:123,arguments:{}},'INVALID_TOOL_NAME','consult_tools_list'],
+ ['no argument object',{name:'research',arguments:null},'INVALID_TOOL_ARGUMENTS','supply_tool_arguments_object'],
+ ['unknown tool',{name:'private_token_value',arguments:{}},'UNKNOWN_TOOL','consult_tools_list'],
+ ['duplicated trade selector',{name:'trade.status',arguments:{action:'execute'}},
+  'FORBIDDEN_ACTION_SELECTOR','omit_action_selector'],
+] as const){
+ const response:any=await(await schemaError(params,forbiddenDispatch)).json();
+ const detail=response.error?.data;
+ if(response.error?.code!==-32602||detail?.reason_code!==reason||
+    detail?.next_action!==next_action||
+    JSON.stringify(response).includes('private_token_value'))
+  throw Error(`unpublished or malformed MCP invocation not safely explained: ${label}`);
+}
+// Own JSON keys and prototype-like names must not exploit inherited schema
+// members, mutate the tool descriptor, or route to the native owner.
+for(const [label,json] of [
+ ['root constructor','{"action":"capabilities","constructor":"PRIVATE_ACCESS_TOKEN"}'],
+ ['root toString','{"action":"capabilities","toString":"PRIVATE_ACCESS_TOKEN"}'],
+ ['root prototype','{"action":"capabilities","__proto__":"PRIVATE_ACCESS_TOKEN"}'],
+ ['nested constructor',`{"action":"retention","operation":{"type":"inspect","job_id":"${'a'.repeat(64)}","constructor":"PRIVATE_ACCESS_TOKEN"}}`],
+ ['nested prototype',`{"action":"retention","operation":{"type":"inspect","job_id":"${'a'.repeat(64)}","__proto__":"PRIVATE_ACCESS_TOKEN"}}`],
+] as const){
+ const response:any=await(await schemaError({name:'research',arguments:JSON.parse(json)},
+   forbiddenDispatch)).json();
+ if(response.error?.code!==-32602||!response.error?.data?.next_action||
+   JSON.stringify(response).includes('PRIVATE_ACCESS_TOKEN'))
+  throw Error(`prototype-like field bypassed schema or leaked caller payload: ${label}`);
+}
+const wrongEnumFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='record_decision')!.positive;
+const wrongEnum:any=await(await schemaError({name:'research',arguments:{...wrongEnumFixture,
+ status:'PRIVATE_ACCESS_TOKEN'}},forbiddenDispatch)).json();
+if(wrongEnum.error?.code!==-32602||wrongEnum.error?.data?.reason_code!=='INVALID_FIELD_VALUE'||
+ wrongEnum.error?.data?.field_path!=='status'||
+ wrongEnum.error?.data?.next_action!=='choose_allowed_value'||
+ !Array.isArray(wrongEnum.error?.data?.allowed)||
+ JSON.stringify(wrongEnum).includes('PRIVATE_ACCESS_TOKEN')||
+ JSON.stringify(wrongEnum.error.data).length>512)
+ throw Error('bounded allowed-values schema hint was missing or echoed caller input');
+console.log('mcp_safe_actionable_schema_errors_and_prototype_fail_closed PASS');
 console.log(`tools_list_actual_serialized PASS 13 tools in three pages ${firstBytes}/${secondBytes}/${thirdBytes} bytes`);
 
 const fixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='execute')!;
