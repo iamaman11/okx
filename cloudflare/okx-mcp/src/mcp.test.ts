@@ -606,15 +606,18 @@ for(const rawReason of [
 for(const rawReason of [
  'Error: /vault/private/secret_governance_token',
  'STALE_ACCESS_REVISION\nsecret_governance_token',
+ 'PRIVATE_ACCESS_TOKEN_ABC123',
  'X'.repeat(4096)+'secret_governance_token',
 ]){
  const result=projectNativeResponse({status:'FAILED',reason_code:rawReason,
   retryable:true,data:{secret:'secret_governance_token',account:'private'},
   warnings:['secret_governance_token'],job_id:'secret_governance_token',
+  request_id:'secret_governance_token',scope:'secret_governance_token',
   next_action:'retry_with_secret_governance_token'});
  if(result.status!=='failed'||result.reason_code!=='REQUEST_FAILED'||
     result.retryable!==false||result.data!==null||
     JSON.stringify(result).includes('secret_governance_token')||
+    JSON.stringify(result).includes('PRIVATE_ACCESS_TOKEN_ABC123')||
     JSON.stringify(result).includes('/vault/private/')||
     'job_id' in result)
   throw Error('non-native owner failure leaked raw data, reason or retry advice');
@@ -1560,8 +1563,9 @@ for(const [label,args] of [
   reason_code:'Error: /vault/private/secret_governance_token',retryable:true,
   data:{credential:'secret_governance_token',raw_exception:'private'},
   warnings:['secret_governance_token'],next_action:'retry_secret_governance_token'});
- if(poisoned.status!=='failed'||poisoned.data!==null||
-    poisoned.reason_code!=='REQUEST_FAILED'||poisoned.retryable!==false||
+ if(poisoned.status!==(label==='list'?'failed':'unknown')||poisoned.data!==null||
+    poisoned.reason_code!==(label==='list'?'INVALID_GOVERNANCE_RESULT':'GOVERNANCE_MUTATION_RESULT_UNVERIFIED')||
+    poisoned.retryable!==false||
     JSON.stringify(poisoned).includes('secret_governance_token')||
     JSON.stringify(poisoned).includes('/vault/private/'))
   throw Error('public accounts.'+label+' leaked a non-native owner failure');
@@ -1816,7 +1820,7 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
   if(outcome.status!=='completed'||outcome.data.reattached_existing!==true||
      outcome.data.configuration.accounts.length!==1||outcome.data.account.explicit_pause!==true||
      visits.map(v=>v.path).join(',')!==
-      '/dispatch,/account-governance,/account-governance/pause,/account-governance')
+      '/dispatch,/account-governance,/account-governance/pause')
    throw Error('existing verified account was not paused/reused exactly once');
  }else if(variation==='already_disabled'){
   if(outcome.status!=='completed'||outcome.data.reattached_existing!==true||

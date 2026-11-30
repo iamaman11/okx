@@ -56,11 +56,21 @@ function publicRequestId(value:unknown):string|undefined{
  return typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value)?value:undefined;
 }
 function publicFailureScope(value:unknown):string{
- return typeof value==='string'&&/^[a-z][a-z_]{0,63}$/.test(value)?value:'request';
+ return typeof value==='string'&&[
+   'request','transport','response','research','engine','trade','intent',
+   'account','strategy','governance','research_evidence_json_only',
+ ].includes(value)?value:'request';
 }
 function publicFailureAction(value:unknown,status:string):string{
- return typeof value==='string'&&(/^[a-z][a-z_]{0,95}$/.test(value)||
-   ['research.result','trade.status','diagnostics.explain'].includes(value))
+ return typeof value==='string'&&[
+   'inspect_diagnostics','inspect_exact_intent','inspect_exact_account_governance_receipt',
+   'inspect_research_job_or_idempotency_receipt',
+   'inspect_retention_or_collect_dry_run_before_retry',
+   'inspect_original_order_status_do_not_resend',
+   'inspect_original_and_replacement_status_do_not_resend',
+   'read_trade_status_for_authoritative_result','choose_supported_graph_operator',
+   'research.result','research.status','trade.status','diagnostics.explain',
+ ].includes(value)
    ?value:status==='unknown'?'inspect_exact_intent':'inspect_diagnostics';
 }
 // An uncertain native business result is not an arbitrary passthrough. Keep
@@ -343,11 +353,22 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const rawReason=stringField(failure??{},'code')??stringField(result??{},'reason_code')??
    stringField(result??{},'reason')??stringField(frame,'reason_code')??stringField(frame,'reason')??
    stringField(outer,'reason_code')??stringField(outer,'reason');
- const reason=publicReason(rawReason)??(job==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
  const terminal=['failed','rejected','unknown'].includes(status);
  const directFailure=!native&&outer.schema==='okx.direct-transport.result/v1'&&validDirectFailure(outer);
  const nonNativeFailure=!native&&terminal;
  const untrustedOwnerFailure=nonNativeFailure&&!directFailure;
+ // An unversioned owner frame has no authority to mint arbitrary public
+ // code-shaped strings; only the Governance owner's finite vocabulary can
+ // survive projection, along with exact Edge-owned fail-closed reasons.
+ // Native and validated direct transport own their separate codes.
+ const edgeGovernanceFailure=['GOVERNANCE_MUTATION_RESULT_UNVERIFIED',
+   'ACCOUNT_CONNECT_RESULT_UNVERIFIED','ACCOUNT_CONNECT_GOVERNANCE_UNVERIFIED',
+   'INVALID_GOVERNANCE_RESULT','INVALID_RUNTIME_STATUS'];
+ const recognizedReason=untrustedOwnerFailure
+   ?isGovernanceReason(rawReason)||edgeGovernanceFailure.includes(String(rawReason))
+     ?rawReason as string:undefined
+   :publicReason(rawReason);
+ const reason=recognizedReason??(job==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
  const businessStatus=stringField(result??{},'status')?.toLowerCase();
  // Rejects carry null product data, never an entire AgentResponse nested inside
  // data. Completed research results preserve their bounded typed product fields.
@@ -357,7 +378,8 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const quality=(terminal?{state:'not_evaluated'}:
    status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??outer.quality??{state:'not_evaluated'}) as Json;
  const projected:Record<string,Json>={
-   request_id:publicRequestId(frame.request_id)??publicRequestId(outer.request_id)??requestId(),
+   request_id:untrustedOwnerFailure?requestId():
+     publicRequestId(frame.request_id)??publicRequestId(outer.request_id)??requestId(),
    status,as_of_ms:numericField(completedInner??{},'as_of_ms')??numericField(frame,'as_of_ms')??numericField(outer,'as_of_ms')??Date.now(),
    data:data as Json,quality,warnings:terminal?[]:
      warnings(outer,...(frame===outer?[]:[frame]),...(completedInner?[completedInner]:[]))
