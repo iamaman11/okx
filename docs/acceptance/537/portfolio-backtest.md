@@ -13,11 +13,13 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | `research.portfolio_anchor_transfer` | **PASS** [#722](https://github.com/iamaman11/okx/pull/722) | **PASS** [#46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46329147574) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 | `research.pin_dataset` | **PASS** [#724](https://github.com/iamaman11/okx/pull/724), baseline [#725](https://github.com/iamaman11/okx/pull/725) | **PASS** [#46337314646](https://github.com/iamaman11/okx/actions/runs/46337314646) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7266565922) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46337884486), source-to-portfolio canary | **PASS** independent Engine PID/SHA unchanged |
 
-**P1-D1 is not accepted yet.** Its new `research.joint_gate_portfolio_backtest`
-action has an independent **PENDING** code/CI/installation/live/physical
-matrix in [`joint-gate-portfolio-backtest.md`](joint-gate-portfolio-backtest.md)
+**P1-D1 is independently accepted (2026-11-30 UTC).**
+`research.joint_gate_portfolio_backtest` now has its own **PASS**
+code/CI/installation/live/physical evidence matrix in
+[`joint-gate-portfolio-backtest.md`](joint-gate-portfolio-backtest.md)
 and a separate [typed contract](../../research-joint-gate-portfolio.md).
-Existing PASS rows above must not be construed as P1-D1 evidence.
+The previous PASS rows above remain unchanged; P1-D1 uses its own
+exact-tree CI, CONTROL receipt and authenticated AND/OR canary evidence.
 
 The first row refers to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
