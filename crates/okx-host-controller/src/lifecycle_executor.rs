@@ -431,7 +431,9 @@ impl HostExecutor {
     // Keep the established public Rust API for external observer callers;
     // CONTROL's attestor consumes the typed observation directly.
     pub fn observe_research_read_only(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(self.observe_research_read_only_typed()?)?)
+        Ok(serde_json::to_value(
+            self.observe_research_read_only_typed()?,
+        )?)
     }
 
     pub fn canonical() -> HostControlResult<Self> {

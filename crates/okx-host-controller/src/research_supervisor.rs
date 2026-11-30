@@ -889,7 +889,10 @@ mod tests {
             "installed_worker_sha256",
             "retry_in_ms",
         ] {
-            assert!(wire.get(optional).is_some(), "{optional} must remain present");
+            assert!(
+                wire.get(optional).is_some(),
+                "{optional} must remain present"
+            );
             assert!(wire[optional].is_null());
         }
         assert!(wire.get("last_error").is_some());
