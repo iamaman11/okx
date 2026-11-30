@@ -46,18 +46,74 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         *expires_in_ms = 10_000;
     }
-    let first = fixture
+    // The production Execute verifies the same two-second market-freshness
+    // fence again *after* SQL PREPARE/RESERVE. On a contended Windows worker,
+    // the two inventory-triggered observations can age out during that work.
+    // Keep delivering real, finite recorded WS frames through the production
+    // market parser until this first Execute finishes. The shared delivery
+    // lock preserves a continuous order-book sequence with inventory events;
+    // this never adjusts the clock or changes any production safety limit.
+    const MAX_ENTRY_MARKET_OBSERVATIONS: usize = 32;
+    let boundary = fixture.market_boundary.clone();
+    boundary
+        .market_updates_expected
+        .store(MAX_ENTRY_MARKET_OBSERVATIONS, Ordering::SeqCst);
+    boundary
+        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+        .await;
+    let (refresh_stop, mut refresh_stopped) = watch::channel(false);
+    let refresh_task = tokio::spawn(async move {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.tick().await; // discard the immediate first tick; already refreshed above
+        let mut published = 0usize;
+        loop {
+            tokio::select! {
+                biased;
+                changed = refresh_stopped.changed() => {
+                    changed.expect("entry market continuation stop sender");
+                    if *refresh_stopped.borrow() { break; }
+                }
+                _ = tick.tick() => {
+                    assert!(Instant::now() < until, "entry market continuation exceeded 10s");
+                    boundary
+                        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+                        .await;
+                    published += 1;
+                }
+            }
+        }
+        published
+    });
+    let first_result = fixture
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
+        .await;
+    // Stop only between complete frames, and surface any continuation panic
+    // before assessing the Native trade result. The inventory path must still
+    // contribute exactly its original two named market observations.
+    let _ = refresh_stop.send(true);
+    let periodic_count = tokio::time::timeout(Duration::from_secs(5), refresh_task)
         .await
-        .expect("original Native Execute before signed fill");
+        .expect("finite entry market continuation joined")
+        .expect("finite entry market continuation succeeded");
+    let first = first_result.expect("original Native Execute before signed fill");
+    assert_eq!(
+        fixture.market_boundary.updates.load(Ordering::SeqCst),
+        1 + periodic_count + 2,
+        "exactly two named inventory observations plus bounded recorded WS continuation"
+    );
     assert_eq!(
         first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
         "{first}"
     );
     let entry = first["intent_id"].as_str().unwrap().to_owned();
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert!(
+        fixture.market_boundary.updates.load(Ordering::SeqCst)
+            <= MAX_ENTRY_MARKET_OBSERVATIONS
+    );
     phases.mark("entry_execute");
     // Admission retains ordinary periodic NAV capture. Only after the signed
     // POST do we serialize the timer against the finite fill event phases.
