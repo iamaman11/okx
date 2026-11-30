@@ -47,6 +47,21 @@ fn portfolio_capabilities_advertise_both_live_verified_and_opt_in_validation_mod
 }
 
 #[test]
+fn portfolio_anchor_transfer_advertises_only_frozen_research_and_fits_mcp_budget() {
+    let capabilities = research_capabilities();
+    let transfer = &capabilities["portfolio_anchor_transfer"];
+    assert_eq!(transfer["action"], "portfolio_anchor_transfer");
+    assert_eq!(transfer["version"], super::portfolio_anchor_transfer::ROOT_SCHEMA);
+    assert_eq!(transfer["anchor_kind"], "portfolio_validation");
+    assert_eq!(transfer["targets"], json!([2, 4]));
+    assert_eq!(transfer["fixed_last_fold_winner"], true);
+    assert_eq!(transfer["fresh_cash_each"], true);
+    assert_eq!(transfer["historical_publication_verified"], false);
+    assert_eq!(transfer["trading_authority"], false);
+    assert!(serde_json::to_vec(&capabilities).unwrap().len() <= 12_000);
+}
+
+#[test]
 fn pair_residual_capabilities_explicitly_reject_price_spread_and_trading_claims() {
     let caps = &research_capabilities()["pair_residual_study"];
     assert_eq!(caps["action"], "pair_residual_study");

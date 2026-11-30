@@ -314,6 +314,17 @@ pub struct JointPinnedPort {
     pub artifact_id: String,
 }
 
+/// A separate, immutable two-SPOT observation window for the frozen winner
+/// of an already completed portfolio walk-forward experiment. Each target
+/// starts with its own quote cash; no execution, graph or weight override is
+/// accepted on this wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioTransferTarget {
+    pub primary: JointPinnedPort,
+    pub secondary: JointPinnedPort,
+}
+
 /// Select at the decision close, never at a still-open secondary bar.
 /// The bounded as-of mode is explicit and must never be treated as a proof
 /// of historical publication time (the current dataset cannot supply it).
@@ -851,6 +862,14 @@ pub enum ResearchRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         validation: Option<PortfolioValidationSpec>,
     },
+    /// P1-C2: freeze the last train-selected portfolio candidate from one
+    /// immutable P1-C1 result and replay it on later, nonoverlapping SPOT
+    /// pairs. The caller cannot reselect, retune graphs/weights or alter costs.
+    PortfolioAnchorTransfer {
+        idempotency_key: String,
+        anchor: CompareResultRef,
+        targets: Vec<PortfolioTransferTarget>,
+    },
     /// P1-A3: two explicitly bound SPOT sources of identical bar duration.
     /// Only adjacent, exact-closed simple returns are composable across the
     /// assets: residual = primary_return - beta * secondary_return. This is a
@@ -1012,6 +1031,100 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    /// Only structural admission is possible without dereferencing `anchor`:
+    /// Research proves its completed P1-C1 job/result identity, frozen last
+    /// train winner, graph warmup and source economics before SQL enqueue.
+    /// No target-period result may choose or alter the frozen candidate.
+    pub fn validate_portfolio_anchor_transfer(&self) -> Result<(), String> {
+        let Self::PortfolioAnchorTransfer {
+            idempotency_key,
+            anchor,
+            targets,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        const SCOPE: &str = "research.portfolio_anchor_transfer";
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(format!("{SCOPE}.idempotency_key:INVALID"));
+        }
+        if !valid_job(&anchor.job_id)
+            || !anchor
+                .job_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !valid_artifact(&anchor.result_id)
+            || !anchor.result_id[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(format!("{SCOPE}.anchor:INVALID_REFERENCE"));
+        }
+        if !(2..=4).contains(&targets.len()) {
+            return Err(format!("{SCOPE}.targets:INVALID_COUNT"));
+        }
+        let mut seen_artifacts = std::collections::BTreeSet::new();
+        let mut previous: Option<&PortfolioTransferTarget> = None;
+        for (index, target) in targets.iter().enumerate() {
+            let name = format!("targets[{index}]");
+            let primary = &target.primary;
+            let secondary = &target.secondary;
+            let primary_count =
+                primary.validate("portfolio_anchor_transfer", &format!("{name}.primary"))?;
+            let secondary_count =
+                secondary.validate("portfolio_anchor_transfer", &format!("{name}.secondary"))?;
+            if primary.instrument == secondary.instrument
+                || primary.artifact_id == secondary.artifact_id
+            {
+                return Err(format!("{SCOPE}.{name}.sources:DUPLICATE"));
+            }
+            if primary.instrument.rsplit_once('-').map(|(_, quote)| quote)
+                != secondary.instrument.rsplit_once('-').map(|(_, quote)| quote)
+            {
+                return Err(format!("{SCOPE}.{name}.sources:QUOTE_CURRENCY_MISMATCH"));
+            }
+            if primary.timeframe_ms != secondary.timeframe_ms
+                || primary.start_ms != secondary.start_ms
+                || primary.end_ms != secondary.end_ms
+                || primary_count != secondary_count
+            {
+                return Err(format!("{SCOPE}.{name}.sources:EXACT_GRID_REQUIRED"));
+            }
+            if primary.end_ms > i64::MAX as u64 {
+                return Err(format!("{SCOPE}.{name}.sources:TIMESTAMP_OVERFLOW"));
+            }
+            // Native graph warmup is checked with the *actual frozen graphs*
+            // by Research. The wire can only insist on at least 30 raw bars.
+            if !(30..=8_192).contains(&primary_count) {
+                return Err(format!("{SCOPE}.{name}.sources:RESOURCE_LIMIT"));
+            }
+            if !seen_artifacts.insert(primary.artifact_id.as_str())
+                || !seen_artifacts.insert(secondary.artifact_id.as_str())
+            {
+                return Err(format!("{SCOPE}.{name}.sources:DUPLICATE_ARTIFACT"));
+            }
+            if let Some(previous) = previous {
+                if primary.instrument != previous.primary.instrument
+                    || secondary.instrument != previous.secondary.instrument
+                {
+                    return Err(format!("{SCOPE}.{name}.sources:INSTRUMENTS_MISMATCH"));
+                }
+                if primary.timeframe_ms != previous.primary.timeframe_ms {
+                    return Err(format!("{SCOPE}.{name}.sources:TIMEFRAME_MISMATCH"));
+                }
+                if primary.start_ms < previous.primary.end_ms {
+                    return Err(format!("{SCOPE}.{name}.range:OUT_OF_ORDER_OR_OVERLAP"));
+                }
+            }
+            previous = Some(target);
+        }
+        Ok(())
+    }
+
     pub fn validate_graph_grid_anchor_transfer(&self) -> Result<(), String> {
         let Self::GraphGridAnchorTransfer {
             idempotency_key,
@@ -1996,6 +2109,9 @@ impl ResearchRequest {
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::PortfolioBacktest { .. } => self.validate_portfolio_backtest().is_ok(),
+            Self::PortfolioAnchorTransfer { .. } => {
+                self.validate_portfolio_anchor_transfer().is_ok()
+            }
             Self::PairResidualStudy { .. } => self.validate_pair_residual_study().is_ok(),
             Self::Grid {
                 idempotency_key,
@@ -4232,6 +4348,170 @@ mod graph_grid_anchor_transfer_contract_tests {
         let mut nested = request();
         nested["targets"][0]["raw_rpc"] = json!("forbidden");
         assert!(serde_json::from_value::<ResearchRequest>(nested).is_err());
+    }
+}
+
+#[cfg(test)]
+mod portfolio_anchor_transfer_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const TF: u64 = 3_600_000;
+
+    fn target(start_bar: u64, end_bar: u64, primary: char, secondary: char) -> Value {
+        json!({
+            "primary":{
+                "instrument":"BTC-USDT","timeframe_ms":TF,
+                "start_ms":start_bar * TF,"end_ms":end_bar * TF,
+                "artifact_id":format!("sha256:{}",primary.to_string().repeat(64))
+            },
+            "secondary":{
+                "instrument":"ETH-USDT","timeframe_ms":TF,
+                "start_ms":start_bar * TF,"end_ms":end_bar * TF,
+                "artifact_id":format!("sha256:{}",secondary.to_string().repeat(64))
+            }
+        })
+    }
+
+    fn request() -> Value {
+        json!({
+            "action":"portfolio_anchor_transfer",
+            "idempotency_key":"portfolio_anchor_01",
+            "anchor":{
+                "job_id":"a".repeat(64),
+                "result_id":format!("sha256:{}","b".repeat(64))
+            },
+            "targets":[target(200,300,'c','d'),target(300,355,'e','f')]
+        })
+    }
+
+    #[test]
+    fn strict_frozen_anchor_and_two_to_four_variable_length_spot_pairs_roundtrip() {
+        let wire = request();
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(typed.validate_portfolio_anchor_transfer(), Ok(()));
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+        let mut four = request();
+        four["targets"] = json!([
+            target(200,300,'c','d'),target(300,355,'e','f'),
+            target(400,470,'1','2'),target(500,540,'3','4')
+        ]);
+        let typed: ResearchRequest = serde_json::from_value(four.clone()).unwrap();
+        assert_eq!(typed.validate_portfolio_anchor_transfer(), Ok(()));
+        assert_eq!(serde_json::to_value(typed).unwrap(), four);
+    }
+
+    #[test]
+    fn structural_rejections_are_typed_before_source_or_sql_work() {
+        let mut cases: Vec<(Value, &str)> = Vec::new();
+        let mut empty = request();
+        empty["targets"] = json!([]);
+        cases.push((empty, "targets:INVALID_COUNT"));
+        let mut one = request();
+        one["targets"] = json!([target(200,300,'c','d')]);
+        cases.push((one, "targets:INVALID_COUNT"));
+        let mut five = request();
+        five["targets"] = json!([
+            target(200,300,'c','d'),target(300,355,'e','f'),
+            target(400,470,'1','2'),target(500,540,'3','4'),
+            target(600,640,'5','6')
+        ]);
+        cases.push((five, "targets:INVALID_COUNT"));
+        let mut key = request();
+        key["idempotency_key"] = json!("short");
+        cases.push((key, "idempotency_key:INVALID"));
+        let mut unsafe_key = request();
+        unsafe_key["idempotency_key"] = json!("unsafe.key.01");
+        cases.push((unsafe_key, "idempotency_key:INVALID"));
+        let mut bad_job = request();
+        bad_job["anchor"]["job_id"] = json!("A".repeat(64));
+        cases.push((bad_job, "anchor:INVALID_REFERENCE"));
+        let mut bad_sha = request();
+        bad_sha["anchor"]["result_id"] = json!(format!("sha256:{}", "G".repeat(64)));
+        cases.push((bad_sha, "anchor:INVALID_REFERENCE"));
+        let mut bad_target_sha = request();
+        bad_target_sha["targets"][0]["primary"]["artifact_id"] =
+            json!(format!("sha256:{}", "C".repeat(64)));
+        cases.push((bad_target_sha, "targets[0].primary.artifact_id:INVALID_SHA256"));
+        let mut invalid_spot = request();
+        invalid_spot["targets"][0]["primary"]["instrument"] = json!("BTC-USDT-SWAP");
+        cases.push((invalid_spot, "targets[0].primary.instrument:INVALID_SPOT_INSTRUMENT"));
+        let mut off_grid = request();
+        off_grid["targets"][0]["primary"]["start_ms"] = json!(200 * TF + 1);
+        cases.push((off_grid, "targets[0].primary.range:NOT_ALIGNED_OR_EMPTY"));
+        let mut short = request();
+        short["targets"][0] = target(200,229,'c','d');
+        cases.push((short, "targets[0].sources:RESOURCE_LIMIT"));
+        let mut huge = request();
+        huge["targets"][0] = target(200,8393,'c','d');
+        cases.push((huge, "targets[0].sources:RESOURCE_LIMIT"));
+        let mut duplicate = request();
+        duplicate["targets"][0]["secondary"]["instrument"] = json!("BTC-USDT");
+        cases.push((duplicate, "targets[0].sources:DUPLICATE"));
+        let mut wrong_quote = request();
+        wrong_quote["targets"][0]["secondary"]["instrument"] = json!("ETH-USDC");
+        cases.push((wrong_quote, "targets[0].sources:QUOTE_CURRENCY_MISMATCH"));
+        let mut bad_grid = request();
+        bad_grid["targets"][0]["secondary"]["end_ms"] = json!(301 * TF);
+        cases.push((bad_grid, "targets[0].sources:EXACT_GRID_REQUIRED"));
+        let mut repeated_sha = request();
+        repeated_sha["targets"][1]["primary"]["artifact_id"] =
+            repeated_sha["targets"][0]["primary"]["artifact_id"].clone();
+        cases.push((repeated_sha, "targets[1].sources:DUPLICATE_ARTIFACT"));
+        let mut changed_pair = request();
+        changed_pair["targets"][1]["primary"]["instrument"] = json!("SOL-USDT");
+        cases.push((changed_pair, "targets[1].sources:INSTRUMENTS_MISMATCH"));
+        let mut changed_tf = request();
+        for role in ["primary", "secondary"] {
+            changed_tf["targets"][1][role]["timeframe_ms"] = json!(300_000);
+        }
+        cases.push((changed_tf, "targets[1].sources:TIMEFRAME_MISMATCH"));
+        let mut overlap = request();
+        overlap["targets"][1] = target(299,355,'e','f');
+        cases.push((overlap, "targets[1].range:OUT_OF_ORDER_OR_OVERLAP"));
+        let mut reversed = request();
+        reversed["targets"][1] = target(100,155,'e','f');
+        cases.push((reversed, "targets[1].range:OUT_OF_ORDER_OR_OVERLAP"));
+        for (wire, reason) in cases {
+            let typed: ResearchRequest = serde_json::from_value(wire).unwrap();
+            assert!(!typed.valid(), "{reason}");
+            assert!(
+                typed
+                    .validate_portfolio_anchor_transfer()
+                    .unwrap_err()
+                    .ends_with(reason),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_unknown_nested_fields_and_any_target_retuning_or_trading_authority() {
+        for (field, value) in [
+            ("selected_id", json!("best_future")),
+            ("fold_index", json!(1)),
+            ("primary_graph", json!({})),
+            ("weights", json!([7_000,3_000])),
+            ("costs", json!({"taker_fee_bps":0.0})),
+            ("rules", json!({"min_notional_quote":"1"})),
+            ("data_mode", json!("historical_observed")),
+            ("account", json!("private")),
+            ("trading_authority", json!(true)),
+        ] {
+            let mut wire = request();
+            wire[field] = value;
+            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{field}");
+        }
+        let mut anchor = request();
+        anchor["anchor"]["raw_rpc"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(anchor).is_err());
+        let mut target = request();
+        target["targets"][0]["raw_url"] = json!("forbidden");
+        assert!(serde_json::from_value::<ResearchRequest>(target).is_err());
+        let mut port = request();
+        port["targets"][1]["primary"]["side"] = json!("short");
+        assert!(serde_json::from_value::<ResearchRequest>(port).is_err());
     }
 }
 

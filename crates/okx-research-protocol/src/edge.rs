@@ -371,6 +371,73 @@ mod edge_lanes_tests {
     }
 
     #[test]
+    fn portfolio_anchor_transfer_is_work_with_frozen_anchor_and_only_pinned_spot_pairs() {
+        const TF: u64 = 3_600_000;
+        let pair = |start: u64, end: u64, first: char, second: char| {
+            serde_json::json!({
+                "primary":{"instrument":"BTC-USDT","timeframe_ms":TF,
+                           "start_ms":start * TF,"end_ms":end * TF,
+                           "artifact_id":format!("sha256:{}",first.to_string().repeat(64))},
+                "secondary":{"instrument":"ETH-USDT","timeframe_ms":TF,
+                             "start_ms":start * TF,"end_ms":end * TF,
+                             "artifact_id":format!("sha256:{}",second.to_string().repeat(64))}
+            })
+        };
+        let wire = serde_json::json!({
+            "schema":REQUEST_SCHEMA,"request_id":"portfolio_transfer_edge_01","account":null,
+            "operation":{"type":"research","request":{
+                "action":"portfolio_anchor_transfer",
+                "idempotency_key":"portfolio_transfer_01",
+                "anchor":{"job_id":"a".repeat(64),
+                          "result_id":format!("sha256:{}","b".repeat(64))},
+                "targets":[pair(200,320,'c','d'),pair(320,375,'e','f')]
+            }}
+        });
+        let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
+        let command = ResearchCommand::try_from(envelope).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(command,
+            ResearchCommand::Research(ResearchRequest::PortfolioAnchorTransfer { .. })
+        ));
+        for (field, value) in [
+            ("primary_graph", serde_json::json!({})),
+            ("selected_id", serde_json::json!("target_best")),
+            ("costs", serde_json::json!({"taker_fee_bps":0.0})),
+            ("rules", serde_json::json!({"primary_lot_size":"0.1"})),
+            ("data_mode", serde_json::json!("historical_observed")),
+            ("trading_authority", serde_json::json!(true)),
+        ] {
+            let mut forbidden = wire.clone();
+            forbidden["operation"]["request"][field] = value;
+            assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err(),"{field}");
+        }
+        let mut nested = wire.clone();
+        nested["operation"]["request"]["targets"][0]["primary"]["raw_url"] =
+            serde_json::json!("https://untrusted.example");
+        assert!(serde_json::from_value::<ResearchRequestEnvelope>(nested).is_err());
+
+        let mut account = wire.clone();
+        account["account"] = serde_json::json!("private");
+        assert!(ResearchCommand::try_from(
+            serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
+        ).is_err());
+        let mut bad_anchor = wire.clone();
+        bad_anchor["operation"]["request"]["anchor"]["job_id"] =
+            serde_json::json!("A".repeat(64));
+        assert!(ResearchCommand::try_from(
+            serde_json::from_value::<ResearchRequestEnvelope>(bad_anchor).unwrap()
+        ).is_err());
+        let mut overlapping = wire;
+        overlapping["operation"]["request"]["targets"][1]["primary"]["start_ms"] =
+            serde_json::json!(319 * TF);
+        overlapping["operation"]["request"]["targets"][1]["secondary"]["start_ms"] =
+            serde_json::json!(319 * TF);
+        assert!(ResearchCommand::try_from(
+            serde_json::from_value::<ResearchRequestEnvelope>(overlapping).unwrap()
+        ).is_err());
+    }
+
+    #[test]
     fn portfolio_backtest_is_research_work_with_no_account_or_trade_authority() {
         let graph = serde_json::json!({
             "version":"okx.graph-signal/v1",
@@ -472,6 +539,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 request: request @ ResearchRequest::PortfolioBacktest { .. },
             } => {
                 request.validate_portfolio_backtest()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
+                request: request @ ResearchRequest::PortfolioAnchorTransfer { .. },
+            } => {
+                request.validate_portfolio_anchor_transfer()?;
                 Self::Research(request)
             }
             ResearchOperation::Research {

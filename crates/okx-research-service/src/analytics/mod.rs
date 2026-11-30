@@ -36,6 +36,8 @@ mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
 mod portfolio_backtest;
+mod portfolio_anchor_transfer;
+mod portfolio_anchor_transfer_result;
 mod portfolio_validation;
 mod portfolio_validation_result;
 mod research;
@@ -246,6 +248,8 @@ impl AnalyticsService {
             request.validate_joint_graph_study()?;
         } else if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
             request.validate_portfolio_backtest()?;
+        } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
+            request.validate_portfolio_anchor_transfer()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
             request.validate_pair_residual_study()?;
         } else if !request.valid() {
@@ -395,7 +399,8 @@ impl AnalyticsService {
                     let lookup = job_id.clone();
                     self.cpu
                         .run(Default::default(), move |_| {
-                            portfolio_backtest::is_portfolio_job(&service, &lookup)
+                            Ok(portfolio_backtest::is_portfolio_job(&service, &lookup)?
+                                || portfolio_anchor_transfer::is_transfer_job(&service, &lookup)?)
                         })
                         .await?
                 } else {
@@ -414,7 +419,13 @@ impl AnalyticsService {
                             portfolio_validation::is_validation_job(&service, &lookup)
                         })
                         .await?;
-                    let export_mib = if is_validation { 2304 } else { 256 };
+                    let lookup = job_id.clone();
+                    let service = self.clone();
+                    let is_transfer = self.cpu.run(Default::default(), move |_| {
+                        portfolio_anchor_transfer::is_transfer_job(&service, &lookup)
+                    }).await?;
+                    let export_mib = if is_transfer { 3072 }
+                        else if is_validation { 2304 } else { 256 };
                     let _lease = resource_gate::acquire(
                         &self.heavy,
                         &self.research_memory,
@@ -711,6 +722,28 @@ impl AnalyticsService {
                 self.artifact_graph(id, seen)?;
             }
         }
+        if value["kind"] == "portfolio_anchor_transfer" {
+            let anchor = value["anchor"]["result_id"].as_str()
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            self.artifact_graph(anchor, seen)?;
+            let periods = value["computed"]["targets"].as_array()
+                .filter(|rows| (2..=4).contains(&rows.len()))
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            for target in periods {
+                for side in ["primary", "secondary"] {
+                    let source = target[side]["dataset_artifact"].as_str()
+                        .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+                    self.artifact_graph(source, seen)?;
+                }
+            }
+            let leaves = value["target_artifacts"].as_array()
+                .filter(|rows| rows.len() == periods.len())
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            for leaf in leaves {
+                self.artifact_graph(leaf.as_str()
+                    .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?, seen)?;
+            }
+        }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
             if let Some(child) = value
                 .pointer(&format!("/economic_basis/{key}"))
@@ -744,6 +777,10 @@ mod portfolio_backtest_tests;
 #[cfg(test)]
 #[path = "tests/portfolio_validation.rs"]
 mod portfolio_validation_tests;
+
+#[cfg(test)]
+#[path = "tests/portfolio_anchor_transfer.rs"]
+mod portfolio_anchor_transfer_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_analysis.rs"]
@@ -1041,6 +1078,14 @@ fn research_capabilities() -> Value {
             "position_ledger":false,"trading_authority":false,"fx_conversion":false,
         },
         "portfolio_backtest":portfolio_backtest_capabilities,
+        "portfolio_anchor_transfer":{
+            "action":"portfolio_anchor_transfer",
+            "version":portfolio_anchor_transfer::ROOT_SCHEMA,
+            "anchor_kind":"portfolio_validation",
+            "targets":[2,4],"fixed_last_fold_winner":true,
+            "fresh_cash_each":true,"historical_publication_verified":false,
+            "trading_authority":false,
+        },
         "pair_residual_study":{
             "action":"pair_residual_study",
             "version":okx_research_protocol::analytics::PAIR_RESIDUAL_STUDY_VERSION,

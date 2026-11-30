@@ -84,6 +84,16 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.anchor={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
   good.targets=[{job_id:'c'.repeat(64),result_id:'sha256:'+'d'.repeat(64)}];
  }
+ if(tool==='research'&&good.action==='portfolio_anchor_transfer'){
+  good.anchor={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
+  const pair=(begin:number,end:number,primaryId:string,secondaryId:string)=>{
+   const primary={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:begin*60000,
+    end_ms:end*60000,artifact_id:'sha256:'+primaryId.repeat(64)};
+   return {primary,secondary:{...primary,instrument:'ETH-USDT',
+    artifact_id:'sha256:'+secondaryId.repeat(64)}};
+  };
+  good.targets=[pair(320,440,'c','d'),pair(560,680,'e','f')];
+ }
  if(tool==='research'&&good.action==='compare_results')good.results=[
   {job_id:'a'.repeat(64),result_id:'sha256:'+'a'.repeat(64)},
   {job_id:'b'.repeat(64),result_id:'sha256:'+'b'.repeat(64)},
@@ -168,6 +178,89 @@ const transfer=transferFixture.positive;
 fail(validTool('research',transfer),'anchor transfer accepts only a frozen train source and pinned targets');
 fail(isExecutionMutation('research','graph_grid_anchor_transfer'),
  'anchor transfer is asynchronous Research work, not a read-only result lookup');
+// P1-C2 direct paired datasets are independent future periods. Research owns
+// proof that the completed P1-C1 anchor precedes these periods; Edge can
+// reject inconsistent target grids and retrospective caller overrides now.
+const portfolioTransferFixture=payloadFixtures.find(x=>x.tool==='research'&&
+ x.action==='portfolio_anchor_transfer')!;
+const portfolioTransfer=portfolioTransferFixture.positive;
+const pairedTarget=(start:number,end:number,left:string,right:string)=>{
+ const primary={...portfolioTransfer.targets[0].primary,start_ms:start*60000,
+  end_ms:end*60000,artifact_id:'sha256:'+left.repeat(64)};
+ return {primary,secondary:{...primary,instrument:'ETH-USDT',
+  artifact_id:'sha256:'+right.repeat(64)}};
+};
+const fourPairs=[pairedTarget(320,440,'c','d'),pairedTarget(440,560,'e','f'),
+ pairedTarget(680,800,'1','2'),pairedTarget(920,1040,'3','4')];
+fail(validTool('research',portfolioTransfer)&&
+ validTool('research',{...portfolioTransfer,targets:fourPairs}),
+ 'P1-C2 accepts two to four non-overlapping pinned same-grid paired SPOT periods');
+fail(isExecutionMutation('research','portfolio_anchor_transfer'),
+ 'P1-C2 is an asynchronous native Research operation, never a trading command');
+const transferResultRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='result')!.positive;
+for(const view of ['summary','trades','equity','export']){
+ fail(validTool('research',{...transferResultRead,view}),
+  `P1-C2 detailed readback reuses existing typed research.result ${view}`);
+}
+fail(!isExecutionMutation('research','result')&&
+ !validTool('research',{...transferResultRead,view:'target_orders'})&&
+ !validTool('research',{...transferResultRead,target_index:0}),
+ 'P1-C2 result paging remains read-only with existing signed native cursor and no target override');
+fail(validTool('research',{...portfolioTransfer,
+  targets:[pairedTarget(320,350,'c','d'),pairedTarget(350,380,'e','f')]}),
+ 'P1-C2 admits 30 bars per target and immediately adjacent future periods');
+const [firstPair,secondPair]=portfolioTransfer.targets;
+const invalidPortfolioTransfer=[
+ {...portfolioTransfer,targets:[]},
+ {...portfolioTransfer,targets:[firstPair]},
+ {...portfolioTransfer,targets:[...fourPairs,pairedTarget(1100,1200,'5','6')]},
+ {...portfolioTransfer,targets:[firstPair,firstPair]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,primary:{...secondPair.primary,
+  artifact_id:firstPair.primary.artifact_id}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,secondary:{...secondPair.secondary,
+  artifact_id:firstPair.secondary.artifact_id}}]},
+ {...portfolioTransfer,targets:[firstPair,pairedTarget(439,559,'e','f')]},
+ {...portfolioTransfer,targets:[secondPair,firstPair]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,primary:{...secondPair.primary,
+  start_ms:secondPair.primary.start_ms+60000}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,secondary:{...secondPair.secondary,
+  end_ms:secondPair.secondary.end_ms-60000}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,secondary:{...secondPair.secondary,
+  timeframe_ms:300000}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,secondary:{...secondPair.secondary,
+  instrument:'ETH-USDC'}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,secondary:{...secondPair.secondary,
+  instrument:'BTC-USDT'}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,primary:{...secondPair.primary,
+  instrument:'SOL-USDT'}}]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,primary:{...secondPair.primary,
+  start_ms:secondPair.primary.start_ms+1},secondary:{...secondPair.secondary,
+  start_ms:secondPair.secondary.start_ms+1}}]},
+ {...portfolioTransfer,targets:[pairedTarget(320,349,'c','d'),secondPair]},
+ {...portfolioTransfer,targets:[pairedTarget(320,320+8193,'c','d'),
+  pairedTarget(320+8193,320+8193+100,'e','f')]},
+ {...portfolioTransfer,targets:[firstPair,{...secondPair,primary:{...secondPair.primary,
+  artifact_id:'sha256:'+'Z'.repeat(64)}}]},
+ {...portfolioTransfer,targets:[{...firstPair,selection:{candidate_id:'future_winner'}},secondPair]},
+ {...portfolioTransfer,targets:[{...firstPair,primary:{...firstPair.primary,
+  raw_exchange_orders:true}},secondPair]},
+ {...portfolioTransfer,anchor:{...portfolioTransfer.anchor,job_id:'A'.repeat(64)}},
+ {...portfolioTransfer,anchor:{...portfolioTransfer.anchor,result_id:'sha256:'+'B'.repeat(64)}},
+ {...portfolioTransfer,anchor:{...portfolioTransfer.anchor,reselect:true}},
+ {...portfolioTransfer,selected_candidate_id:'post_hoc_winner'},
+ {...portfolioTransfer,weights:{primary_bps:10000,secondary_bps:0}},
+ {...portfolioTransfer,primary_graph:{signal_step:'future'}},
+ {...portfolioTransfer,costs:{taker_fee_bps:0}},
+ {...portfolioTransfer,validation:{kind:'expanding_walk_forward'}},
+ {...portfolioTransfer,data_mode:'historical_observed'},
+ {...portfolioTransfer,account:'private'},
+ {...portfolioTransfer,idempotency_key:'short'},
+];
+for(const [index,bad] of invalidPortfolioTransfer.entries()){
+ fail(!validTool('research',bad),`P1-C2 strict pinned transfer forbids invalid source/overrides ${index}`);
+}
+portfolioTransferFixture.negative.push(...invalidPortfolioTransfer.slice(2,6),
+ invalidPortfolioTransfer[8],invalidPortfolioTransfer[16],invalidPortfolioTransfer[23]);
 const eightTargets=Array.from({length:8},(_,i)=>({
  job_id:String(i).repeat(64),result_id:'sha256:'+String(i).repeat(64),
 }));
@@ -708,6 +801,8 @@ const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.p
 const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution');
 const publishedMultiOos=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_multi_period_robustness');
 const publishedTransfer=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_anchor_transfer');
+const publishedPortfolioTransfer=researchPublished.oneOf.find((branch:any)=>
+ branch.properties.action.const==='portfolio_anchor_transfer');
 const publishedCompare=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='compare_results');
 // The published Research grid page deliberately compacts nested variants to
 // fit tools/list; its exact native-dispatch schema remains strict and typed.
@@ -720,6 +815,19 @@ fail(publishedGraphGrid.required.includes('input')&&publishedGraphGrid.required.
  publishedGraphGrid.properties.variants.type==='array'&&publishedGraphGrid.properties.variants.maxItems===100&&
  publishedCompare.properties.results.type==='array'&&publishedCompare.properties.results.maxItems===8,
  'published finite Grid and comparison envelopes retain required source and count bounds');
+const strictPortfolioTransfer=ACTION_SCHEMAS.research.find((branch:any)=>
+ branch.properties.action.const==='portfolio_anchor_transfer')!;
+const strictTarget=strictPortfolioTransfer.properties.targets.items;
+fail(publishedPortfolioTransfer.required.includes('anchor')&&
+ publishedPortfolioTransfer.required.includes('targets')&&
+ publishedPortfolioTransfer.properties.targets.minItems===2&&
+ publishedPortfolioTransfer.properties.targets.maxItems===4&&
+ strictPortfolioTransfer.additionalProperties===false&&
+ strictPortfolioTransfer.properties.anchor.additionalProperties===false&&
+ strictTarget.additionalProperties===false&&strictTarget.properties.primary.additionalProperties===false&&
+ strictTarget.properties.secondary.additionalProperties===false&&
+ strictTarget.properties.primary.properties.artifact_id.pattern==='^sha256:[0-9a-f]{64}$',
+ 'P1-C2 public two-to-four target envelope and native strict SHA-bound two-port schema');
 fail(publishedCostStress.required.includes('idempotency_key')&&
  publishedCostStress.required.includes('source')&&
  publishedCostStress.required.includes('scenarios')&&

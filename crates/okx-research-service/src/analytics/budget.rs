@@ -47,6 +47,22 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // variant's leaf is projected, with no candle or ledger replay.
         return Ok(256);
     }
+    if let ResearchRequest::PortfolioAnchorTransfer { targets, .. } = request {
+        // Transfer fully reexecutes a P1-C1 anchor (up to eight candidates,
+        // four folds), then one target graph/ledger and five independent
+        // economic scenarios per target. The 4-GiB Research-only shared
+        // gate reserves full anchor replay plus accumulated SHA-fold target
+        // traces; no separate executor, service or account ledger exists.
+        let bars = targets.iter().try_fold(0_u64, |sum, target| {
+            let count = target.primary.end_ms.checked_sub(target.primary.start_ms)?
+                .checked_div(target.primary.timeframe_ms)?;
+            sum.checked_add(count)
+        }).ok_or("LIMIT_EXCEEDED:PORTFOLIO_ANCHOR_TRANSFER_BARS")?;
+        if bars > 4 * 8_192 {
+            return Err("LIMIT_EXCEEDED:PORTFOLIO_ANCHOR_TRANSFER_BARS".into());
+        }
+        return Ok(3072);
+    }
     if let ResearchRequest::PortfolioBacktest {
         primary,
         secondary,
