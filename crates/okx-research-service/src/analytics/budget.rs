@@ -10,6 +10,11 @@ const ESTIMATED_BYTES_PER_INSTRUMENT: u64 = 16 * MIB;
 const ESTIMATED_BYTES_PER_VARIANT: u64 = 64 * 1024;
 
 pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
+    if matches!(request, ResearchRequest::PinDataset { .. }) {
+        // <=8192 closed SPOT candles, one immutable 4096-row page at a time.
+        // Uses the existing Research-heavy gate; no extra source/cache owner.
+        return Ok(64);
+    }
     // Fixed K9 replay uses the SAME batch admission and CPU ownership as Grid.
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);

@@ -863,6 +863,44 @@ for(const invalid of [
 }
 console.log('mcp_portfolio_anchor_transfer_research_only PASS exact native DTO, six local denials, zero exchange');
 
+// P1-C3: source pinning has one strict typed route into Research. The Edge
+// must never allow a caller-supplied market payload, account or provenance
+// field to bypass the Rust source/candle/evidence verifier.
+const pinRequest=payloadFixtures.find(f=>f.tool==='research'&&f.action==='pin_dataset')!.positive;
+const pinNativeCalls:any[]=[];
+const pinEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+ RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  const native=JSON.parse(String(init.body));pinNativeCalls.push(native);
+  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   status:'completed',quality:'FRESH',warnings:[],
+   result:{id:'pin_dataset_queued',state:'queued',progress:0}});
+ }})}};
+const invokePin=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:395,method:'tools/call',
+  params:{name:'research',arguments:args}})}),pinEnv,ctx)).json() as any;
+const pinResponse=await invokePin(pinRequest);
+if(pinResponse.error||pinResponse.result?.structuredContent?.status!=='accepted'||
+ pinNativeCalls.length!==1||pinNativeCalls[0].operation?.type!=='research'||
+ pinNativeCalls[0].target_owner!=='research'||
+ JSON.stringify(pinNativeCalls[0].operation.request)!==JSON.stringify(pinRequest))
+ throw Error('P1-C3 pin_dataset was not strictly routed to Research as a queued evidence mutation');
+for(const invalid of [
+ {...pinRequest,product:'SWAP'},
+ {...pinRequest,instrument:'BTC-USDT-SWAP'},
+ {...pinRequest,source:'custom_user_array'},
+ {...pinRequest,bars:[{time:0,open:1,close:1}]},
+ {...pinRequest,account:'live_account'},
+ {...pinRequest,quote_currency:'USD'},
+ {...pinRequest,start_ms:1},
+ {...pinRequest,end_ms:29*60000},
+ {...pinRequest,end_ms:8193*60000},
+ ]){
+ const refused=await invokePin(invalid);
+ if(refused.error?.code!==-32602||pinNativeCalls.length!==1)
+  throw Error('P1-C3 malformed pin_dataset reached Native or financial execution');
+}
+console.log('mcp_pin_dataset_research_only PASS exact native DTO, nine denials, zero exchange');
+
 // P0 #537: an optional user graph must reach the Native request unchanged.
 // Otherwise different hypotheses can silently reuse the flat market job.
 const graphBase={action:'screen',instruments:['BTC-USDT'],fields:['returns'],
@@ -930,6 +968,44 @@ if(nativeReadCount!==100||maxInFlightRead<2||hundred.length!==100||
  x.result?.structuredContent?.data?.schema!=='okx.research.capabilities/v1'||x.error))
  throw Error('100 concurrent Worker read-only fixture requests lost or incorrectly projected');
 console.log('worker_100_concurrent_readonly_fixture PASS 100 native fixture reads zero real POST');
+
+// The real Worker projection must preserve typed, bounded capability discovery
+// through the MCP wrapper. The full legacy catalogue already nears the 12 KiB
+// normal result budget, so extensions belong behind one-section requests.
+for(const [section,result] of [
+ ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
+   sections:['pin_dataset','strategy_ids','graph_backtest','graph_grid','compare_results',
+     'joint_analysis','joint_graph_study','portfolio_backtest','portfolio_anchor_transfer',
+     'pair_residual_study','strategy_compositions','strategy_definitions',
+     'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
+     'resource_proof','ipc_isolation','result_views','decisions','oos',
+     'economics','source_evidence'],section_count:23,trading_authority:false}],
+ ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
+   descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
+     products:['spot'],closed_candles_only:true,trading_authority:false}}],
+ ['portfolio_anchor_transfer',{schema:'okx.research.capability-section/v1',
+   section:'portfolio_anchor_transfer',descriptor:{version:'okx.research.spot-portfolio-anchor-transfer/v1',
+     targets:[2,4],frozen:true,trading_authority:false}}],
+] as const){
+ let observedSection:string|undefined;
+ const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+   const request=JSON.parse(String(init.body));
+   observedSection=request.operation?.request?.section;
+   return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+     status:'completed',quality:'FRESH',warnings:[],result});
+ }})}};
+ const response=await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({
+   jsonrpc:'2.0',id:501,method:'tools/call',params:{name:'research',arguments:{action:'capabilities',section}}
+ })}),env,ctx);
+ const body=await response.json() as any;
+ const projected=body.result?.structuredContent;
+ const projectionBytes=new TextEncoder().encode(JSON.stringify(projected)).byteLength;
+ if(body.error||observedSection!==section||projected?.status!=='completed'||
+    projected?.data?.schema!==result.schema||projectionBytes>12_288||
+    JSON.stringify(projected).includes('RESPONSE_BUDGET_EXCEEDED'))
+   throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
+}
+console.log('research_bounded_capabilities_overview_and_section_mcp_projection PASS');
 
 // Worker MCP mutation routes through an in-memory DO with NO exchange access.
 // Success and business refusal: route fidelity, identity, retries, bounded shell.

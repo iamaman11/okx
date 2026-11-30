@@ -944,6 +944,44 @@
   },
   {
     "tool": "research",
+    "action": "pin_dataset",
+    "positive": {
+      "action": "pin_dataset",
+      "idempotency_key": "command_0001",
+      "instrument": "BTC-USDT",
+      "timeframe_ms": 60000,
+      "start_ms": 0,
+      "end_ms": 1800000
+    },
+    "negative": [
+      {
+        "action": "pin_dataset",
+        "idempotency_key": "command_0001",
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 1800000,
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 1800000
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 1800000
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "backtest",
     "positive": {
       "action": "backtest",

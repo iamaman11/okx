@@ -11,8 +11,9 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_backtest` with P1-C1 `validation` | **PASS** [#719](https://github.com/iamaman11/okx/pull/719), [#720](https://github.com/iamaman11/okx/pull/720) | **PASS** [#46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660) | **PASS** [guarded Edge](https://github.com/iamaman11/okx/actions/runs/46325128277) and authenticated multi-fold canaries | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_anchor_transfer` | **PASS** [#722](https://github.com/iamaman11/okx/pull/722) | **PASS** [#46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46329147574) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
+| `research.pin_dataset` | **IN PROGRESS** P1-C3 intake and bounded capability discovery | **PENDING** exact new HEAD CI | **PENDING** | **PENDING** authenticated source-to-portfolio canary | **PENDING** independent Engine identity |
 
-These cells refer to the **exact accepted P1-B1 source tree**
+The first row refers to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
 `29a528629134c75941a099b361990b22467a96c9`. They are supported by
 independent Windows CI, CONTROL Research-only installation, guarded production
@@ -408,3 +409,27 @@ fills, financial-SQLite byte identity, future alpha, compounded NAV and
 pooled statistical significance are not proven. Full independent
 [physical evidence on #537](https://github.com/iamaman11/okx/issues/537#issuecomment-7265361911).
 See [`docs/research-portfolio-anchor-transfer.md`](../../research-portfolio-anchor-transfer.md).
+
+## P1-C3 — public Research SPOT source intake and bounded discovery
+
+The fourth acceptance row is a **new independent stage**, not a retroactive
+extension of P1-C2's accepted physical proof. `research.pin_dataset` obtains
+native confirmed-closed OKX public SPOT OHLCV directly, validates one strict
+finite time grid, and publishes a versioned SHA-pinned Research dataset for
+subsequent `portfolio_backtest`, validation, and anchor transfer. Users should
+not need a one-off private evidence publisher to repeat the workflow.
+
+`research.capabilities(section="overview")` is the compact discovery path;
+individual named sections preserve the complete actionable descriptors, while
+the old no-section response retains its contract for existing consumers.
+The Research owner, typed Edge, evidence store and current job/resource
+limits are reused, with no financial Engine/SQLite involvement. Historical
+publication timing remains unverified even when OKX reports each candle
+as closed. See [`docs/research-pinned-dataset-intake.md`](../../research-pinned-dataset-intake.md)
+for the strict input, resource, lineage and required test contract.
+
+**Evidence is pending:** this stage requires its own exact-head Ready CI,
+Windows Research-only installation, guarded Edge deployment and authenticated
+source-to-portfolio canary before any matrix cell may read PASS. No older
+P1-B1/P1-C1/P1-C2 receipt is sufficient for those new source-publication
+claims.

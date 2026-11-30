@@ -19,7 +19,7 @@ fail(!isResearchNativeOperation({type:'diagnostics'}), 'Research diagnostics req
 fail(validTool('diagnostics',{action:'explain',view:'research',reference:'a'.repeat(64)}),'research diagnostics uses existing strict tool');
 fail(!validTool('diagnostics',{action:'explain',view:'unknown',reference:'a'.repeat(64)}),'unknown diagnostic view is rejected');
 function sample(s:any):any{
- if(s?.properties?.instrument?.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$')
+ if(!s?.properties?.action&&s?.properties?.instrument?.pattern==='^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$')
   return {instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:120000,artifact_id:'sha256:'+'a'.repeat(64)};
  if('const'in s)return s.const;
  if(s.enum)return s.enum[0];
@@ -40,6 +40,10 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  if('start_ms'in good)good.end_ms=good.start_ms+100000;
  if(tool==='market'&&good.action==='screen'){good.instruments=['BTC-USDT-SWAP'];good.fields=[MARKET_OPERATORS[0]];}
  if(tool==='research'&&good.action==='backtest')good.parameters={fast:9,slow:21};
+ if(tool==='research'&&good.action==='pin_dataset'){
+  good.instrument='BTC-USDT';good.timeframe_ms=60000;
+  good.start_ms=0;good.end_ms=30*60000;
+ }
  if(tool==='research'&&good.action==='graph_grid'){
   good.instruments=['ETH-USDT'];good.timeframe_ms=60000;good.start_ms=0;good.end_ms=6000000;
   good.input={kind:'pinned_dataset',artifact_id:'sha256:'+'a'.repeat(64)};
@@ -103,13 +107,55 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  if(tool==='trade'&&['execute','preview'].includes(good.action))good.protection={stop_distance_bps:50};
  if(tool==='diagnostics'&&good.action==='explain')good.reference='intent_fixture';
  if(good.order)good.order.type='fok';
- fail(validTool(tool,good),`positive ${tool}.${good.action}`);
+ fail(validTool(tool,good),`positive ${tool}.${good.action} ${JSON.stringify(good).slice(0,450)}`);
  const badExtra={...good,raw_rpc:'forbidden'},badRequired={...good};delete badRequired.action;
  const badType={...good,action:12};
  for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);
  payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});
 }
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
+const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
+const pinDataset=pinDatasetFixture.positive;
+const capabilitySections=['overview','pin_dataset','strategy_ids','graph_backtest',
+ 'graph_grid','compare_results','joint_analysis','joint_graph_study',
+ 'portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
+ 'strategy_compositions','strategy_definitions','supported_data_modes',
+ 'unavailable_data_modes','timeframes_ms','limits','resource_proof',
+ 'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
+fail(validTool('research',{action:'capabilities'}),
+ 'Legacy full Research capabilities remains valid');
+for(const section of capabilitySections)fail(
+ validTool('research',{action:'capabilities',section}),
+ `Named Research capabilities section ${section} accepted`);
+for(const bad of [
+ {action:'capabilities',section:'all'},
+ {action:'capabilities',section:'../source_evidence'},
+ {action:'capabilities',section:12},
+ {action:'capabilities',section:null},
+ {action:'capabilities',section:'overview',cursor:'not-supported'},
+ ])fail(!validTool('research',bad),
+ 'Research capabilities rejects unknown sections and extra pagination fields');
+fail(validTool('research',pinDataset),'Research pin_dataset admits strict confirmed SPOT source window');
+fail(isExecutionMutation('research','pin_dataset'),
+ 'pin_dataset creates immutable Research evidence and must not use a read-only execution lane');
+for(const [index,bad] of [
+ {...pinDataset, instrument:'BTC-USDT-SWAP'},
+ {...pinDataset, instrument:'BTC-BTC'},
+ {...pinDataset, instrument:'btc-usdt'},
+ {...pinDataset, timeframe_ms:120000},
+ {...pinDataset, start_ms:1},
+ {...pinDataset, end_ms:30*60000+1},
+ {...pinDataset, end_ms:29*60000},
+ {...pinDataset, end_ms:8193*60000},
+ {...pinDataset, start_ms:30*60000},
+ {...pinDataset, end_ms:30*60000-60000},
+ {...pinDataset, start_ms:60000.5},
+ {...pinDataset, idempotency_key:'short'},
+ {...pinDataset, bars:[{close:1}]},
+ {...pinDataset, account:'live'},
+ {...pinDataset, market_source:'arbitrary'},
+ {...pinDataset, product:'SWAP'},
+ ].entries())fail(!validTool('research',bad),`pin_dataset rejects malformed source input ${index}`);
 const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
 const costStress=costStressFixture.positive;
 const costStressScenario=costStress.scenarios[0];
@@ -1357,7 +1403,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-29.404',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.405',
  'model-visible OOS multi-period robustness requires a new MCP contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
