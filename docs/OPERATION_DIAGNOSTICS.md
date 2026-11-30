@@ -76,6 +76,31 @@ For native code `GRAPH_OPERATOR_NOT_INCREMENTAL`, Edge adds a bounded
 step and operator match the strict known contract. Raw failure messages are
 never exposed by this projection; other errors retain generic diagnostics.
 
+## Native Engine failures: finite public reason codes
+
+The Engine `AgentResponse.failure.code` and `.message` expose only reviewed,
+fixed owner codes. Unrecognized native, storage, OS or exchange error text is
+collapsed to `OWNER_FAILURE` without echoing the original detail. For example,
+`ACCOUNT_STORAGE_UNAVAILABLE` is a bounded classification even when the
+underlying storage error contains a private path. A recognized OKX source
+admission deferral is reported as `MARKET_SOURCE_RETRYABLE` without its variable
+detail. This classification does **not** authorize an automatic retry or
+establish whether a prior financial send happened.
+
+The Edge additionally validates native failure identifiers against a bounded
+uppercase ASCII wire grammar (plus Research's exact legacy
+`GLOBAL_RANK_UNIVERSE_LIMIT:512`), rejecting free-form exception text,
+multiline errors and invalid retry flags as an invalid native envelope. After an uncertain
+mutation, an invalid runtime envelope is `UNKNOWN`, `retryable: false` and
+requires inspection of the original intent. Research owns its own named
+reasons and strict diagnostic hints; the Edge wire-format check is not a
+second Engine-specific reason-code table.
+
+For an unrecognized Engine failure, keep the original request reference and
+use the existing read-only `diagnostics.explain` flow above. `OWNER_FAILURE`
+is a safe summary, **not** proof that a financial operation was rejected
+before sending. Never resubmit a mutation based on this generic code alone.
+
 **Identity semantics:** `operation_trace.diagnostic_request_id` is the new
 read-only diagnostic call. For a matched Research job,
 `operation_trace.origin_request_id` is the **original** request that admitted

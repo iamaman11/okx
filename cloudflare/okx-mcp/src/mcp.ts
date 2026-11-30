@@ -117,7 +117,17 @@ function validNativeResult(value:Record<string,unknown>):boolean{
  // contains a well-formed result. Failure status may contain null result.
  if(value.status==='completed')return 'result' in value&&
    (value.failure===undefined||value.failure===null);
- return isObject(value.failure)&&typeof value.failure.code==='string';
+ // Accept schema-owned native reason identifiers only. A free-form Engine or
+ // Research exception is never a public MCP reason_code, even when the native
+ // frame is otherwise well formed. Exact known codes are owned by the native
+ // producers; Edge enforces the shared bounded wire grammar.
+ // Research's bounded global-ranking limit predates the generic identifier
+ // grammar and is an exact intentional public code, not an error detail.
+ return isObject(value.failure)&&
+   typeof value.failure.code==='string'&&
+   (/^[A-Z][A-Z0-9_]{0,95}$/.test(value.failure.code)||
+     value.failure.code==='GLOBAL_RANK_UNIVERSE_LIMIT:512')&&
+   (value.failure.retryable===undefined||typeof value.failure.retryable==='boolean');
 }
 function validDirectFailure(value:Record<string,unknown>):boolean{
  return ['FAILED','UNKNOWN'].includes(String(value.status))&&
@@ -198,7 +208,7 @@ function completedBusinessEnvelope(value:unknown):Record<string,unknown>|undefin
 export function projectNativeResponse(value:Json):Record<string,Json>{
  const outer=isObject(value)?value:{data:value};
  const native=nativeEnvelope(outer);
- if(native&&(typeof native.request_id!=='string'||typeof native.status!=='string'||!('result' in native||'failure' in native))){
+ if(native&&!validNativeResult(native)){
    return {request_id:stringField(outer,'request_id')??requestId(),status:'failed',as_of_ms:Date.now(),
      data:null,quality:'NOT_READY',warnings:[],reason_code:'INVALID_NATIVE_ENVELOPE',scope:'transport',retryable:false,next_action:'inspect_diagnostics'};
  }
