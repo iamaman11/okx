@@ -2229,6 +2229,34 @@ jobs:
           cache-workspace-crates: true
           save-if: false
           cache-on-failure: false
+      - name: Export Windows release PR cache runtime credentials
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned Windows release compiler cache
+        if: github.event_name == 'pull_request'
+        id: release-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable read-only Windows release compiler cache
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $expected = '${{ github.event.pull_request.head.sha }}'
+          if ($expected -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $expected -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${expected}^{tree}").Trim()) {
+            throw 'UNTRUSTED_RELEASE_SCCACHE_READER'
+          }
+          # PR jobs may consume compiler objects, never publish or overwrite them.
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_ONLY' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
       - name: Reject an unreviewed main build without an accepted PR artifact
         if: github.event_name != 'pull_request'
         shell: pwsh
@@ -2241,9 +2269,20 @@ jobs:
           # This artifact contains ONLY the Engine binary. No Research or Host
           # binary is bundled, reused, or declared identical to an old accepted
           # full release. A standalone owner can advance independently.
+          $sourceHead = (git rev-parse HEAD).Trim()
+          $sourceTree = (git rev-parse 'HEAD^{tree}').Trim()
           $log = Join-Path $env:RUNNER_TEMP 'engine-only-build.log'
-          cargo build --locked --release -p okx-trading-engine 2>&1 | Tee-Object -FilePath $log
+          cargo build --locked --release -p okx-trading-engine --timings 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($sourceHead -cne '${{ github.event.pull_request.head.sha }}' -or
+              (git rev-parse HEAD).Trim() -cne $sourceHead -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne $sourceTree -or
+              @(git status --porcelain).Count -ne 0) {
+            throw 'ENGINE_RELEASE_SOURCE_MUTATED_AFTER_BUILD'
+          }
+          # Compiler diagnostics are independent of the Engine-only proof ZIP.
+          $timingReports = @(Get-ChildItem -LiteralPath 'target/cargo-timings' -Filter '*.html' -File -ErrorAction SilentlyContinue)
+          if ($timingReports.Count -lt 1) { throw 'ENGINE_RELEASE_CARGO_TIMING_EVIDENCE_MISSING' }
           $dist = Join-Path $env:RUNNER_TEMP 'okx-engine-component'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
           $binary = Join-Path $dist 'okx-agent.exe'
@@ -2255,8 +2294,8 @@ jobs:
           [ordered]@{
             schema = 'okx.windows.engine-component/v2'
             repository_id = 1388071566
-            source_head_sha = (git rev-parse HEAD).Trim()
-            source_tree = (git rev-parse 'HEAD^{tree}').Trim()
+            source_head_sha = $sourceHead
+            source_tree = $sourceTree
             release_is_complete = $false
             installed_state_unchanged = $true
             artifact_scope = 'engine_only'
@@ -2298,8 +2337,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The full native gate ALWAYS produces fresh binaries, even when a
           # pinned Research reuse base exists. Reuse is isolated to its job.
-          cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service
+          cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service --timings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($sourceHead -cne '${{ github.event.pull_request.head.sha }}' -or
+              (git rev-parse HEAD).Trim() -cne $sourceHead -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne $sourceTree -or
+              @(git status --porcelain).Count -ne 0) {
+            throw 'WINDOWS_RELEASE_SOURCE_MUTATED_AFTER_BUILD'
+          }
+          # Keep the timing HTML outside the exact deployable bundle manifest.
+          $timingReports = @(Get-ChildItem -LiteralPath 'target/cargo-timings' -Filter '*.html' -File -ErrorAction SilentlyContinue)
+          if ($timingReports.Count -lt 1) { throw 'WINDOWS_RELEASE_CARGO_TIMING_EVIDENCE_MISSING' }
           foreach ($name in $names) { Copy-Item (Join-Path 'target\release' $name) (Join-Path $dist $name) }
           $engineContract = & (Join-Path $dist 'okx-agent.exe') runtime-contract
           if ($LASTEXITCODE -ne 0 -or ($engineContract -join "`n") -cne '{"schema":"okx.engine.runtime-contract/v1","runtime_owner":"engine","research_child":false}') {
@@ -2367,6 +2415,22 @@ jobs:
           if-no-files-found: error
           compression-level: 1
           retention-days: 14
+      - name: Upload isolated Windows release Cargo timing reports
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-release-cargo-timings-${{ github.event.pull_request.head.sha }}
+          path: target/cargo-timings/*.html
+          if-no-files-found: error
+          retention-days: 14
+      - name: Windows release compiler cache statistics
+        if: always() && steps.release-sccache.outcome == 'success'
+        continue-on-error: true # Cache observability must not change release acceptance.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_RELEASE_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
 
   # Optional manual cache seed only. An accepted PR merge on main reuses its
   # Ready evidence and must not compile/link Engine again merely to warm cache.
@@ -2425,6 +2489,41 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
+      - name: Export trusted Windows release cache runtime credentials
+        if: matrix.profile == 'release'
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+      - name: Install pinned trusted Windows release compiler cache
+        if: matrix.profile == 'release'
+        id: prime-release-sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.18.0
+      - name: Enable trusted main Windows release compiler cache writer
+        if: matrix.profile == 'release'
+        shell: pwsh
+        run: |
+          $mainHead = '${{ github.sha }}'
+          if ('${{ github.event_name }}' -cne 'workflow_dispatch' -or
+              '${{ github.ref }}' -cne 'refs/heads/main' -or
+              '${{ matrix.profile }}' -cne 'release' -or
+              '${{ inputs.prime_windows_cargo_cache }}' -cne 'true' -or
+              '${{ needs.component_impact.outputs.build_required }}' -cne 'false' -or
+              '${{ needs.component_impact.outputs.reason }}' -cne 'merged tree exactly matches successful PR head tree' -or
+              $mainHead -cnotmatch '^[0-9a-f]{40}$' -or
+              (git rev-parse HEAD).Trim() -cne $mainHead -or
+              (git rev-parse 'HEAD^{tree}').Trim() -cne (git rev-parse "${mainHead}^{tree}").Trim() -or
+              @(git status --porcelain).Count -ne 0) {
+            throw 'UNTRUSTED_RELEASE_SCCACHE_WRITER'
+          }
+          # Never grant PR jobs a writer; only this exact trusted-main dispatch.
+          'SCCACHE_GHA_ENABLED=on' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_VERSION=okx-windows-release-sccache-v1' >> $env:GITHUB_ENV
+          'SCCACHE_GHA_RW_MODE=READ_WRITE' >> $env:GITHUB_ENV
+          'RUSTC_WRAPPER=sccache' >> $env:GITHUB_ENV
       - name: Export trusted Research cache runtime credentials
         if: matrix.profile == 'research'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
@@ -2465,10 +2564,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_COLLECTOR_BUILD_FAILED' }
           cargo test --locked --no-run -p okx-native-finance-check
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_COLLECTOR_LIBTEST_BUILD_FAILED' }
-      - name: Seed only missing Windows release outputs from trusted main
-        if: matrix.profile == 'release' && steps.prime-cache.outputs.cache-hit != 'true'
+      - name: Prime Windows release compiler cache from trusted main
+        if: matrix.profile == 'release'
         shell: pwsh
         run: |
+          # On a Cargo miss, build in the ordinary target directory so the
+          # original rust-cache seed still saves fresh release fingerprints.
+          # Only an exact hit needs a cold target to force compiler invocations
+          # for the separately requested sccache object-cache prime.
+          if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'okx-release-sccache-seed'
+          }
           cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_BUILD_FAILED' }
       - name: Seed only missing Research Windows tests and release from trusted main
@@ -2502,6 +2608,14 @@ jobs:
         run: |
           $stats = @(& sccache --show-stats 2>&1)
           if ($LASTEXITCODE -ne 0) { throw 'TRUSTED_RESEARCH_SCCACHE_STATS_UNAVAILABLE' }
+          $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
+      - name: Trusted Windows release compiler cache statistics
+        if: always() && matrix.profile == 'release' && steps.prime-release-sccache.outcome == 'success'
+        continue-on-error: true # Cache observability must not change prime's trust gate.
+        shell: pwsh
+        run: |
+          $stats = @(& sccache --show-stats 2>&1)
+          if ($LASTEXITCODE -ne 0) { throw 'TRUSTED_RELEASE_SCCACHE_STATS_UNAVAILABLE' }
           $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
 
   # Successful protected main checks publish the verified PR artifact here.
