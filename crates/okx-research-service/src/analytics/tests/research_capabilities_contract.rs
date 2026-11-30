@@ -46,6 +46,14 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         } else if section == Section::Retention {
             assert!(legacy.get("retention").is_none());
             assert_eq!(response["descriptor"]["pin_quota"], 1024);
+            assert_eq!(
+                response["descriptor"]["sha_payload_storage"]["max_bytes"],
+                okx_research::DEFAULT_RESEARCH_STORAGE_BYTE_LIMIT
+            );
+            assert_eq!(
+                response["descriptor"]["orphan_reclamation"],
+                "startup_only_bounded_evidence_sha"
+            );
             assert_eq!(response["descriptor"]["trading_authority"], false);
         } else if section == Section::JointGatePortfolioBacktest {
             assert!(legacy.get("joint_gate_portfolio_backtest").is_none());

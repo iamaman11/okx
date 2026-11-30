@@ -12,9 +12,11 @@ pub mod strategy_registry;
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 #[derive(Debug, thiserror::Error)]
 pub enum ResearchError {
@@ -26,9 +28,111 @@ pub enum ResearchError {
     InvalidArtifactId,
     #[error("artifact content does not match identity")]
     ArtifactIdentityMismatch,
+    #[error("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used={used},new={additional},limit={limit}")]
+    StorageByteQuotaExceeded {
+        used: u64,
+        additional: u64,
+        limit: u64,
+    },
+    #[error("RESEARCH_STORAGE_INVENTORY_LIMIT")]
+    StorageInventoryLimit,
+    #[error("RESEARCH_STORAGE_UNSAFE_ENTRY")]
+    StorageUnsafeEntry,
+    #[error("RESEARCH_STORAGE_LOCK_POISONED")]
+    StorageLockPoisoned,
 }
 const EVIDENCE_DIR: &str = "evidence";
 const SOURCE_CACHE_DIR: &str = "source-cache";
+/// Logical SHA payload bytes (not SQLite or filesystem allocation overhead).
+pub const DEFAULT_RESEARCH_STORAGE_BYTE_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_STORAGE_INVENTORY_ENTRIES: usize = 1_000_000;
+const MAX_EVIDENCE_INVENTORY_ENTRIES: usize = 65_536;
+const MAX_EVIDENCE_ONE_SHOT: usize = 8_192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArtifactStorageStats {
+    pub used_bytes: u64,
+    pub max_bytes: u64,
+    pub evidence_files: u64,
+    pub source_files: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct StorageCounts {
+    used_bytes: u64,
+    evidence_files: u64,
+    source_files: u64,
+}
+
+#[derive(Debug, Default)]
+struct StorageInventory {
+    counts: Option<StorageCounts>,
+}
+
+fn root_storage_inventory(root: &Path) -> Arc<Mutex<StorageInventory>> {
+    static ROOTS: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<StorageInventory>>>>> =
+        OnceLock::new();
+    let registry = ROOTS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    // Existing instances retain the same process-local publication mutex;
+    // completed test roots do not accumulate indefinitely in the registry.
+    let mut roots = registry.lock().unwrap_or_else(|error| error.into_inner());
+    roots.retain(|_, handle| handle.strong_count() > 0);
+    if let Some(shared) = roots.get(root).and_then(Weak::upgrade) {
+        return shared;
+    }
+    let shared = Arc::new(Mutex::new(StorageInventory::default()));
+    roots.insert(root.to_owned(), Arc::downgrade(&shared));
+    shared
+}
+
+fn count_storage_files(root: &Path) -> Result<StorageCounts, ResearchError> {
+    let mut counts = StorageCounts::default();
+    let mut entries = 0;
+    for (directory, evidence) in [(EVIDENCE_DIR, true), (SOURCE_CACHE_DIR, false)] {
+        let path = root.join(directory);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let files = match fs::read_dir(&path) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        for entry in files {
+            let entry = entry?;
+            entries += 1;
+            if entries > MAX_STORAGE_INVENTORY_ENTRIES {
+                return Err(ResearchError::StorageInventoryLimit);
+            }
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if !metadata.is_file() {
+                return Err(ResearchError::StorageUnsafeEntry);
+            }
+            counts.used_bytes = counts
+                .used_bytes
+                .checked_add(metadata.len())
+                .ok_or(ResearchError::StorageInventoryLimit)?;
+            if evidence {
+                counts.evidence_files += 1;
+            } else {
+                counts.source_files += 1;
+            }
+        }
+    }
+    Ok(counts)
+}
+
+impl StorageInventory {
+    fn counts(&mut self, root: &Path) -> Result<&mut StorageCounts, ResearchError> {
+        if self.counts.is_none() {
+            self.counts = Some(count_storage_files(root)?);
+        }
+        Ok(self.counts.as_mut().expect("initialized above"))
+    }
+}
 pub fn sha256_bytes(value: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(value))
 }
@@ -38,11 +142,240 @@ pub fn canonical_sha256<T: Serialize>(value: &T) -> Result<String, ResearchError
 #[derive(Debug, Clone)]
 pub struct ResearchArtifactStore {
     root: PathBuf,
+    max_bytes: u64,
+    storage: Arc<Mutex<StorageInventory>>,
+}
+
+/// Freezes SHA publication and deletion for one Research root. Obtain only
+/// under the Research catalog retention lease, and keep it through the
+/// catalog root scan and all orphan deletions.
+pub struct EvidenceCollectionGuard<'a> {
+    store: &'a ResearchArtifactStore,
+    inventory: MutexGuard<'a, StorageInventory>,
+}
+
+impl EvidenceCollectionGuard<'_> {
+    /// One bounded and sorted filesystem snapshot, suitable for a startup-
+    /// only orphan sweep. Refuses malformed names rather than partially
+    /// deleting if ownership or the inventory budget cannot be proven.
+    pub fn inventory_evidence(&self, limit: usize) -> Result<Vec<String>, ResearchError> {
+        if !(1..=MAX_EVIDENCE_ONE_SHOT).contains(&limit) {
+            return Err(ResearchError::StorageInventoryLimit);
+        }
+        let mut ids = Vec::new();
+        let directory = self.store.evidence_dir();
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
+            Err(error) => return Err(error.into()),
+        }
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
+            Err(error) => return Err(error.into()),
+        };
+        let mut examined = 0usize;
+        for entry in entries {
+            let entry = entry?;
+            examined += 1;
+            if examined > MAX_EVIDENCE_INVENTORY_ENTRIES {
+                return Err(ResearchError::StorageInventoryLimit);
+            }
+            if !fs::symlink_metadata(entry.path())?.is_file() {
+                return Err(ResearchError::StorageUnsafeEntry);
+            }
+            let filename = entry.file_name();
+            let name = filename.to_str().ok_or(ResearchError::StorageUnsafeEntry)?;
+            if let Some(hex) = name.strip_suffix(".json") {
+                let id = format!("sha256:{hex}");
+                validate_sha256_id(&id).map_err(|_| ResearchError::StorageUnsafeEntry)?;
+                ids.push(id);
+                if ids.len() > limit {
+                    return Err(ResearchError::StorageInventoryLimit);
+                }
+                continue;
+            }
+            // The atomic publisher may leave a temp file after a crash.
+            // Count its occupied bytes but never treat it as a SHA orphan.
+            let Some((hex, suffix)) = name.split_once(".tmp-") else {
+                return Err(ResearchError::StorageUnsafeEntry);
+            };
+            validate_sha256_id(&format!("sha256:{hex}"))
+                .map_err(|_| ResearchError::StorageUnsafeEntry)?;
+            let Some((pid, counter)) = suffix.split_once('-') else {
+                return Err(ResearchError::StorageUnsafeEntry);
+            };
+            if pid.is_empty()
+                || counter.is_empty()
+                || !pid.bytes().all(|byte| byte.is_ascii_digit())
+                || !counter.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Err(ResearchError::StorageUnsafeEntry);
+            }
+        }
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// Called only after the catalog's live-root reachability proof. Does
+    /// not accept paths or arbitrary filenames.
+    pub fn remove_evidence(&mut self, id: &str) -> Result<(), ResearchError> {
+        let directory = self.store.evidence_dir();
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        let path = directory.join(format!("{}.json", sha256_hex(id)?));
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.inventory.counts = None;
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // Fill the cache *before* deleting, so subtraction remains correct
+        // after startup or a previously interrupted publication.
+        self.inventory.counts(&self.store.root)?;
+        fs::remove_file(&path)?;
+        if let Some(counts) = self.inventory.counts.as_mut() {
+            if let (Some(bytes), Some(files)) = (
+                counts.used_bytes.checked_sub(metadata.len()),
+                counts.evidence_files.checked_sub(1),
+            ) {
+                counts.used_bytes = bytes;
+                counts.evidence_files = files;
+            } else {
+                self.inventory.counts = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ResearchArtifactStore {
+    pub fn begin_evidence_collection(&self) -> Result<EvidenceCollectionGuard<'_>, ResearchError> {
+        Ok(EvidenceCollectionGuard {
+            store: self,
+            inventory: self
+                .storage
+                .lock()
+                .map_err(|_| ResearchError::StorageLockPoisoned)?,
+        })
+    }
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::at_with_byte_limit(root, DEFAULT_RESEARCH_STORAGE_BYTE_LIMIT)
+    }
+
+    /// Test/owner configuration; multiple handles for the same Research root
+    /// share a publication lock and physical occupancy counter.
+    pub fn at_with_byte_limit(root: impl Into<PathBuf>, max_bytes: u64) -> Self {
+        let root = root.into();
+        // Canonicalize a preexisting root, or its nearest existing parent
+        // while a new Research root is not yet created. This preserves a
+        // shared capacity fence across two handles to a new relative root.
+        let absolute = if root.is_absolute() {
+            root.clone()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(&root)
+        };
+        let mut ancestor = absolute.as_path();
+        let mut unresolved = Vec::new();
+        let key = loop {
+            if let Ok(mut canonical) = fs::canonicalize(ancestor) {
+                for component in unresolved.iter().rev() {
+                    canonical.push(component);
+                }
+                break canonical;
+            }
+            match (ancestor.file_name(), ancestor.parent()) {
+                (Some(name), Some(parent)) if parent != ancestor => {
+                    unresolved.push(name.to_os_string());
+                    ancestor = parent;
+                }
+                _ => break absolute.clone(),
+            }
+        };
+        Self {
+            root,
+            max_bytes,
+            storage: root_storage_inventory(&key),
+        }
+    }
+
+    /// Snapshot of *logical file sizes* in Research SHA directories. The
+    /// counter includes unfinished temporary files left after a crash.
+    pub fn storage_stats(&self) -> Result<ArtifactStorageStats, ResearchError> {
+        let mut storage = self
+            .storage
+            .lock()
+            .map_err(|_| ResearchError::StorageLockPoisoned)?;
+        let counts = *storage.counts(&self.root)?;
+        Ok(ArtifactStorageStats {
+            used_bytes: counts.used_bytes,
+            max_bytes: self.max_bytes,
+            evidence_files: counts.evidence_files,
+            source_files: counts.source_files,
+        })
+    }
+
+    fn publish_metered(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        evidence: bool,
+    ) -> Result<(), ResearchError> {
+        let mut storage = self
+            .storage
+            .lock()
+            .map_err(|_| ResearchError::StorageLockPoisoned)?;
+        let directory = path.parent().ok_or(ResearchError::InvalidArtifactId)?;
+        match fs::symlink_metadata(directory) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        // Identical SHA files are reusable even when an old Research root
+        // already exceeds its cap. Never overwrite an existing identity.
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => return publish_atomic_verified(path, bytes),
+            Ok(_) => return Err(ResearchError::StorageUnsafeEntry),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let counts = storage.counts(&self.root)?;
+        let additional =
+            u64::try_from(bytes.len()).map_err(|_| ResearchError::StorageInventoryLimit)?;
+        if counts
+            .used_bytes
+            .checked_add(additional)
+            .is_none_or(|sum| sum > self.max_bytes)
+        {
+            return Err(ResearchError::StorageByteQuotaExceeded {
+                used: counts.used_bytes,
+                additional,
+                limit: self.max_bytes,
+            });
+        }
+        if let Err(error) = publish_atomic_verified(path, bytes) {
+            // Re-inventory after IO failures: a partial temporary file may
+            // have consumed disk bytes before the error was reported.
+            storage.counts = None;
+            return Err(error);
+        }
+        let counts = storage.counts(&self.root)?;
+        counts.used_bytes += additional;
+        if evidence {
+            counts.evidence_files += 1;
+        } else {
+            counts.source_files += 1;
+        }
+        Ok(())
     }
 
     pub fn evidence_dir(&self) -> PathBuf {
@@ -62,7 +395,7 @@ impl ResearchArtifactStore {
         let path = self
             .evidence_dir()
             .join(format!("{}.json", sha256_hex(&artifact_id)?));
-        publish_atomic_verified(&path, &bytes)?;
+        self.publish_metered(&path, &bytes, true)?;
         Ok((artifact_id, path))
     }
 
@@ -78,7 +411,7 @@ impl ResearchArtifactStore {
         let path = self
             .source_cache_dir()
             .join(format!("{}.bin", sha256_hex(raw_sha256)?));
-        publish_atomic_verified(&path, bytes)?;
+        self.publish_metered(&path, bytes, false)?;
         Ok(path)
     }
 
@@ -144,16 +477,22 @@ fn publish_atomic_verified(path: &Path, bytes: &[u8]) -> Result<(), ResearchErro
 
     let parent = path.parent().ok_or(ResearchError::InvalidArtifactId)?;
     fs::create_dir_all(parent)?;
+    if !fs::symlink_metadata(parent)?.is_dir() {
+        return Err(ResearchError::StorageUnsafeEntry);
+    }
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temp = path.with_extension(format!(
         "tmp-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    if temp.exists() {
-        fs::remove_file(&temp)?;
-    }
-    let mut file = File::create(&temp)?;
+    // A predictable PID/counter name must never permit following an existing
+    // symlink or overwriting a stale crash artifact. The counter is unique
+    // within this process; a collision after PID reuse fails closed.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
@@ -179,20 +518,166 @@ fn publish_atomic_verified(path: &Path, bytes: &[u8]) -> Result<(), ResearchErro
 impl ResearchArtifactStore {
     /// Delete only a caller-selected, validated content address after retention reachability checks.
     pub fn remove_evidence(&self, id: &str) -> Result<(), ResearchError> {
-        let path = self
-            .evidence_dir()
-            .join(format!("{}.json", sha256_hex(id)?));
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        self.begin_evidence_collection()?.remove_evidence(id)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_root(label: &str) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "okx-storage-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn quota_counts_evidence_and_source_bytes_without_double_charging_shared_sha() {
+        let root = test_root("quota");
+        let evidence_bytes = serde_json::to_vec(&vec![1, 2, 3]).unwrap();
+        let source = b"sealed-source";
+        let limit = (evidence_bytes.len() + source.len()) as u64;
+        let store = ResearchArtifactStore::at_with_byte_limit(&root, limit);
+        let (id, _) = store.publish_evidence(&vec![1, 2, 3]).unwrap();
+        let source_id = sha256_bytes(source);
+        store.publish_source_bytes(&source_id, source).unwrap();
+        let stats = store.storage_stats().unwrap();
+        assert_eq!(stats.used_bytes, limit);
+        assert_eq!(stats.max_bytes, limit);
+        assert_eq!((stats.evidence_files, stats.source_files), (1, 1));
+
+        // A distinct handle, a reopened handle and a clone must share the
+        // exact same immutable identities even at the hard byte cap.
+        let other = ResearchArtifactStore::at_with_byte_limit(&root, limit);
+        assert_eq!(other.publish_evidence(&vec![1, 2, 3]).unwrap().0, id);
+        other.publish_source_bytes(&source_id, source).unwrap();
+        assert!(matches!(
+            store.publish_evidence(&vec![9]).unwrap_err(),
+            ResearchError::StorageByteQuotaExceeded { .. }
+        ));
+        assert!(matches!(
+            other
+                .publish_source_bytes(&sha256_bytes(b"x"), b"x")
+                .unwrap_err(),
+            ResearchError::StorageByteQuotaExceeded { .. }
+        ));
+        assert_eq!(store.storage_stats().unwrap().used_bytes, limit);
+        drop(store);
+        drop(other);
+        assert_eq!(
+            ResearchArtifactStore::at_with_byte_limit(&root, limit)
+                .storage_stats()
+                .unwrap()
+                .used_bytes,
+            limit
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn quota_rescans_restarted_root_and_accounts_for_abandoned_temp_bytes() {
+        let root = test_root("restart");
+        let store = ResearchArtifactStore::at_with_byte_limit(&root, 64);
+        let (_, path) = store.publish_evidence(&vec![4, 5]).unwrap();
+        let payload_len = fs::metadata(&path).unwrap().len();
+        drop(store);
+        fs::write(
+            root.join(EVIDENCE_DIR).join("uncommitted.tmp-9"),
+            b"partial",
+        )
+        .unwrap();
+        let store = ResearchArtifactStore::at_with_byte_limit(&root, payload_len + 7);
+        let stats = store.storage_stats().unwrap();
+        assert_eq!(stats.used_bytes, payload_len + 7);
+        assert_eq!(stats.evidence_files, 2);
+        assert!(matches!(
+            store.publish_evidence(&vec![6]).unwrap_err(),
+            ResearchError::StorageByteQuotaExceeded { .. }
+        ));
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_orphan_inventory_only_returns_canonical_sha_files() {
+        let root = test_root("inventory");
+        let store = ResearchArtifactStore::at(&root);
+        let (first, _) = store.publish_evidence(&serde_json::json!({"a":1})).unwrap();
+        let (second, _) = store.publish_evidence(&serde_json::json!({"b":2})).unwrap();
+        let temp_name = format!("{}.tmp-1-9", first.trim_start_matches("sha256:"));
+        drop(store);
+        fs::write(root.join(EVIDENCE_DIR).join(temp_name), b"partial").unwrap();
+        let store = ResearchArtifactStore::at(&root);
+        let mut guard = store.begin_evidence_collection().unwrap();
+        let expected = {
+            let mut values = vec![first.clone(), second.clone()];
+            values.sort();
+            values
+        };
+        assert_eq!(guard.inventory_evidence(2).unwrap(), expected);
+        assert!(matches!(
+            guard.inventory_evidence(1).unwrap_err(),
+            ResearchError::StorageInventoryLimit
+        ));
+        fs::write(root.join(EVIDENCE_DIR).join("not-a-sha.json"), b"bad").unwrap();
+        assert!(matches!(
+            guard.inventory_evidence(2).unwrap_err(),
+            ResearchError::StorageUnsafeEntry
+        ));
+        fs::remove_file(root.join(EVIDENCE_DIR).join("not-a-sha.json")).unwrap();
+        guard.remove_evidence(&first).unwrap();
+        assert_eq!(guard.inventory_evidence(2).unwrap(), vec![second]);
+        drop(guard);
+        assert_eq!(store.storage_stats().unwrap().evidence_files, 2);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_research_sha_directories_are_never_followed() {
+        use std::os::unix::fs::symlink;
+        let root = test_root("symlink");
+        let outside = test_root("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join(EVIDENCE_DIR)).unwrap();
+        let store = ResearchArtifactStore::at(&root);
+        assert!(matches!(
+            store.publish_evidence(&vec![1]).unwrap_err(),
+            ResearchError::StorageUnsafeEntry
+        ));
+        assert!(matches!(
+            store.storage_stats().unwrap_err(),
+            ResearchError::StorageUnsafeEntry
+        ));
+        assert!(matches!(
+            store
+                .begin_evidence_collection()
+                .unwrap()
+                .inventory_evidence(8)
+                .unwrap_err(),
+            ResearchError::StorageUnsafeEntry
+        ));
+        fs::remove_file(root.join(EVIDENCE_DIR)).unwrap();
+        symlink(&outside, root.join(SOURCE_CACHE_DIR)).unwrap();
+        let source = b"source";
+        assert!(matches!(
+            store
+                .publish_source_bytes(&sha256_bytes(source), source)
+                .unwrap_err(),
+            ResearchError::StorageUnsafeEntry
+        ));
+        drop(store);
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
     #[test]
     fn immutable_artifact_detects_corruption_and_path_escape() {
         let root = std::env::temp_dir().join(format!("okx-artifact-{}", std::process::id()));
