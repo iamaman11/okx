@@ -313,11 +313,8 @@ impl Bridge {
             .post_issue_comment(CONTROL_ISSUE, &serde_json::to_string(&request)?)
             .await?;
 
-        let result = wait_for_control_result(&github, cursor, &request.request_id).await?;
-        if result.operation != request.operation {
-            return Err(BridgeError::UnexpectedResponse);
-        }
-        Ok(result)
+        wait_for_control_result(&github, cursor, &request.request_id, &request.operation)
+            .await
     }
 }
 
@@ -475,10 +472,26 @@ async fn wait_for_mailbox_response(
     }
 }
 
+// The CONTROL issue contains many legitimate results for distinct requests.
+// A matching request ID alone does not establish that the owner executed the
+// exact read requested here; bind both identities before accepting the reply.
+fn validate_control_read_result(
+    result: &HostControlResult,
+    request_id: &str,
+    operation: &HostControlOperation,
+) -> Result<(), BridgeError> {
+    result.validate()?;
+    if result.request_id != request_id || &result.operation != operation {
+        return Err(BridgeError::UnexpectedResponse);
+    }
+    Ok(())
+}
+
 async fn wait_for_control_result(
     github: &GitHubClient,
     mut cursor: Option<IssueCommentCursor>,
     request_id: &str,
+    operation: &HostControlOperation,
 ) -> Result<HostControlResult, BridgeError> {
     let deadline = Instant::now() + WAIT_BUDGET;
     loop {
@@ -493,7 +506,7 @@ async fn wait_for_control_result(
                 continue;
             };
             if result.request_id == request_id {
-                result.validate()?;
+                validate_control_read_result(&result, request_id, operation)?;
                 return Ok(result);
             }
         }
@@ -609,6 +622,55 @@ mod tests {
                 Err(BridgeError::InvalidToolArguments(_))
             ));
         }
+    }
+
+    #[test]
+    fn control_read_result_binds_exact_request_id_and_operation() {
+        let request_id = "ctl_bridge_0123456789abcdef";
+        let result = HostControlResult {
+            schema: okx_host_protocol::HOST_CONTROL_RESULT_SCHEMA_V1.into(),
+            request_id: request_id.into(),
+            operation: HostControlOperation::TransportStatus,
+            status: HostControlStatus::Pass,
+            observed_at: "2026-11-30T00:00:00Z".into(),
+            details: None,
+            failure: None,
+        };
+
+        // A plain successful, details-free status is a valid wire response.
+        validate_control_read_result(&result, request_id, &HostControlOperation::TransportStatus)
+            .expect("the exact read is accepted");
+        assert!(matches!(
+            validate_control_read_result(
+                &result,
+                request_id,
+                &HostControlOperation::StatusResearch {}
+            ),
+            Err(BridgeError::UnexpectedResponse)
+        ));
+        assert!(matches!(
+            validate_control_read_result(
+                &result,
+                "ctl_bridge_ffffffffffffffff",
+                &HostControlOperation::TransportStatus
+            ),
+            Err(BridgeError::UnexpectedResponse)
+        ));
+
+        // The same ID and operation cannot conceal an invalid result body.
+        let invalid = HostControlResult {
+            failure: Some(okx_host_protocol::HostControlFailure {
+                code: "UNEXPECTED".into(),
+                message: "not a passing result".into(),
+            }),
+            ..result
+        };
+        assert!(validate_control_read_result(
+            &invalid,
+            request_id,
+            &HostControlOperation::TransportStatus
+        )
+        .is_err());
     }
 
     #[test]
