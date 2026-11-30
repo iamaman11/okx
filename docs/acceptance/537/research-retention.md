@@ -5,16 +5,62 @@ Governing issue: [#537](https://github.com/iamaman11/okx/issues/537).
 
 | Action | Code/PR | Research Ready CI | Windows installed | Edge/live MCP | Physical Engine isolation |
 | --- | --- | --- | --- | --- | --- |
-| `research.retention` | **PENDING** | **PENDING** | **PENDING** | **PENDING** | **PENDING** |
+| `research.retention` | **PASS** [#729 merged](https://github.com/iamaman11/okx/pull/729) | **PASS** [#46345288747](https://github.com/iamaman11/okx/actions/runs/46345288747) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7267726596) | **PASS** [Edge #46345979400](https://github.com/iamaman11/okx/actions/runs/46345979400), [live canary](https://github.com/iamaman11/okx/issues/537#issuecomment-7267782963) | **PASS** independent unchanged Engine process and binary |
 
 | Stage | Status | Required evidence |
 | --- | --- | --- |
-| CODE / merged PR | **PENDING** | Exact commit/tree with strict native/Edge retention contract, preservation of legacy jobs and immutable results, deterministic concurrency and SHA graph tests. |
-| Windows Research Ready CI | **PENDING** | The source-tree-specific 5-minute Research/Edge/IPC/component lane; rustfmt, clippy and all Research tests. Engine release scope unchanged. |
-| Windows Research-only install | **PENDING** | CONTROL `deploy_research` receipt on #12 with identical artifact source tree, worker PID/binary hash, no Engine reinstall. |
-| Guarded Edge deployment | **PENDING** | Production Edge run built from the merged exact tree and public schema parity. |
-| Authenticated MCP canary | **PENDING** | `inspect`, `pin`, `unpin`, `collect(dry_run=true)`, invalid-ID / invalid-quota refusal; independently verified Research-owned side effects only. |
-| Physical Engine isolation | **PENDING** | Independent before/after Engine PID/start/executable SHA, no orders or financial SQLite writes. |
+| CODE / merged PR | **PASS** | [#729](https://github.com/iamaman11/okx/pull/729) squash commit `d5e243c…`, exact tree `64e8b180…`. Strict Native/Edge protocol and immutable legacy results preserved. |
+| Windows Research Ready CI | **PASS** | [#46345288747](https://github.com/iamaman11/okx/actions/runs/46345288747): Research 407 passed, 0 failed, 2 ignored; rustfmt, Clippy, IPC, component, Edge and architecture PASS; Engine builds skipped. |
+| Windows Research-only install | **PASS** | [CONTROL PASS](https://github.com/iamaman11/okx/issues/12#issuecomment-7267726596) artifact 15343568529, Research PID 19696, SHA `c5f91830…`; no Engine installation observed. |
+| Guarded Edge deployment | **PASS** | [#46345979400](https://github.com/iamaman11/okx/actions/runs/46345979400) succeeded on canonical `main`. |
+| Authenticated MCP canary | **PASS** | [Full receipt](https://github.com/iamaman11/okx/issues/537#issuecomment-7267782963): real `inspect`, disposable source `pin/unpin`, two SHA-verifying exports, bounded dry-run, typed negative cases. No live destructive GC. |
+| Physical Engine isolation | **PASS** | PID 13048, executable path/start/SHA identical before installation, after installation and after canary; no real orders sent. Not a byte-level financial SQLite attestation. |
+
+## Exact canonical and physical proof — PASS, 2026-11-30 UTC
+
+- [PR #729](https://github.com/iamaman11/okx/pull/729) merged as
+  `d5e243c9276f4f86bf150cc12a337aaed64a0148`, with canonical
+  `main^{tree}=64e8b180db67b61d8fd93e544344db60571adeaa`, identical to
+  the accepted Ready head `c843239ba0ebb30954ac9f5450a8fdc4ea6e6125`.
+- [Windows Ready #46345288747](https://github.com/iamaman11/okx/actions/runs/46345288747)
+  passed all Research-only component checks, including **407 Research tests,
+  0 failed, 2 intentionally ignored**, Rustfmt, Clippy, IPC, Edge schema,
+  and architecture and dependency audits. Engine release jobs were skipped.
+- [CONTROL request](https://github.com/iamaman11/okx/issues/12#issuecomment-7267722108)
+  and [PASS response](https://github.com/iamaman11/okx/issues/12#issuecomment-7267726596)
+  installed artifact `15343568529`, process PID `19696`, binary SHA-256
+  `c5f918304ed94636b361426ace012bc18ab94a67520686ec6a31bc906885d1a6`.
+  It reported `agent_lifecycle_changed=false`, `engine_installation=not_observed`.
+- [Guarded Edge deploy #46345979400](https://github.com/iamaman11/okx/actions/runs/46345979400)
+  succeeded. Authenticated capabilities exposed 7-day retention, 1,024
+  pinned jobs, `inspect|pin|unpin|collect`, 1–128 candidate limit, 96 graph
+  levels, 65,536 SHA nodes and 8,192 catalog roots, with no trading authority.
+- Live read-only inspection of accepted OR job
+  `c2096edf5e278f9e4a5484e5481e173f4d1357493baa910d4be442b0ee304683`
+  did **not** modify that result. A fresh disposable BTC-USDT source job
+  `e5eeb3e7fa44e5c707fd4c119abd52b879628d60f2f8f323a0042e017aba5c3d`
+  verified 48 closed one-hour bars. Its immutable source
+  `sha256:b7677ba640a2a6c9beb5541dbe007f0f10d451658b83228cecd50ce961af47e8`
+  and pages rehashed on both exports. `pin` and repeated pin were durable and
+  idempotent (`pinned=true`, no expiry); `unpin` restored the original
+  seven-day expiry without changing the result or source ID. Both exports
+  correctly reported `historical_publication_verified=false` and `quality=partial`.
+- Authenticated `collect(dry_run=true, limit=1|8|128)` reported no expired
+  candidates and **zero deletions**. Edge rejected malformed job IDs and
+  `limit=129` before native processing. Actual garbage deletion was exercised
+  **only on synthetic-aged, disposable Windows CI fixtures**, never on the
+  accepted physical data.
+- Engine PID `13048`, path `C:\okx\runtime\okx-agent.exe`, start
+  `2026-11-29T13:04:10.8018550Z` and SHA-256
+  `1afb9370c64d2b2db68fe6aeebddcdfdb55a653e3f52e65ea2420e0750d06031`
+  remained identical at independent before/after measurements. Research PID
+  and SHA remained stable during live requests. This is **not** a byte-level
+  attestation of Engine financial SQLite or proof of real venue fills.
+
+The full [issue #537 acceptance receipt](https://github.com/iamaman11/okx/issues/537#issuecomment-7267782963)
+records identifiers, negative cases and scope limits. P1-E1 does **not**
+claim disk-byte quota, orphan/source-cache reclamation, production-destructive
+GC proof, exact historical venue publication times or live trading authority.
 
 ## Safe test matrix
 

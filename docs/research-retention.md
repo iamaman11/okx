@@ -4,9 +4,11 @@ Governing acceptance: [#537](https://github.com/iamaman11/okx/issues/537).
 Capability scope: [#684](https://github.com/iamaman11/okx/issues/684).
 Independent evidence register: [P1-E1 acceptance](acceptance/537/research-retention.md).
 
-**Status: implementation in progress; CODE, Research Ready CI, Windows
-INSTALLED, authenticated Edge LIVE and PHYSICAL are all PENDING.** No
-P1-B1/C1/C2/C3/D1 accepted status is revised by this document.
+**Status: P1-E1 CODE / Windows Research Ready CI / Research INSTALLED /
+authenticated Edge LIVE / PHYSICAL PASS on 2026-11-30 UTC.** The exact
+evidence and limitations are in the [acceptance register](acceptance/537/research-retention.md)
+and [issue #537 receipt](https://github.com/iamaman11/okx/issues/537#issuecomment-7267782963).
+No P1-B1/C1/C2/C3/D1 accepted status is revised by this document.
 
 ## User-visible boundary
 
@@ -130,11 +132,12 @@ and all candle-page/trade/equity descendants survive collection of another
 job using overlapping evidence. Dry-run byte identity and actual expired
 retirement need separate assertions.
 
-Deployment remains staged: merged exact-tree Windows Research Ready CI,
+Deployment was staged: merged exact-tree Windows Research Ready CI,
 CONTROL's Research-only artifact installation, guarded Edge deployment,
-authenticated live `inspect`, `pin`, `unpin` and **dry-run** reads, then
-an actual `collect` canary using **disposable, expired test evidence only**.
+authenticated live `inspect`, `pin`, `unpin` and **dry-run** reads, with
+destructive `collect` proved on **disposable, synthetic-aged test evidence only**.
 An independent Windows process check must record Engine PID, startup time
 and binary SHA before/after; unchanged process identity is not a full
-financial-SQLite byte-for-byte attestation. No physical PASS is asserted
-until the exact receipts appear in the linked register.
+financial-SQLite byte-for-byte attestation. The physical PASS is scoped to
+the readbacks and negative cases explicitly recorded in the linked register,
+not to production-destructive GC, venue fills or filesystem-wide inventory.
