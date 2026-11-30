@@ -202,7 +202,10 @@ fn joint_gate_and_reused_decimal_ledger_reasons_preserve_exact_sql_rust_parity()
     let known = [
         ("JOINT_GATE_PORTFOLIO_EXACT_GRID_REQUIRED", "contract"),
         ("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH", "contract"),
-        ("JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH", "contract"),
+        (
+            "JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH",
+            "contract",
+        ),
         ("PORTFOLIO_GRAPH_CELLS_LIMIT", "resource"),
         ("PORTFOLIO_BARS_LIMIT:8192", "resource"),
         ("PORTFOLIO_VALIDATION_INSUFFICIENT_TRAIN", "contract"),

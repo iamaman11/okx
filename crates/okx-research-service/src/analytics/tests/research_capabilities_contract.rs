@@ -44,7 +44,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             );
         } else if section == Section::JointGatePortfolioBacktest {
             assert!(legacy.get("joint_gate_portfolio_backtest").is_none());
-            assert_eq!(response["descriptor"]["schema"], portfolio_joint_gate::ROOT_SCHEMA);
+            assert_eq!(
+                response["descriptor"]["schema"],
+                portfolio_joint_gate::ROOT_SCHEMA
+            );
             assert_eq!(response["descriptor"]["gates"], json!(["and", "or"]));
         } else {
             assert_eq!(response["descriptor"], legacy[name.as_str().unwrap()]);

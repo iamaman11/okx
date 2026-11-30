@@ -8,7 +8,7 @@ use crate::independent_source::test_support::RecordedGet;
 use okx_research::strategy_registry::ChunkedDataHash;
 use okx_research_protocol::strategy_contract::GraphSignalSpec;
 use rust_decimal::Decimal;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{str::FromStr, time::Duration};
 
 const TF: u64 = 60_000;
@@ -336,9 +336,15 @@ async fn strict_and_or_shift_fills_to_next_open_and_reconstruct_every_decimal_ba
     ] {
         let root_manifest: Value = service.artifacts.read_evidence_json(artifact).unwrap();
         assert_eq!(root_manifest["kind"], "joint_gate_portfolio_backtest");
-        assert_eq!(root_manifest["schema"], "okx.research.joint-gate-spot-portfolio/v1");
+        assert_eq!(
+            root_manifest["schema"],
+            "okx.research.joint-gate-spot-portfolio/v1"
+        );
         assert_eq!(root_manifest["gate_provenance"]["gate"], gate);
-        assert_eq!(root_manifest["gate_provenance"]["native_join"], "exact_closed");
+        assert_eq!(
+            root_manifest["gate_provenance"]["native_join"],
+            "exact_closed"
+        );
         assert_eq!(root_manifest["gate_provenance"]["unknown_policy"], "hold");
         assert_eq!(root_manifest["trading_authority"], false);
         assert_eq!(root_manifest["historical_publication_verified"], false);
@@ -366,7 +372,10 @@ async fn strict_and_or_shift_fills_to_next_open_and_reconstruct_every_decimal_ba
             .iter()
             .enumerate()
         {
-            assert_eq!(decisions[index]["combined_signal"], if *expected { 1.0 } else { 0.0 });
+            assert_eq!(
+                decisions[index]["combined_signal"],
+                if *expected { 1.0 } else { 0.0 }
+            );
             assert_eq!(
                 decisions[index]["target"]["primary_bps"],
                 if *expected { 4_000 } else { 0 }
@@ -410,9 +419,15 @@ async fn strict_and_or_shift_fills_to_next_open_and_reconstruct_every_decimal_ba
         let export = view(&service, job, ResearchResultView::Export, None, 8).await;
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
         assert_eq!(export["integrity"]["gate_decisions_verified"], true);
-        assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 2);
+        assert_eq!(
+            export["integrity"]["semantic_reexecution_windows_verified"],
+            2
+        );
         assert_eq!(export["integrity"]["source_checksums_verified"], true);
-        assert_eq!(export["integrity"]["historical_publication_verified"], false);
+        assert_eq!(
+            export["integrity"]["historical_publication_verified"],
+            false
+        );
         assert!(serde_json::to_vec(&export).unwrap().len() <= 12_000);
         let mut referenced = std::collections::BTreeSet::new();
         service.artifact_graph(artifact, &mut referenced).unwrap();
@@ -440,7 +455,12 @@ async fn future_holdout_poison_leaves_train_hash_untouched_and_pages_remain_boun
     let (eth, _) = publish(&service, "ETH-USDT", &second);
     let (base_job, base_root) = completed(
         &service,
-        request("joint-gate-prefix-base-v1", &btc, &eth, JointBooleanGate::And),
+        request(
+            "joint-gate-prefix-base-v1",
+            &btc,
+            &eth,
+            JointBooleanGate::And,
+        ),
     )
     .await;
     let baseline: Value = service.artifacts.read_evidence_json(&base_root).unwrap();
@@ -549,9 +569,11 @@ async fn warmup_no_trade_preserves_distinction_from_explicit_false_cash_allocati
     for row in &decisions[..(warmup as usize - 1)] {
         assert_eq!(row["target"]["kind"], "no_trade");
     }
-    assert!(decisions[(warmup - 1) as usize..]
-        .iter()
-        .all(|row| row["target"]["kind"] == "set_weights"));
+    assert!(
+        decisions[(warmup - 1) as usize..]
+            .iter()
+            .all(|row| row["target"]["kind"] == "set_weights")
+    );
     let train: Value = service
         .artifacts
         .read_evidence_json(frozen["train_result_artifact"].as_str().unwrap())
@@ -559,14 +581,7 @@ async fn warmup_no_trade_preserves_distinction_from_explicit_false_cash_allocati
     assert!(!train["trades"].as_array().unwrap().is_empty());
     assert!(train["trades"][0]["time_ms"].as_u64().unwrap() >= warmup * TF);
     assert_cash_inventory_and_next_open(&train, &first, &second, 5, 2);
-    let export = view(
-        &service,
-        &job_id,
-        ResearchResultView::Export,
-        None,
-        10,
-    )
-    .await;
+    let export = view(&service, &job_id, ResearchResultView::Export, None, 10).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert!(transport.routes.lock().unwrap().is_empty());
     drain(&service).await;
@@ -678,12 +693,7 @@ async fn malformed_gate_root_and_mixed_quote_grid_and_corrupted_sha_are_rejected
         .unwrap();
     service
         .jobs
-        .update(
-            &fake_job,
-            jobs::State::Completed,
-            Some(forged_id),
-            None,
-        )
+        .update(&fake_job, jobs::State::Completed, Some(forged_id), None)
         .unwrap();
     for kind in [ResearchResultView::Summary, ResearchResultView::Export] {
         assert_eq!(
@@ -709,7 +719,12 @@ async fn malformed_gate_root_and_mixed_quote_grid_and_corrupted_sha_are_rejected
         .unwrap();
     service
         .jobs
-        .update(&economic_job, jobs::State::Completed, Some(economic_id), None)
+        .update(
+            &economic_job,
+            jobs::State::Completed,
+            Some(economic_id),
+            None,
+        )
         .unwrap();
     assert_eq!(
         service
@@ -727,7 +742,9 @@ async fn malformed_gate_root_and_mixed_quote_grid_and_corrupted_sha_are_rejected
     // still economically forged. Export must regenerate every closed graph
     // decision from both pinned datasets before asserting semantic proof.
     let mut forged_trace_root: Value = service.artifacts.read_evidence_json(&good_id).unwrap();
-    let trace_id = forged_trace_root["gate_decisions_artifact"].as_str().unwrap();
+    let trace_id = forged_trace_root["gate_decisions_artifact"]
+        .as_str()
+        .unwrap();
     let mut trace: Value = service.artifacts.read_evidence_json(trace_id).unwrap();
     trace[2]["secondary_signal"] = json!(0.0);
     trace[2]["combined_signal"] = json!(0.0);
@@ -789,6 +806,9 @@ async fn malformed_gate_root_and_mixed_quote_grid_and_corrupted_sha_are_rejected
     );
     if let ResearchRequest::JointGatePortfolioBacktest { secondary, .. } = &mut different_grid {
         secondary.timeframe_ms *= 5;
+        // Keep the modified port itself aligned so admission reaches the
+        // cross-port EXACT_GRID_REQUIRED rule, not its earlier range check.
+        secondary.end_ms = 45 * TF;
     }
     assert!(!different_grid.valid());
     assert!(
@@ -830,9 +850,13 @@ async fn malformed_gate_root_and_mixed_quote_grid_and_corrupted_sha_are_rejected
         .await
         .unwrap_err();
     assert!(
-        ["PINNED_DATASET_INVALID", "ARTIFACT_CORRUPT", "DATASET_ARTIFACT_CORRUPT"]
-            .iter()
-            .any(|expected| error.contains(expected)),
+        [
+            "PINNED_DATASET_INVALID",
+            "ARTIFACT_CORRUPT",
+            "DATASET_ARTIFACT_CORRUPT"
+        ]
+        .iter()
+        .any(|expected| error.contains(expected)),
         "unexpected source checksum failure: {error}"
     );
     assert_eq!(service.jobs.snapshot().len(), initial_jobs);
@@ -866,7 +890,10 @@ async fn replay_semantic_export_survives_research_restart_and_queued_cancel_has_
     let export = view(&restarted, &job, ResearchResultView::Export, None, 8).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     assert_eq!(export["integrity"]["gate_provenance_verified"], true);
-    assert_eq!(export["integrity"]["semantic_reexecution_windows_verified"], 2);
+    assert_eq!(
+        export["integrity"]["semantic_reexecution_windows_verified"],
+        2
+    );
     assert_eq!(export["metadata"]["result_id"], manifest_id);
 
     // Keep both existing heavy permits occupied so a newly admitted action
@@ -892,7 +919,10 @@ async fn replay_semantic_export_survives_research_restart_and_queued_cancel_has_
     drain(&restarted).await;
     let durable = restarted.jobs.get(&cancelled_id).unwrap();
     assert_eq!(durable.state, jobs::State::Cancelled);
-    assert!(durable.artifact.is_none(), "cancelled queue must publish no root");
+    assert!(
+        durable.artifact.is_none(),
+        "cancelled queue must publish no root"
+    );
     assert!(transport.routes.lock().unwrap().is_empty());
     drop(restarted);
     cleanup(root);
@@ -901,7 +931,7 @@ async fn replay_semantic_export_survives_research_restart_and_queued_cancel_has_
 #[test]
 fn independent_unknown_hold_is_not_false_liquidation_or_no_trade_warmup() {
     use okx_research::portfolio_replay::{
-        replay_portfolio, PortfolioReplayRules, PortfolioTargetExposure,
+        PortfolioReplayRules, PortfolioTargetExposure, replay_portfolio,
     };
     let first = (0..8).map(|i| bar(i, 100.0, 100.0)).collect::<Vec<_>>();
     let second = (0..8).map(|i| bar(i, 50.0, 50.0)).collect::<Vec<_>>();

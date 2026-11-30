@@ -6,8 +6,7 @@ use super::{
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
-    portfolio_joint_gate,
-    portfolio_validation_result, result_reexecution,
+    portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;

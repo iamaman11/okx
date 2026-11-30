@@ -1710,7 +1710,10 @@ impl ResearchRequest {
             return Err(format!("{SCOPE}.sources:DUPLICATE"));
         }
         if primary.instrument.rsplit_once('-').map(|(_, quote)| quote)
-            != secondary.instrument.rsplit_once('-').map(|(_, quote)| quote)
+            != secondary
+                .instrument
+                .rsplit_once('-')
+                .map(|(_, quote)| quote)
         {
             return Err(format!("{SCOPE}.sources:QUOTE_CURRENCY_MISMATCH"));
         }
@@ -1727,10 +1730,7 @@ impl ResearchRequest {
         if !(30..=8_192).contains(&count) {
             return Err(format!("{SCOPE}.sources:RESOURCE_LIMIT"));
         }
-        for (field, weights) in [
-            ("on_true", targets.on_true),
-            ("on_false", targets.on_false),
-        ] {
+        for (field, weights) in [("on_true", targets.on_true), ("on_false", targets.on_false)] {
             if weights.primary_bps > 10_000 || weights.secondary_bps > 10_000 {
                 return Err(format!("{SCOPE}.targets.{field}:OUT_OF_RANGE"));
             }
@@ -5197,10 +5197,8 @@ mod joint_gate_portfolio_backtest_contract_tests {
         assert!(or.valid());
 
         let mut cash_residual = request();
-        cash_residual["targets"]["on_true"] =
-            json!({"primary_bps": 4_000, "secondary_bps": 3_000});
-        cash_residual["targets"]["on_false"] =
-            json!({"primary_bps": 0, "secondary_bps": 0});
+        cash_residual["targets"]["on_true"] = json!({"primary_bps": 4_000, "secondary_bps": 3_000});
+        cash_residual["targets"]["on_false"] = json!({"primary_bps": 0, "secondary_bps": 0});
         let cash_residual: ResearchRequest = serde_json::from_value(cash_residual).unwrap();
         assert!(cash_residual.valid());
 
@@ -5326,7 +5324,10 @@ mod joint_gate_portfolio_backtest_contract_tests {
         ] {
             let mut source = request();
             source[field] = json!(true);
-            assert!(serde_json::from_value::<ResearchRequest>(source).is_err(), "{field}");
+            assert!(
+                serde_json::from_value::<ResearchRequest>(source).is_err(),
+                "{field}"
+            );
         }
         for nested in ["on_true", "on_false"] {
             let mut source = request();

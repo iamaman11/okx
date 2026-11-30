@@ -406,7 +406,9 @@ impl AnalyticsService {
                     self.cpu
                         .run(Default::default(), move |_| {
                             Ok(portfolio_backtest::is_portfolio_job(&service, &lookup)?
-                                || portfolio_joint_gate::is_joint_gate_portfolio_job(&service, &lookup)?
+                                || portfolio_joint_gate::is_joint_gate_portfolio_job(
+                                    &service, &lookup,
+                                )?
                                 || portfolio_anchor_transfer::is_transfer_job(&service, &lookup)?)
                         })
                         .await?
@@ -712,7 +714,9 @@ impl AnalyticsService {
             let missing_port_reason = match value["kind"].as_str() {
                 Some("joint_graph") => "JOINT_GRAPH_RESULT_MANIFEST_INVALID",
                 Some("portfolio_backtest") => "PORTFOLIO_RESULT_MANIFEST_INVALID",
-                Some("joint_gate_portfolio_backtest") => "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID",
+                Some("joint_gate_portfolio_backtest") => {
+                    "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"
+                }
                 Some("portfolio_validation") => "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID",
                 Some("pair_return_residual") => "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID",
                 Some("pair_return_walk_forward") => "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID",
@@ -796,11 +800,11 @@ mod artifact_job_fixtures;
 mod pinned_replay;
 
 #[cfg(test)]
-#[path = "tests/portfolio_backtest.rs"]
-mod portfolio_backtest_tests;
-#[cfg(test)]
 #[path = "tests/joint_gate_portfolio.rs"]
 mod joint_gate_portfolio_tests;
+#[cfg(test)]
+#[path = "tests/portfolio_backtest.rs"]
+mod portfolio_backtest_tests;
 
 #[cfg(test)]
 #[path = "tests/portfolio_validation.rs"]

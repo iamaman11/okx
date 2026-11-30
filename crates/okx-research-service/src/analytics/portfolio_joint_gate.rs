@@ -11,8 +11,8 @@ use super::{
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{
-    JOINT_GATE_PORTFOLIO_BACKTEST_VERSION, JointBooleanGate, ResearchRequest,
-    ResearchResultView, TargetExposureV1,
+    JOINT_GATE_PORTFOLIO_BACKTEST_VERSION, JointBooleanGate, ResearchRequest, ResearchResultView,
+    TargetExposureV1,
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
@@ -78,7 +78,9 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let gate_decisions = result.gate_decisions.as_ref()
+                let gate_decisions = result
+                    .gate_decisions
+                    .as_ref()
                     .and_then(Value::as_array)
                     .filter(|rows| !rows.is_empty() && rows.len() <= 8192)
                     .ok_or("JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID")?;
@@ -163,7 +165,9 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         || root["unknown_decisions"].as_u64().is_none()
         || root["no_trade_decisions"].as_u64().is_none()
         || root["gate_decisions_artifact"].as_str().is_none()
-        || root["gate_decisions_count"].as_u64().is_none_or(|count| !(1..=8192).contains(&count))
+        || root["gate_decisions_count"]
+            .as_u64()
+            .is_none_or(|count| !(1..=8192).contains(&count))
         || root["train_result_artifact"].as_str().is_none()
         || root["oos_result_artifact"].as_str().is_none()
         || root["train_achieved_weights"]["primary_fraction"]
@@ -225,8 +229,12 @@ fn checked_gate_decisions(
     request: &ResearchRequest,
 ) -> Result<Value, String> {
     let ResearchRequest::JointGatePortfolioBacktest {
-        primary, gate, targets, ..
-    } = request else {
+        primary,
+        gate,
+        targets,
+        ..
+    } = request
+    else {
         return Err(BAD_ROOT.into());
     };
     let op = match gate {
@@ -235,17 +243,23 @@ fn checked_gate_decisions(
     };
     let id = root["gate_decisions_artifact"].as_str().ok_or(BAD_ROOT)?;
     let trace: Value = read_verified_result(store, id)?;
-    let rows = trace.as_array().filter(|rows| {
-        !rows.is_empty()
-            && rows.len() <= 8192
-            && Some(rows.len() as u64) == root["gate_decisions_count"].as_u64()
-    }).ok_or("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
+    let rows = trace
+        .as_array()
+        .filter(|rows| {
+            !rows.is_empty()
+                && rows.len() <= 8192
+                && Some(rows.len() as u64) == root["gate_decisions_count"].as_u64()
+        })
+        .ok_or("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
     let invalid = || "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH".to_owned();
     let mut counters = [0_u64; 3]; // known, unknown, no-trade
     for (index, row) in rows.iter().enumerate() {
-        let closed_ms = primary.start_ms
+        let closed_ms = primary
+            .start_ms
             .checked_add(
-                (index as u64 + 1).checked_mul(primary.timeframe_ms).ok_or_else(invalid)?,
+                (index as u64 + 1)
+                    .checked_mul(primary.timeframe_ms)
+                    .ok_or_else(invalid)?,
             )
             .ok_or_else(invalid)?;
         if row["closed_ms"].as_u64() != Some(closed_ms) {
@@ -263,9 +277,9 @@ fn checked_gate_decisions(
         };
         let primary_signal = signal("primary_signal")?;
         let secondary_signal = signal("secondary_signal")?;
-        let combined = okx_strategy_core::stream::boolean_gate(
-            op, primary_signal, secondary_signal,
-        ).map_err(|_| invalid())?;
+        let combined =
+            okx_strategy_core::stream::boolean_gate(op, primary_signal, secondary_signal)
+                .map_err(|_| invalid())?;
         if signal("combined_signal")? != combined {
             return Err(invalid());
         }
@@ -277,20 +291,26 @@ fn checked_gate_decisions(
             match combined {
                 None => {
                     counters[1] += 1;
-                    TargetExposureV1::Unknown { reason: "joint_gate_signal_unknown".into() }
+                    TargetExposureV1::Unknown {
+                        reason: "joint_gate_signal_unknown".into(),
+                    }
                 }
                 Some(bit) => {
                     counters[0] += 1;
-                    let weights = if bit == 1.0 { targets.on_true } else { targets.on_false };
+                    let weights = if bit == 1.0 {
+                        targets.on_true
+                    } else {
+                        targets.on_false
+                    };
                     TargetExposureV1::SetWeights {
-                        primary_bps:weights.primary_bps,
-                        secondary_bps:weights.secondary_bps,
+                        primary_bps: weights.primary_bps,
+                        secondary_bps: weights.secondary_bps,
                     }
                 }
             }
         };
-        let actual: TargetExposureV1 = serde_json::from_value(row["target"].clone())
-            .map_err(|_| invalid())?;
+        let actual: TargetExposureV1 =
+            serde_json::from_value(row["target"].clone()).map_err(|_| invalid())?;
         if actual != expected {
             return Err(invalid());
         }
@@ -318,12 +338,12 @@ fn paged_annotated_rows(
     let mut rows = portfolio_backtest::paged_rows(root, train, oos, view)?;
     let trace_rows = trace.as_array().ok_or(BAD_ROOT)?;
     for entry in &mut rows {
-        let time = entry["row"]["time_ms"].as_u64().ok_or(
-            "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH",
-        )?;
-        let index = trace_rows.binary_search_by_key(&time, |row| {
-            row["closed_ms"].as_u64().unwrap_or(u64::MAX)
-        }).map_err(|_| "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
+        let time = entry["row"]["time_ms"]
+            .as_u64()
+            .ok_or("JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
+        let index = trace_rows
+            .binary_search_by_key(&time, |row| row["closed_ms"].as_u64().unwrap_or(u64::MAX))
+            .map_err(|_| "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
         let key = if view == ResearchResultView::Trades {
             "executed_gate_decision"
         } else {
@@ -451,8 +471,10 @@ pub(super) fn project(
             let page_limit = (limit as usize).min(portfolio_backtest::MAX_PAGE);
             let end = offset.saturating_add(page_limit).min(rows.len());
             let next_cursor = if end < rows.len() {
-                Some(cursor::Cursor::new(job_id, root_id, root_id, view, end, None)
-                    .encode(signing_key)?)
+                Some(
+                    cursor::Cursor::new(job_id, root_id, root_id, view, end, None)
+                        .encode(signing_key)?,
+                )
             } else {
                 None
             };
@@ -463,8 +485,6 @@ pub(super) fn project(
                 "next_cursor":next_cursor,
             }))
         }
-        ResearchResultView::Variants => {
-            Err("JOINT_GATE_PORTFOLIO_RESULT_VIEW_UNSUPPORTED".into())
-        }
+        ResearchResultView::Variants => Err("JOINT_GATE_PORTFOLIO_RESULT_VIEW_UNSUPPORTED".into()),
     }
 }

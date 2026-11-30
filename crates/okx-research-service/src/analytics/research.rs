@@ -386,14 +386,31 @@ impl AnalyticsService {
         // graph evaluator, historical publication claim or venue fallback.
         let portfolio_admission = match &request {
             ResearchRequest::PortfolioBacktest {
-                primary, secondary, primary_graph, secondary_graph, validation, ..
-            } => Some((primary, secondary, primary_graph, secondary_graph, validation.as_ref())),
+                primary,
+                secondary,
+                primary_graph,
+                secondary_graph,
+                validation,
+                ..
+            } => Some((
+                primary,
+                secondary,
+                primary_graph,
+                secondary_graph,
+                validation.as_ref(),
+            )),
             ResearchRequest::JointGatePortfolioBacktest {
-                primary, secondary, primary_graph, secondary_graph, ..
+                primary,
+                secondary,
+                primary_graph,
+                secondary_graph,
+                ..
             } => Some((primary, secondary, primary_graph, secondary_graph, None)),
             _ => None,
         };
-        if let Some((primary, secondary, primary_graph, secondary_graph, validation)) = portfolio_admission {
+        if let Some((primary, secondary, primary_graph, secondary_graph, validation)) =
+            portfolio_admission
+        {
             let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
             if count > 8192 {
                 return Err("PORTFOLIO_BARS_LIMIT:8192".into());

@@ -172,25 +172,57 @@ pub(super) fn compute(
     let (primary, secondary, primary_graph, secondary_graph, allocation, gate, rules, costs) =
         match request {
             ResearchRequest::PortfolioBacktest {
-                primary, secondary, primary_graph, secondary_graph,
-                primary_weights, secondary_weights, rules, costs, ..
+                primary,
+                secondary,
+                primary_graph,
+                secondary_graph,
+                primary_weights,
+                secondary_weights,
+                rules,
+                costs,
+                ..
             } => {
                 request.validate_portfolio_backtest()?;
-                (primary, secondary, primary_graph, secondary_graph,
-                    Allocation::Independent { primary_weights, secondary_weights },
-                    okx_strategy_core::query_plan::SeriesOp::And, rules, costs)
+                (
+                    primary,
+                    secondary,
+                    primary_graph,
+                    secondary_graph,
+                    Allocation::Independent {
+                        primary_weights,
+                        secondary_weights,
+                    },
+                    okx_strategy_core::query_plan::SeriesOp::And,
+                    rules,
+                    costs,
+                )
             }
             ResearchRequest::JointGatePortfolioBacktest {
-                primary, secondary, primary_graph, secondary_graph, gate, targets,
-                rules, costs, ..
+                primary,
+                secondary,
+                primary_graph,
+                secondary_graph,
+                gate,
+                targets,
+                rules,
+                costs,
+                ..
             } => {
                 request.validate_joint_gate_portfolio_backtest()?;
                 let op = match gate {
                     JointBooleanGate::And => okx_strategy_core::query_plan::SeriesOp::And,
                     JointBooleanGate::Or => okx_strategy_core::query_plan::SeriesOp::Or,
                 };
-                (primary, secondary, primary_graph, secondary_graph,
-                    Allocation::JointGate { targets }, op, rules, costs)
+                (
+                    primary,
+                    secondary,
+                    primary_graph,
+                    secondary_graph,
+                    Allocation::JointGate { targets },
+                    op,
+                    rules,
+                    costs,
+                )
             }
             _ => return Err("PORTFOLIO_REQUEST_KIND_MISMATCH".into()),
         };
@@ -266,8 +298,8 @@ pub(super) fn compute(
         return Err("PORTFOLIO_GRAPH_DECISION_COUNT_MISMATCH".into());
     }
     let mut targets = Vec::with_capacity(count);
-    let mut gate_decisions = matches!(allocation, Allocation::JointGate { .. })
-        .then(|| Vec::with_capacity(count));
+    let mut gate_decisions =
+        matches!(allocation, Allocation::JointGate { .. }).then(|| Vec::with_capacity(count));
     let (mut known_decisions, mut unknown_decisions, mut no_trade_decisions) =
         (0usize, 0usize, 0usize);
     for (index, row) in decisions.rows.iter().enumerate() {
@@ -281,18 +313,23 @@ pub(super) fn compute(
             TargetExposureV1::NoTrade {}
         } else {
             match allocation {
-                Allocation::Independent { primary_weights, secondary_weights } => {
-                    okx_strategy_core::target_exposure::exposure_from_signals(
-                        row.primary_signal.map(checked_signal).transpose()?,
-                        row.secondary_signal.map(checked_signal).transpose()?,
-                        *primary_weights,
-                        *secondary_weights,
-                    )?
-                }
+                Allocation::Independent {
+                    primary_weights,
+                    secondary_weights,
+                } => okx_strategy_core::target_exposure::exposure_from_signals(
+                    row.primary_signal.map(checked_signal).transpose()?,
+                    row.secondary_signal.map(checked_signal).transpose()?,
+                    *primary_weights,
+                    *secondary_weights,
+                )?,
                 Allocation::JointGate { targets } => {
                     match row.combined_signal.map(checked_signal).transpose()? {
                         Some(value) => {
-                            let weights = if value == 1 { targets.on_true } else { targets.on_false };
+                            let weights = if value == 1 {
+                                targets.on_true
+                            } else {
+                                targets.on_false
+                            };
                             TargetExposureV1::SetWeights {
                                 primary_bps: weights.primary_bps,
                                 secondary_bps: weights.secondary_bps,
@@ -537,7 +574,11 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
     Ok(request)
 }
 
-pub(super) fn checked_leaf(store: &ResearchArtifactStore, root: &Value, phase: &str) -> Result<Value, String> {
+pub(super) fn checked_leaf(
+    store: &ResearchArtifactStore,
+    root: &Value,
+    phase: &str,
+) -> Result<Value, String> {
     let (key, summary_key, hash_key) = match phase {
         "train" => ("train_result_artifact", "train_summary", "train_hash"),
         "oos" => ("oos_result_artifact", "oos_summary", "oos_hash"),
