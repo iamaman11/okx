@@ -33,6 +33,7 @@ mod pair_sensitivity_result;
 mod pair_sources;
 mod pair_walk_forward;
 mod pair_walk_forward_result;
+mod pin_dataset;
 mod pinned_dataset;
 pub mod planner;
 mod portfolio_anchor_transfer;
@@ -250,6 +251,8 @@ impl AnalyticsService {
             request.validate_portfolio_backtest()?;
         } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
             request.validate_portfolio_anchor_transfer()?;
+        } else if matches!(&request, ResearchRequest::PinDataset { .. }) {
+            request.validate_pin_dataset()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
             request.validate_pair_residual_study()?;
         } else if !request.valid() {
@@ -273,7 +276,7 @@ impl AnalyticsService {
                     })
                     .await
             }
-            ResearchRequest::Capabilities {} => Ok(research_capabilities()),
+            ResearchRequest::Capabilities { section } => Ok(research_capabilities_section(section)),
             ResearchRequest::Economics { cases, data_mode } => {
                 economic_scenario::evaluate(cases, data_mode)
             }
@@ -1228,9 +1231,90 @@ fn research_capabilities() -> Value {
             "linear_reference_capture":true,"funding_event_capture_when_requested":true}
     })
 }
+
+fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> Value {
+    use ResearchCapabilitySection as Section;
+    let Some(section) = section else {
+        // Preserve the established v1 shape for existing consumers. New tools
+        // should ask for `overview`, then only the descriptors they use.
+        return research_capabilities();
+    };
+    const SECTIONS: &[Section] = &[
+        Section::PinDataset,
+        Section::StrategyIds,
+        Section::GraphBacktest,
+        Section::GraphGrid,
+        Section::CompareResults,
+        Section::JointAnalysis,
+        Section::JointGraphStudy,
+        Section::PortfolioBacktest,
+        Section::PortfolioAnchorTransfer,
+        Section::PairResidualStudy,
+        Section::StrategyCompositions,
+        Section::StrategyDefinitions,
+        Section::SupportedDataModes,
+        Section::UnavailableDataModes,
+        Section::TimeframesMs,
+        Section::Limits,
+        Section::ResourceProof,
+        Section::IpcIsolation,
+        Section::ResultViews,
+        Section::Decisions,
+        Section::Oos,
+        Section::Economics,
+        Section::SourceEvidence,
+    ];
+    if section == Section::Overview {
+        return json!({
+            "schema":"okx.research.capabilities.overview/v1",
+            "manifest_schema":"okx.research.capabilities/v1",
+            "quality":"fresh",
+            "sections":SECTIONS,
+            "section_count":SECTIONS.len(),
+            "detail_request":{"action":"capabilities","section":"<section-name>"},
+            "legacy_full_request":{"action":"capabilities"},
+            "trading_authority":false,
+        });
+    }
+    let name = serde_json::to_value(section).expect("capability section serializes");
+    let key = name
+        .as_str()
+        .expect("capability section is a snake_case name");
+    let descriptor = if section == Section::PinDataset {
+        json!({
+            "action":"pin_dataset",
+            "artifact_schema":pinned_dataset::DATASET_SCHEMA,
+            "source":{"venue":"okx","kind":pinned_dataset::SOURCE_KIND,
+                "version":pinned_dataset::SOURCE_VERSION,
+                "availability":pinned_dataset::SOURCE_AVAILABILITY},
+            "products":["spot"],
+            "closed_candles_only":true,
+            "max_bars":8192,
+            "max_artifact_page_bars":4096,
+            "historical_publication_verified":false,
+            "trading_authority":false,
+        })
+    } else {
+        research_capabilities()
+            .get(key)
+            .cloned()
+            .expect("all advertised sections exist in the legacy manifest")
+    };
+    json!({
+        "schema":"okx.research.capability-section/v1",
+        "section":key,
+        "descriptor":descriptor,
+        "quality":"fresh",
+        "trading_authority":false,
+    })
+}
 #[cfg(test)]
 #[path = "tests/research_capabilities_contract.rs"]
 mod research_capabilities_contract;
+
+#[cfg(test)]
+#[path = "tests/pin_dataset_abuse.rs"]
+mod pin_dataset_abuse_tests;
 
 #[cfg(test)]
 mod compact_batch_summary_tests {

@@ -95,6 +95,10 @@ fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::PinDataset { .. } => (
+            "analytics/684.p1c3.spot-pinned-source-v1",
+            "analytics/semantic/684.p1c3.closed-public-ohlcv-v1",
+        ),
         ResearchRequest::PairResidualStudy {
             model: PairResidualModel::FixedReturnBeta { .. },
             ..
@@ -636,7 +640,10 @@ impl AnalyticsService {
             okx_research::canonical_sha256(&(job_version, &request)).map_err(|e| e.to_string())?;
         let hash = hash.strip_prefix("sha256:").unwrap_or(&hash).to_owned();
         let key = match &request {
-            ResearchRequest::Backtest {
+            ResearchRequest::PinDataset {
+                idempotency_key, ..
+            }
+            | ResearchRequest::Backtest {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphBacktest {
@@ -757,6 +764,9 @@ impl AnalyticsService {
                             this.producer.clone(),
                         )
                         .await;
+                    }
+                    if matches!(&request, ResearchRequest::PinDataset { .. }) {
+                        return this.execute_pin_dataset(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
                         return this.execute_joint_analysis(request, cancel.clone()).await;

@@ -187,7 +187,7 @@ impl ResearchCommand {
             Self::Research(
                 ResearchRequest::Status { .. }
                 | ResearchRequest::List { .. }
-                | ResearchRequest::Capabilities {},
+                | ResearchRequest::Capabilities { .. },
             )
             | Self::MarketCapabilities
             | Self::ExplainJob(_) => ResearchLane::Observation,

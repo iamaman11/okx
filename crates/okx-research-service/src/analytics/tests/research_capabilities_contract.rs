@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn compact_capabilities_discovery_is_complete_and_bounded() {
+    use ResearchCapabilitySection as Section;
+    let overview = research_capabilities_section(Some(Section::Overview));
+    assert_eq!(overview["schema"], "okx.research.capabilities.overview/v1");
+    assert_eq!(overview["quality"], "fresh");
+    assert_eq!(overview["trading_authority"], false);
+    assert_eq!(overview["section_count"], 23);
+    let names = overview["sections"].as_array().unwrap();
+    let overview_bytes = serde_json::to_vec(&overview).unwrap();
+    assert!(
+        overview_bytes.len() <= 2_000,
+        "overview has {} bytes",
+        overview_bytes.len()
+    );
+    assert!(names.iter().any(|value| value == "pin_dataset"));
+    assert!(
+        names
+            .iter()
+            .any(|value| value == "portfolio_anchor_transfer")
+    );
+    assert!(names.iter().any(|value| value == "economics"));
+
+    let legacy = research_capabilities();
+    for name in names {
+        let section: Section = serde_json::from_value(name.clone()).unwrap();
+        let response = research_capabilities_section(Some(section));
+        assert_eq!(response["schema"], "okx.research.capability-section/v1");
+        assert_eq!(response["section"], *name);
+        assert_eq!(response["trading_authority"], false);
+        assert!(!response["descriptor"].is_null(), "missing section: {name}");
+        let bytes = serde_json::to_vec(&response).unwrap();
+        assert!(
+            bytes.len() <= 4_000,
+            "section {name} has {} bytes",
+            bytes.len()
+        );
+        if section == Section::PinDataset {
+            assert_eq!(
+                response["descriptor"]["artifact_schema"],
+                pinned_dataset::DATASET_SCHEMA
+            );
+        } else {
+            assert_eq!(response["descriptor"], legacy[name.as_str().unwrap()]);
+        }
+    }
+    assert_eq!(research_capabilities_section(None), legacy);
+}
+
+#[test]
 fn research_capabilities_fit_the_public_edge_response_budget() {
     // Edge limits normal MCP responses to 12_288 bytes, including the native
     // response envelope. Reserve 288 bytes for that envelope and request ID.

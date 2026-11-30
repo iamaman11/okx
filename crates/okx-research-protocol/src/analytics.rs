@@ -685,6 +685,37 @@ mod economic_case_contract_tests {
         );
     }
 }
+/// One bounded capability descriptor at a time. `overview` discovers every
+/// available descriptor without returning the entire legacy catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResearchCapabilitySection {
+    Overview,
+    PinDataset,
+    StrategyIds,
+    GraphBacktest,
+    GraphGrid,
+    CompareResults,
+    JointAnalysis,
+    JointGraphStudy,
+    PortfolioBacktest,
+    PortfolioAnchorTransfer,
+    PairResidualStudy,
+    StrategyCompositions,
+    StrategyDefinitions,
+    SupportedDataModes,
+    UnavailableDataModes,
+    TimeframesMs,
+    Limits,
+    ResourceProof,
+    IpcIsolation,
+    ResultViews,
+    Decisions,
+    Oos,
+    Economics,
+    SourceEvidence,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResearchRequest {
@@ -707,7 +738,19 @@ pub enum ResearchRequest {
         #[serde(default)]
         decision_id: Option<String>,
     },
-    Capabilities {},
+    Capabilities {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<ResearchCapabilitySection>,
+    },
+    /// P1-C3: bounded Research-owned public closed-candle capture into the
+    /// existing immutable SPOT dataset format. Never accepts caller bars.
+    PinDataset {
+        idempotency_key: String,
+        instrument: String,
+        timeframe_ms: u64,
+        start_ms: u64,
+        end_ms: u64,
+    },
     /// Pure, bounded economic oracle. No market read, job, account or order.
     Economics {
         cases: Vec<EconomicCase>,
@@ -1031,6 +1074,61 @@ fn validate_joint_ports(
 }
 
 impl ResearchRequest {
+    pub fn validate_pin_dataset(&self) -> Result<(), String> {
+        let Self::PinDataset {
+            idempotency_key,
+            instrument,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+        } = self
+        else {
+            return Err("INVALID_PIN_DATASET_REQUEST".into());
+        };
+        const SCOPE: &str = "research.pin_dataset";
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err(format!("{SCOPE}.idempotency_key:INVALID"));
+        }
+        let mut parts = instrument.split('-');
+        let base = parts.next().unwrap_or_default();
+        let quote = parts.next().unwrap_or_default();
+        if instrument.len() > 64
+            || base.is_empty()
+            || quote.is_empty()
+            || parts.next().is_some()
+            || ![base, quote].iter().all(|part| {
+                part.bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            })
+        {
+            return Err(format!("{SCOPE}.instrument:SPOT_REQUIRED"));
+        }
+        if !matches!(
+            *timeframe_ms,
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+        ) {
+            return Err(format!("{SCOPE}.timeframe_ms:UNSUPPORTED"));
+        }
+        if *start_ms == 0
+            || *start_ms > i64::MAX as u64
+            || *end_ms > i64::MAX as u64
+            || *start_ms >= *end_ms
+            || !start_ms.is_multiple_of(*timeframe_ms)
+            || !end_ms.is_multiple_of(*timeframe_ms)
+        {
+            return Err(format!("{SCOPE}.range:INVALID_GRID"));
+        }
+        let count = (end_ms - start_ms) / timeframe_ms;
+        if !(30..=8_192).contains(&count) {
+            return Err(format!("{SCOPE}.range:RESOURCE_LIMIT"));
+        }
+        Ok(())
+    }
+
     /// Only structural admission is possible without dereferencing `anchor`:
     /// Research proves its completed P1-C1 job/result identity, frozen last
     /// train winner, graph warmup and source economics before SQL enqueue.
@@ -1999,7 +2097,8 @@ impl ResearchRequest {
 
     pub fn valid(&self) -> bool {
         match self {
-            Self::Capabilities {} => true,
+            Self::Capabilities { .. } => true,
+            Self::PinDataset { .. } => self.validate_pin_dataset().is_ok(),
             Self::Economics { cases, .. } => {
                 !cases.is_empty()
                     && cases.len() <= 8
@@ -3242,8 +3341,33 @@ mod batch_tests {
     #[test]
     fn research_capabilities_strict_read_only_wire() {
         let r: ResearchRequest = serde_json::from_str(r#"{"action":"capabilities"}"#).unwrap();
-        assert!(matches!(r, ResearchRequest::Capabilities {}));
+        assert!(matches!(r, ResearchRequest::Capabilities { section: None }));
         assert!(r.valid());
+        let overview: ResearchRequest =
+            serde_json::from_str(r#"{"action":"capabilities","section":"overview"}"#).unwrap();
+        assert!(matches!(
+            overview,
+            ResearchRequest::Capabilities {
+                section: Some(ResearchCapabilitySection::Overview)
+            }
+        ));
+        let detailed: ResearchRequest = serde_json::from_str(
+            r#"{"action":"capabilities","section":"portfolio_anchor_transfer"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            detailed,
+            ResearchRequest::Capabilities {
+                section: Some(ResearchCapabilitySection::PortfolioAnchorTransfer)
+            }
+        ));
+        for malformed in [
+            r#"{"action":"capabilities","section":"unknown"}"#,
+            r#"{"action":"capabilities","section":42}"#,
+            r#"{"action":"capabilities","section":"Overview"}"#,
+        ] {
+            assert!(serde_json::from_str::<ResearchRequest>(malformed).is_err());
+        }
         assert!(
             serde_json::from_str::<ResearchRequest>(
                 r#"{"action":"capabilities","raw_rpc":"forbidden"}"#

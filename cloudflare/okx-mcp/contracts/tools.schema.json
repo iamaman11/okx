@@ -928,15 +928,6 @@
             "maxLength": 128,
             "pattern": "^[-\\w]+$"
           },
-          "instruments": {
-            "type": "array",
-            "items": {
-              "$ref": "#/$defs/s"
-            },
-            "maxItems": 8,
-            "uniqueItems": true,
-            "minItems": 1
-          },
           "timeframe_ms": {
             "$ref": "#/$defs/f"
           },
@@ -945,6 +936,15 @@
           },
           "end_ms": {
             "$ref": "#/$defs/n"
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/s"
+            },
+            "maxItems": 8,
+            "uniqueItems": true,
+            "minItems": 1
           },
           "strategy_id": {
             "enum": [
@@ -1124,6 +1124,30 @@
             },
             "required": [
               "limit"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "pin_dataset"
+              },
+              "idempotency_key": {},
+              "instrument": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
+                "maxLength": 65
+              },
+              "timeframe_ms": {},
+              "start_ms": {},
+              "end_ms": {}
+            },
+            "required": [
+              "idempotency_key",
+              "instrument",
+              "timeframe_ms",
+              "start_ms",
+              "end_ms"
             ],
             "additionalProperties": false
           },
@@ -1990,6 +2014,34 @@
             "properties": {
               "action": {
                 "const": "capabilities"
+              },
+              "section": {
+                "enum": [
+                  "overview",
+                  "pin_dataset",
+                  "strategy_ids",
+                  "graph_backtest",
+                  "graph_grid",
+                  "compare_results",
+                  "joint_analysis",
+                  "joint_graph_study",
+                  "portfolio_backtest",
+                  "portfolio_anchor_transfer",
+                  "pair_residual_study",
+                  "strategy_compositions",
+                  "strategy_definitions",
+                  "supported_data_modes",
+                  "unavailable_data_modes",
+                  "timeframes_ms",
+                  "limits",
+                  "resource_proof",
+                  "ipc_isolation",
+                  "result_views",
+                  "decisions",
+                  "oos",
+                  "economics",
+                  "source_evidence"
+                ]
               }
             },
             "additionalProperties": false

@@ -10,7 +10,7 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const MCP_SERVER_VERSION = "0.8.1";
 // Public record_decision now admits an optional SHA-pinned train selection
 // proof. Keep this release marker in sync with the model-visible tool schema.
-export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-11-29.404";
+export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-11-30.405";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_INFLIGHT = 8;
 // Bounded admission: read-only requests wait, while mutation/status stays free.

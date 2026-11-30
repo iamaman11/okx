@@ -451,6 +451,54 @@ fn raw_candle(index: u64, confirm: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn p1c3_overlapping_public_pages_accept_identical_but_reject_conflicting_bars() {
+    let first = (10..20)
+        .rev()
+        .map(|index| raw_candle(index, "1"))
+        .collect::<Vec<_>>();
+    for conflict in ["different_ohlcv", "different_confirmation", "none"] {
+        let mut second = (0..=10)
+            .rev()
+            .map(|index| raw_candle(index, "1"))
+            .collect::<Vec<_>>();
+        if conflict == "different_ohlcv" {
+            second[0][4] = json!("11.2");
+        } else if conflict == "different_confirmation" {
+            second[0][8] = json!("0");
+        }
+        let transport = RecordedGet::new(
+            [first.clone(), second]
+                .into_iter()
+                .map(|page| serde_json::to_vec(&json!({"code":"0","msg":"","data":page})).unwrap())
+                .collect(),
+        );
+        let (root, service) = service_with_source(transport.client());
+        let response = service
+            .sources
+            .candles(
+                "BTC-USDT",
+                CANDLE_INTERVAL_MS,
+                CANDLE_START_MS,
+                CANDLE_END_MS,
+                false,
+            )
+            .await;
+        if conflict == "none" {
+            let bars = response.unwrap();
+            assert_eq!(bars.len(), 20);
+            assert_eq!(bars.first().unwrap().time, CANDLE_START_MS);
+        } else {
+            assert_eq!(response.unwrap_err(), "CANDLE_SOURCE_PAGE_CONFLICT");
+            assert!(service.sources.excluded.lock().unwrap().is_empty());
+        }
+        assert_eq!(transport.routes.lock().unwrap().len(), 2);
+        assert!(service.jobs.snapshot().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn c20_duplicate_raw_source_is_rejected_without_cache_or_job_effects() {
     let mut rows = (0..20)
         .rev()

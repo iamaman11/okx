@@ -22,6 +22,16 @@ pub fn timeframe(ms: u64) -> Result<&'static str, String> {
     }
 }
 
+fn same_candle(left: &Bar, right: &Bar) -> bool {
+    left.time == right.time
+        && left.open == right.open
+        && left.high == right.high
+        && left.low == right.low
+        && left.close == right.close
+        && left.volume == right.volume
+        && left.funding_rate == right.funding_rate
+}
+
 // OKX funding history distinguishes a predicted fundingRate from the
 // realizedRate actually charged at settlement. Substituting the forecast
 // would silently change the meaning of a historical funding_sum.
@@ -89,6 +99,10 @@ impl Sources {
             .load(key, || async {
                 let mut excluded = 0usize;
                 let mut rows = std::collections::BTreeMap::new();
+                // A paginated public response may overlap the previous page.
+                // Accept an identical normalized observation, but never silently
+                // replace a different OHLCV or a conflicting confirm flag.
+                let mut unconfirmed_times = std::collections::BTreeSet::new();
                 let mut cursor = end.to_string();
                 loop {
                     let page = if queued {
@@ -111,7 +125,16 @@ impl Sources {
                         }
                         let t = r.open_time_ms.parse::<u64>().map_err(|e| e.to_string())?;
                         oldest = oldest.min(t);
+                        if t >= start && t < end && !r.confirmed {
+                            if rows.contains_key(&t) {
+                                return Err("CANDLE_SOURCE_PAGE_CONFLICT".into());
+                            }
+                            unconfirmed_times.insert(t);
+                        }
                         if t >= start && t < end && r.confirmed {
+                            if unconfirmed_times.contains(&t) {
+                                return Err("CANDLE_SOURCE_PAGE_CONFLICT".into());
+                            }
                             let num = |v: &str| -> Result<f64, String> {
                                 let n = v.parse::<f64>().map_err(|e| e.to_string())?;
                                 if !n.is_finite() {
@@ -119,18 +142,26 @@ impl Sources {
                                 }
                                 Ok(n)
                             };
-                            rows.insert(
-                                t,
-                                Bar {
-                                    time: t,
-                                    open: num(&r.open)?,
-                                    high: num(&r.high)?,
-                                    low: num(&r.low)?,
-                                    close: num(&r.close)?,
-                                    volume: num(&r.volume)?,
-                                    funding_rate: None,
-                                },
-                            );
+                            let next = Bar {
+                                time: t,
+                                open: num(&r.open)?,
+                                high: num(&r.high)?,
+                                low: num(&r.low)?,
+                                close: num(&r.close)?,
+                                volume: num(&r.volume)?,
+                                funding_rate: None,
+                            };
+                            match rows.entry(t) {
+                                std::collections::btree_map::Entry::Vacant(entry) => {
+                                    entry.insert(next);
+                                }
+                                std::collections::btree_map::Entry::Occupied(entry)
+                                    if !same_candle(entry.get(), &next) =>
+                                {
+                                    return Err("CANDLE_SOURCE_PAGE_CONFLICT".into());
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     if oldest <= start || oldest >= cursor.parse().unwrap_or(u64::MAX) {

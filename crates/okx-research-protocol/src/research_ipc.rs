@@ -148,7 +148,7 @@ impl ResearchCommand {
                 request:
                     ResearchRequest::Status { .. }
                     | ResearchRequest::List { .. }
-                    | ResearchRequest::Capabilities {},
+                    | ResearchRequest::Capabilities { .. },
             } => ResearchLane::Observation,
             _ => ResearchLane::Work,
         }
@@ -194,7 +194,7 @@ mod priority_lane_tests {
             ResearchLane::Observation
         );
         assert_eq!(
-            research(ResearchRequest::Capabilities {}).lane(),
+            research(ResearchRequest::Capabilities { section: None }).lane(),
             ResearchLane::Observation
         );
         assert_eq!(
