@@ -68,7 +68,7 @@ impl AccountStore {
         scope: Option<(&str, &str)>,
         id: &str,
         now: i64,
-    ) -> StoreResult<serde_json::Value> {
+    ) -> StoreResult<StrategyStatusResult> {
         let instance = Self::instance_sql(db, scope, id)?
             .ok_or(StoreError::Invalid("STRATEGY_INSTANCE_NOT_FOUND"))?;
         let mut values = vec![rusqlite::types::Value::from(id.to_owned())];
@@ -111,13 +111,44 @@ impl AccountStore {
         let partial = positions.len() > 50;
         positions.truncate(50);
         let initialized_at = Self::source_capture_state_sql(db, scope)?.initialized_at;
-        let mut result = serde_json::json!({"instance":instance,"definition":Self::strategy_definition_sql(db,scope,id)?,"positions":positions,"positions_partial":partial,"limits":{"allocated_budget_usd":instance.budget,"policy_revision":instance.policy_revision},"nav":Self::nav_summary_sql(db,scope,initialized_at,now,&[id.into()],&["USD".into()])?,"capital_scope":if id=="manual" {"account"} else {"strategy"},"risk":Self::financial_risk_sql(db,scope,now,if id=="manual" {None} else {Some(id)})?});
-        if let Some((_, account)) = scope.filter(|_| id != "manual") {
-            result["account"] = serde_json::json!(account);
-            result["configuration_digest"] =
-                serde_json::json!(instance.configuration_digest(account)?);
-        }
-        Ok(result)
+        let definition = Self::strategy_definition_sql(db, scope, id)?;
+        let nav = Self::nav_summary_sql(
+            db,
+            scope,
+            initialized_at,
+            now,
+            &[id.into()],
+            &["USD".into()],
+        )?;
+        let risk = Self::financial_risk_sql(
+            db,
+            scope,
+            now,
+            if id == "manual" { None } else { Some(id) },
+        )?;
+        let account = scope.filter(|_| id != "manual").map(|(_, account)| account);
+        let configuration_digest = account
+            .map(|account| instance.configuration_digest(account))
+            .transpose()?;
+        Ok(StrategyStatusResult {
+            limits: StrategyStatusLimits {
+                allocated_budget_usd: instance.budget,
+                policy_revision: instance.policy_revision,
+            },
+            instance,
+            definition,
+            positions,
+            positions_partial: partial,
+            nav,
+            capital_scope: if id == "manual" {
+                StrategyCapitalScope::Account
+            } else {
+                StrategyCapitalScope::Strategy
+            },
+            risk,
+            account: account.map(str::to_owned),
+            configuration_digest,
+        })
     }
     fn latest_strategy_claim_sql(
         db: &Connection,
@@ -467,18 +498,17 @@ mod tests {
         }
         tx.execute("INSERT INTO position_lots VALUES('installation','strategy-B','lot-000','same-instance',NULL,NULL,'ETH-USDT-SWAP','short','2','200',5)",[]).unwrap();
         let status = AccountStore::strategy_status_sql(&tx, scope, &a.instance_id, 6).unwrap();
-        assert_eq!(status["instance"]["enabled"], false);
-        assert_eq!(status["positions"].as_array().unwrap().len(), 50);
-        assert_eq!(status["positions_partial"], true);
-        assert!(
-            status["positions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|v| v["instrument_id"] == "BTC-USDT-SWAP")
-        );
-        assert_eq!(status["instance"]["policy_revision"], 3);
-        assert_eq!(status["definition"]["version"], updated.definition_version);
+        assert!(!status.instance.enabled);
+        assert_eq!(status.positions.len(), 50);
+        assert!(status.positions_partial);
+        assert!(status
+            .positions
+            .iter()
+            .all(|position| position.instrument_id == "BTC-USDT-SWAP"));
+        assert_eq!(status.instance.policy_revision, 3);
+        assert_eq!(status.definition.version, updated.definition_version);
+        assert_eq!(status.account.as_deref(), Some("strategy-A"));
+        assert!(status.configuration_digest.is_some());
         let other = AccountStore::strategy_status_sql(
             &tx,
             Some(("installation", "strategy-B")),
@@ -486,12 +516,12 @@ mod tests {
             6,
         )
         .unwrap();
-        assert_eq!(other["instance"]["enabled"], true);
-        assert_eq!(other["positions"].as_array().unwrap().len(), 1);
-        assert_eq!(other["positions_partial"], false);
-        assert_eq!(other["positions"][0]["instrument_id"], "ETH-USDT-SWAP");
-        assert_eq!(other["instance"]["policy_revision"], 1);
-        assert_eq!(other["definition"]["version"], b.definition_version);
+        assert!(other.instance.enabled);
+        assert_eq!(other.positions.len(), 1);
+        assert!(!other.positions_partial);
+        assert_eq!(other.positions[0].instrument_id, "ETH-USDT-SWAP");
+        assert_eq!(other.instance.policy_revision, 1);
+        assert_eq!(other.definition.version, b.definition_version);
         tx.commit().unwrap();
     }
     #[test]

@@ -57,6 +57,7 @@ const CHILD_REAP_GRACE: Duration = Duration::from_secs(1);
 const NATIVE_JOB_ACCOUNTING_GRACE: Duration = Duration::from_millis(500);
 const NATIVE_REPLY_MAX_BYTES: u64 = 4096;
 const IDENTITY_PROBE_SCHEMA_V1: &str = "okx.agent.identity-probe/v1";
+const FINANCE_INSTALLATION_SCHEMA_VERSION: u32 = 8;
 
 /// Fixed, operation-owned WorkspaceStatus projection. All git observations
 /// remain in the existing CONTROL owner; JSON is produced only at the public
@@ -159,6 +160,90 @@ struct TransportStatusDetails {
     autostart: Value,
     controller_update: Value,
     controller_capabilities: Value,
+}
+
+/// Native initialization is a potentially irreversible storage mutation.
+/// Accept only the exact operation-specific Engine receipt before publishing
+/// its unchanged JSON shape in `HostControlResult.details`.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeInitializationStatus {
+    Completed,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeFinanceInitializationReceipt {
+    installation_id: String,
+    initialize_request_id: String,
+    request_sha256: String,
+    source_tree: String,
+    created_at_ms: i64,
+    schema_version: u32,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeInstallationInitializationReceipt {
+    status: NativeInitializationStatus,
+    installation_id: String,
+    operation_id: String,
+    release: String,
+    finance: NativeFinanceInitializationReceipt,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeAccountInitializationReceipt {
+    status: NativeInitializationStatus,
+    installation_id: String,
+    operation_id: String,
+    release: String,
+    account_key: String,
+}
+
+fn parse_native_initialization_receipt(
+    bytes: &[u8],
+    account: Option<&str>,
+    installation: &str,
+    release: &str,
+    operation: &str,
+) -> HostControlResult<Value> {
+    // Unknown or malformed outcomes are never downgraded to retryable errors.
+    // In particular, account and installation receipts have different fields.
+    if let Some(key) = account {
+        let receipt: NativeAccountInitializationReceipt = serde_json::from_slice(bytes)
+            .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
+        if receipt.installation_id != installation
+            || receipt.operation_id != operation
+            || receipt.release != release
+            || receipt.account_key != key
+        {
+            return Err(HostControlError::NativeStorageOutcomeUnknown);
+        }
+        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+    } else {
+        let receipt: NativeInstallationInitializationReceipt = serde_json::from_slice(bytes)
+            .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
+        if receipt.installation_id != installation
+            || receipt.operation_id != operation
+            || receipt.release != release
+            || receipt.finance.installation_id != installation
+            || receipt.finance.initialize_request_id != operation
+            || receipt.finance.source_tree != release
+            || receipt.finance.schema_version != FINANCE_INSTALLATION_SCHEMA_VERSION
+            || receipt.finance.created_at_ms <= 0
+            || receipt.finance.request_sha256.len() != 64
+            || !receipt
+                .finance
+                .request_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(HostControlError::NativeStorageOutcomeUnknown);
+        }
+        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+    }
 }
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -1216,17 +1301,7 @@ impl HostExecutor {
             command.arg("--account-key").arg(key);
         }
         let bytes = bounded_native_output(&mut command, NATIVE_INITIALIZATION_TIMEOUT)?;
-        let reply: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
-        if reply["installation_id"] != installation
-            || reply["operation_id"] != operation
-            || reply["release"] != release
-            || reply["status"] != "completed"
-            || account.is_some_and(|key| reply["account_key"] != key)
-        {
-            return Err(HostControlError::NativeStorageOutcomeUnknown);
-        }
-        Ok(reply)
+        parse_native_initialization_receipt(&bytes, account, installation, release, operation)
     }
     fn require_storage_stopped(&mut self) -> HostControlResult<()> {
         self.require_agent_stopped()?;
@@ -3519,6 +3594,205 @@ mod tests {
             let error = parse_identity_probe(invalid).expect_err("no implicit CREATE on bad probe");
             assert_eq!(error.code(), "ARTIFACT_VERIFICATION_FAILED");
         }
+    }
+
+    #[test]
+    fn native_initialization_receipts_preserve_exact_operation_wire() {
+        // These are the two distinct shapes emitted by Engine storage_commands.
+        // No null field is inserted when converting the typed receipt back to
+        // the public, deliberately generic HostControlResult.details boundary.
+        const RELEASE: &str = "0123456789abcdef0123456789abcdef01234567";
+        let installation = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"initialize-identity",
+            "release":RELEASE,
+            "finance": {
+                "installation_id":"install-identity",
+                "initialize_request_id":"initialize-identity",
+                "request_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "source_tree":RELEASE,
+                "created_at_ms":123456789,
+                "schema_version":8
+            }
+        });
+        let parsed = parse_native_initialization_receipt(
+            &serde_json::to_vec(&installation).unwrap(),
+            None,
+            "install-identity",
+            RELEASE,
+            "initialize-identity",
+        )
+        .unwrap();
+        assert_eq!(parsed, installation);
+        assert!(parsed.get("account_key").is_none());
+
+        let account = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"initialize-account-id",
+            "release":RELEASE,
+            "account_key":"demo:account-one"
+        });
+        let parsed = parse_native_initialization_receipt(
+            &serde_json::to_vec(&account).unwrap(),
+            Some("demo:account-one"),
+            "install-identity",
+            RELEASE,
+            "initialize-account-id",
+        )
+        .unwrap();
+        assert_eq!(parsed, account);
+        assert!(parsed.get("finance").is_none());
+    }
+
+    #[test]
+    fn native_initialization_receipts_fail_closed_on_invalid_or_foreign_effects() {
+        const RELEASE: &str = "0123456789abcdef0123456789abcdef01234567";
+        let installation = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"initialize-identity",
+            "release":RELEASE,
+            "finance": {
+                "installation_id":"install-identity",
+                "initialize_request_id":"initialize-identity",
+                "request_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "source_tree":RELEASE,
+                "created_at_ms":123456789,
+                "schema_version":8
+            }
+        });
+        let account = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"initialize-account-id",
+            "release":RELEASE,
+            "account_key":"demo:account-one"
+        });
+
+        let mut bad = Vec::new();
+        let mut missing = installation.clone();
+        missing.as_object_mut().unwrap().remove("finance");
+        bad.push(("missing finance", missing, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["source_tree"] = json!("foreign-tree");
+        bad.push(("foreign finance release", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["installation_id"] = json!("foreign-installation");
+        bad.push(("foreign finance installation", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["initialize_request_id"] = json!("foreign-operation");
+        bad.push(("foreign finance operation", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["schema_version"] = json!("1");
+        bad.push(("wrong finance type", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["schema_version"] = json!(7);
+        bad.push(("wrong finance version", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["request_sha256"] = json!("abc");
+        bad.push(("short finance digest", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["request_sha256"] = json!("A".repeat(64));
+        bad.push(("uppercase finance digest", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["created_at_ms"] = json!(0);
+        bad.push(("zero finance timestamp", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["created_at_ms"] = json!(-1);
+        bad.push(("negative finance timestamp", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["finance"]["future_field"] = json!(true);
+        bad.push(("unknown nested finance field", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["account_key"] = json!("demo:account-one");
+        bad.push(("unexpected account", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["status"] = json!("pending");
+        bad.push(("unconfirmed state", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["status"] = json!(null);
+        bad.push(("null state", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["release"] = json!("foreign-tree");
+        bad.push(("foreign release", wrong, None, "initialize-identity"));
+        let mut wrong = installation.clone();
+        wrong["operation_id"] = json!("foreign-operation");
+        bad.push(("foreign operation", wrong, None, "initialize-identity"));
+        let mut wrong = installation;
+        wrong["installation_id"] = json!("foreign-installation");
+        bad.push(("foreign installation", wrong, None, "initialize-identity"));
+
+        let mut missing = account.clone();
+        missing.as_object_mut().unwrap().remove("account_key");
+        bad.push((
+            "missing account key",
+            missing,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+        let mut wrong = account.clone();
+        wrong["account_key"] = json!(null);
+        bad.push((
+            "null account key",
+            wrong,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+        let mut wrong = account.clone();
+        wrong["account_key"] = json!("demo:other-account");
+        bad.push((
+            "foreign account key",
+            wrong,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+        let mut wrong = account.clone();
+        wrong["finance"] = json!({});
+        bad.push((
+            "unexpected finance",
+            wrong,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+        let mut wrong = account.clone();
+        wrong["future_field"] = json!(true);
+        bad.push((
+            "unknown account field",
+            wrong,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+        let mut wrong = account;
+        wrong["status"] = json!("failed");
+        bad.push((
+            "failed account",
+            wrong,
+            Some("demo:account-one"),
+            "initialize-account-id",
+        ));
+
+        for (case, candidate, account, operation) in bad {
+            let outcome = parse_native_initialization_receipt(
+                &serde_json::to_vec(&candidate).unwrap(),
+                account,
+                "install-identity",
+                RELEASE,
+                operation,
+            );
+            let error = outcome.expect_err(case);
+            assert_eq!(error.code(), "NATIVE_STORAGE_OUTCOME_UNKNOWN", "{case}");
+        }
+        let error = parse_native_initialization_receipt(
+            b"not JSON",
+            None,
+            "install-identity",
+            RELEASE,
+            "initialize-identity",
+        )
+        .expect_err("malformed native output never confirms a mutation");
+        assert_eq!(error.code(), "NATIVE_STORAGE_OUTCOME_UNKNOWN");
     }
 
     #[cfg(windows)]

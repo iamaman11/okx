@@ -397,6 +397,38 @@ pub struct StrategyInstance {
     pub budget: Decimal,
     pub last_decision_key: Option<String>,
 }
+
+/// A read-only strategy projection assembled by the SQL owner. Keep its
+/// business fields typed until the public Agent JSON serialization boundary.
+#[derive(Debug, Clone, Serialize)]
+pub struct StrategyStatusResult {
+    pub instance: StrategyInstance,
+    pub definition: StrategyDefinitionVersion,
+    pub positions: Vec<StoredLot>,
+    pub positions_partial: bool,
+    pub limits: StrategyStatusLimits,
+    pub nav: Vec<NavWindow>,
+    pub capital_scope: StrategyCapitalScope,
+    pub risk: FinancialRisk,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configuration_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StrategyStatusLimits {
+    pub allocated_budget_usd: Decimal,
+    pub policy_revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StrategyCapitalScope {
+    Account,
+    Strategy,
+}
+
 impl StrategyInstance {
     /// Hash the persisted configuration, independent of activation state and
     /// decimal scale. The revision is confirmed separately by the SQL CAS.

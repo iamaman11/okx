@@ -11,6 +11,7 @@ use super::{
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Export quality is a claim about all proof layers, not just valid SHA pages.
@@ -29,6 +30,161 @@ enum ExportEvidenceScope {
     ReplaySources,
     #[serde(rename = "result_pages_or_partial_sources")]
     PartialSources,
+}
+
+// The immutable artifact is deliberately still read as JSON: different
+// versioned producers have different result bodies. Presentation, however,
+// has a finite owner-owned shape and must not be assembled by indexing a
+// second mutable JSON object. The Option fields below intentionally serialize
+// as explicit nulls unless a public field was historically conditional.
+#[derive(Serialize)]
+struct GridResultMetadata<'a> {
+    selected: Option<&'a Value>,
+    train: Option<&'a Value>,
+    test: Option<&'a Value>,
+    split_index: Option<&'a Value>,
+    train_dataset_hash: Option<&'a Value>,
+    train_range: Option<&'a Value>,
+    test_range: Option<&'a Value>,
+    warmup_bars: Option<&'a Value>,
+    seed: Option<&'a Value>,
+    strategy_id: Option<&'a Value>,
+    selection_warning: Option<&'a Value>,
+}
+
+#[derive(Serialize)]
+struct ResultMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: Option<&'a Value>,
+    economic_audit: Option<&'a Value>,
+    grid: Option<GridResultMetadata<'a>>,
+    dataset_hash: Option<&'a Value>,
+    code_version: Option<&'a Value>,
+    producer: Option<&'a Value>,
+    result_hash: Option<&'a Value>,
+    experiment_artifact: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_signal: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_oos: Option<&'a Value>,
+}
+
+impl<'a> ResultMetadata<'a> {
+    fn new(job_id: &'a str, artifact: &'a str, expires_at_ms: Option<u64>, root: &'a Value) -> Self {
+        let summary = root.get("summary").or_else(|| root.pointer("/test/summary"));
+        Self {
+            job_id,
+            artifact,
+            expires_at_ms,
+            summary,
+            economic_audit: root.get("economic_audit"),
+            grid: root.get("grid").map(|grid| GridResultMetadata {
+                selected: grid.get("selected"),
+                train: grid.get("train"),
+                test: root.get("summary"),
+                split_index: grid.get("split_index"),
+                train_dataset_hash: grid.get("train_dataset_hash"),
+                train_range: grid.get("train_range"),
+                test_range: grid.get("test_range"),
+                warmup_bars: grid.get("warmup_bars"),
+                seed: grid.get("seed"),
+                strategy_id: grid.get("strategy_id"),
+                selection_warning: grid.get("selection_warning"),
+            }),
+            dataset_hash: root.get("dataset_hash"),
+            code_version: root.get("code_version"),
+            producer: root.get("producer"),
+            result_hash: root.get("hash"),
+            experiment_artifact: root.get("experiment_artifact"),
+            graph_signal: root.get("graph_signal"),
+            graph_oos: root.get("graph_oos").filter(|entry| !entry.is_null()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BatchSummaryRow<'a> {
+    index: Option<&'a Value>,
+    instrument: Option<&'a Value>,
+    product: Option<&'a Value>,
+    quote_currency: Option<&'a Value>,
+    net_pnl_exact: Option<&'a Value>,
+    economic_audit: Option<&'a Value>,
+    state: Option<&'a Value>,
+    reason_code: Option<&'a Value>,
+    artifact: Option<&'a Value>,
+    dataset_hash: Option<&'a Value>,
+    trades_cursor: Option<&'a Value>,
+}
+
+impl<'a> BatchSummaryRow<'a> {
+    fn from_manifest(row: &'a Value) -> Self {
+        Self {
+            index: row.get("index"),
+            instrument: row.get("instrument"),
+            product: row.get("product"),
+            quote_currency: row.get("quote_currency"),
+            net_pnl_exact: row.pointer("/summary/pnl_exact"),
+            economic_audit: row.get("economic_audit"),
+            state: row.get("state"),
+            reason_code: row.get("reason_code"),
+            artifact: row.get("artifact"),
+            dataset_hash: row.get("dataset_hash"),
+            trades_cursor: row.get("trades_cursor"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ResultPage<'a, R: Serialize> {
+    view: &'static str,
+    metadata: ResultMetadata<'a>,
+    rows: R,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TradesPage<'a> {
+    view: &'static str,
+    metadata: ResultMetadata<'a>,
+    assumptions: Option<&'a Value>,
+    job_id: &'a str,
+    artifact: &'a str,
+    summary: Option<&'a Value>,
+    rows: Vec<Value>,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ExportPage<'a> {
+    view: &'static str,
+    schema: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    leaf_id: &'a str,
+    expires_at_ms: Option<u64>,
+    integrity: Value,
+    dataset_hash: Option<&'a Value>,
+    result_hash: Option<&'a Value>,
+    economic_audit: Option<&'a Value>,
+    code_version: Option<&'a Value>,
+    producer: Option<&'a Value>,
+    experiment_artifact: Option<&'a Value>,
+    batch_summary: Option<&'a Value>,
+    read_data_via: &'static [&'static str],
+    side_effects: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_oos: Option<&'a Value>,
+}
+
+fn serialize_result_page(payload: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(payload).map_err(|_| "RESULT_VIEW_SERIALIZATION_FAILED".into())
 }
 
 /// Link the replay's immutable summary to its verified pages, and bind graph
@@ -1401,54 +1557,35 @@ impl AnalyticsService {
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            let mut exported = json!({
-                "view":"export","schema":"okx.research.export/448.1",
-                "job_id":job_id,"result_id":artifact,"leaf_id":leaf_artifact,
-                "expires_at_ms":j.expires_at_ms,
-                "integrity":verify_export_manifest(&self.artifacts, &value)?,
-                "dataset_hash":value.get("dataset_hash"),
-                "result_hash":value.get("hash"),
-                "economic_audit":value.get("economic_audit"),
-                "code_version":value.get("code_version"),
-                "producer":value.get("producer"),
-                "experiment_artifact":value.get("experiment_artifact"),
-                "batch_summary":failed_batch_diagnostic.then(|| value.get("summary")).flatten(),
-                "read_data_via":if failed_batch_diagnostic {vec!["summary"]} else {vec!["trades","equity"]},
-                "side_effects":"none"
+            return serialize_result_page(ExportPage {
+                view: "export",
+                schema: "okx.research.export/448.1",
+                job_id: &job_id,
+                result_id: &artifact,
+                leaf_id: &leaf_artifact,
+                expires_at_ms: j.expires_at_ms,
+                integrity: verify_export_manifest(&self.artifacts, &value)?,
+                dataset_hash: value.get("dataset_hash"),
+                result_hash: value.get("hash"),
+                economic_audit: value.get("economic_audit"),
+                code_version: value.get("code_version"),
+                producer: value.get("producer"),
+                experiment_artifact: value.get("experiment_artifact"),
+                batch_summary: failed_batch_diagnostic
+                    .then(|| value.get("summary"))
+                    .flatten(),
+                read_data_via: if failed_batch_diagnostic {
+                    &["summary"]
+                } else {
+                    &["trades", "equity"]
+                },
+                side_effects: "none",
+                graph_oos: value.get("graph_oos").filter(|entry| !entry.is_null()),
             });
-            if let Some(oos) = value.get("graph_oos").filter(|entry| !entry.is_null()) {
-                exported["graph_oos"] = oos.clone();
-            }
-            return Ok(exported);
         }
-        let mut metadata = json!({
-            "job_id":job_id,"artifact":artifact,
-            "expires_at_ms":j.expires_at_ms,
-            "summary":value.get("summary").or_else(||value.pointer("/test/summary")),
-            "economic_audit":value.get("economic_audit"),
-            "grid":value.get("grid").map(|g| json!({
-                "selected":g.get("selected"),"train":g.get("train"),
-                "test":value.get("summary"),"split_index":g.get("split_index"),
-                "train_dataset_hash":g.get("train_dataset_hash"),"train_range":g.get("train_range"),
-                "test_range":g.get("test_range"),"warmup_bars":g.get("warmup_bars"),
-                "seed":g.get("seed"),"strategy_id":g.get("strategy_id"),
-                "selection_warning":g.get("selection_warning")
-            })),
-            "dataset_hash":value.get("dataset_hash"),
-            "code_version":value.get("code_version"),
-            "producer":value.get("producer"),
-            "result_hash":value.get("hash"),
-            "experiment_artifact":value.get("experiment_artifact")
-        });
-        // A researcher reopening a graph job needs the actual typed recipe,
-        // not just an opaque artifact ID. Named replay projections stay byte
-        // compatible; only graph results include this immutable input.
-        if let Some(signal) = value.get("graph_signal") {
-            metadata["graph_signal"] = signal.clone();
-        }
-        if let Some(oos) = value.get("graph_oos").filter(|entry| !entry.is_null()) {
-            metadata["graph_oos"] = oos.clone();
-        }
+        // The metadata and page shapes are fixed owner-owned DTOs; the
+        // immutable, versioned result body remains verified artifact JSON.
+        let metadata = ResultMetadata::new(&job_id, &artifact, j.expires_at_ms, &value);
         // A batch summary is a compact overview, NOT a trade-page of bulky
         // per-instrument grid payloads. Drill down via an instrument cursor.
         if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_some() {
@@ -1460,39 +1597,29 @@ impl AnalyticsService {
                 .ok_or("RESULT_MANIFEST_INVALID")?;
             let rows = items
                 .iter()
-                .map(|row| {
-                    json!({
-                        "index": row.get("index"),
-                        "instrument": row.get("instrument"),
-                        "product": row.get("product"),
-                        "quote_currency": row.get("quote_currency"),
-                        "net_pnl_exact": row.pointer("/summary/pnl_exact"),
-                        "economic_audit": row.get("economic_audit"),
-                        "state": row.get("state"),
-                        "reason_code": row.get("reason_code"),
-                        "artifact": row.get("artifact"),
-                        "dataset_hash": row.get("dataset_hash"),
-                        "trades_cursor": row.get("trades_cursor")
-                    })
-                })
+                .map(BatchSummaryRow::from_manifest)
                 .collect::<Vec<_>>();
-            return Ok(json!({
-                "view": "summary",
-                "metadata": metadata,
-                "rows": rows,
-                "total_rows": rows.len(),
-                "returned_rows": rows.len(),
-                "next_cursor": null
-            }));
+            return serialize_result_page(ResultPage {
+                view: "summary",
+                metadata,
+                total_rows: rows.len(),
+                returned_rows: rows.len(),
+                rows,
+                next_cursor: None,
+            });
         }
         if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_none() {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            return Ok(
-                json!({"view":"summary","metadata":metadata,"rows":[],"total_rows":0,
-                "returned_rows":0,"next_cursor":null}),
-            );
+            return serialize_result_page(ResultPage {
+                view: "summary",
+                metadata,
+                rows: Vec::<Value>::new(),
+                total_rows: 0,
+                returned_rows: 0,
+                next_cursor: None,
+            });
         }
         if matches!(
             view,
@@ -1565,11 +1692,18 @@ impl AnalyticsService {
             } else {
                 None
             };
-            return Ok(
-                json!({"view":if matches!(view,ResearchResultView::Equity){"equity"}else{"variants"},
-                "metadata":metadata,"rows":output,"returned_rows":output.len(),
-                "total_rows":total,"next_cursor":next}),
-            );
+            return serialize_result_page(ResultPage {
+                view: if matches!(view, ResearchResultView::Equity) {
+                    "equity"
+                } else {
+                    "variants"
+                },
+                metadata,
+                returned_rows: output.len(),
+                rows: output,
+                total_rows: total,
+                next_cursor: next,
+            });
         }
         let pages = value
             .get("trade_pages")
@@ -1622,12 +1756,228 @@ impl AnalyticsService {
         } else {
             None
         };
-        Ok(json!({
-            "view":"trades","metadata":metadata,
-            "assumptions":value.pointer("/summary/assumptions").or_else(||value.pointer("/test/summary/assumptions")),
-            "job_id":job_id,"artifact":artifact,"summary":value.get("summary").or_else(||value.pointer("/test/summary")),
-            "rows":page,"returned_rows":page.len(),"total_rows":total,"next_cursor":next
-        }))
+        serialize_result_page(TradesPage {
+            view: "trades",
+            metadata,
+            assumptions: value
+                .pointer("/summary/assumptions")
+                .or_else(|| value.pointer("/test/summary/assumptions")),
+            job_id: &job_id,
+            artifact: &artifact,
+            summary: value
+                .get("summary")
+                .or_else(|| value.pointer("/test/summary")),
+            returned_rows: page.len(),
+            rows: page,
+            total_rows: total,
+            next_cursor: next,
+        })
+    }
+}
+
+#[cfg(test)]
+mod presentation_wire_tests {
+    use super::*;
+
+    #[test]
+    fn summary_dto_preserves_nulls_conditional_graph_fields_and_batch_rows() {
+        let manifest = json!({
+            "summary":{"pnl_exact":"12"},
+            "grid":{"selected":{"fast":9}},
+            "graph_signal":{"signal_step":"enter"},
+            "graph_oos":null
+        });
+        let row = json!({
+            "index":1,"instrument":"BTC-USDT-SWAP",
+            "summary":{"pnl_exact":"5"},"state":"completed"
+        });
+        let wire = serialize_result_page(ResultPage {
+            view: "summary",
+            metadata: ResultMetadata::new("j", "sha256:root", None, &manifest),
+            rows: vec![BatchSummaryRow::from_manifest(&row)],
+            total_rows: 1,
+            returned_rows: 1,
+            next_cursor: None,
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "view":"summary",
+                "metadata":{
+                    "job_id":"j","artifact":"sha256:root","expires_at_ms":null,
+                    "summary":{"pnl_exact":"12"},"economic_audit":null,
+                    "grid":{
+                        "selected":{"fast":9},"train":null,
+                        "test":{"pnl_exact":"12"},"split_index":null,
+                        "train_dataset_hash":null,"train_range":null,"test_range":null,
+                        "warmup_bars":null,"seed":null,"strategy_id":null,
+                        "selection_warning":null
+                    },
+                    "dataset_hash":null,"code_version":null,"producer":null,
+                    "result_hash":null,"experiment_artifact":null,
+                    "graph_signal":{"signal_step":"enter"}
+                },
+                "rows":[{
+                    "index":1,"instrument":"BTC-USDT-SWAP",
+                    "product":null,"quote_currency":null,"net_pnl_exact":"5",
+                    "economic_audit":null,"state":"completed","reason_code":null,
+                    "artifact":null,"dataset_hash":null,"trades_cursor":null
+                }],
+                "total_rows":1,"returned_rows":1,"next_cursor":null
+            })
+        );
+        assert!(wire["metadata"].get("graph_oos").is_none());
+    }
+
+    #[test]
+    fn export_dto_keeps_existing_full_wire_and_optional_oos_omission() {
+        let manifest = json!({
+            "dataset_hash":"sha256:data", "summary":{"failed":2},
+            "graph_oos":{"policy":{"split_index":7}}
+        });
+        let render = |graph_oos: Option<&Value>| {
+            serialize_result_page(ExportPage {
+                view: "export",
+                schema: "okx.research.export/448.1",
+                job_id: "job",
+                result_id: "sha256:result",
+                leaf_id: "sha256:leaf",
+                expires_at_ms: Some(123),
+                integrity: json!({"quality":"complete"}),
+                dataset_hash: manifest.get("dataset_hash"),
+                result_hash: None,
+                economic_audit: None,
+                code_version: None,
+                producer: None,
+                experiment_artifact: None,
+                batch_summary: manifest.get("summary"),
+                read_data_via: &["summary"],
+                side_effects: "none",
+                graph_oos,
+            })
+            .unwrap()
+        };
+        let oos = manifest.get("graph_oos");
+        let wire = render(oos);
+        assert_eq!(
+            wire,
+            json!({
+                "view":"export","schema":"okx.research.export/448.1",
+                "job_id":"job","result_id":"sha256:result","leaf_id":"sha256:leaf",
+                "expires_at_ms":123,"integrity":{"quality":"complete"},
+                "dataset_hash":"sha256:data","result_hash":null,
+                "economic_audit":null,"code_version":null,"producer":null,
+                "experiment_artifact":null,"batch_summary":{"failed":2},
+                "read_data_via":["summary"],"side_effects":"none",
+                "graph_oos":{"policy":{"split_index":7}}
+            })
+        );
+        assert!(render(None).get("graph_oos").is_none());
+    }
+
+    #[test]
+    fn variants_and_equity_pages_match_complete_legacy_wire() {
+        let manifest = json!({
+            "summary":{"trades":0},"producer":{"binary_sha256":"sha256:binary"},
+            "graph_oos":null
+        });
+        let expected_metadata = json!({
+            "job_id":"job","artifact":"sha256:root","expires_at_ms":null,
+            "summary":{"trades":0},"economic_audit":null,"grid":null,
+            "dataset_hash":null,"code_version":null,
+            "producer":{"binary_sha256":"sha256:binary"},
+            "result_hash":null,"experiment_artifact":null
+        });
+        let variant_rows = vec![json!({"candidate":"v1","score":12})];
+        let variant = serialize_result_page(ResultPage {
+            view: "variants",
+            metadata: ResultMetadata::new("job", "sha256:root", None, &manifest),
+            rows: variant_rows,
+            total_rows: 3,
+            returned_rows: 1,
+            next_cursor: Some("signed-variant".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            variant,
+            json!({
+                "view":"variants","metadata":expected_metadata.clone(),
+                "rows":[{"candidate":"v1","score":12}],
+                "total_rows":3,"returned_rows":1,"next_cursor":"signed-variant"
+            })
+        );
+
+        let equity = serialize_result_page(ResultPage {
+            view: "equity",
+            metadata: ResultMetadata::new("job", "sha256:root", None, &manifest),
+            rows: vec![json!([1_000,"150.00"])],
+            total_rows: 1,
+            returned_rows: 1,
+            next_cursor: None,
+        })
+        .unwrap();
+        assert_eq!(
+            equity,
+            json!({
+                "view":"equity","metadata":expected_metadata,
+                "rows":[[1_000,"150.00"]],
+                "total_rows":1,"returned_rows":1,"next_cursor":null
+            })
+        );
+        assert!(variant["metadata"].get("graph_oos").is_none());
+        assert!(equity["metadata"].get("graph_signal").is_none());
+    }
+
+    #[test]
+    fn trades_page_preserves_legacy_top_level_summary_assumptions_and_cursor() {
+        let manifest = json!({
+            "test":{"summary":{"pnl_exact":"7","assumptions":{"funding":"zero"}}}
+        });
+        let wire = serialize_result_page(TradesPage {
+            view: "trades",
+            metadata: ResultMetadata::new("job", "sha256:root", Some(10), &manifest),
+            assumptions: manifest
+                .pointer("/summary/assumptions")
+                .or_else(|| manifest.pointer("/test/summary/assumptions")),
+            job_id: "job",
+            artifact: "sha256:root",
+            summary: manifest
+                .get("summary")
+                .or_else(|| manifest.pointer("/test/summary")),
+            rows: vec![json!({"instrument":"BTC-USDT-SWAP"})],
+            total_rows: 2,
+            returned_rows: 1,
+            next_cursor: Some("signed-cursor".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "view":"trades",
+                "metadata":{
+                    "job_id":"job","artifact":"sha256:root","expires_at_ms":10,
+                    "summary":{"pnl_exact":"7","assumptions":{"funding":"zero"}},
+                    "economic_audit":null,"grid":null,"dataset_hash":null,
+                    "code_version":null,"producer":null,"result_hash":null,
+                    "experiment_artifact":null
+                },
+                "assumptions":{"funding":"zero"},"job_id":"job",
+                "artifact":"sha256:root",
+                "summary":{"pnl_exact":"7","assumptions":{"funding":"zero"}},
+                "rows":[{"instrument":"BTC-USDT-SWAP"}],
+                "returned_rows":1,"total_rows":2,"next_cursor":"signed-cursor"
+            })
+        );
+        assert_eq!(wire["metadata"]["summary"]["pnl_exact"], "7");
+        assert_eq!(wire["assumptions"], json!({"funding":"zero"}));
+        assert_eq!(wire["summary"]["pnl_exact"], "7");
+        assert_eq!(wire["rows"], json!([{"instrument":"BTC-USDT-SWAP"}]));
+        assert_eq!(wire["returned_rows"], 1);
+        assert_eq!(wire["total_rows"], 2);
+        assert_eq!(wire["next_cursor"], "signed-cursor");
+        assert_eq!(wire["metadata"]["grid"], Value::Null);
+        assert!(wire["metadata"].get("graph_signal").is_none());
     }
 }
 
