@@ -129,9 +129,9 @@ fn public_failure(owner_reason: &str) -> PublicFailure {
 
     // This is a recovery instruction to retry the *same* operation identity,
     // never permission for an automated financial request resubmission.
-    if owner_reason.starts_with(
-        "ACCOUNT_CONNECTION_CATALOG_PUBLICATION_PENDING_RETRY_SAME_OPERATION:",
-    ) {
+    if owner_reason
+        .starts_with("ACCOUNT_CONNECTION_CATALOG_PUBLICATION_PENDING_RETRY_SAME_OPERATION:")
+    {
         return PublicFailure {
             code: "ACCOUNT_CONNECTION_CATALOG_PUBLICATION_PENDING_RETRY_SAME_OPERATION",
             retryable: false,
@@ -391,9 +391,7 @@ fn public_failure(owner_reason: &str) -> PublicFailure {
         "COHORT_UNMANAGED_EXTERNAL_EXPOSURE" => "COHORT_UNMANAGED_EXTERNAL_EXPOSURE",
         "COHORT_SOURCE_GENERATION_CHANGED" => "COHORT_SOURCE_GENERATION_CHANGED",
         "STORAGE_RECOVERY_INCOMPLETE" => "STORAGE_RECOVERY_INCOMPLETE",
-        "STORAGE_RECOVERY_RESERVATION_UNRESOLVED" => {
-            "STORAGE_RECOVERY_RESERVATION_UNRESOLVED"
-        }
+        "STORAGE_RECOVERY_RESERVATION_UNRESOLVED" => "STORAGE_RECOVERY_RESERVATION_UNRESOLVED",
         // An unrecognized owner reason is untrusted even if it looks like a
         // well-formed SCREAMING_SNAKE_CASE code.
         _ => "OWNER_FAILURE",

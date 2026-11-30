@@ -178,7 +178,10 @@ fn native_owner_details_never_escape_agent_failure() {
         assert_eq!(failure.message, "OWNER_FAILURE", "raw error: {raw}");
         assert!(!failure.retryable, "raw error: {raw}");
         let wire = serde_json::to_string(&reply).unwrap();
-        assert!(!wire.contains(secret), "private text escaped into the reply");
+        assert!(
+            !wire.contains(secret),
+            "private text escaped into the reply"
+        );
         assert!(!wire.contains("X-Injection"));
     }
 }
@@ -245,7 +248,9 @@ fn public_agent_failures_only_use_exact_stable_codes() {
 
     let wrapped_unknown = response(
         "wrapped-owner-secret-test",
-        Err(format!("native financial evidence capture task failed: {secret}")),
+        Err(format!(
+            "native financial evidence capture task failed: {secret}"
+        )),
     );
     let failure = wrapped_unknown.failure.unwrap();
     assert_eq!(failure.code, "OWNER_FAILURE");
@@ -273,7 +278,9 @@ fn public_agent_failures_only_use_exact_stable_codes() {
     // the known class, and never suggest retrying a financial mutation.
     let storage = response(
         "storage-boundary-test",
-        Err(format!("ACCOUNT_STORAGE_UNAVAILABLE: /secret/{secret}/finance.sqlite")),
+        Err(format!(
+            "ACCOUNT_STORAGE_UNAVAILABLE: /secret/{secret}/finance.sqlite"
+        )),
     );
     let failure = storage.failure.unwrap();
     assert_eq!(failure.code, "ACCOUNT_STORAGE_UNAVAILABLE");
