@@ -131,7 +131,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
-const capabilitySections=['overview','pin_dataset','strategy_ids','graph_backtest',
+const capabilitySections=['overview','pin_dataset','retention','strategy_ids','graph_backtest',
  'graph_grid','compare_results','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
@@ -150,6 +150,44 @@ for(const bad of [
  {action:'capabilities',section:'overview',cursor:'not-supported'},
  ])fail(!validTool('research',bad),
  'Research capabilities rejects unknown sections and extra pagination fields');
+const retentionId='b'.repeat(64);
+for(const type of ['inspect','pin','unpin'] as const){
+ const request={action:'retention',operation:{type,job_id:retentionId}};
+ fail(validTool('research',request),`P1-E1 typed ${type} accepted`);
+ for(const invalid of [
+  {...request,operation:{...request.operation,job_id:'B'.repeat(64)}},
+  {...request,operation:{...request.operation,job_id:'sha256:'+retentionId}},
+  {...request,operation:{...request.operation,job_id:'../research-catalog.sqlite'}},
+  {...request,operation:{...request.operation,artifact_id:'sha256:'+retentionId}},
+  {...request,operation:{...request.operation,account:'live'}},
+  {...request,operation:{...request.operation,now_ms:9999999999999}},
+ ])fail(!validTool('research',invalid),`P1-E1 ${type} rejects untrusted identity/provenance`);
+}
+const collect={action:'retention',operation:{type:'collect',limit:128,dry_run:true}};
+for(const request of [collect,
+ {action:'retention',operation:{type:'collect',limit:1}},
+ {action:'retention',operation:{type:'collect',limit:8,dry_run:false}},
+])fail(validTool('research',request),'P1-E1 bounded collect supports dry-run default and explicit execution');
+for(const invalid of [
+ {...collect,operation:{...collect.operation,limit:0}},
+ {...collect,operation:{...collect.operation,limit:129}},
+ {...collect,operation:{...collect.operation,limit:1.5}},
+ {...collect,operation:{...collect.operation,limit:'16'}},
+ {...collect,operation:{...collect.operation,dry_run:'false'}},
+ {...collect,operation:{...collect.operation,dry_run:false,files:['../../engine.sqlite']}},
+ {...collect,operation:{...collect.operation,dry_run:false,force:true}},
+ {...collect,operation:{...collect.operation,dry_run:false,created_before_ms:1}},
+ {...collect,operation:{...collect.operation,dry_run:false,job_id:retentionId}},
+ {action:'retention',operation:{type:'erase',job_id:retentionId}},
+ {action:'retention',operation:null},
+ {action:'retention',operation:{type:'inspect'}},
+])fail(!validTool('research',invalid),'P1-E1 retention rejects unbounded or destructive input');
+fail(isExecutionMutation('research','retention'),
+ 'P1-E1 retention includes controlled mutations and must use the guarded Research lane');
+fail(executionProfilePermitsOperation('research',{type:'research',request:collect}),
+ 'P1-E1 retention routed to Research owner');
+fail(!executionProfilePermitsOperation('research',{type:'trade',request:collect}),
+ 'P1-E1 retention cannot enter the trading owner');
 fail(validTool('research',pinDataset),'Research pin_dataset admits strict confirmed SPOT source window');
 fail(isExecutionMutation('research','pin_dataset'),
  'pin_dataset creates immutable Research evidence and must not use a read-only execution lane');

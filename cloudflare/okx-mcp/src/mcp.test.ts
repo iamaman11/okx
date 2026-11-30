@@ -941,6 +941,49 @@ for(const invalid of [
 }
 console.log('mcp_pin_dataset_research_only PASS exact native DTO, nine denials, zero exchange');
 
+// P1-E1: the public retention envelope is a closed Research operation; even
+// actual GC is selected only by native's bounded seven-day/reference policy.
+const retentionCall:any[]=[];
+const retentionEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
+ RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  const native=JSON.parse(String(init.body));retentionCall.push(native);
+  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   status:'completed',quality:'FRESH',warnings:[],
+   result:{schema:'okx.research.retention/v1',operation:native.operation.request.operation.type,
+    side_effects:'none',job_created:false,trading_authority:false}});
+ }})}};
+const invokeRetention=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:396,method:'tools/call',
+  params:{name:'research',arguments:args}})}),retentionEnv,ctx)).json() as any;
+const retentionRead={action:'retention',operation:{type:'inspect',job_id:'a'.repeat(64)}};
+for(const expected of [retentionRead,
+ {action:'retention',operation:{type:'pin',job_id:'a'.repeat(64)}},
+ {action:'retention',operation:{type:'unpin',job_id:'a'.repeat(64)}},
+ {action:'retention',operation:{type:'collect',limit:32,dry_run:true}},
+]){
+ const accepted=await invokeRetention(expected);
+ const native=retentionCall.at(-1);
+ if(accepted.error||accepted.result?.structuredContent?.status!=='completed'||
+    native.operation?.type!=='research'||native.target_owner!=='research'||
+    JSON.stringify(native.operation.request)!==JSON.stringify(expected))
+  throw Error('P1-E1 retention lost strict Research owner or exact native DTO');
+}
+const acceptedRetentionCalls=retentionCall.length;
+for(const invalid of [
+ {...retentionRead,operation:{...retentionRead.operation,job_id:'../engine.sqlite'}},
+ {...retentionRead,operation:{...retentionRead.operation,job_id:'A'.repeat(64)}},
+ {...retentionRead,operation:{...retentionRead.operation,account:'live'}},
+ {action:'retention',operation:{type:'collect',limit:129,dry_run:false}},
+ {action:'retention',operation:{type:'collect',limit:1,dry_run:false,force:true}},
+ {action:'retention',operation:{type:'collect',limit:1,dry_run:false,artifact_ids:['sha256:'+'a'.repeat(64)]}},
+ {action:'retention',operation:{type:'delete',job_id:'a'.repeat(64)}},
+]){
+ const refused=await invokeRetention(invalid);
+ if(refused.error?.code!==-32602||retentionCall.length!==acceptedRetentionCalls)
+  throw Error('P1-E1 malformed retention reached Native');
+}
+console.log('mcp_research_retention_typed_only PASS Research owner exact DTO, seven denials, zero exchange');
+
 // P0 #537: an optional user graph must reach the Native request unchanged.
 // Otherwise different hypotheses can silently reuse the flat market job.
 const graphBase={action:'screen',instruments:['BTC-USDT'],fields:['returns'],
@@ -1014,15 +1057,19 @@ console.log('worker_100_concurrent_readonly_fixture PASS 100 native fixture read
 // normal result budget, so extensions belong behind one-section requests.
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
-   sections:['pin_dataset','strategy_ids','graph_backtest','graph_grid','compare_results',
+   sections:['pin_dataset','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
      'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
-     'economics','source_evidence'],section_count:24,trading_authority:false}],
+     'economics','source_evidence'],section_count:25,trading_authority:false}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
+ ['retention',{schema:'okx.research.capability-section/v1',section:'retention',
+   descriptor:{action:'retention',operations:['inspect','pin','unpin','collect'],
+     collection:'bounded_reachable_expired_only',max_jobs_per_sweep:128,
+     trading_authority:false}}],
  ['portfolio_anchor_transfer',{schema:'okx.research.capability-section/v1',
    section:'portfolio_anchor_transfer',descriptor:{version:'okx.research.spot-portfolio-anchor-transfer/v1',
      targets:[2,4],frozen:true,trading_authority:false}}],

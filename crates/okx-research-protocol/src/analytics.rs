@@ -713,6 +713,7 @@ mod economic_case_contract_tests {
 pub enum ResearchCapabilitySection {
     Overview,
     PinDataset,
+    Retention,
     StrategyIds,
     GraphBacktest,
     GraphGrid,
@@ -736,6 +737,31 @@ pub enum ResearchCapabilitySection {
     Oos,
     Economics,
     SourceEvidence,
+}
+
+/// Explicit, bounded lifecycle control over the Research-owned catalog only.
+/// There is no artifact/path selector, no caller-defined deadline, and no
+/// authority to mutate Engine, account state, or financial SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ResearchRetentionOperation {
+    /// Read a single durable job's retention state and source dependencies.
+    Inspect { job_id: String },
+    /// Preserve a terminal result and its transitive SHA-pinned witnesses.
+    Pin { job_id: String },
+    /// Revert to the standard seven-day deadline; never delete immediately.
+    Unpin { job_id: String },
+    /// Bounded preview by default; execution may collect only expired,
+    /// unreachable Research evidence after the catalog reference fence.
+    Collect {
+        #[serde(default = "default_retention_dry_run")]
+        dry_run: bool,
+        limit: u16,
+    },
+}
+
+fn default_retention_dry_run() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -763,6 +789,9 @@ pub enum ResearchRequest {
     Capabilities {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         section: Option<ResearchCapabilitySection>,
+    },
+    Retention {
+        operation: ResearchRetentionOperation,
     },
     /// P1-C3: bounded Research-owned public closed-candle capture into the
     /// existing immutable SPOT dataset format. Never accepts caller bars.
@@ -2259,6 +2288,12 @@ impl ResearchRequest {
     pub fn valid(&self) -> bool {
         match self {
             Self::Capabilities { .. } => true,
+            Self::Retention { operation } => match operation {
+                ResearchRetentionOperation::Inspect { job_id }
+                | ResearchRetentionOperation::Pin { job_id }
+                | ResearchRetentionOperation::Unpin { job_id } => valid_retention_job(job_id),
+                ResearchRetentionOperation::Collect { limit, .. } => (1..=128).contains(limit),
+            },
             Self::PinDataset { .. } => self.validate_pin_dataset().is_ok(),
             Self::Economics { cases, .. } => {
                 !cases.is_empty()
@@ -2462,11 +2497,105 @@ impl ResearchRequest {
 fn valid_artifact(id: &str) -> bool {
     id.strip_prefix("sha256:").is_some_and(valid_job)
 }
+fn valid_retention_job(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
 fn valid_annotation(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.len() <= max
 }
 fn valid_job(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod retention_contract_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn operation(kind: &str) -> Value {
+        json!({"action":"retention","operation":{
+            "type":kind,"job_id":"a".repeat(64)
+        }})
+    }
+
+    #[test]
+    fn p1e1_retention_wire_is_typed_strict_and_readable() {
+        for kind in ["inspect", "pin", "unpin"] {
+            let json = operation(kind);
+            let parsed: ResearchRequest = serde_json::from_value(json.clone()).unwrap();
+            assert!(parsed.valid(), "{kind}");
+            assert_eq!(serde_json::to_value(parsed).unwrap(), json);
+        }
+        let no_extra = operation("inspect");
+        for (pointer, invalid) in [
+            ("/operation/type", json!("delete")),
+            ("/operation/job_id", json!(42)),
+            ("/action", json!("cleanup")),
+        ] {
+            let mut wire = no_extra.clone();
+            *wire.pointer_mut(pointer).unwrap() = invalid;
+            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{pointer}");
+        }
+        let mut unknown_root = operation("pin");
+        unknown_root["source_path"] = json!("../engine.sqlite");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown_root).is_err());
+        let mut unknown_nested = operation("pin");
+        unknown_nested["operation"]["artifact_id"] = json!("sha256:deadbeef");
+        assert!(serde_json::from_value::<ResearchRequest>(unknown_nested).is_err());
+        for bad_id in [
+            "".to_string(),
+            "a".repeat(63),
+            "A".repeat(64),
+            "g".repeat(64),
+            format!("sha256:{}", "a".repeat(64)),
+        ] {
+            let mut wire = operation("unpin");
+            wire["operation"]["job_id"] = json!(bad_id);
+            assert!(!serde_json::from_value::<ResearchRequest>(wire).unwrap().valid());
+        }
+    }
+
+    #[test]
+    fn p1e1_collect_defaults_to_dry_run_and_rejects_unbounded_or_unknown_controls() {
+        let request = json!({"action":"retention","operation":{"type":"collect","limit":128}});
+        let parsed: ResearchRequest = serde_json::from_value(request).unwrap();
+        assert_eq!(
+            parsed,
+            ResearchRequest::Retention {
+                operation: ResearchRetentionOperation::Collect {
+                    dry_run: true,
+                    limit: 128,
+                },
+            }
+        );
+        assert!(parsed.valid());
+        for limit in [0, 129, 65535] {
+            let wire = json!({"action":"retention","operation":{
+                "type":"collect","dry_run":false,"limit":limit
+            }});
+            assert!(!serde_json::from_value::<ResearchRequest>(wire).unwrap().valid());
+        }
+        for extra in ["path", "before_ms", "artifact_id", "force", "include_engine"] {
+            let mut wire = json!({"action":"retention","operation":{
+                "type":"collect","dry_run":true,"limit":1
+            }});
+            wire["operation"][extra] = json!("forbidden");
+            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{extra}");
+        }
+        let mut wrong_type = json!({"action":"retention","operation":{
+            "type":"collect","dry_run":true,"limit":1
+        }});
+        wrong_type["operation"]["dry_run"] = json!("false");
+        assert!(serde_json::from_value::<ResearchRequest>(wrong_type).is_err());
+        let capabilities = serde_json::from_value::<ResearchRequest>(
+            json!({"action":"capabilities","section":"retention"}),
+        )
+        .unwrap();
+        assert!(capabilities.valid());
+    }
 }
 
 #[cfg(test)]

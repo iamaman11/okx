@@ -72,7 +72,7 @@ check((await fixture("paused_complete")).status==="completed","pause_allows_nati
 // Every durable Research mutation has its own recovery owner. Losing either
 // acknowledgement or response cannot become a retryable source read and must
 // never suggest reconciling an exchange order. No Engine socket is installed.
-for(const action of ["backtest","grid","benchmark","cancel","record_decision"]){
+for(const action of ["backtest","grid","benchmark","cancel","record_decision","retention"]){
  for(const acknowledged of [false,true]){
   const researchGeneration=41;
   const researchAttachment={...attachment,sessionMode:"research_only" as const,
@@ -282,10 +282,10 @@ console.log('runtime_native_owner_and_wss_separation PASS');
  check((await instance.dispatch(req({type:"portfolio",request:{action:"summary"}},"research"))).reason==="RESEARCH_OPERATION_FORBIDDEN","portfolio denied");
  check((await instance.dispatch(req({type:"diagnostics",request:{view:"finance"}},"research"))).reason==="RESEARCH_OPERATION_FORBIDDEN","finance diagnostics denied");
  check((await instance.dispatch(req({type:"research",request:{action:"capabilities"}}))).status==="completed","research reaches session");
- for(const action of ["backtest","grid","cancel","record_decision"]){
+ for(const action of ["backtest","grid","cancel","record_decision","retention"]){
    check((await instance.dispatch(req({type:"research",request:{action}}))).status==="completed",`${action} reaches research session without finance`);
  }
- check(sent.filter(f=>f.type==="request").length===5,"all research requests delivered");
+ check(sent.filter(f=>f.type==="request").length===6,"all research requests delivered");
  check(sent.filter(f=>f.type==="request").every(f=>!("operator_governance" in f)),"no governance delivered");
  await instance.webSocketMessage(ws,JSON.stringify({type:"ping",schema:FRAME_SCHEMA,session_id:stored.sessionId,connection_generation:8,nonce:"stale"}));
  check(closed==="stale generation","stale generation denied");
