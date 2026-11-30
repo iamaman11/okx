@@ -83,6 +83,26 @@ Research-only update/rollback **on the exact accepted installed candidate**.
 The artifact and CI controls above establish CODE paths only; physical Windows
 and user-facing Edge acceptance remain **NOT_PROVEN**.
 
+### Legacy Research manifest inventory gate
+
+Keep the `okx.windows.research-component/v1` and `/v2` validators until a
+read-only inventory proves they are no longer needed by **any installed**
+CONTROL version or retained Research rollback. The current
+`installed-research.json` and `rollback-research.json` pointers use their own
+`okx.host-control.installed-research/v1` schema: they record the accepted
+`run_id`, `artifact_id`, source head/tree and worker SHA-256, **not** the
+original three-file archive manifest version. Their `protocol_version` and
+`storage_version` are not archive schema versions.
+
+For each active/rollback pointer and retained `research/versions/<worker_sha256>`
+image, independently account for the immutable image hash and its accepted
+origin; inspect the matching original artifact's `manifest.json` schema and
+Ready-evidence policy where that origin is available. Include CONTROL's
+installed/rollback compatibility in the inventory. Missing origin artifacts,
+unclassified retained images or uncertain CONTROL compatibility are **NO-GO**
+for removing legacy readers. Inventory alone authorizes no deletion,
+installation, process restart or Edge deployment.
+
 Full Native installation/update must retain all of these checks (Research-only
 component validation follows the distinct three-file rules above):
 

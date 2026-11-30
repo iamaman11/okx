@@ -866,42 +866,20 @@ impl TradeService {
                 "risk_release_state":"NOT_RESERVED",
             })));
         }
-        let plan = loop {
-            match self
-                .plan(
-                    r,
-                    &control,
-                    *operation,
-                    strategy_instance,
-                    instrument,
-                    *side,
-                    sizing,
-                    order,
-                    protection.as_ref(),
-                    until,
-                    true,
-                )
-                .await
-            {
-                Ok(plan) => break plan,
-                Err(reason)
-                    if Instant::now() + Duration::from_millis(100) < until
-                        && reason.retryable_source() =>
-                {
-                    let remaining = until.saturating_duration_since(Instant::now());
-                    let _ = tokio::time::timeout(
-                        remaining,
-                        crate::source_capture::capture_account_sources(
-                            &r.observer,
-                            &r.private_ws,
-                            &r.execution,
-                        ),
-                    )
-                    .await;
-                }
-                Err(reason) => return Err(reason.into_reason()),
-            }
-        };
+        let plan = self
+            .plan_execute_until(
+                r,
+                &control,
+                *operation,
+                strategy_instance,
+                instrument,
+                *side,
+                sizing,
+                order,
+                protection.as_ref(),
+                until,
+            )
+            .await?;
         let id = format!("intent_{}", &body_hash[..32]);
         let client_id = body_hash[..32].to_owned();
         let decision = Decision {
@@ -977,157 +955,9 @@ impl TradeService {
             // E1 staging: persist exactly what the live venue price, fee and
             // conversion sources can prove before requesting central risk.
             // The receipt says UNPROVEN; it cannot authorize the exchange.
-            let rules = self
-                .public_ws
-                .instrument_rules(instrument)
-                .await
-                .ok_or("ENTRY_INSTRUMENT_RULES_UNAVAILABLE")?;
-            // Native SQL PREPARED already exists. Transient LOCAL/NO-SEND
-            // private-GET admission must wait inside this ORIGINAL Execute,
-            // not escape as Err to a caller which might replay the mutation
-            // under the same idempotency key. A sent GET, exchange error or
-            // expired command still fails closed; no POST retry is introduced.
-            let quote_snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
-            let fx = Self::usd_conversion(&quote_snapshot)?;
-            let account = r
-                .execution
-                .account
-                .config_wait(until.saturating_duration_since(Instant::now()))
-                .await
-                .map_err(err)?;
-            let leverage = dec(&r
-                .observer
-                .configured_leverage_until(
-                    instrument,
-                    okx_api::MarginMode::Cross,
-                    if plan.position_side == "long" {
-                        "long"
-                    } else {
-                        "short"
-                    },
-                    until,
-                )
-                .await
-                .map_err(err)?)?;
-            // Read the independently signed fee LAST: the private snapshot,
-            // account config and leverage can be locally rate-admitted for
-            // seconds. Their wait must not age the fee before assessment.
-            // The original caller deadline and exchange timestamp gate still
-            // apply; a truly stale venue tariff continues to fail closed.
-            let fees = r
-                .observer
-                .fee_schedule_until(&rules, until)
-                .await
-                .map_err(err)?;
-            let (entry_cost_proof, rate) = entry_budget::assess_order(
-                &plan,
-                entry_budget::EntryAssessmentSources {
-                    instrument,
-                    order_type: &order.order_type,
-                    rules: &rules,
-                    fees: &fees,
-                    account: &account,
-                    snapshot: &quote_snapshot,
-                    conversion: &fx,
-                    leverage,
-                    verified_uid: &r.configuration.account_key.verified_uid,
-                    observed_at_ms: now(),
-                },
-            )?;
-            let quote = entry_cost_proof.quote.clone();
-            let ceiling = entry_budget::enforced_entry_ceiling(
-                true,
-                true,
-                control
-                    .limits
-                    .max_entry_usd
-                    .as_deref()
-                    .map(dec)
-                    .transpose()?,
-                order.max_entry_usd.as_deref().map(dec).transpose()?,
-            )?
-            .ok_or("ENTRY_ACCOUNT_CAP_MISSING")?;
-            if quote.total_usd > ceiling {
-                return Err("ENTRY_QUOTE_EXCEEDS_ACCOUNT_CAP".into());
-            }
-            if Instant::now() >= until {
-                return Err("COMMAND_EXPIRED".into());
-            }
-            let fee_received_at = jiff::Timestamp::from_str(&fees.source_received_at)
-                .map_err(err)?
-                .as_millisecond();
-            let entry_receipt = okx_trade_execution::EntryQuoteEvidence {
-                schema: "okx.entry-known-quote/v1".into(),
-                account_key: r.configuration.account_key.wire(),
-                installation_id: self.accounts.installation_id().into(),
-                intent_id: prepared.intent_id.clone(),
-                plan_hash: prepared.plan_hash.clone(),
-                policy_revision: prepared.policy_revision,
-                instrument_id: instrument.clone(),
-                quantity: plan.quantity,
-                limit_price: plan.limit_price,
-                contract_value: plan.contract_value,
-                fee_rate: rate,
-                maker_rate: fees.maker_rate.clone(),
-                taker_rate: fees.taker_rate.clone(),
-                fee_level: fees.level.clone(),
-                fee_exchange_at: fees
-                    .exchange_timestamp_ms
-                    .parse::<i64>()
-                    .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?,
-                usd_per_usdt: dec(&fx.usd_per_usdt)?,
-                notional_usdt: quote.notional_usdt,
-                fee_usdt: quote.fee_usdt,
-                total_usdt: quote.total_usdt,
-                total_usd: quote.total_usd,
-                fee_generation: fees.fee_generation.clone(),
-                reference_generation: rules.reference_generation.clone(),
-                fee_received_at,
-                conversion_digest: fx.source_digest.clone(),
-                conversion_received_at: fx.observed_at_ms as i64,
-                observed_at: now(),
-            };
-            // The source-backed assessment above is the only bridge from
-            // authenticated venue/account sources to SQL and RiskBook.
-            // No separate sizing/fee formula or unsupported dimension is
-            // promoted into POST authority here.
-            let verified_entry =
-                entry_budget::reserve_entry_evidence(&entry_cost_proof, &entry_receipt, ceiling)?;
-            let cost_components = entry_cost_proof.verified_fx_and_entry_fees()?;
-            if verified_entry.is_some() != cost_components.is_some() {
-                return Err("ENTRY_PROOF_COMPONENTS_UNVERIFIED".into());
-            }
-            // The native source attestation and its Worker RESERVE upper
-            // must survive a crash together with the same immutable quote.
-            // No admission operation receipt exists for an Unknown cost.
-            let entry_admission = verified_entry
-                .as_ref()
-                .zip(cost_components)
-                .map(|((upper, source_digest), (fx_upper, fixed_upper))| {
-                    let serialized = serde_json::to_vec(&entry_receipt)
-                        .map_err(|_| "ENTRY_ADMISSION_QUOTE_SERIALIZATION_FAILED")?;
-                    Ok::<okx_trade_execution::EntryAdmissionEvidence, String>(
-                        okx_trade_execution::EntryAdmissionEvidence {
-                            schema: "okx.entry-admission/v2".into(),
-                            account_key: entry_receipt.account_key.clone(),
-                            installation_id: entry_receipt.installation_id.clone(),
-                            intent_id: entry_receipt.intent_id.clone(),
-                            plan_hash: entry_receipt.plan_hash.clone(),
-                            quote_digest: format!("{:x}", Sha256::digest(serialized)),
-                            admission_usd_per_usdt: fx_upper,
-                            other_entry_costs_upper_usd: fixed_upper,
-                            entry_upper_usd: *upper,
-                            entry_proof_digest: source_digest.clone(),
-                            observed_at: entry_receipt.observed_at,
-                        },
-                    )
-                })
-                .transpose()?;
-            r.execution
-                .store
-                .bind_entry_evidence(until, entry_receipt, entry_admission)
-                .await
-                .map_err(err)?;
+            let verified_entry = self
+                .bind_real_entry_quote(r, &control, &plan, &prepared, instrument, order, until)
+                .await?;
             // An absent all-in proof is a native decision, not a reason to
             // create a fictitious central RESERVE attempt and send a WSS
             // request with null money. Finish the SQL intent as unsent,
@@ -1341,45 +1171,291 @@ impl TradeService {
             }
         } else {
             // Demo and native-confirmed reductions use the same durable marker; no Real global capacity is minted.
-            let receipt = CentralReceipt {
-                reservation_key: format!("local:{}", id),
-                account_key: r.configuration.account_key.wire(),
-                installation_id: self.accounts.installation_id().into(),
-                instance_id: Some(strategy_instance.clone()),
-                intent_id: id.clone(),
-                plan_hash: prepared.plan_hash.clone(),
-                policy_revision: state.state.revision as i64,
-                receipt_hash: digest(&prepared)?,
-                requested_loss_usd: plan.planned_loss_usd,
-                conversion_digest: digest(&plan)?,
-            };
-            {
-                {
-                    let (owner, account) = r.execution.store.scope();
-
-                    owner
-                        .reserve_local_reduction(until, account.to_owned(), receipt)
-                        .await
-                        .map_err(err)?;
-                    native_send_claim = owner
-                        .claim_local_reduction_send(
-                            until,
-                            account.to_owned(),
-                            prepared.intent_id.clone(),
-                            prepared.plan_hash.clone(),
-                            prepared.policy_revision,
-                        )
-                        .await
-                        .map_err(err)?;
-                    if native_send_claim.is_none() {
-                        return Ok(uncertain(
-                            &prepared.intent_id,
-                            "NATIVE_REDUCTION_POST_ALREADY_CLAIMED_NO_RESEND",
-                        ));
-                    }
-                }
+            native_send_claim = self
+                .claim_local_reduction_send(
+                    r,
+                    &state,
+                    &plan,
+                    &prepared,
+                    strategy_instance,
+                    &id,
+                    until,
+                )
+                .await?;
+            if native_send_claim.is_none() {
+                return Ok(uncertain(
+                    &prepared.intent_id,
+                    "NATIVE_REDUCTION_POST_ALREADY_CLAIMED_NO_RESEND",
+                ));
             }
         }
+        let result = self
+            .send_committed_venue_order(
+                r,
+                &state,
+                &plan,
+                &prepared,
+                instrument,
+                order,
+                *side,
+                increase,
+                until,
+                &client_id,
+                post_held_selected.as_ref(),
+                native_send_claim,
+            )
+            .await?;
+
+        drop(_new_risk_admission);
+        drop(_capacity);
+        self.finish_execute_outcome(r, &id, &client_id, result, central)
+            .await
+    }
+    // A transient source capture may be retried only inside the original
+    // admission deadline. This phase cannot prepare SQL, reserve risk or POST.
+    #[allow(clippy::too_many_arguments)] // The typed Execute fields are one admission command.
+    async fn plan_execute_until(
+        &self,
+        r: &AccountResources,
+        control: &AccountControl,
+        operation: TradeOperation,
+        strategy_instance: &str,
+        instrument: &str,
+        side: PositionSide,
+        sizing: &Sizing,
+        order: &OrderConstraints,
+        protection: Option<&Protection>,
+        until: Instant,
+    ) -> Result<IntentPlan, String> {
+        loop {
+            match self
+                .plan(
+                    r,
+                    control,
+                    operation,
+                    strategy_instance,
+                    instrument,
+                    side,
+                    sizing,
+                    order,
+                    protection,
+                    until,
+                    true,
+                )
+                .await
+            {
+                Ok(plan) => return Ok(plan),
+                Err(reason)
+                    if Instant::now() + Duration::from_millis(100) < until
+                        && reason.retryable_source() =>
+                {
+                    let remaining = until.saturating_duration_since(Instant::now());
+                    let _ = tokio::time::timeout(
+                        remaining,
+                        crate::source_capture::capture_account_sources(
+                            &r.observer,
+                            &r.private_ws,
+                            &r.execution,
+                        ),
+                    )
+                    .await;
+                }
+                Err(reason) => return Err(reason.into_reason()),
+            }
+        }
+    }
+
+    // PREPARED is already durable when this phase starts. Only native,
+    // authenticated price/fee/funds sources may produce the immutable quote
+    // and the corresponding verified USD reservation upper. An incomplete
+    // cost proof is persisted as Unknown (not zero), and the caller must
+    // terminate the SQL intent as unsent before attempting central RESERVE.
+    #[allow(clippy::too_many_arguments)] // The quote binds one original Execute request.
+    async fn bind_real_entry_quote(
+        &self,
+        r: &AccountResources,
+        control: &AccountControl,
+        plan: &IntentPlan,
+        prepared: &StoredIntent,
+        instrument: &str,
+        order: &OrderConstraints,
+        until: Instant,
+    ) -> Result<Option<(Decimal, String)>, String> {
+        let rules = self
+            .public_ws
+            .instrument_rules(instrument)
+            .await
+            .ok_or("ENTRY_INSTRUMENT_RULES_UNAVAILABLE")?;
+        // Native SQL PREPARED already exists. Transient LOCAL/NO-SEND
+        // private-GET admission must wait inside this ORIGINAL Execute,
+        // not escape as Err to a caller which might replay the mutation
+        // under the same idempotency key. A sent GET, exchange error or
+        // expired command still fails closed; no POST retry is introduced.
+        let quote_snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
+        let fx = Self::usd_conversion(&quote_snapshot)?;
+        let account = r
+            .execution
+            .account
+            .config_wait(until.saturating_duration_since(Instant::now()))
+            .await
+            .map_err(err)?;
+        let leverage = dec(&r
+            .observer
+            .configured_leverage_until(
+                instrument,
+                okx_api::MarginMode::Cross,
+                if plan.position_side == "long" {
+                    "long"
+                } else {
+                    "short"
+                },
+                until,
+            )
+            .await
+            .map_err(err)?)?;
+        // Read the independently signed fee LAST: the private snapshot,
+        // account config and leverage can be locally rate-admitted for
+        // seconds. Their wait must not age the fee before assessment.
+        // The original caller deadline and exchange timestamp gate still
+        // apply; a truly stale venue tariff continues to fail closed.
+        let fees = r
+            .observer
+            .fee_schedule_until(&rules, until)
+            .await
+            .map_err(err)?;
+        let (entry_cost_proof, rate) = entry_budget::assess_order(
+            plan,
+            entry_budget::EntryAssessmentSources {
+                instrument,
+                order_type: &order.order_type,
+                rules: &rules,
+                fees: &fees,
+                account: &account,
+                snapshot: &quote_snapshot,
+                conversion: &fx,
+                leverage,
+                verified_uid: &r.configuration.account_key.verified_uid,
+                observed_at_ms: now(),
+            },
+        )?;
+        let quote = entry_cost_proof.quote.clone();
+        let ceiling = entry_budget::enforced_entry_ceiling(
+            true,
+            true,
+            control
+                .limits
+                .max_entry_usd
+                .as_deref()
+                .map(dec)
+                .transpose()?,
+            order.max_entry_usd.as_deref().map(dec).transpose()?,
+        )?
+        .ok_or("ENTRY_ACCOUNT_CAP_MISSING")?;
+        if quote.total_usd > ceiling {
+            return Err("ENTRY_QUOTE_EXCEEDS_ACCOUNT_CAP".into());
+        }
+        if Instant::now() >= until {
+            return Err("COMMAND_EXPIRED".into());
+        }
+        let fee_received_at = jiff::Timestamp::from_str(&fees.source_received_at)
+            .map_err(err)?
+            .as_millisecond();
+        let entry_receipt = okx_trade_execution::EntryQuoteEvidence {
+            schema: "okx.entry-known-quote/v1".into(),
+            account_key: r.configuration.account_key.wire(),
+            installation_id: self.accounts.installation_id().into(),
+            intent_id: prepared.intent_id.clone(),
+            plan_hash: prepared.plan_hash.clone(),
+            policy_revision: prepared.policy_revision,
+            instrument_id: instrument.to_owned(),
+            quantity: plan.quantity,
+            limit_price: plan.limit_price,
+            contract_value: plan.contract_value,
+            fee_rate: rate,
+            maker_rate: fees.maker_rate.clone(),
+            taker_rate: fees.taker_rate.clone(),
+            fee_level: fees.level.clone(),
+            fee_exchange_at: fees
+                .exchange_timestamp_ms
+                .parse::<i64>()
+                .map_err(|_| "ENTRY_FEE_EXCHANGE_TIME_INVALID")?,
+            usd_per_usdt: dec(&fx.usd_per_usdt)?,
+            notional_usdt: quote.notional_usdt,
+            fee_usdt: quote.fee_usdt,
+            total_usdt: quote.total_usdt,
+            total_usd: quote.total_usd,
+            fee_generation: fees.fee_generation.clone(),
+            reference_generation: rules.reference_generation.clone(),
+            fee_received_at,
+            conversion_digest: fx.source_digest.clone(),
+            conversion_received_at: fx.observed_at_ms as i64,
+            observed_at: now(),
+        };
+        // The source-backed assessment above is the only bridge from
+        // authenticated venue/account sources to SQL and RiskBook.
+        // No separate sizing/fee formula or unsupported dimension is
+        // promoted into POST authority here.
+        let verified_entry =
+            entry_budget::reserve_entry_evidence(&entry_cost_proof, &entry_receipt, ceiling)?;
+        let cost_components = entry_cost_proof.verified_fx_and_entry_fees()?;
+        if verified_entry.is_some() != cost_components.is_some() {
+            return Err("ENTRY_PROOF_COMPONENTS_UNVERIFIED".into());
+        }
+        // The native source attestation and its Worker RESERVE upper
+        // must survive a crash together with the same immutable quote.
+        // No admission operation receipt exists for an Unknown cost.
+        let entry_admission = verified_entry
+            .as_ref()
+            .zip(cost_components)
+            .map(|((upper, source_digest), (fx_upper, fixed_upper))| {
+                let serialized = serde_json::to_vec(&entry_receipt)
+                    .map_err(|_| "ENTRY_ADMISSION_QUOTE_SERIALIZATION_FAILED")?;
+                Ok::<okx_trade_execution::EntryAdmissionEvidence, String>(
+                    okx_trade_execution::EntryAdmissionEvidence {
+                        schema: "okx.entry-admission/v2".into(),
+                        account_key: entry_receipt.account_key.clone(),
+                        installation_id: entry_receipt.installation_id.clone(),
+                        intent_id: entry_receipt.intent_id.clone(),
+                        plan_hash: entry_receipt.plan_hash.clone(),
+                        quote_digest: format!("{:x}", Sha256::digest(serialized)),
+                        admission_usd_per_usdt: fx_upper,
+                        other_entry_costs_upper_usd: fixed_upper,
+                        entry_upper_usd: *upper,
+                        entry_proof_digest: source_digest.clone(),
+                        observed_at: entry_receipt.observed_at,
+                    },
+                )
+            })
+            .transpose()?;
+        r.execution
+            .store
+            .bind_entry_evidence(until, entry_receipt, entry_admission)
+            .await
+            .map_err(err)?;
+        Ok(verified_entry)
+    }
+
+    // Final native source and governance fence before the one and only venue
+    // POST. The one-shot CommittedVenueSend is moved into the existing native
+    // finance owner, never copied or manufactured by this phase. The Real
+    // selected-account snapshot comes from strictly after HELD; reductions
+    // instead re-read their own authenticated account witness.
+    #[allow(clippy::too_many_arguments)] // Source identity and claim belong to one immutable SQL intent.
+    async fn send_committed_venue_order(
+        &self,
+        r: &AccountResources,
+        state: &CentralGovernanceSnapshot,
+        plan: &IntentPlan,
+        prepared: &StoredIntent,
+        instrument: &str,
+        order: &OrderConstraints,
+        side: PositionSide,
+        increase: bool,
+        until: Instant,
+        client_id: &str,
+        post_held_selected: Option<&PostHeldSelected>,
+        native_send_claim: Option<okx_trade_execution::CommittedVenueSend>,
+    ) -> Result<Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>, String> {
         let revision = self
             .governance
             .read()
@@ -1443,9 +1519,7 @@ impl TradeService {
             && r.configuration.account_key.environment
                 == okx_ipc_contracts::accounts::Environment::Real
         {
-            let witness = post_held_selected
-                .as_ref()
-                .ok_or("POST_HELD_SELECTED_WITNESS_MISSING")?;
+            let witness = post_held_selected.ok_or("POST_HELD_SELECTED_WITNESS_MISSING")?;
             verify_post_held_selected(
                 witness,
                 &r.configuration.account_key.wire(),
@@ -1480,9 +1554,9 @@ impl TradeService {
         }
         let net_mode = post_snapshot.position_mode == "net_mode";
         let venue = PlaceOrderRequest {
-            instrument_id: instrument.clone(),
+            instrument_id: instrument.to_owned(),
             trade_mode: ApiTradeMode::Cross,
-            client_order_id: client_id,
+            client_order_id: client_id.to_owned(),
             side: if plan.side == "buy" {
                 ApiOrderSide::Buy
             } else {
@@ -1490,7 +1564,7 @@ impl TradeService {
             },
             position_side: if net_mode {
                 ApiPositionSide::Net
-            } else if *side == PositionSide::Long {
+            } else if side == PositionSide::Long {
                 ApiPositionSide::Long
             } else {
                 ApiPositionSide::Short
@@ -1530,34 +1604,42 @@ impl TradeService {
                 .await
                 .map_err(err)
         };
-        let result = if let Some(claim) = native_send_claim {
+        if let Some(claim) = native_send_claim {
             let owner = self.risk.finance_owner();
             submission::post_committed_native(
                 &owner,
                 self.accounts.installation_id(),
                 &r.configuration.account_key.wire(),
-                &prepared,
+                prepared,
                 claim,
                 until,
                 send,
             )
-            .await?
+            .await
         } else {
-            {
-                return Err("NATIVE_SEND_CLAIM_MISSING_NO_POST".into());
-            }
-        };
+            Err("NATIVE_SEND_CLAIM_MISSING_NO_POST".into())
+        }
+    }
 
-        drop(_new_risk_admission);
-        drop(_capacity);
+    // POST acknowledgment is not a retry grant. Persist the exact bound
+    // outcome first; only an independently verified acceptance can advance
+    // through Status. In particular a missing/mismatched ack remains UNKNOWN.
+    async fn finish_execute_outcome(
+        &self,
+        r: &Arc<AccountResources>,
+        id: &str,
+        client_order_id: &str,
+        result: Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>,
+        central: Option<RiskResult>,
+    ) -> Result<Value, String> {
         match result {
-            Some(response) => match place_ack_verdict(&response, &venue.client_order_id) {
+            Some(response) => match place_ack_verdict(&response, client_order_id) {
                 PlaceAckVerdict::Accepted => {
                     let order_id = response.data[0].order_id.clone();
                     self.record_execute_outcome(
                         r,
                         okx_trade_execution::IntentOutcome {
-                            intent_id: id.clone(),
+                            intent_id: id.to_owned(),
                             state: IntentState::Acknowledged,
                             exchange_order_id: Some(order_id),
                             evidence: "exchange-ack".into(),
@@ -1565,13 +1647,13 @@ impl TradeService {
                         },
                     )
                     .await?;
-                    self.status_intent(r, &id, None).await
+                    self.status_intent(r, id, None).await
                 }
                 PlaceAckVerdict::ExplicitRejected => {
                     self.record_execute_outcome(
                         r,
                         okx_trade_execution::IntentOutcome {
-                            intent_id: id.clone(),
+                            intent_id: id.to_owned(),
                             state: IntentState::Rejected,
                             exchange_order_id: None,
                             evidence: "exchange-explicit-rejection".into(),
@@ -1589,7 +1671,7 @@ impl TradeService {
                     self.record_execute_outcome(
                         r,
                         okx_trade_execution::IntentOutcome {
-                            intent_id: id.clone(),
+                            intent_id: id.to_owned(),
                             state: IntentState::Unknown,
                             exchange_order_id: None,
                             evidence: "exchange-ack-unverified".into(),
@@ -1597,12 +1679,56 @@ impl TradeService {
                         },
                     )
                     .await?;
-                    Ok(uncertain(&id, "EXCHANGE_ACK_UNVERIFIED_NO_REPOST"))
+                    Ok(uncertain(id, "EXCHANGE_ACK_UNVERIFIED_NO_REPOST"))
                 }
             },
-            None => Ok(uncertain(&id, "EXCHANGE_POST_OUTCOME_UNKNOWN")),
+            None => Ok(uncertain(id, "EXCHANGE_POST_OUTCOME_UNKNOWN")),
         }
     }
+
+    // The SQL owner alone owns the durable reduction marker and its one-time
+    // POST claim. Never manufacture a second grant if the existing claim was
+    // consumed or its outcome cannot be proven.
+    #[allow(clippy::too_many_arguments)] // All fields are bound to one SQL intent.
+    async fn claim_local_reduction_send(
+        &self,
+        r: &AccountResources,
+        state: &CentralGovernanceSnapshot,
+        plan: &IntentPlan,
+        prepared: &StoredIntent,
+        strategy_instance: &str,
+        id: &str,
+        until: Instant,
+    ) -> Result<Option<okx_trade_execution::CommittedVenueSend>, String> {
+        let receipt = CentralReceipt {
+            reservation_key: format!("local:{}", id),
+            account_key: r.configuration.account_key.wire(),
+            installation_id: self.accounts.installation_id().into(),
+            instance_id: Some(strategy_instance.to_owned()),
+            intent_id: id.to_owned(),
+            plan_hash: prepared.plan_hash.clone(),
+            policy_revision: state.state.revision as i64,
+            receipt_hash: digest(prepared)?,
+            requested_loss_usd: plan.planned_loss_usd,
+            conversion_digest: digest(plan)?,
+        };
+        let (owner, account) = r.execution.store.scope();
+        owner
+            .reserve_local_reduction(until, account.to_owned(), receipt)
+            .await
+            .map_err(err)?;
+        owner
+            .claim_local_reduction_send(
+                until,
+                account.to_owned(),
+                prepared.intent_id.clone(),
+                prepared.plan_hash.clone(),
+                prepared.policy_revision,
+            )
+            .await
+            .map_err(err)
+    }
+
     async fn record_execute_outcome(
         &self,
         resource: &AccountResources,

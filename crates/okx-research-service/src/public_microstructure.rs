@@ -1,9 +1,12 @@
 //! Standalone public REST book. This is observational evidence, not a WS trading book.
 use crate::independent_source::{IndependentOkxPublicSource, one};
-use okx_research_domain::observation_model::BookLevel;
+use okx_research_domain::observation_model::{
+    BookLevel, FundingState, IndexPriceState, MarkPriceState, OpenInterestState,
+};
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BOOK_PATH: &str = "/api/v5/market/books";
@@ -56,6 +59,45 @@ struct RestBook {
     asks: Vec<[String; 4]>,
     bids: Vec<[String; 4]>,
     ts: String,
+}
+
+// The REST fallback and contiguous WS snapshot share one finite business-result
+// contract. Optional source/evidence are omitted on WS; the other optional
+// fields are explicitly null when the REST snapshot cannot establish them.
+#[derive(Serialize)]
+struct MicrostructureResult<'a> {
+    schema: &'static str,
+    instrument: &'a str,
+    quality: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<&'static str>,
+    reference_generation: Option<&'a str>,
+    generation: Option<u64>,
+    book_sequence: Option<i64>,
+    book_exchange_timestamp_ms: Cow<'a, str>,
+    spread_bps: String,
+    asks: Vec<BookLevel>,
+    bids: Vec<BookLevel>,
+    sweep: Option<SweepEstimate<'a>>,
+    mark_price: Option<&'a MarkPriceState>,
+    index_price: Option<&'a IndexPriceState>,
+    funding: Option<&'a FundingState>,
+    open_interest: Option<&'a OpenInterestState>,
+}
+
+#[derive(Serialize)]
+struct SweepEstimate<'a> {
+    size_contracts: &'a str,
+    buy_vwap: String,
+    sell_vwap: String,
+    buy_impact_bps: String,
+    sell_impact_bps: String,
+}
+
+fn wire_result(result: MicrostructureResult<'_>) -> Result<Value, String> {
+    serde_json::to_value(result).map_err(|_| "MICROSTRUCTURE_RESULT_INVALID".to_owned())
 }
 
 fn side(
@@ -136,32 +178,32 @@ fn summarize(
             .map(|(_, _, level)| level.clone())
             .collect::<Vec<_>>()
     };
-    Ok(json!({
-        "schema": "okx.market.microstructure/v1",
-        "instrument": instrument,
-        "quality": "degraded",
-        "source": "okx_public_rest_snapshot",
-        "evidence": "standalone_snapshot_not_contiguous_ws",
-        "reference_generation": null,
-        "generation": null,
-        "book_sequence": null,
-        "book_exchange_timestamp_ms": ts.to_string(),
-        "spread_bps": spread,
-        "asks": levels(&asks),
-        "bids": levels(&bids),
-        "sweep": sweep_result,
-        "mark_price": null,
-        "index_price": null,
-        "funding": null,
-        "open_interest": null,
-    }))
+    wire_result(MicrostructureResult {
+        schema: "okx.market.microstructure/v1",
+        instrument,
+        quality: "degraded",
+        source: Some("okx_public_rest_snapshot"),
+        evidence: Some("standalone_snapshot_not_contiguous_ws"),
+        reference_generation: None,
+        generation: None,
+        book_sequence: None,
+        book_exchange_timestamp_ms: Cow::Owned(ts.to_string()),
+        spread_bps: spread,
+        asks: levels(&asks),
+        bids: levels(&bids),
+        sweep: sweep_result,
+        mark_price: None,
+        index_price: None,
+        funding: None,
+        open_interest: None,
+    })
 }
 
-fn calculate(
+fn calculate<'a>(
     asks: &[(Decimal, Decimal, BookLevel)],
     bids: &[(Decimal, Decimal, BookLevel)],
-    size: Option<&str>,
-) -> Result<(String, Option<Value>), String> {
+    size: Option<&'a str>,
+) -> Result<(String, Option<SweepEstimate<'a>>), String> {
     let ask = asks[0].0;
     let bid = bids[0].0;
     if ask <= bid {
@@ -186,13 +228,13 @@ fn calculate(
                     .map(|value| value.normalize().to_string())
                     .ok_or("BOOK_OVERFLOW")
             };
-            Ok::<_, String>(json!({
-                "size_contracts": size,
-                "buy_vwap": buy.normalize().to_string(),
-                "sell_vwap": sell.normalize().to_string(),
-                "buy_impact_bps": impact(buy - ask, ask)?,
-                "sell_impact_bps": impact(bid - sell, bid)?,
-            }))
+            Ok::<_, String>(SweepEstimate {
+                size_contracts: size,
+                buy_vwap: buy.normalize().to_string(),
+                sell_vwap: sell.normalize().to_string(),
+                buy_impact_bps: impact(buy - ask, ask)?,
+                sell_impact_bps: impact(bid - sell, bid)?,
+            })
         })
         .transpose()?;
     Ok((spread, sweep_result))
@@ -246,30 +288,213 @@ pub(crate) fn websocket_microstructure(
             .map(|(_, _, level)| level.clone())
             .collect::<Vec<_>>()
     };
-    Ok(json!({
-        "schema": "okx.market.microstructure/v1",
-        "instrument": snapshot.market.instrument_id,
-        "quality": "complete",
-        "reference_generation": snapshot.market.reference_generation,
-        "generation": snapshot.generation,
-        "book_sequence": snapshot.book_sequence,
-        "book_exchange_timestamp_ms": snapshot.book_exchange_timestamp_ms,
-        "spread_bps": spread,
-        "asks": levels(&asks),
-        "bids": levels(&bids),
-        "sweep": sweep_result,
-        "mark_price": snapshot.market.mark_price,
-        "index_price": snapshot.market.index_price,
-        "funding": snapshot.market.funding,
-        "open_interest": snapshot.market.open_interest,
-    }))
+    wire_result(MicrostructureResult {
+        schema: "okx.market.microstructure/v1",
+        instrument: &snapshot.market.instrument_id,
+        quality: "complete",
+        source: None,
+        evidence: None,
+        reference_generation: Some(&snapshot.market.reference_generation),
+        generation: Some(snapshot.generation),
+        book_sequence: Some(snapshot.book_sequence),
+        book_exchange_timestamp_ms: Cow::Borrowed(&snapshot.book_exchange_timestamp_ms),
+        spread_bps: spread,
+        asks: levels(&asks),
+        bids: levels(&bids),
+        sweep: sweep_result,
+        mark_price: Some(&snapshot.market.mark_price),
+        index_price: Some(&snapshot.market.index_price),
+        funding: snapshot.market.funding.as_ref(),
+        open_interest: Some(&snapshot.market.open_interest),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use okx_research_domain::observation_model::{
+        FundingState, IndexPriceState, InstrumentType, MarkPriceState, MarketSnapshot,
+        OpenInterestState, TickerState,
+    };
+    use serde_json::json;
+
     fn fixture() -> Vec<u8> {
         br#"{"code":"0","data":[{"ts":"10000","asks":[["101","2","0","1"],["102","2","0","1"]],"bids":[["99","2","0","1"],["98","2","0","1"]]}]}"#.to_vec()
+    }
+
+    fn levels(ascending: bool) -> Vec<BookLevel> {
+        let prices = if ascending {
+            ["101", "102"]
+        } else {
+            ["99", "98"]
+        };
+        prices
+            .into_iter()
+            .map(|price| BookLevel {
+                price: price.to_owned(),
+                size: "2".into(),
+                order_count: Some("1".into()),
+            })
+            .collect()
+    }
+
+    fn ws_fixture() -> crate::public_ws::Snapshot {
+        crate::public_ws::Snapshot {
+            market: MarketSnapshot {
+                schema: "okx.market.snapshot/v1".into(),
+                instrument_id: "BTC-USDT-SWAP".into(),
+                instrument_type: InstrumentType::Swap,
+                underlying: "BTC-USDT".into(),
+                reference_generation: "ref-generation".into(),
+                market_generation: "market-generation".into(),
+                source_received_at: "2026-11-30T00:00:00Z".into(),
+                ticker: TickerState {
+                    last: "100".into(),
+                    last_size: "1".into(),
+                    best_ask: "101".into(),
+                    best_ask_size: "2".into(),
+                    best_bid: "99".into(),
+                    best_bid_size: "2".into(),
+                    open_24h: None,
+                    high_24h: None,
+                    low_24h: None,
+                    volume_currency_24h: None,
+                    volume_24h: None,
+                    exchange_timestamp_ms: "10000".into(),
+                },
+                mark_price: MarkPriceState {
+                    price: "100".into(),
+                    exchange_timestamp_ms: "10000".into(),
+                },
+                index_price: IndexPriceState {
+                    index_id: "BTC-USDT".into(),
+                    price: "100".into(),
+                    exchange_timestamp_ms: "10000".into(),
+                },
+                funding: Some(FundingState {
+                    rate: "0.0001".into(),
+                    funding_time_ms: "10000".into(),
+                    next_funding_time_ms: "20000".into(),
+                    premium: None,
+                    min_rate: None,
+                    max_rate: None,
+                    exchange_timestamp_ms: "10000".into(),
+                }),
+                open_interest: OpenInterestState {
+                    contracts: "10".into(),
+                    currency: None,
+                    usd: None,
+                    exchange_timestamp_ms: "10000".into(),
+                },
+            },
+            asks: levels(true),
+            bids: levels(false),
+            generation: 7,
+            book_sequence: 11,
+            book_exchange_timestamp_ms: "10000".into(),
+        }
+    }
+
+    #[test]
+    fn rest_business_dto_preserves_full_nullable_wire_shape() {
+        let value = summarize(&fixture(), "BTC-USDT-SWAP", Some("1"), 10000).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "schema": "okx.market.microstructure/v1",
+                "instrument": "BTC-USDT-SWAP",
+                "quality": "degraded",
+                "source": "okx_public_rest_snapshot",
+                "evidence": "standalone_snapshot_not_contiguous_ws",
+                "reference_generation": null,
+                "generation": null,
+                "book_sequence": null,
+                "book_exchange_timestamp_ms": "10000",
+                "spread_bps": "200",
+                "asks": [
+                    {"price":"101","size":"2","order_count":"1"},
+                    {"price":"102","size":"2","order_count":"1"}
+                ],
+                "bids": [
+                    {"price":"99","size":"2","order_count":"1"},
+                    {"price":"98","size":"2","order_count":"1"}
+                ],
+                "sweep": {
+                    "size_contracts": "1",
+                    "buy_vwap": "101",
+                    "sell_vwap": "99",
+                    "buy_impact_bps": "0",
+                    "sell_impact_bps": "0"
+                },
+                "mark_price": null,
+                "index_price": null,
+                "funding": null,
+                "open_interest": null
+            })
+        );
+        let without_sweep = summarize(&fixture(), "BTC-USDT-SWAP", None, 10000).unwrap();
+        assert!(without_sweep.as_object().unwrap().contains_key("sweep"));
+        assert!(without_sweep["sweep"].is_null());
+    }
+
+    #[test]
+    fn websocket_business_dto_preserves_full_wire_and_missing_source_fields() {
+        let result = websocket_microstructure(&ws_fixture(), Some("1")).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "schema": "okx.market.microstructure/v1",
+                "instrument": "BTC-USDT-SWAP",
+                "quality": "complete",
+                "reference_generation": "ref-generation",
+                "generation": 7,
+                "book_sequence": 11,
+                "book_exchange_timestamp_ms": "10000",
+                "spread_bps": "200",
+                "asks": [
+                    {"price":"101","size":"2","order_count":"1"},
+                    {"price":"102","size":"2","order_count":"1"}
+                ],
+                "bids": [
+                    {"price":"99","size":"2","order_count":"1"},
+                    {"price":"98","size":"2","order_count":"1"}
+                ],
+                "sweep": {
+                    "size_contracts": "1",
+                    "buy_vwap": "101",
+                    "sell_vwap": "99",
+                    "buy_impact_bps": "0",
+                    "sell_impact_bps": "0"
+                },
+                "mark_price": {"price":"100","exchange_timestamp_ms":"10000"},
+                "index_price": {"index_id":"BTC-USDT","price":"100","exchange_timestamp_ms":"10000"},
+                "funding": {
+                    "rate":"0.0001","funding_time_ms":"10000","next_funding_time_ms":"20000",
+                    "premium":null,"min_rate":null,"max_rate":null,"exchange_timestamp_ms":"10000"
+                },
+                "open_interest": {
+                    "contracts":"10","currency":null,"usd":null,"exchange_timestamp_ms":"10000"
+                }
+            })
+        );
+        assert!(result.get("source").is_none());
+        assert!(result.get("evidence").is_none());
+    }
+
+    #[test]
+    fn ws_dto_rejects_broken_books_before_encoding() {
+        let mut broken = ws_fixture();
+        broken.bids[0].price = "101".into();
+        assert_eq!(
+            websocket_microstructure(&broken, None).unwrap_err(),
+            "BOOK_SPREAD_INVALID"
+        );
+        let mut broken = ws_fixture();
+        broken.asks[1].size = "0".into();
+        assert_eq!(
+            websocket_microstructure(&broken, None).unwrap_err(),
+            "BOOK_LEVEL_INVALID"
+        );
     }
     #[test]
     fn standalone_snapshot_and_sweep_are_honest() {

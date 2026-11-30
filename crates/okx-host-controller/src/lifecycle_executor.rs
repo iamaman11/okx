@@ -75,6 +75,26 @@ struct WorkspaceStatusDetails {
     changes_truncated: bool,
 }
 
+/// Native identity is an operation-specific immutable public projection.
+/// Strict native validation precedes the JSON `HostControlResult.details` boundary.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum IdentityDisposition {
+    Existing,
+    Created,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct IdentityInitializationDetails {
+    disposition: IdentityDisposition,
+    identity: NativeAgentIdentity,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct AgentIdentityDetails {
+    identity: NativeAgentIdentity,
+}
+
 #[derive(Debug, serde::Serialize)]
 struct ReleaseParity {
     schema: &'static str,
@@ -135,18 +155,26 @@ struct RuntimeDiagnostics {
 #[derive(serde::Serialize)]
 struct TransportStatusDetails {
     host: ControlStatusDetails,
-    identity: Value,
+    identity: NativeAgentIdentity,
     autostart: Value,
     controller_update: Value,
     controller_capabilities: Value,
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct NativeAgentIdentity {
     schema: String,
     key_id: String,
     public_key: String,
+}
+
+impl NativeAgentIdentity {
+    fn verified(&self) -> bool {
+        self.schema == "okx.agent.identity/v1"
+            && self.key_id == "agent-key-1"
+            && !self.public_key.is_empty()
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -161,19 +189,16 @@ enum NativeIdentityProbe {
     Missing { schema: String },
 }
 
-fn parse_identity_probe(bytes: &[u8]) -> HostControlResult<Option<Value>> {
+fn parse_identity_probe(bytes: &[u8]) -> HostControlResult<Option<NativeAgentIdentity>> {
     let probe: NativeIdentityProbe = serde_json::from_slice(bytes).map_err(|_| {
         HostControlError::ArtifactVerification("native identity probe response invalid")
     })?;
     match probe {
         NativeIdentityProbe::Missing { schema } if schema == IDENTITY_PROBE_SCHEMA_V1 => Ok(None),
         NativeIdentityProbe::Present { schema, identity }
-            if schema == IDENTITY_PROBE_SCHEMA_V1
-                && identity.schema == "okx.agent.identity/v1"
-                && identity.key_id == "agent-key-1"
-                && !identity.public_key.is_empty() =>
+            if schema == IDENTITY_PROBE_SCHEMA_V1 && identity.verified() =>
         {
-            Ok(Some(serde_json::to_value(identity)?))
+            Ok(Some(identity))
         }
         _ => Err(HostControlError::ArtifactVerification(
             "native identity probe response invalid",
@@ -941,10 +966,10 @@ impl HostExecutor {
             NATIVE_IDENTITY_TIMEOUT,
         )?;
         if let Some(identity) = parse_identity_probe(&probe)? {
-            return Ok(json!({
-                "disposition": "EXISTING",
-                "identity": identity
-            }));
+            return Ok(serde_json::to_value(IdentityInitializationDetails {
+                disposition: IdentityDisposition::Existing,
+                identity,
+            })?);
         }
 
         // Only a verified MISSING probe can create a key. After the native
@@ -956,23 +981,20 @@ impl HostExecutor {
         .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
         let identity: NativeAgentIdentity = serde_json::from_slice(&output)
             .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
-        if identity.schema != "okx.agent.identity/v1"
-            || identity.key_id != "agent-key-1"
-            || identity.public_key.is_empty()
-        {
+        if !identity.verified() {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
 
-        Ok(json!({
-            "disposition": "CREATED",
-            "identity": identity
-        }))
+        Ok(serde_json::to_value(IdentityInitializationDetails {
+            disposition: IdentityDisposition::Created,
+            identity,
+        })?)
     }
 
     fn agent_identity(&mut self) -> HostControlResult<Value> {
-        Ok(json!({
-            "identity": self.read_agent_identity()?
-        }))
+        Ok(serde_json::to_value(AgentIdentityDetails {
+            identity: self.read_agent_identity()?,
+        })?)
     }
 
     fn bootstrap_agent_github_token(&mut self) -> HostControlResult<Value> {
@@ -1323,13 +1345,19 @@ impl HostExecutor {
         })?)
     }
 
-    fn read_agent_identity(&self) -> HostControlResult<Value> {
+    fn read_agent_identity(&self) -> HostControlResult<NativeAgentIdentity> {
         self.require_agent_binary()?;
         let output = bounded_native_identity_output(
             self.agent_command().arg("identity"),
             NATIVE_IDENTITY_TIMEOUT,
         )?;
-        Ok(serde_json::from_slice(&output)?)
+        let identity: NativeAgentIdentity = serde_json::from_slice(&output)?;
+        if !identity.verified() {
+            return Err(HostControlError::ArtifactVerification(
+                "native identity response invalid",
+            ));
+        }
+        Ok(identity)
     }
 
     fn agent_command(&self) -> Command {
@@ -2493,6 +2521,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identity_operation_receipts_preserve_exact_public_wire() {
+        let identity = NativeAgentIdentity {
+            schema: "okx.agent.identity/v1".into(),
+            key_id: "agent-key-1".into(),
+            public_key: "base64-public".into(),
+        };
+        let existing = serde_json::to_value(IdentityInitializationDetails {
+            disposition: IdentityDisposition::Existing,
+            identity,
+        })
+        .unwrap();
+        assert_eq!(
+            existing,
+            json!({"disposition":"EXISTING","identity":{
+                "schema":"okx.agent.identity/v1","key_id":"agent-key-1",
+                "public_key":"base64-public"
+            }})
+        );
+        assert!(existing["identity"].get("private_key").is_none());
+        assert!(existing.get("pid").is_none());
+
+        let created = serde_json::to_value(IdentityInitializationDetails {
+            disposition: IdentityDisposition::Created,
+            identity: serde_json::from_value(existing["identity"].clone()).unwrap(),
+        })
+        .unwrap();
+        assert_eq!(created["disposition"], "CREATED");
+        assert_eq!(created["identity"], existing["identity"]);
+
+        let read = serde_json::to_value(AgentIdentityDetails {
+            identity: serde_json::from_value(existing["identity"].clone()).unwrap(),
+        })
+        .unwrap();
+        assert_eq!(read, json!({"identity":existing["identity"]}));
+        assert!(read.get("disposition").is_none());
+    }
+
+    #[test]
+    fn native_identity_dto_does_not_accept_unknown_secret_fields() {
+        let extra = json!({"schema":"okx.agent.identity/v1",
+            "key_id":"agent-key-1", "public_key":"public", "private_key":"secret"});
+        assert!(serde_json::from_value::<NativeAgentIdentity>(extra).is_err());
+        let missing = json!({"schema":"okx.agent.identity/v1",
+            "key_id":"agent-key-1"});
+        assert!(serde_json::from_value::<NativeAgentIdentity>(missing).is_err());
+
+        for invalid in [
+            json!({"schema":"okx.agent.identity/v0","key_id":"agent-key-1",
+                "public_key":"public"}),
+            json!({"schema":"okx.agent.identity/v1","key_id":"wrong-key",
+                "public_key":"public"}),
+            json!({"schema":"okx.agent.identity/v1","key_id":"agent-key-1",
+                "public_key":""}),
+        ] {
+            let identity: NativeAgentIdentity = serde_json::from_value(invalid).unwrap();
+            assert!(
+                !identity.verified(),
+                "invalid native identity cannot be reported"
+            );
+        }
+    }
+
+    #[test]
     fn release_parity_dto_preserves_exact_wire_and_fails_closed_on_bad_launcher() {
         let tree = "b".repeat(40);
         let controller_hash = "a".repeat(64);
@@ -2641,13 +2732,17 @@ mod tests {
         );
         assert!(status_wire["installed_agent"].get("diagnostic").is_none());
 
-        let identity = json!({"schema":"okx.agent.identity/v1"});
+        let identity = NativeAgentIdentity {
+            schema: "okx.agent.identity/v1".into(),
+            key_id: "agent-key-1".into(),
+            public_key: "base64-public".into(),
+        };
         let autostart = json!({"schema":"okx.autostart/v1"});
         let controller_update = json!({"state":"NONE"});
         let capabilities = json!({"schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1});
         let transport = TransportStatusDetails {
             host: status,
-            identity: identity.clone(),
+            identity,
             autostart: autostart.clone(),
             controller_update: controller_update.clone(),
             controller_capabilities: capabilities.clone(),
@@ -2656,7 +2751,8 @@ mod tests {
             serde_json::to_value(transport).unwrap(),
             json!({
                 "host":status_wire,
-                "identity":identity,
+                "identity":{"schema":"okx.agent.identity/v1","key_id":"agent-key-1",
+                    "public_key":"base64-public"},
                 "autostart":autostart,
                 "controller_update":controller_update,
                 "controller_capabilities":capabilities
@@ -3410,7 +3506,7 @@ mod tests {
 
         let present = br#"{"schema":"okx.agent.identity-probe/v1","state":"PRESENT","identity":{"schema":"okx.agent.identity/v1","key_id":"agent-key-1","public_key":"nonempty"}}"#;
         let identity = parse_identity_probe(present).unwrap().unwrap();
-        assert_eq!(identity["key_id"], "agent-key-1");
+        assert_eq!(identity.key_id, "agent-key-1");
 
         for invalid in [
             br#"{"schema":"okx.agent.identity-probe/v0","state":"MISSING"}"#.as_slice(),
