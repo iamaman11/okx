@@ -205,6 +205,19 @@ for(const unauthorized of [{}, {auth:{scope:['research:read']}}, {auth:{scope:[]
  })}),{RUNTIME:{idFromName:()=>{throw Error('unauthorized request reached Research');}}} as any,unauthorized);
  if(forbidden.status!==403)throw Error('Research MCP request bypassed authenticated mcp:use scope');
 }
+// A shape that merely implements `.includes()` must not impersonate the
+// provider's verified string[] scopes, even in a forged direct handler call.
+for(const malformedCtx of [
+ {auth:{scope:'mcp:use'}},
+ {auth:{scope:{includes:()=>true}}},
+] as unknown[]){
+ const forbidden=await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({
+  jsonrpc:'2.0',id:102,method:'tools/call',params:{name:'research',arguments:{action:'capabilities'}}
+ })}),{RUNTIME:{idFromName:()=>{throw Error('forged OAuth scope reached Research');}}} as any,
+ malformedCtx as Parameters<typeof mcpApi.fetch>[2]);
+ if(forbidden.status!==403)throw Error('forged OAuth scope was accepted as verified array');
+}
+console.log('mcp_provider_scope_shape_fail_closed PASS');
 // Model-visible trading operations are separately named and have no caller
 // action selector. The legacy test fixtures continue to describe native calls.
 const publicArgs=(name:string,args:any)=>{

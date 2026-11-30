@@ -16,14 +16,14 @@ for(const invalid of [{...session,hello:false},{...session,runtime_profile:"fixt
 const attachment={runtimeId:"windows-primary",sessionId:"session_test_012345",generation:3,hello:true,runtimeProfile:"engine",connectedAtMs:Date.now()};
 let sent:any[]=[];let closed:any[]=[];
 const ws={deserializeAttachment:()=>attachment,send:(text:string)=>sent.push(JSON.parse(text)),close:(...args:any[])=>closed.push(args)};
-const owner=new RuntimeSession({storage:noStorage},{} as any);
+const owner=new RuntimeSession({storage:noStorage} as DurableObjectState,{} as any);
 const frame={type:"risk_control",schema:FRAME_SCHEMA,session_id:attachment.sessionId,connection_generation:3,command:{schema:"okx.risk-command/v1",command_id:"retired_command_001",action:{action:"RESERVE"}}};
-await owner.webSocketMessage(ws,JSON.stringify(frame));
+await owner.webSocketMessage(Object.assign(Object.create(null) as WebSocket,ws),JSON.stringify(frame));
 check(sent.length===1&&sent[0].type==="risk_control_result"&&sent[0].result.reason==="NATIVE_FINANCE_AUTHORITY_REQUIRED","authenticated typed adapter returns exact retirement reason");
 sent=[];
-await owner.webSocketMessage(ws,JSON.stringify({...frame,connection_generation:2}));
+await owner.webSocketMessage(Object.assign(Object.create(null) as WebSocket,ws),JSON.stringify({...frame,connection_generation:2}));
 check(sent.length===0&&closed.some(c=>c[0]===1008),"stale generation cannot receive financial RPC response");
 closed=[];
-await owner.webSocketMessage(ws,JSON.stringify({...frame,session_id:"wrong_session"}));
+await owner.webSocketMessage(Object.assign(Object.create(null) as WebSocket,ws),JSON.stringify({...frame,session_id:"wrong_session"}));
 check(sent.length===0&&closed.some(c=>c[0]===1008),"wrong session cannot receive financial RPC response");
 console.log("obsolete_financial_rpc_denied_without_storage_and_session_bound PASS");

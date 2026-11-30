@@ -1,3 +1,4 @@
+import type { AuthRequest } from "@cloudflare/workers-oauth-provider";
 import {
   type Env,
   PUBLIC_ORIGIN,
@@ -148,7 +149,7 @@ async function verifyAuthorizationApproval(env: Env, url: URL, token: string): P
   return verifyAuthorizationToken(env, "approval", url, token, AUTH_APPROVAL_TTL_MS);
 }
 
-async function completeOwnerAuthorization(env: Env, authRequest: any): Promise<Response> {
+async function completeOwnerAuthorization(env: Env, authRequest: AuthRequest): Promise<Response> {
   const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
     request: authRequest,
     userId: "okx-owner",
@@ -205,7 +206,7 @@ export const defaultHandler = {
     }
 
     const oauthUrl = authorizationRequestUrl(url);
-    let authRequest: any;
+    let authRequest: AuthRequest;
     try {
       authRequest = await env.OAUTH_PROVIDER.parseAuthRequest(new Request(oauthUrl.toString()));
     } catch {
@@ -284,10 +285,10 @@ export const defaultHandler = {
   },
 };
 
-async function authorizationPage(url: URL, authRequest: any, invalid: boolean, env: Env): Promise<Response> {
+async function authorizationPage(url: URL, authRequest: AuthRequest, invalid: boolean, env: Env): Promise<Response> {
   const action = escapeHtml(url.pathname + url.search);
   const csrf = escapeHtml(await issueAuthorizationCsrf(env, url));
-  const scopes = Array.isArray(authRequest.scope) ? authRequest.scope.join(" ") : "";
+  const scopes = authRequest.scope.join(" ");
   const scriptNonce = crypto.randomUUID().replaceAll("-", "");
   const body = `<!doctype html>
 <meta charset="utf-8">

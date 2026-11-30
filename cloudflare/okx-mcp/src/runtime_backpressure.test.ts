@@ -20,6 +20,18 @@ const storage={
 };
 let session:any;
 let sockets: unknown[];
+// This in-process scheduler fixture exercises only storage.get/put/transaction
+// and state.getWebSockets. Fail loudly if production code starts calling another
+// Durable Object method; fake WebSockets never claim to be real sockets.
+function testDurableState(storage:object, getWebSockets:()=>unknown[]):DurableObjectState {
+ const implemented = {storage,getWebSockets};
+ return new Proxy(implemented,{
+  get(target,property,receiver){
+   if(!(property in target))throw Error(`unexpected DurableObjectState fixture method: ${String(property)}`);
+   return Reflect.get(target,property,receiver);
+  },
+ }) as unknown as DurableObjectState;
+}
 let readActive=0,maxReadActive=0,totalActive=0,maxTotalActive=0;
 let sentReads=0,sentPriority=0,maxQueued=0,policyPublished=0,stopDuringLoad=false;
 const identifiers=new Set<string>();
@@ -55,9 +67,8 @@ const ws={
   },delayMs);
  }};
 sockets=[ws];
-session=new RuntimeSession({
- storage,getWebSockets:()=>sockets,
-},{RUNTIME_TOKEN_SHA256:'a'.repeat(64)} as any);
+session=new RuntimeSession(testDurableState(storage,()=>sockets),
+ {RUNTIME_TOKEN_SHA256:'a'.repeat(64)} as any);
 const rpc=(id:string,operation:any,accountKey?:string)=>
  session.fetch(new Request('https://fixture/dispatch',{method:'POST',
   body:JSON.stringify({schema:'okx.agent.request/v1',request_id:id,

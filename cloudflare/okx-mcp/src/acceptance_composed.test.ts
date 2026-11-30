@@ -2,7 +2,7 @@
 // with a stateful fake Agent/venue. Never classify this as live WSS/native SQL.
 import {mcpApi} from './mcp.js';
 import {RuntimeSession} from './runtime_session.js';
-import {FRAME_SCHEMA} from './shared.js';
+import {FRAME_SCHEMA, type Env} from './shared.js';
 import {governanceRequest,initializeGovernance,enrollObservedAccount,setAccountPause,setAccountLimits} from './account_governance_store.js';
 import {initial,limits} from './account_governance.test.js';
 // Real acceptance fixture has a hard entry cap separate from campaign loss.
@@ -48,8 +48,11 @@ const policySocket={
  },
  close:()=>{throw Error('no policy-frame send failures expected')}
 };
-const runtimeOwner=new RuntimeSession(
- {storage,getWebSockets:()=>[policySocket]},{} as any);
+// This fixture intentionally supplies only the Durable Object methods used by
+// the policy-broadcast path. It never pretends to implement platform storage
+// or the production WebSocket transport.
+const policyFixtureState = {storage,getWebSockets:()=>[policySocket]} as unknown as DurableObjectState;
+const runtimeOwner=new RuntimeSession(policyFixtureState,{} as Env);
 async function recordNativePolicy(stage:string):Promise<void>{
  const snapshot=await governanceRequest(storage,'GET');
  check(snapshot.status===200,'central CAS trace must come from committed storage');

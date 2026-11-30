@@ -6,6 +6,24 @@ function check(v:boolean,label:string){if(!v)throw Error(label);}
 const generation=4;
 const attachment={runtimeId:"windows-primary",sessionId:"session_test_012345",generation,hello:true,
  runtimeProfile:"engine",connectedAtMs:Date.now(),lastPongAtMs:Date.now()};
+// JSON is untrusted at the Durable Object boundary. Unknown and malformed
+// request envelopes must fail before inspecting sockets or persisted finance.
+{
+ const guard=new RuntimeSession(Object.assign(Object.create(null) as DurableObjectState,{
+  getWebSockets:()=>{throw Error("invalid dispatch queried native sockets");},
+  storage:{get:()=>{throw Error("invalid dispatch queried governance");}}
+ }),{} as any);
+ for(const invalid of [null,true,[],{},
+   {schema:"okx.agent.request/v1",request_id:42},
+   {schema:"okx.agent.request/unknown",request_id:"bad_request"}]){
+  const response=await guard.fetch(new Request("https://runtime.internal/dispatch",{
+   method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(invalid)
+  }));
+  const result=await response.json() as Record<string,unknown>;
+  check(result.status==="FAILED"&&result.reason==="INVALID_REQUEST"&&result.retryable===false,
+   "malformed DO dispatch is non-retryable and never consults finance or sockets");
+ }
+}
 // A 42 Ki-character Cyrillic JSON frame fits the old UTF-16 length check but
 // exceeds the native 64 KiB UTF-8 WSS limit. Reject it before parsing or
 // dispatch, independent of whether the sender claims Engine or Research.
@@ -18,11 +36,11 @@ const attachment={runtimeId:"windows-primary",sessionId:"session_test_012345",ge
   const ws={close:(code:number,reason:string)=>{closedCode=code;closedReason=reason;},
    deserializeAttachment:()=>{throw Error("oversize frame reached session owner");}};
   const runtime=new RuntimeSession({getWebSockets:()=>{throw Error("oversize frame queried sockets");}} as any,{} as any);
-  await runtime.webSocketMessage(ws,oversize);
+  await runtime.webSocketMessage(Object.assign(Object.create(null) as WebSocket,ws),oversize);
   check(closedCode===1009&&closedReason==="frame too large",`${profile} Unicode oversize rejected`);
  }
  let binaryCode=0;
- await new RuntimeSession({} as any,{} as any).webSocketMessage({close:(code:number)=>{binaryCode=code;}},new ArrayBuffer(5));
+ await new RuntimeSession({} as any,{} as any).webSocketMessage({close:(code:number)=>{binaryCode=code;}} as WebSocket,new ArrayBuffer(5));
  check(binaryCode===1003,"binary native frame rejected independently of byte size");
 }
 async function fixture(mode:"before_ack"|"after_ack"|"complete"|"stale"|"ping_send_failure"|"request_send_failure"|"duplicate"|"paused_complete"){
@@ -45,7 +63,7 @@ async function fixture(mode:"before_ack"|"after_ack"|"complete"|"stale"|"ping_se
    });
   },close:()=>{}};
  const state={storage:{get:async(k:string)=>map.get(k)},getWebSockets:()=>[ws]};
- owner=new RuntimeSession(state,{} as any);
+ owner=new RuntimeSession(Object.assign(Object.create(null) as DurableObjectState,state),{} as any);
  const operation=(mode==="after_ack"||mode==="paused_complete")?{type:"trade",request:{action:"close",reference:"intent_test_012345"}}:{type:"portfolio",request:{action:"summary"}};
  const request={schema:"okx.agent.request/v1",request_id:"request_test_012345",operation};
  const running=owner.dispatch(request);
@@ -267,7 +285,7 @@ const socket:any={...attachment,agentPid:5551,agentBinarySha256:'b'.repeat(64),
 const owner=new RuntimeSession({
  storage:{get:async()=>null},
  getWebSockets:()=>online?[{deserializeAttachment:()=>socket}]:[],
-},{} as any);
+} as any,{} as any);
 const ready:any=await(await owner.fetch(new Request('https://runtime.internal/status'))).json();
 check(ready.status==='PASS'&&ready.agent_pid===5551&&ready.agent_incarnation===socket.agentIncarnation,
  'transport returns Agent-reported identity without claiming CONTROL proof');
@@ -352,7 +370,7 @@ console.log('runtime_native_owner_and_wss_separation PASS');
  let sockets:any[]=[financeWs,researchWs];
  const state={storage:{get:async(k:string)=>k==="account_access_v1"?{...initial,revision:1,accounts:[account]}:undefined},getWebSockets:()=>sockets};
  const ownerEnv:any={};
- owner=new RuntimeSession(state,ownerEnv);
+ owner=new RuntimeSession(state as DurableObjectState,ownerEnv);
  const req=(id:string,target_owner:string,operation:any)=>({schema:"okx.agent.request/v1",request_id:id,target_owner,operation});
  check((await owner.dispatch(req("direct_research_1","research",{type:"research",request:{action:"capabilities"}}))).owner==="research",
    "direct Research routed only to research owner");
