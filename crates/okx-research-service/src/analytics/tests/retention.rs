@@ -114,7 +114,7 @@ async fn retention_preserves_shared_source_until_last_pin_is_removed() {
     age_job(&directory, &pinned, 8);
     age_job(&directory, &abandoned, 8);
     collect(&service, false, 10).await.unwrap();
-    assert_eq!(service.jobs.get(&pinned).unwrap().pinned, true);
+    assert!(service.jobs.get(&pinned).unwrap().pinned);
     assert!(service.artifacts.read_evidence(&protected_root).is_ok());
     assert!(service.artifacts.read_evidence(&shared).is_ok());
     assert!(service.artifacts.read_evidence(&expired_root).is_err());
