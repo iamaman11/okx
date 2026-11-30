@@ -1,4 +1,182 @@
 use super::*;
+
+fn completed_result(jobs: &Jobs, id: &str, pinned: bool, decision: bool) {
+    let db = jobs.db.lock().unwrap();
+    db.execute(
+        "UPDATE research_jobs SET state='completed',artifact=?2,decision_artifact=?3,pinned=?4 WHERE id=?1",
+        params![
+            id,
+            format!("sha256:{}", "a".repeat(64)),
+            if decision { Some(format!("sha256:{}", "b".repeat(64))) } else { None },
+            pinned,
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn explicit_retention_pin_is_durable_typed_idempotent_and_does_not_revive_old_results() {
+    let file = path("retention-explicit-pin");
+    let jobs = Jobs::open(file.clone()).unwrap();
+    let id = "1".repeat(64);
+    jobs.enqueue("retention-pin-key".into(), id.clone())
+        .unwrap();
+    assert_eq!(
+        jobs.retention_pin(&id, true).unwrap_err(),
+        "RESULT_NOT_READY"
+    );
+    completed_result(&jobs, &id, false, false);
+    assert_eq!(jobs.retention_inspect(&id).unwrap()["pinned"], false);
+    let pinned = jobs.retention_pin(&id, true).unwrap();
+    assert_eq!(pinned["schema"], "okx.research.retention/v1");
+    assert_eq!(pinned["operation"], "pin");
+    assert_eq!(pinned["pinned"], true);
+    assert!(pinned["expires_at_ms"].is_null());
+    assert_eq!(jobs.retention_pin(&id, true).unwrap(), pinned);
+    assert_eq!(jobs.retention_stats().unwrap()["pinned_jobs"], 1);
+    drop(jobs);
+
+    let restarted = reopen_after_root_release(file);
+    assert_eq!(restarted.retention_inspect(&id).unwrap()["pinned"], true);
+    let unpinned = restarted.retention_pin(&id, false).unwrap();
+    assert_eq!(unpinned["pinned"], false);
+    assert!(unpinned["expires_at_ms"].is_number());
+    assert_eq!(restarted.retention_pin(&id, false).unwrap(), unpinned);
+    assert_eq!(restarted.retention_stats().unwrap()["pinned_jobs"], 0);
+    assert_eq!(
+        restarted.retention_inspect(&"f".repeat(64)).unwrap_err(),
+        "JOB_NOT_FOUND"
+    );
+}
+
+#[test]
+fn explicit_retention_cannot_unpin_decision_or_resurrect_expired_result() {
+    let jobs = Jobs::open(path("retention-decision-protection")).unwrap();
+    let decision = "2".repeat(64);
+    jobs.enqueue("retention-decision".into(), decision.clone())
+        .unwrap();
+    completed_result(&jobs, &decision, true, true);
+    assert_eq!(
+        jobs.retention_pin(&decision, false).unwrap_err(),
+        "RESEARCH_DECISION_PIN_PROTECTED"
+    );
+    assert_eq!(jobs.retention_inspect(&decision).unwrap()["pinned"], true);
+    let stale = "3".repeat(64);
+    jobs.enqueue("retention-stale".into(), stale.clone())
+        .unwrap();
+    completed_result(&jobs, &stale, false, false);
+    jobs.set_created_ms_for_test(&stale, 1).unwrap();
+    assert_eq!(
+        jobs.retention_pin(&stale, true).unwrap_err(),
+        "RESULT_EXPIRED"
+    );
+    assert_eq!(jobs.retention_inspect(&stale).unwrap()["pinned"], false);
+}
+
+#[test]
+fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
+    let jobs = Jobs::open(path("retention-pin-quota")).unwrap();
+    let additional = "f".repeat(64);
+    jobs.enqueue("retention-quota-additional".into(), additional.clone())
+        .unwrap();
+    completed_result(&jobs, &additional, false, false);
+    {
+        let db = jobs.db.lock().unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        for index in 0..MAX_PINNED_JOBS {
+            tx.execute(
+                "INSERT INTO research_jobs(id,request_hash,idempotency_key,state,progress,created_ms,pinned,artifact) VALUES(?1,?1,?1,'completed',100,?2,1,?3)",
+                params![
+                    format!("{index:064x}"),
+                    jiff::Timestamp::now().as_millisecond().max(0),
+                    format!("sha256:{}", "a".repeat(64)),
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    assert_eq!(
+        jobs.retention_stats().unwrap()["pinned_jobs"],
+        MAX_PINNED_JOBS
+    );
+    assert_eq!(
+        jobs.retention_pin(&additional, true).unwrap_err(),
+        "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
+    );
+    assert_eq!(
+        jobs.commit_decision(
+            &additional,
+            &format!("sha256:{}", "a".repeat(64)),
+            None,
+            &format!("sha256:{}", "b".repeat(64))
+        )
+        .unwrap_err(),
+        "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
+    );
+    assert_eq!(
+        jobs.retention_inspect(&additional).unwrap()["pinned"],
+        false
+    );
+}
+
+#[test]
+fn retention_lease_fences_new_catalog_references_but_preserves_existing_retries() {
+    let jobs = Jobs::open(path("retention-lease-races")).unwrap();
+    let first = "4".repeat(64);
+    jobs.enqueue("lease-first-key".into(), first.clone())
+        .unwrap();
+    assert_eq!(
+        jobs.begin_retention().err().unwrap(),
+        "RESEARCH_RETENTION_ACTIVE_JOBS"
+    );
+    completed_result(&jobs, &first, false, false);
+    let lease = jobs.begin_retention().unwrap();
+    assert_eq!(
+        jobs.begin_retention().err().unwrap(),
+        "RESEARCH_RETENTION_BUSY"
+    );
+    assert_eq!(
+        jobs.enqueue("lease-second-key".into(), "5".repeat(64))
+            .err()
+            .unwrap(),
+        "RESEARCH_RETENTION_BUSY"
+    );
+    assert_eq!(
+        jobs.retention_pin(&first, true).unwrap_err(),
+        "RESEARCH_RETENTION_BUSY"
+    );
+    assert_eq!(
+        jobs.pin(&first, true).unwrap_err(),
+        "RESEARCH_RETENTION_BUSY"
+    );
+    assert_eq!(
+        jobs.commit_decision(
+            &first,
+            &format!("sha256:{}", "a".repeat(64)),
+            None,
+            &format!("sha256:{}", "b".repeat(64))
+        )
+        .unwrap_err(),
+        "RESEARCH_RETENTION_BUSY"
+    );
+    assert_eq!(jobs.retention_inspect(&first).unwrap()["pinned"], false);
+    let (retried, is_new, _) = jobs
+        .enqueue("lease-first-key".into(), first.clone())
+        .unwrap();
+    assert!(!is_new);
+    assert_eq!(retried.id, first);
+    drop(lease);
+    assert!(
+        jobs.retention_pin(&first, true).unwrap()["pinned"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        jobs.enqueue("lease-second-key".into(), "5".repeat(64))
+            .is_ok()
+    );
+}
 fn path(label: &str) -> PathBuf {
     std::env::temp_dir()
         .join(format!(

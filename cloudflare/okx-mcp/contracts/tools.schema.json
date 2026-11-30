@@ -1180,6 +1180,90 @@
           {
             "properties": {
               "action": {
+                "const": "retention"
+              },
+              "operation": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "inspect"
+                      },
+                      "job_id": {
+                        "$ref": "#/$defs/j"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "job_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "pin"
+                      },
+                      "job_id": {
+                        "$ref": "#/$defs/j"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "job_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "unpin"
+                      },
+                      "job_id": {
+                        "$ref": "#/$defs/j"
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "job_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "const": "collect"
+                      },
+                      "dry_run": {
+                        "type": "boolean"
+                      },
+                      "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 128
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "limit"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "operation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "enum": [
                   "backtest",
                   "grid"
@@ -2131,6 +2215,7 @@
                 "enum": [
                   "overview",
                   "pin_dataset",
+                  "retention",
                   "strategy_ids",
                   "graph_backtest",
                   "graph_grid",

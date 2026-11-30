@@ -18,6 +18,11 @@ const MAX_ORIGIN_ALIASES_PER_JOB: i64 = 16;
 // The public MCP result envelope has a 12-KiB budget. Keep the native page
 // comfortably below it even when all 50 jobs have both immutable references.
 const MAX_LIST_JSON_BYTES: usize = 9_500;
+// An explicit retention pin reserves durable storage indefinitely. Bound the
+// number of such roots inside the sole Research SQLite owner; neither the
+// Engine ledger nor a second metadata store participates in this policy.
+pub const MAX_PINNED_JOBS: i64 = 1024;
+const RESULT_RETENTION_MS: u64 = 7 * 86_400_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -92,6 +97,17 @@ pub struct Jobs {
     cancel: Arc<Mutex<BTreeMap<String, Arc<super::cpu_executor::Cancel>>>>,
     diagnostic: Arc<job_diagnostics::Projection>,
     draining: Arc<AtomicBool>,
+    retention_in_progress: Arc<AtomicBool>,
+}
+
+/// A short-lived exclusive catalog admission fence for the file-graph sweep.
+/// SQL owner mutations check this flag while holding the same DB mutex; the
+/// lease never keeps that mutex locked during bounded SHA I/O.
+pub struct RetentionLease(Arc<AtomicBool>);
+impl Drop for RetentionLease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 pub(super) enum SignalOutboxState {
@@ -220,6 +236,8 @@ impl Jobs {
                     ON research_jobs(created_ms DESC,id DESC);
                  CREATE INDEX IF NOT EXISTS idx_research_jobs_artifact
                     ON research_jobs(artifact) WHERE artifact IS NOT NULL;
+                 CREATE INDEX IF NOT EXISTS idx_research_jobs_pinned_quota
+                    ON research_jobs(id) WHERE pinned=1;
                  CREATE TABLE IF NOT EXISTS research_cancel_keys(
                     cancel_key TEXT PRIMARY KEY,
                     job_id TEXT NOT NULL REFERENCES research_jobs(id)
@@ -338,6 +356,7 @@ impl Jobs {
             cancel: Default::default(),
             diagnostic,
             draining: Arc::new(AtomicBool::new(false)),
+            retention_in_progress: Arc::new(AtomicBool::new(false)),
         })
     }
     /// Existing nonexpired annotations gain the same retention guarantee as
@@ -503,6 +522,9 @@ impl Jobs {
         if would_start && self.draining.load(Ordering::Acquire) {
             return Err("RESEARCH_UPDATING".into());
         }
+        if would_start && self.retention_in_progress.load(Ordering::Acquire) {
+            return Err("RESEARCH_RETENTION_BUSY".into());
+        }
         // One SQL transaction owns the bounded research/market admission.
         // Duplicate idempotent submissions do not consume new queue slots.
         if existing.is_none()
@@ -596,6 +618,9 @@ impl Jobs {
         next: &str,
     ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        if self.retention_in_progress.load(Ordering::Acquire) {
+            return Err("RESEARCH_RETENTION_BUSY".into());
+        }
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
@@ -606,6 +631,18 @@ impl Jobs {
         }
         if job.decision_artifact.as_deref() != observed_head {
             return Err("DECISION_REVISION_CONFLICT".into());
+        }
+        if !job.pinned {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM research_jobs WHERE pinned=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if count >= MAX_PINNED_JOBS {
+                return Err("RESOURCE_BUSY:RESEARCH_PIN_QUOTA".into());
+            }
         }
         let changed = tx.execute(
             // The annotation and its immutable result must outlive ordinary
@@ -1093,6 +1130,29 @@ impl Jobs {
         .map_err(|e| e.to_string())
     }
 
+    /// Linearizable retention exclusive lease. If a job is active or another
+    /// collector owns the lease, callers defer without taking any deletion
+    /// action. The boolean is set while holding the catalog mutex, and all
+    /// future reference-creating paths check under that same mutex.
+    pub fn begin_retention(&self) -> Result<RetentionLease, String> {
+        let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        if self.retention_in_progress.load(Ordering::Acquire) {
+            return Err("RESEARCH_RETENTION_BUSY".into());
+        }
+        let active: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM research_jobs WHERE state IN ('queued','running'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if active {
+            return Err("RESEARCH_RETENTION_ACTIVE_JOBS".into());
+        }
+        self.retention_in_progress.store(true, Ordering::Release);
+        Ok(RetentionLease(self.retention_in_progress.clone()))
+    }
+
     pub(super) fn stage_strategy_signal(
         &self,
         key: &str,
@@ -1159,6 +1219,9 @@ impl Jobs {
 
     pub fn pin(&self, id: &str, pinned: bool) -> Result<(), String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        if self.retention_in_progress.load(Ordering::Acquire) {
+            return Err("RESEARCH_RETENTION_BUSY".into());
+        }
         if db
             .execute(
                 "UPDATE research_jobs SET pinned=?2 WHERE id=?1",
@@ -1171,6 +1234,121 @@ impl Jobs {
         }
         self.diagnostic.publish_id(&db, id);
         Ok(())
+    }
+
+    /// Bounded Research-only durable policy readback. A reference ID is an
+    /// already admitted catalog job, never a caller-supplied filesystem path.
+    pub fn retention_inspect(&self, id: &str) -> Result<serde_json::Value, String> {
+        let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        let job = Self::read(&db, id)?.ok_or("JOB_NOT_FOUND")?;
+        Ok(Self::retention_receipt(&job, "inspect"))
+    }
+
+    fn retention_receipt(job: &Job, operation: &str) -> serde_json::Value {
+        serde_json::json!({
+            "schema":"okx.research.retention/v1",
+            "operation":operation,
+            "job_id":job.id,
+            "state":job.state,
+            "created_ms":job.created_ms,
+            "result_id":job.artifact,
+            "decision_id":job.decision_artifact,
+            "pinned":job.pinned,
+            "expires_at_ms":job.expires_at_ms,
+            "retention_days":7,
+            "pin_quota":MAX_PINNED_JOBS,
+            "decision_protected":job.decision_artifact.is_some(),
+            "trading_authority":false,
+        })
+    }
+
+    /// Transactional explicit retention control, separate from the internal
+    /// historical pin fixture. The cap is checked in the same IMMEDIATE SQL
+    /// transaction that changes the row, including under concurrent callers.
+    /// Terminal identity and the old seven-day deadline cannot be revived.
+    pub fn retention_pin(&self, id: &str, pinned: bool) -> Result<serde_json::Value, String> {
+        let mut db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        if self.retention_in_progress.load(Ordering::Acquire) {
+            return Err("RESEARCH_RETENTION_BUSY".into());
+        }
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| {
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) {
+                    "RESEARCH_SQL_BUSY".into()
+                } else {
+                    e.to_string()
+                }
+            })?;
+        let job = Self::read(&tx, id)?.ok_or("JOB_NOT_FOUND")?;
+        if !matches!(job.state, State::Completed) || job.artifact.is_none() {
+            return Err("RESULT_NOT_READY".into());
+        }
+        if !pinned && job.decision_artifact.is_some() {
+            return Err("RESEARCH_DECISION_PIN_PROTECTED".into());
+        }
+        if pinned && !job.pinned {
+            let now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+            if now_ms >= job.created_ms.saturating_add(RESULT_RETENTION_MS) {
+                return Err("RESULT_EXPIRED".into());
+            }
+            let count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM research_jobs WHERE pinned=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if count >= MAX_PINNED_JOBS {
+                return Err("RESOURCE_BUSY:RESEARCH_PIN_QUOTA".into());
+            }
+        }
+        if job.pinned != pinned {
+            let changed = tx
+                .execute(
+                    "UPDATE research_jobs SET pinned=?2 WHERE id=?1 AND pinned=?3 AND state='completed' AND artifact IS NOT NULL",
+                    params![id, pinned, !pinned],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("RESEARCH_RETENTION_CONFLICT".into());
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        let updated = Self::read(&db, id)?.ok_or("JOB_NOT_FOUND")?;
+        self.diagnostic.publish_id(&db, id);
+        Ok(Self::retention_receipt(
+            &updated,
+            if pinned { "pin" } else { "unpin" },
+        ))
+    }
+
+    /// SQL counts only: never scans SHA files, leaks catalog pages, or loads
+    /// jobs into memory. Suitable for bounded collection preflight receipts.
+    pub fn retention_stats(&self) -> Result<serde_json::Value, String> {
+        let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        let pinned: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM research_jobs WHERE pinned=1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let retained: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM research_jobs WHERE artifact IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "schema":"okx.research.retention-stats/v1",
+            "pinned_jobs":pinned,
+            "retained_result_jobs":retained,
+            "pin_quota":MAX_PINNED_JOBS,
+            "retention_days":7,
+            "trading_authority":false,
+        }))
     }
 }
 

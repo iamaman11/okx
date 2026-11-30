@@ -386,6 +386,42 @@ impl AnalyticsService {
                 idempotency_key,
             } => serde_json::to_value(self.jobs.cancel_async(job_id, idempotency_key).await?)
                 .map_err(|e| e.to_string()),
+            ResearchRequest::Retention { operation } => match operation {
+                ResearchRetentionOperation::Inspect { job_id } => {
+                    let jobs = self.jobs.clone();
+                    tokio::task::spawn_blocking(move || jobs.retention_inspect(&job_id))
+                        .await
+                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                }
+                ResearchRetentionOperation::Pin { job_id } => {
+                    let jobs = self.jobs.clone();
+                    tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, true))
+                        .await
+                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                }
+                ResearchRetentionOperation::Unpin { job_id } => {
+                    let jobs = self.jobs.clone();
+                    tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, false))
+                        .await
+                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                }
+                ResearchRetentionOperation::Collect { dry_run, limit } => {
+                    let cancel = Arc::new(cpu_executor::Cancel::default());
+                    let _lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
+                    let service = self.clone();
+                    self.cpu
+                        .run(cancel, move |_| {
+                            service.collect_retention(
+                                jiff::Timestamp::now().as_millisecond().max(0) as u64,
+                                limit as usize,
+                                dry_run,
+                            )
+                        })
+                        .await
+                }
+            },
             ResearchRequest::Result {
                 job_id,
                 cursor,
@@ -523,15 +559,55 @@ fn publish_replay(
 impl AnalyticsService {
     /// Seven-day default retention. Active jobs protect their complete working set.
     pub fn apply_retention(&self, now_ms: u64) -> Result<usize, String> {
+        match self.collect_retention(now_ms, 128, false) {
+            Ok(report) => Ok(report["collected_jobs"].as_u64().unwrap_or(0) as usize),
+            // Startup and test compatibility: never collect while work runs.
+            Err(reason) if reason == "RESEARCH_RETENTION_ACTIVE_JOBS" => Ok(0),
+            // A very old or unusually large catalog must not turn a safe
+            // reclamation budget into a Research availability failure.
+            // Explicit collect still receives the typed refusal, and no
+            // candidate is retired when the graph scan exceeds its budget.
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "RESEARCH_RETENTION_ROOT_SCAN_LIMIT"
+                        | "RESEARCH_RETENTION_GRAPH_NODE_LIMIT"
+                        | "RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT"
+                ) =>
+            {
+                tracing::warn!(reason_code = %reason, "research startup retention safely deferred");
+                Ok(0)
+            }
+            Err(reason) => Err(reason),
+        }
+    }
+    /// Bounded, Research-only mark/sweep. The SQLite admission/commit lease
+    /// fences concurrent publication, pinning and new submissions for the
+    /// complete graph walk and subsequent immutable file deletion.
+    fn collect_retention(&self, now_ms: u64, limit: usize, dry_run: bool) -> Result<Value, String> {
+        if !(1..=128).contains(&limit) {
+            return Err("RESEARCH_RETENTION_LIMIT:1..128".into());
+        }
+        let _lease = self.jobs.begin_retention()?;
         // A bounded SQL candidate page, not a full historical jobs snapshot.
         // Keep shared evidence safe when a root is pinned or still referenced.
-        if self.jobs.any_running()? {
-            return Ok(0);
-        }
         let cutoff = now_ms.saturating_sub(7 * 86400000);
-        let expired = self.jobs.retention_candidates(cutoff, 128)?;
+        let expired = self.jobs.retention_candidates(cutoff, limit)?;
         if expired.is_empty() {
-            return Ok(0);
+            return Ok(json!({
+                "schema":"okx.research.retention-collection/v1",
+                "dry_run":dry_run,
+                "limit":limit,
+                "retention_days":7,
+                "expired_jobs":0,
+                "collected_jobs":0,
+                "planned_artifacts":0,
+                "removed_artifacts":0,
+                "examined_catalog_roots":0,
+                "catalog":self.jobs.retention_stats()?,
+                "side_effects":"none",
+                "trading_authority":false,
+            }));
         }
         let expired_roots = expired
             .iter()
@@ -548,11 +624,20 @@ impl AnalyticsService {
         for root in &expired_roots {
             self.artifact_graph(root, &mut garbage)?;
         }
+        // Bounded reachability: a single shared set avoids repeated SHA I/O
+        // for descendants held by several live jobs, while the root-page
+        // ceiling prevents an unbounded full-catalog scan on a large root.
+        let mut protected = std::collections::BTreeSet::new();
+        let mut scanned_roots = 0usize;
         let mut cursor: Option<String> = None;
         loop {
             let roots = self.jobs.artifact_roots_page(cursor.as_deref(), 64)?;
             if roots.is_empty() {
                 break;
+            }
+            scanned_roots += roots.len();
+            if scanned_roots > 8_192 {
+                return Err("RESEARCH_RETENTION_ROOT_SCAN_LIMIT".into());
             }
             for root in &roots {
                 let retiring_refs = expired
@@ -565,38 +650,67 @@ impl AnalyticsService {
                 // The same content-addressed artifact can be owned by
                 // multiple jobs. Retiring one must not delete a live twin.
                 if self.jobs.artifact_reference_count(root)? > retiring_refs {
-                    let mut shared = std::collections::BTreeSet::new();
-                    self.artifact_graph(root, &mut shared)?;
-                    garbage.retain(|id| !shared.contains(id));
+                    self.artifact_graph(root, &mut protected)?;
                 }
             }
             cursor = roots.last().cloned();
-            if roots.len() < 64 || garbage.is_empty() {
+            if roots.len() < 64 {
                 break;
             }
         }
-        // Mark jobs expired FIRST. Crashing before file deletion can leak
-        // collectable files, but never leave an accepted job referring to a
-        // deleted immutable result.
-        for job in &expired {
-            let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
-            self.jobs.expire_terminal_artifact(&job.id, artifact)?;
+        garbage.retain(|id| !protected.contains(id));
+        if !dry_run {
+            // Mark jobs expired FIRST. Crashing before file deletion can leak
+            // collectable files, but never leave an accepted job referring to
+            // a deleted immutable result.
+            for job in &expired {
+                let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
+                self.jobs.expire_terminal_artifact(&job.id, artifact)?;
+            }
+            for id in &garbage {
+                self.artifacts
+                    .remove_evidence(id)
+                    .map_err(|e| e.to_string())?;
+            }
         }
-        for id in &garbage {
-            self.artifacts
-                .remove_evidence(id)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(expired.len())
+        Ok(json!({
+            "schema":"okx.research.retention-collection/v1",
+            "dry_run":dry_run,
+            "limit":limit,
+            "retention_days":7,
+            "expired_jobs":expired.len(),
+            "collected_jobs":if dry_run {0} else {expired.len()},
+            "planned_artifacts":garbage.len(),
+            "removed_artifacts":if dry_run {0} else {garbage.len()},
+            "examined_catalog_roots":scanned_roots,
+            "catalog":self.jobs.retention_stats()?,
+            "side_effects":if dry_run {"none"} else {"research_catalog_and_immutable_evidence_only"},
+            "trading_authority":false,
+        }))
     }
     fn artifact_graph(
         &self,
         id: &str,
         seen: &mut std::collections::BTreeSet<String>,
     ) -> Result<(), String> {
-        if !seen.insert(id.into()) {
+        self.artifact_graph_bounded(id, seen, 0)
+    }
+    fn artifact_graph_bounded(
+        &self,
+        id: &str,
+        seen: &mut std::collections::BTreeSet<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 96 {
+            return Err("RESEARCH_RETENTION_GRAPH_DEPTH_LIMIT".into());
+        }
+        if seen.contains(id) {
             return Ok(());
         }
+        if seen.len() >= 65_536 {
+            return Err("RESEARCH_RETENTION_GRAPH_NODE_LIMIT".into());
+        }
+        seen.insert(id.into());
         let value: Value = self
             .artifacts
             .read_evidence_json(id)
@@ -611,7 +725,7 @@ impl AnalyticsService {
         ] {
             if let Some(ids) = value.get(key).and_then(Value::as_array) {
                 for child in ids.iter().filter_map(Value::as_str) {
-                    self.artifact_graph(child, seen)?;
+                    self.artifact_graph_bounded(child, seen, depth + 1)?;
                 }
             }
         }
@@ -628,7 +742,7 @@ impl AnalyticsService {
                         if let Some(child) =
                             capture.get("evidence_artifact").and_then(Value::as_str)
                         {
-                            self.artifact_graph(child, seen)?;
+                            self.artifact_graph_bounded(child, seen, depth + 1)?;
                         }
                     }
                 }
@@ -650,7 +764,7 @@ impl AnalyticsService {
             "gate_decisions_artifact",
         ] {
             if let Some(child) = value.get(key).and_then(Value::as_str) {
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         // A sensitivity root owns up to eight independently verified
@@ -665,7 +779,7 @@ impl AnalyticsService {
                 let child = case["result_artifact"]
                     .as_str()
                     .ok_or("PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         // Multi-period descriptive reports own every SHA-bound temporal
@@ -679,14 +793,14 @@ impl AnalyticsService {
                 let child = source["result_artifact"]
                     .as_str()
                     .ok_or("GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         if value["kind"] == "graph_grid_anchor_transfer" {
             let anchor = value["anchor"]["result_artifact"]
                 .as_str()
                 .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-            self.artifact_graph(anchor, seen)?;
+            self.artifact_graph_bounded(anchor, seen, depth + 1)?;
             let targets = value["targets"]
                 .as_array()
                 .filter(|rows| (1..=8).contains(&rows.len()))
@@ -695,7 +809,7 @@ impl AnalyticsService {
                 let child = source["result_artifact"]
                     .as_str()
                     .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         // A two-port descriptive result owns both source datasets. Retention
@@ -729,7 +843,7 @@ impl AnalyticsService {
                     .pointer(&format!("/{side}/dataset_artifact"))
                     .and_then(Value::as_str)
                     .ok_or(missing_port_reason)?;
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         if value["kind"] == "portfolio_validation" {
@@ -741,14 +855,14 @@ impl AnalyticsService {
                 let id = child
                     .as_str()
                     .ok_or("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
-                self.artifact_graph(id, seen)?;
+                self.artifact_graph_bounded(id, seen, depth + 1)?;
             }
         }
         if value["kind"] == "portfolio_anchor_transfer" {
             let anchor = value["anchor"]["result_id"]
                 .as_str()
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-            self.artifact_graph(anchor, seen)?;
+            self.artifact_graph_bounded(anchor, seen, depth + 1)?;
             let periods = value["computed"]["targets"]
                 .as_array()
                 .filter(|rows| (2..=4).contains(&rows.len()))
@@ -758,7 +872,7 @@ impl AnalyticsService {
                     let source = target[side]["dataset_artifact"]
                         .as_str()
                         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
-                    self.artifact_graph(source, seen)?;
+                    self.artifact_graph_bounded(source, seen, depth + 1)?;
                 }
             }
             let leaves = value["target_artifacts"]
@@ -766,10 +880,11 @@ impl AnalyticsService {
                 .filter(|rows| rows.len() == periods.len())
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
             for leaf in leaves {
-                self.artifact_graph(
+                self.artifact_graph_bounded(
                     leaf.as_str()
                         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?,
                     seen,
+                    depth + 1,
                 )?;
             }
         }
@@ -778,7 +893,7 @@ impl AnalyticsService {
                 .pointer(&format!("/economic_basis/{key}"))
                 .and_then(Value::as_str)
             {
-                self.artifact_graph(child, seen)?;
+                self.artifact_graph_bounded(child, seen, depth + 1)?;
             }
         }
         Ok(())
@@ -798,6 +913,10 @@ mod artifact_job_fixtures;
 #[cfg(test)]
 #[path = "tests/pinned_replay.rs"]
 mod pinned_replay;
+
+#[cfg(test)]
+#[path = "tests/retention.rs"]
+mod retention_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_gate_portfolio.rs"]
@@ -1255,6 +1374,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     };
     const SECTIONS: &[Section] = &[
         Section::PinDataset,
+        Section::Retention,
         Section::StrategyIds,
         Section::GraphBacktest,
         Section::GraphGrid,
@@ -1330,6 +1450,23 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "max_bars":8192,
             "max_artifact_page_bars":4096,
             "historical_publication_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::Retention {
+        json!({
+            "action":"retention",
+            "version":"okx.research.retention/v1",
+            "operations":["inspect","pin","unpin","collect"],
+            "dry_run_default":true,
+            "collect_limit":{"min":1,"max":128},
+            "retention_days":7,
+            "pin_quota":jobs::MAX_PINNED_JOBS,
+            "pin_target":"terminal_nonexpired_completed_jobs_only",
+            "decision_pin":"protected_from_external_unpin",
+            "graph_limits":{"max_depth":96,"max_nodes":65536,"max_catalog_roots":8192},
+            "concurrency":"exclusive_catalog_admission_and_commit_fence",
+            "orphan_reclamation":"not_supported",
+            "storage":"research_sqlite_and_sha_evidence_only",
             "trading_authority":false,
         })
     } else {

@@ -69,10 +69,24 @@ check((await fixture("duplicate")).status==="completed","duplicate request canno
 
 check((await fixture("paused_complete")).status==="completed","pause_allows_native_verified_close_delivery");
 
-// Every durable Research mutation has its own recovery owner. Losing either
-// acknowledgement or response cannot become a retryable source read and must
-// never suggest reconciling an exchange order. No Engine socket is installed.
-for(const action of ["backtest","grid","benchmark","cancel","record_decision"]){
+// Research retention reads (inspect/collect dry-run) are retryable transport
+// failures. Pin/unpin and actual collection have no job/idempotency receipt:
+// uncertain execution demands explicit catalog reconciliation, never replay.
+// No Engine socket or financial identity is installed in this fixture.
+const researchLossCases=[
+ ...["backtest","grid","benchmark","cancel","record_decision"].map(action=>({
+  label:action,request:{action,idempotency_key:"research_retry_receipt_001"},outcome:"job"})),
+ ...["inspect","pin","unpin"].map(type=>({
+  label:`retention_${type}`,request:{action:"retention",operation:{type,job_id:"a".repeat(64)}},
+  outcome:type==="inspect"?"read":"catalog"})),
+ {label:"retention_collect_default_dry_run",request:{action:"retention",
+  operation:{type:"collect",limit:8}},outcome:"read"},
+ {label:"retention_collect_explicit_dry_run",request:{action:"retention",
+  operation:{type:"collect",limit:8,dry_run:true}},outcome:"read"},
+ {label:"retention_collect_commit",request:{action:"retention",
+  operation:{type:"collect",limit:8,dry_run:false}},outcome:"catalog"},
+];
+for(const {label,request,outcome} of researchLossCases){
  for(const acknowledged of [false,true]){
   const researchGeneration=41;
   const researchAttachment={...attachment,sessionMode:"research_only" as const,
@@ -91,12 +105,24 @@ for(const action of ["backtest","grid","benchmark","cancel","record_decision"]){
    }};
   owner=new RuntimeSession({storage:{get:async()=>{throw Error("Research read financial governance");}},
     getWebSockets:()=>[ws]} as any,{} as any);
-  const result:any=await owner.dispatch({schema:"okx.agent.request/v1",request_id:`research_${action}_${acknowledged}`,
-    operation:{type:"research",request:{action,idempotency_key:"research_retry_receipt_001"}}});
-  check(result.status==="UNKNOWN"&&result.retryable===false&&result.scope==="research"&&
-    result.reason==="RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB"&&
-    result.next_action==="inspect_research_job_or_idempotency_receipt",
-    `Research ${action} lost ${acknowledged?"response":"ACK"} must reconcile job only`);
+  const result:any=await owner.dispatch({schema:"okx.agent.request/v1",
+    request_id:`research_${label}_${acknowledged}`,
+    operation:{type:"research",request}});
+  if(outcome==="read"){
+   check(result.status==="FAILED"&&result.retryable===true&&
+     result.reason==="RESEARCH_RUNTIME_OFFLINE"&&result.next_action===undefined,
+     `Research ${label} lost ${acknowledged?"response":"ACK"} remains a read`);
+  }else if(outcome==="catalog"){
+   check(result.status==="UNKNOWN"&&result.retryable===false&&result.scope==="research"&&
+     result.reason==="RESEARCH_RETENTION_OUTCOME_UNKNOWN_RECONCILE_CATALOG"&&
+     result.next_action==="inspect_retention_or_collect_dry_run_before_retry",
+     `Research ${label} lost ${acknowledged?"response":"ACK"} must reconcile catalog`);
+  }else{
+   check(result.status==="UNKNOWN"&&result.retryable===false&&result.scope==="research"&&
+     result.reason==="RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB"&&
+     result.next_action==="inspect_research_job_or_idempotency_receipt",
+     `Research ${label} lost ${acknowledged?"response":"ACK"} must reconcile job only`);
+  }
   check(sent.includes("request")&&owner.admissions.research.inflight===0&&owner.pending.size===0,
     "Research interrupted request cleans generation and admission");
  }
@@ -282,10 +308,16 @@ console.log('runtime_native_owner_and_wss_separation PASS');
  check((await instance.dispatch(req({type:"portfolio",request:{action:"summary"}},"research"))).reason==="RESEARCH_OPERATION_FORBIDDEN","portfolio denied");
  check((await instance.dispatch(req({type:"diagnostics",request:{view:"finance"}},"research"))).reason==="RESEARCH_OPERATION_FORBIDDEN","finance diagnostics denied");
  check((await instance.dispatch(req({type:"research",request:{action:"capabilities"}}))).status==="completed","research reaches session");
- for(const action of ["backtest","grid","cancel","record_decision"]){
-   check((await instance.dispatch(req({type:"research",request:{action}}))).status==="completed",`${action} reaches research session without finance`);
+ for(const request of [
+  ...["backtest","grid","cancel","record_decision"].map(action=>({action})),
+  {action:"retention",operation:{type:"inspect",job_id:"a".repeat(64)}},
+  {action:"retention",operation:{type:"collect",limit:8,dry_run:true}},
+  {action:"retention",operation:{type:"collect",limit:8,dry_run:false}},
+ ]){
+   check((await instance.dispatch(req({type:"research",request}))).status==="completed",
+    `Research ${request.action} reaches research session without finance`);
  }
- check(sent.filter(f=>f.type==="request").length===5,"all research requests delivered");
+ check(sent.filter(f=>f.type==="request").length===8,"all research requests delivered");
  check(sent.filter(f=>f.type==="request").every(f=>!("operator_governance" in f)),"no governance delivered");
  await instance.webSocketMessage(ws,JSON.stringify({type:"ping",schema:FRAME_SCHEMA,session_id:stored.sessionId,connection_generation:8,nonce:"stale"}));
  check(closed==="stale generation","stale generation denied");
