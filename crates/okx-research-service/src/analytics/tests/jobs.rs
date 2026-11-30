@@ -19,8 +19,12 @@ fn explicit_retention_pin_is_durable_typed_idempotent_and_does_not_revive_old_re
     let file = path("retention-explicit-pin");
     let jobs = Jobs::open(file.clone()).unwrap();
     let id = "1".repeat(64);
-    jobs.enqueue("retention-pin-key".into(), id.clone()).unwrap();
-    assert_eq!(jobs.retention_pin(&id, true).unwrap_err(), "RESULT_NOT_READY");
+    jobs.enqueue("retention-pin-key".into(), id.clone())
+        .unwrap();
+    assert_eq!(
+        jobs.retention_pin(&id, true).unwrap_err(),
+        "RESULT_NOT_READY"
+    );
     completed_result(&jobs, &id, false, false);
     assert_eq!(jobs.retention_inspect(&id).unwrap()["pinned"], false);
     let pinned = jobs.retention_pin(&id, true).unwrap();
@@ -62,7 +66,10 @@ fn explicit_retention_cannot_unpin_decision_or_resurrect_expired_result() {
         .unwrap();
     completed_result(&jobs, &stale, false, false);
     jobs.set_created_ms_for_test(&stale, 1).unwrap();
-    assert_eq!(jobs.retention_pin(&stale, true).unwrap_err(), "RESULT_EXPIRED");
+    assert_eq!(
+        jobs.retention_pin(&stale, true).unwrap_err(),
+        "RESULT_EXPIRED"
+    );
     assert_eq!(jobs.retention_inspect(&stale).unwrap()["pinned"], false);
 }
 
@@ -89,7 +96,10 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         }
         tx.commit().unwrap();
     }
-    assert_eq!(jobs.retention_stats().unwrap()["pinned_jobs"], MAX_PINNED_JOBS);
+    assert_eq!(
+        jobs.retention_stats().unwrap()["pinned_jobs"],
+        MAX_PINNED_JOBS
+    );
     assert_eq!(
         jobs.retention_pin(&additional, true).unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
@@ -104,14 +114,18 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         .unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
     );
-    assert_eq!(jobs.retention_inspect(&additional).unwrap()["pinned"], false);
+    assert_eq!(
+        jobs.retention_inspect(&additional).unwrap()["pinned"],
+        false
+    );
 }
 
 #[test]
 fn retention_lease_fences_new_catalog_references_but_preserves_existing_retries() {
     let jobs = Jobs::open(path("retention-lease-races")).unwrap();
     let first = "4".repeat(64);
-    jobs.enqueue("lease-first-key".into(), first.clone()).unwrap();
+    jobs.enqueue("lease-first-key".into(), first.clone())
+        .unwrap();
     assert_eq!(
         jobs.begin_retention().err().unwrap(),
         "RESEARCH_RETENTION_ACTIVE_JOBS"
@@ -147,12 +161,21 @@ fn retention_lease_fences_new_catalog_references_but_preserves_existing_retries(
         "RESEARCH_RETENTION_BUSY"
     );
     assert_eq!(jobs.retention_inspect(&first).unwrap()["pinned"], false);
-    let (retried, is_new, _) = jobs.enqueue("lease-first-key".into(), first.clone()).unwrap();
+    let (retried, is_new, _) = jobs
+        .enqueue("lease-first-key".into(), first.clone())
+        .unwrap();
     assert!(!is_new);
     assert_eq!(retried.id, first);
     drop(lease);
-    assert!(jobs.retention_pin(&first, true).unwrap()["pinned"].as_bool().unwrap());
-    assert!(jobs.enqueue("lease-second-key".into(), "5".repeat(64)).is_ok());
+    assert!(
+        jobs.retention_pin(&first, true).unwrap()["pinned"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        jobs.enqueue("lease-second-key".into(), "5".repeat(64))
+            .is_ok()
+    );
 }
 fn path(label: &str) -> PathBuf {
     std::env::temp_dir()

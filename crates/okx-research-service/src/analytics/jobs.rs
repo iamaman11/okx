@@ -1328,9 +1328,11 @@ impl Jobs {
     pub fn retention_stats(&self) -> Result<serde_json::Value, String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let pinned: i64 = db
-            .query_row("SELECT COUNT(*) FROM research_jobs WHERE pinned=1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM research_jobs WHERE pinned=1",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|e| e.to_string())?;
         let retained: i64 = db
             .query_row(

@@ -2537,7 +2537,10 @@ mod retention_contract_tests {
         ] {
             let mut wire = no_extra.clone();
             *wire.pointer_mut(pointer).unwrap() = invalid;
-            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{pointer}");
+            assert!(
+                serde_json::from_value::<ResearchRequest>(wire).is_err(),
+                "{pointer}"
+            );
         }
         let mut unknown_root = operation("pin");
         unknown_root["source_path"] = json!("../engine.sqlite");
@@ -2554,7 +2557,11 @@ mod retention_contract_tests {
         ] {
             let mut wire = operation("unpin");
             wire["operation"]["job_id"] = json!(bad_id);
-            assert!(!serde_json::from_value::<ResearchRequest>(wire).unwrap().valid());
+            assert!(
+                !serde_json::from_value::<ResearchRequest>(wire)
+                    .unwrap()
+                    .valid()
+            );
         }
     }
 
@@ -2576,14 +2583,27 @@ mod retention_contract_tests {
             let wire = json!({"action":"retention","operation":{
                 "type":"collect","dry_run":false,"limit":limit
             }});
-            assert!(!serde_json::from_value::<ResearchRequest>(wire).unwrap().valid());
+            assert!(
+                !serde_json::from_value::<ResearchRequest>(wire)
+                    .unwrap()
+                    .valid()
+            );
         }
-        for extra in ["path", "before_ms", "artifact_id", "force", "include_engine"] {
+        for extra in [
+            "path",
+            "before_ms",
+            "artifact_id",
+            "force",
+            "include_engine",
+        ] {
             let mut wire = json!({"action":"retention","operation":{
                 "type":"collect","dry_run":true,"limit":1
             }});
             wire["operation"][extra] = json!("forbidden");
-            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{extra}");
+            assert!(
+                serde_json::from_value::<ResearchRequest>(wire).is_err(),
+                "{extra}"
+            );
         }
         let mut wrong_type = json!({"action":"retention","operation":{
             "type":"collect","dry_run":true,"limit":1

@@ -37,7 +37,9 @@ async fn retention(
     service: &AnalyticsService,
     operation: ResearchRetentionOperation,
 ) -> Result<Value, String> {
-    service.research(ResearchRequest::Retention { operation }).await
+    service
+        .research(ResearchRequest::Retention { operation })
+        .await
 }
 
 async fn collect(service: &AnalyticsService, dry_run: bool, limit: u16) -> Result<Value, String> {
@@ -51,7 +53,10 @@ async fn collect(service: &AnalyticsService, dry_run: bool, limit: u16) -> Resul
 #[tokio::test]
 async fn retention_dry_run_never_mutates_catalog_or_sha_evidence() {
     let (directory, service) = artifact_job_fixtures::service();
-    let (leaf, _) = service.artifacts.publish_evidence(&json!([1, 2, 3])).unwrap();
+    let (leaf, _) = service
+        .artifacts
+        .publish_evidence(&json!([1, 2, 3]))
+        .unwrap();
     let (root, _) = service
         .artifacts
         .publish_evidence(&json!({"chunks":[leaf]}))
@@ -131,7 +136,10 @@ async fn retention_preserves_shared_source_until_last_pin_is_removed() {
 #[tokio::test]
 async fn retention_explicit_unpin_refuses_accepted_decision() {
     let (directory, service) = artifact_job_fixtures::service();
-    let (root, _) = service.artifacts.publish_evidence(&json!({"kind":"test"})).unwrap();
+    let (root, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"test"}))
+        .unwrap();
     let (decision, _) = service
         .artifacts
         .publish_evidence(&json!({"accepted":"immutable-annotation"}))
@@ -168,7 +176,10 @@ async fn retention_corrupt_child_fails_closed_before_deleting_any_root() {
     let id = completed_root(&service, 105, &root);
     age_job(&directory, &id, 8);
     assert!(collect(&service, false, 8).await.is_err());
-    assert_eq!(service.jobs.get(&id).unwrap().artifact.as_deref(), Some(root.as_str()));
+    assert_eq!(
+        service.jobs.get(&id).unwrap().artifact.as_deref(),
+        Some(root.as_str())
+    );
     assert!(service.artifacts.read_evidence(&root).is_ok());
     drop(service);
     // Startup also fails closed; no second process may implicitly retire a
@@ -202,7 +213,10 @@ async fn retention_deep_sha_chain_fails_closed_before_any_retirement() {
 #[tokio::test]
 async fn retention_pin_is_durable_across_research_restart() {
     let (directory, service) = artifact_job_fixtures::service();
-    let (root, _) = service.artifacts.publish_evidence(&json!({"kind":"source"})).unwrap();
+    let (root, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"source"}))
+        .unwrap();
     let id = completed_root(&service, 106, &root);
     retention(
         &service,
@@ -240,7 +254,10 @@ async fn retention_pin_is_durable_across_research_restart() {
 async fn retention_batch_limit_bounds_actual_retirement() {
     let (directory, service) = artifact_job_fixtures::service();
     for n in [107, 108, 109] {
-        let (root, _) = service.artifacts.publish_evidence(&json!({"case":n})).unwrap();
+        let (root, _) = service
+            .artifacts
+            .publish_evidence(&json!({"case":n}))
+            .unwrap();
         let id = completed_root(&service, n, &root);
         age_job(&directory, &id, 8);
     }
@@ -260,11 +277,14 @@ async fn retention_batch_limit_bounds_actual_retirement() {
         1
     );
     collect(&service, false, 2).await.unwrap();
-    assert!(
-        [107, 108, 109]
-            .into_iter()
-            .all(|n| service.jobs.get(&format!("{n:064x}")).unwrap().artifact.is_none())
-    );
+    assert!([107, 108, 109].into_iter().all(|n| {
+        service
+            .jobs
+            .get(&format!("{n:064x}"))
+            .unwrap()
+            .artifact
+            .is_none()
+    }));
     drop(service);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -287,7 +307,10 @@ async fn retention_does_not_collect_while_another_job_is_in_flight() {
     // Active computation can still publish a SHA-identical dependency. Both
     // a typed busy rejection and a zero-work receipt are fail-closed.
     let _ = collect(&service, false, 8).await;
-    assert_eq!(service.jobs.get(&expired).unwrap().artifact, Some(root.clone()));
+    assert_eq!(
+        service.jobs.get(&expired).unwrap().artifact,
+        Some(root.clone())
+    );
     assert!(service.artifacts.read_evidence(&root).is_ok());
 
     service

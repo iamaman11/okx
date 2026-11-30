@@ -407,13 +407,9 @@ impl AnalyticsService {
                 }
                 ResearchRetentionOperation::Collect { dry_run, limit } => {
                     let cancel = Arc::new(cpu_executor::Cancel::default());
-                    let _lease = resource_gate::acquire(
-                        &self.heavy,
-                        &self.research_memory,
-                        256,
-                        &cancel,
-                    )
-                    .await?;
+                    let _lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
                     let service = self.clone();
                     self.cpu
                         .run(cancel, move |_| {
