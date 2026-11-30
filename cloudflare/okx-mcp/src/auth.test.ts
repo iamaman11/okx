@@ -1,9 +1,12 @@
+import type {AuthRequest} from '@cloudflare/workers-oauth-provider';
 import {defaultHandler} from './auth.js';
 import {RuntimeSession} from './runtime_session.js';
 import {initial,account} from './account_governance.test.js';
-import {FRAME_SCHEMA} from './shared.js';
+import {FRAME_SCHEMA,type Env} from './shared.js';
 class Storage{map=new Map();async get(k:string){return structuredClone(this.map.get(k));}async list(opts:{prefix:string;limit:number}){return new Map([...this.map.entries()].filter(([key])=>key.startsWith(opts.prefix)).slice(0,opts.limit));}async put(k:string,v:any){this.map.set(k,structuredClone(v));}async delete(keys:string[]){let n=0;for(const key of keys)if(this.map.delete(key))n++;return n;}async transaction(fn:any){const backup=structuredClone(this.map);try{return await fn(this);}catch(e){this.map=backup;throw e;}}}
-const storage=new Storage(),owner=new RuntimeSession({storage},{} as any);
+// The test supplies only the DurableObjectState methods this owner-only path uses.
+// Platform completeness is enforced at the production constructor boundary.
+const storage=new Storage(),owner=new RuntimeSession({storage,getWebSockets:()=>[]} as unknown as DurableObjectState,{} as Env);
 let calls=0;const env:any={MCP_OWNER_SECRET:'fixture_secret',RUNTIME:{idFromName:()=>0,get:()=>({fetch:(r:Request)=>{calls++;return owner.fetch(r);}})}};
 const releaseHealth:any=await(await defaultHandler.fetch(new Request('https://fixture/health'),
  {...env,RELEASE_SOURCE_TREE:'a'.repeat(40)})).json();
@@ -70,14 +73,28 @@ console.log('owner_only_installation_inspection_no_mutation PASS');
 // The browser's real multipart OAuth approval must remain functional while
 // oversized streams, forged lengths and malformed forms fail before CSRF.
 let authorizationCompleted=0;
+const completedAuthorizations=():number=>authorizationCompleted;
+const parsedOAuthRequest:AuthRequest={
+ responseType:'code',
+ clientId:'fixture',
+ redirectUri:'https://client.example/callback',
+ scope:['mcp:use'],
+ state:'fixture-state',
+};
 const oauthEnv:any={...env,OAUTH_PROVIDER:{
- parseAuthRequest:async()=>({scope:['mcp:use']}),
+ parseAuthRequest:async()=>parsedOAuthRequest,
  completeAuthorization:async()=>{
   authorizationCompleted++;
   return {redirectTo:'https://client.example/callback?code=fixture'};
  }
 }};
 const oauthUrl='https://fixture/authorize?client_id=fixture&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback';
+const rejectedOAuth=await defaultHandler.fetch(new Request(oauthUrl),{
+ ...oauthEnv,OAUTH_PROVIDER:{...oauthEnv.OAUTH_PROVIDER,
+  parseAuthRequest:async()=>{throw Error('private OAuth parser details must not leak');}},
+});
+if(rejectedOAuth.status!==400||(await rejectedOAuth.text())!=='invalid authorization request'||completedAuthorizations()!==0)
+ throw Error('invalid OAuth request must fail closed without parser details or grants');
 const oauthPage=await defaultHandler.fetch(new Request(oauthUrl),oauthEnv);
 if(oauthPage.status!==200)throw Error('OAuth authorization page must be available');
 const csrf=/name="csrf" value="([^"]+)"/.exec(await oauthPage.text())?.[1];

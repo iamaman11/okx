@@ -1,7 +1,21 @@
 import {PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool} from './execution_tools.js';
 import {CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
+import type {OAuthResourceContext} from '@cloudflare/workers-oauth-provider';
 const NORMAL_RESULT_BYTES=12_288;
 const RESEARCH_OWNER = {target_owner:'research'} as const;
+// OAuthProvider types apiHandler as the platform ExecutionContext while it
+// injects an OAuthResourceContext.auth at runtime. Optional platform methods
+// allow direct scope-only negative fixtures; authorization still fails closed.
+type McpContext=Partial<ExecutionContext>&{
+ readonly auth?:Pick<OAuthResourceContext<unknown>['auth'],'scope'>;
+};
+function hasMcpScope(ctx:McpContext):boolean{
+ return !!ctx&&isObject(ctx.auth)&&Array.isArray(ctx.auth.scope)&&
+   ctx.auth.scope.includes('mcp:use');
+}
+function publishedToolName(tool:Json):string|null{
+ return isObject(tool)&&typeof tool.name==='string'?tool.name:null;
+}
 // An on-demand, read-only operator catalogue includes all versioned type and
 // provenance descriptors. It is not a normal Research decision packet; keep
 // its own finite bound rather than silently dropping required T01/T15 fields.
@@ -440,8 +454,8 @@ async function boundedRequestText(request:Request):Promise<string|null>{
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
  return new TextDecoder().decode(bytes);
 }
-export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Response>{
- if(!ctx?.auth?.scope?.includes('mcp:use'))return new Response('insufficient scope',{status:403});
+export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise<Response>{
+ if(!hasMcpScope(ctx))return new Response('insufficient scope',{status:403});
  if(request.method!=='POST')return new Response('method not allowed',{status:405});
  let raw:string|null;
  try{raw=await boundedRequestText(request);}catch{return jsonRpcError(null,-32700,'request body unavailable');}
@@ -470,10 +484,10 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
   const cursor=isObject(params)?params.cursor:undefined;
   const page=cursor===secondCursor?2:cursor===thirdCursor?3:1;
   const tools=PUBLIC_TOOLS.filter(tool=>{
-   const name=String((tool as any).name);
+   const name=publishedToolName(tool);
    if(page===1)return name==='accounts'||name==='strategies'||name==='market';
    if(page===2)return name==='research'||name==='portfolio'||name==='diagnostics';
-   return name.startsWith('trade.');
+   return name?.startsWith('trade.')===true;
   });
   return jsonRpc(id,page===1?{tools,nextCursor:secondCursor}:
     page===2?{tools,nextCursor:thirdCursor}:{tools});
@@ -484,7 +498,7 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
  if(typeof name!=='string'||!isObject(args))return jsonRpcError(id,-32602,'invalid tool action payload');
  // Validate the actual public descriptor first. Retired generic "trade"
  // is not a hidden mutation route; trade.execute remains explicitly high-risk.
- const published=PUBLIC_TOOLS.some(tool=>(tool as any).name===name);
+ const published=PUBLIC_TOOLS.some(tool=>publishedToolName(tool)===name);
  const scopedAction=name.startsWith('trade.')?name.slice(6):null;
  const nativeName=scopedAction===null?name:'trade';
  const nativeArgs=scopedAction===null?args:{...args,action:scopedAction};
@@ -507,7 +521,8 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
         if((args.action==="list"||args.action==="status")&&hasOnlyKeys(args,["action","account"])){
           const state=await runtimeFetch(env,"/account-governance");
           if(args.action==="status"&&isObject(state)&&Array.isArray(state.accounts)){
-            const account=state.accounts.find((a:any)=>a.id===args.account||a.account_key===args.account);
+            const account=state.accounts.find(a=>isObject(a)&&
+              (a.id===args.account||a.account_key===args.account));
             return jsonRpc(id,toolResult(account?{account,readiness:state.readiness as Json,last_admission:state.last_admission as Json}
               :{status:"FAILED",reason:"ACCOUNT_NOT_FOUND"}));
           }

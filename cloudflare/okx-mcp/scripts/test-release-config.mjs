@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createScanner, LanguageVariant, SyntaxKind } from 'typescript/unstable/ast';
 import { releaseConfig } from './release-config.mjs';
 
 const canonical = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
@@ -131,3 +132,41 @@ try {
   rmSync(directory, { recursive: true, force: true });
 }
 console.log('worker_release_bindings_positive_negative PASS');
+
+// Guard the four production boundary owners, not unrelated fixture data.
+// The pinned TypeScript 7 token scanner ignores comments and string literals, so an
+// explicit `any` cannot silently restore an unchecked KV, DO, OAuth, or MCP
+// entrypoint after the generated Wrangler bindings have been adopted.
+function explicitAnyLocations(path, source) {
+  const scanner = createScanner(true, LanguageVariant.Standard, source);
+  const locations = [];
+  while (true) {
+    const token = scanner.scan();
+    if (token === SyntaxKind.EndOfFile) break;
+    if (token === SyntaxKind.AnyKeyword) {
+      const offset = scanner.getTokenStart();
+      const before = source.slice(0, offset);
+      const line = before.split('\n').length;
+      const column = offset - before.lastIndexOf('\n');
+      locations.push(`${path}:${line}:${column}`);
+    }
+  }
+  return locations;
+}
+assert.deepEqual(
+  explicitAnyLocations('fixture.ts', '// any in comment\nconst label = "any"; const value: unknown = null;'),
+  [],
+  'TypeScript scanner must not mistake comments or strings for type annotations',
+);
+assert.equal(
+  explicitAnyLocations('fixture.ts', 'const input: any = null; const cast = null as any;').length,
+  2,
+  'TypeScript scanner must catch both explicit any annotations and unsafe casts',
+);
+const uncheckedBoundaries = ['shared.ts', 'auth.ts', 'mcp.ts', 'runtime_session.ts']
+  .flatMap((name) => {
+    const path = `src/${name}`;
+    return explicitAnyLocations(path, readFileSync(path, 'utf8'));
+  });
+assert.deepEqual(uncheckedBoundaries, [], 'production Worker boundary has unchecked explicit-any types');
+console.log('generated_worker_boundary_no_explicit_any PASS');

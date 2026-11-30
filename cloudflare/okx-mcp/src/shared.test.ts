@@ -71,8 +71,14 @@ const runtimeNamespace = {
   idFromName(name: string) { chosen.push(name); return name; },
   get(name: string) { return { selected: name }; },
 };
-const selected = await runtimeStub({ RUNTIME: runtimeNamespace } as unknown as Parameters<typeof runtimeStub>[0]);
+// This test intentionally uses a minimal fake rather than pretending it is a
+// complete Cloudflare DurableObjectNamespace.
+const selected: unknown = await runtimeStub({ RUNTIME: runtimeNamespace } as unknown as Parameters<typeof runtimeStub>[0]);
 assert(RUNTIME_OBJECT_NAME === "primary-clean-v2", "v2 namespace name must be fixed and auditable");
 assert(!["primary"].includes(RUNTIME_OBJECT_NAME), "v2 must not reuse legacy DO");
 assert(chosen.length === 1 && chosen[0] === RUNTIME_OBJECT_NAME, "all runtime calls must select v2 DO");
-assert(selected.selected === RUNTIME_OBJECT_NAME, "runtime stub must route to the selected object");
+assert(
+  selected !== null && typeof selected === "object" && "selected" in selected &&
+    selected.selected === RUNTIME_OBJECT_NAME,
+  "runtime stub must route to the selected object",
+);

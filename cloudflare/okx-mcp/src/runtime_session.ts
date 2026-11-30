@@ -30,12 +30,14 @@ import {
 // The scope is an authenticated host's namespace claim, not proof of a key.
 // Classify ownership separately from admission: a forged account selector on a
 // Research operation must be rejected by Research, not reclassified as Engine.
-function researchOwnedOperation(request: any): boolean {
-  return isResearchNativeOperation(request?.operation);
+function researchOwnedOperation(request: Record<string, unknown>): boolean {
+  return isResearchNativeOperation(request.operation);
 }
 
-function researchOnlyPermits(request: any): boolean {
-  return request?.account == null && request?.operation?.request?.account == null &&
+function researchOnlyPermits(request: Record<string, unknown>): boolean {
+  const operation = isObject(request.operation) ? request.operation : null;
+  const payload = isObject(operation?.request) ? operation.request : null;
+  return request.account == null && payload?.account == null &&
     researchOwnedOperation(request);
 }
 
@@ -130,7 +132,7 @@ function socketOwner(attachment: SocketAttachment | null): RuntimeOwner | null {
 }
 
 export class RuntimeSession {
-  private state: any;
+  private state: DurableObjectState;
   private env: Env;
   private pending = new Map<string, Pending>();
   // Ephemeral, read-only challenges. Hibernation drops the map and therefore
@@ -138,7 +140,7 @@ export class RuntimeSession {
   private attestorPending = new Map<string, AttestorPending>();
   private admissions = { engine: new OwnerAdmission(), research: new OwnerAdmission() };
 
-  constructor(state: any, env: Env) {
+  constructor(state: DurableObjectState, env: Env) {
     this.state = state;
     this.env = env;
   }
@@ -175,8 +177,11 @@ export class RuntimeSession {
       },{headers:{"cache-control":"no-store"}});
     }
     if(url.pathname==="/installation/initialize"&&request.method==="POST"){
-      let raw:any;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_INSTALLATION"},{status:400});}
-      if(raw?.contract!==FRAME_SCHEMA||typeof raw.release_sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.release_sha256)||typeof raw.operation_id!=="string"||!/^[A-Za-z0-9_-]{8,128}$/.test(raw.operation_id)||raw.configuration?.campaign_loss_limit_usd!=="10")return Response.json({reason:"INVALID_INSTALLATION"},{status:400});
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_INSTALLATION"},{status:400});}
+      if(!isObject(raw)||raw.contract!==FRAME_SCHEMA||typeof raw.release_sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.release_sha256)||typeof raw.operation_id!=="string"||!/^[A-Za-z0-9_-]{8,128}$/.test(raw.operation_id)||!isObject(raw.configuration)||raw.configuration.campaign_loss_limit_usd!=="10")return Response.json({reason:"INVALID_INSTALLATION"},{status:400});
+      // Keep the owner's historical INVALID_INSTALLATION_CONFIGURATION reply
+      // for a well-formed envelope containing an invalid Governance DTO.
+      if(!validGovernance(raw.configuration))return Response.json({status:"FAILED",reason:"INVALID_INSTALLATION_CONFIGURATION"},{status:400});
       const result=await initializeGovernance(this.state.storage,raw.configuration,{operation_id:raw.operation_id,release_sha256:raw.release_sha256,contract:raw.contract});
       if(result.status===200)await this.publishPolicy();
       return Response.json(result.body,{status:result.status});
@@ -204,8 +209,9 @@ export class RuntimeSession {
       return Response.json(observed);
     }
     if(url.pathname==="/account-governance/stop"&&request.method==="POST"){
-      let raw:any;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_STOP_REQUEST"},{status:400});}
-      const value=await stopNewRealRisk(this.state.storage,raw?.idempotency_key);
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_STOP_REQUEST"},{status:400});}
+      const value=await stopNewRealRisk(this.state.storage,
+        isObject(raw) && typeof raw.idempotency_key === "string" ? raw.idempotency_key : "");
       if(value.status===200)await this.publishPolicy();
       return Response.json(value.body,{status:value.status,headers:{"cache-control":"no-store"}});
     }
@@ -226,8 +232,9 @@ export class RuntimeSession {
       try{raw=JSON.parse(body);}catch{
         return Response.json({status:"FAILED",reason:"INVALID_ENROLLMENT"},{status:400});
       }
-      const r=raw as Record<string,unknown>;
-      if(!r||typeof r.uid_fingerprint!=="string"||r.venue!=="okx"
+      if(!isObject(raw))return Response.json({status:"FAILED",reason:"INVALID_ENROLLMENT"},{status:400});
+      const r=raw;
+      if(typeof r.uid_fingerprint!=="string"||r.venue!=="okx"
         ||!["real","demo"].includes(String(r.environment))
         ||typeof r.label!=="string"||typeof r.alias!=="string"||typeof r.enabled!=="boolean"
         ||typeof r.idempotency_key!=="string"||typeof r.credential_ref!=="string"||!validLimits(r.limits))
@@ -253,7 +260,7 @@ export class RuntimeSession {
       return Response.json(answer.body,{status:answer.status,headers:{"cache-control":"no-store"}});
     }
     if (url.pathname === "/dispatch" && request.method === "POST") {
-      const body = await request.json() as any;
+      const body:unknown = await request.json();
       return Response.json(await this.dispatch(body));
     }
     return new Response("not found", { status: 404 });
@@ -261,7 +268,7 @@ export class RuntimeSession {
 
   private async publishPolicy():Promise<void>{
     const state=await this.state.storage.get(GOVERNANCE_STORAGE_KEY);if(!validGovernance(state))return;
-    for(const ws of this.state.getWebSockets?.("runtime")??[]){const a=ws.deserializeAttachment() as SocketAttachment;if(!a.hello||a.runtimeProfile!=="engine"||a.sessionMode==="research_only")continue;
+    for(const ws of this.state.getWebSockets("runtime")){const a=ws.deserializeAttachment() as SocketAttachment | null;if(!a?.hello||a.runtimeProfile!=="engine"||a.sessionMode==="research_only")continue;
       try{ws.send(JSON.stringify({type:"policy_snapshot",schema:FRAME_SCHEMA,session_id:a.sessionId,connection_generation:a.generation,snapshot:{state,issued_at_ms:Date.now(),session_generation:a.generation}}));}catch{try{ws.close(1011,"policy delivery failed");}catch{}}
     }
   }
@@ -294,9 +301,9 @@ export class RuntimeSession {
     await this.state.storage.put("generation", generation);
     // A WSS generation is not a second owner of Windows installation proof.
 
-    const pair = new (globalThis as any).WebSocketPair();
-    const client = pair[0] as WebSocket;
-    const server = pair[1] as any;
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
     const attachment: SocketAttachment = {
       runtimeId: RUNTIME_NAME,
       sessionId: `session_${crypto.randomUUID()}`,
@@ -308,7 +315,7 @@ export class RuntimeSession {
     };
     server.serializeAttachment(attachment);
     this.state.acceptWebSocket(server, ["runtime"]);
-    return new Response(null, { status: 101, webSocket: client } as any);
+    return new Response(null, { status: 101, webSocket: client });
   }
 
   private async acceptAttestor(request: Request): Promise<Response> {
@@ -329,21 +336,21 @@ export class RuntimeSession {
     // can never receive /dispatch, policy snapshots or risk-control frames.
     const generation = Number(await this.state.storage.get("control_attestor_generation") ?? 0) + 1;
     await this.state.storage.put("control_attestor_generation", generation);
-    const pair = new (globalThis as any).WebSocketPair();
-    const client = pair[0] as WebSocket;
-    const server = pair[1] as any;
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
     const attachment: ControlAttestorAttachment = {role: "control-attestor",
       admittedCredentialFingerprint: control, sessionId: `control_${crypto.randomUUID()}`,
       generation, hello: false, connectedAtMs: Date.now()};
     server.serializeAttachment(attachment);
     this.state.acceptWebSocket(server, ["attestor"]);
-    return new Response(null, {status: 101, webSocket: client} as any);
+    return new Response(null, {status: 101, webSocket: client});
   }
 
-  private activeAttestor(): {ws: any; attachment: ControlAttestorAttachment} | null {
+  private activeAttestor(): {ws: WebSocket; attachment: ControlAttestorAttachment} | null {
     const currentFingerprint = credentialFingerprint(this.env.CONTROL_ATTEST_TOKEN_SHA256);
-    let selected: {ws: any; attachment: ControlAttestorAttachment} | null = null;
-    for (const ws of this.state.getWebSockets("attestor") as any[]) {
+    let selected: {ws: WebSocket; attachment: ControlAttestorAttachment} | null = null;
+    for (const ws of this.state.getWebSockets("attestor")) {
       const attachment = ws.deserializeAttachment() as ControlAttestorAttachment | null;
       if (attachment?.role !== "control-attestor" || attachment.hello !== true ||
           !currentFingerprint || attachment.admittedCredentialFingerprint !== currentFingerprint) continue;
@@ -368,7 +375,7 @@ export class RuntimeSession {
     }
   }
 
-  private async receiveAttestor(ws: any, frame: unknown, bytes: number): Promise<void> {
+  private async receiveAttestor(ws: WebSocket, frame: unknown, bytes: number): Promise<void> {
     const a = ws.deserializeAttachment() as ControlAttestorAttachment;
     const currentFingerprint = credentialFingerprint(this.env.CONTROL_ATTEST_TOKEN_SHA256);
     if (!currentFingerprint || a.admittedCredentialFingerprint !== currentFingerprint ||
@@ -390,7 +397,7 @@ export class RuntimeSession {
       a.hello = true;
       ws.serializeAttachment(a);
       // Attestor rotation is independent of both native runtime owners.
-      for (const old of this.state.getWebSockets("attestor") as any[]) {
+      for (const old of this.state.getWebSockets("attestor")) {
         if (old === ws) continue;
         const prior = old.deserializeAttachment() as ControlAttestorAttachment | null;
         if (prior?.role === "control-attestor" && prior.hello === true) {
@@ -506,7 +513,7 @@ export class RuntimeSession {
     return observed;
   }
 
-  async webSocketMessage(ws: any, message: string | ArrayBuffer): Promise<void> {
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== "string") {
       ws.close(1003, "text frames only");
       return;
@@ -519,25 +526,26 @@ export class RuntimeSession {
       return;
     }
     const bytes = new TextEncoder().encode(message).byteLength;
-    const kind = ws.deserializeAttachment?.();
-    if (kind?.role === "control-attestor" && bytes > ATTEST_FRAME_LIMIT_BYTES) {
+    const kind = ws.deserializeAttachment() as SocketAttachment | ControlAttestorAttachment | null;
+    const isAttestor = kind !== null && "role" in kind && kind.role === "control-attestor";
+    if (isAttestor && bytes > ATTEST_FRAME_LIMIT_BYTES) {
       this.rejectAttestorGeneration(kind.generation, "CONTROL_ATTEST_FRAME_INVALID");
       ws.close(1009, "control frame too large");
       return;
     }
 
-    let frame: any;
+    let frame: Json;
     try { frame = JSON.parse(message); } catch {
-      if (kind?.role === "control-attestor") this.rejectAttestorGeneration(kind.generation, "CONTROL_ATTEST_FRAME_INVALID");
+      if (isAttestor) this.rejectAttestorGeneration(kind.generation, "CONTROL_ATTEST_FRAME_INVALID");
       ws.close(1007, "invalid json");
       return;
     }
-    if (kind?.role === "control-attestor") {
+    if (isAttestor) {
       await this.receiveAttestor(ws, frame, bytes);
       return;
     }
     const attachment = ws.deserializeAttachment() as SocketAttachment;
-    if (!frame || frame.schema !== FRAME_SCHEMA) {
+    if (!isObject(frame) || frame.schema !== FRAME_SCHEMA) {
       ws.close(1008, "invalid schema");
       return;
     }
@@ -545,7 +553,7 @@ export class RuntimeSession {
     if (frame.type === "hello" || frame.type === "hello_research") {
       if (attachment.hello) { ws.close(1008, "hello already accepted"); return; }
       if (frame.runtime_id !== RUNTIME_NAME || typeof frame.connection_id !== "string"
-        || !Number.isSafeInteger(frame.agent_pid) || frame.agent_pid <= 0
+        || typeof frame.agent_pid !== "number" || !Number.isSafeInteger(frame.agent_pid) || frame.agent_pid <= 0
         || typeof frame.agent_binary_sha256 !== "string"
         || !/^[0-9a-f]{64}$/.test(frame.agent_binary_sha256)
         || typeof frame.agent_incarnation !== "string"
@@ -568,7 +576,7 @@ export class RuntimeSession {
         delete attachment.installationId;
       } else {
         if ("host_scope" in frame) { ws.close(1008, "mixed hello fields"); return; }
-        const configuration=await this.state.storage.get(GOVERNANCE_STORAGE_KEY);
+        const configuration:unknown=await this.state.storage.get(GOVERNANCE_STORAGE_KEY);
         if(!validGovernance(configuration)||frame.installation_id!==configuration.installation_id||frame.contract!=="okx.product/v1"||runtimeProfile!=="engine"||(attachment.credentialOwner??"engine")!=="engine"){
           ws.close(1008,"installation or contract mismatch");return;
         }
@@ -586,7 +594,7 @@ export class RuntimeSession {
       // Exactly one live generation per owner, never a global socket owner.
       // Research reconnects must not interrupt financial protection, and
       // Engine reconnects must not invalidate Research's independent lane.
-      for (const existing of this.state.getWebSockets("runtime") as any[]) {
+      for (const existing of this.state.getWebSockets("runtime")) {
         if (existing === ws) continue;
         const prior = existing.deserializeAttachment() as SocketAttachment | null;
         if (socketOwner(prior) !== acceptedOwner) continue;
@@ -647,15 +655,15 @@ export class RuntimeSession {
       this.resolvePending(`ack:${frame.request_id}`, attachment.generation, frame);
       return;
     }
-    if (frame.type === "response" && frame.response?.request_id) {
-      this.resolvePending(`response:${frame.response.request_id}`, attachment.generation, frame.response);
+    if (frame.type === "response" && isObject(frame.response) && typeof frame.response.request_id === "string") {
+      this.resolvePending(`response:${frame.response.request_id}`, attachment.generation, frame.response as Json);
       return;
     }
 
     ws.close(1008, "unexpected frame");
   }
 
-  async webSocketClose(ws: any): Promise<void> {
+  async webSocketClose(ws: WebSocket): Promise<void> {
     const attachment = ws.deserializeAttachment() as (SocketAttachment | ControlAttestorAttachment) | null;
     if (attachment && "role" in attachment && attachment.role === "control-attestor") {
       this.rejectAttestorGeneration(attachment.generation, "CONTROL_ATTEST_OFFLINE");
@@ -667,7 +675,7 @@ export class RuntimeSession {
     }
   }
 
-  async webSocketError(ws: any): Promise<void> {
+  async webSocketError(ws: WebSocket): Promise<void> {
     const attachment = ws.deserializeAttachment() as (SocketAttachment | ControlAttestorAttachment) | null;
     if (attachment && "role" in attachment && attachment.role === "control-attestor") {
       this.rejectAttestorGeneration(attachment.generation, "CONTROL_ATTEST_OFFLINE");
@@ -679,9 +687,9 @@ export class RuntimeSession {
     }
   }
 
-  private activeSocket(owner: RuntimeOwner = "engine"): { ws: any; attachment: SocketAttachment } | null {
-    const sockets = this.state.getWebSockets("runtime") as any[];
-    let selected: { ws: any; attachment: SocketAttachment } | null = null;
+  private activeSocket(owner: RuntimeOwner = "engine"): { ws: WebSocket; attachment: SocketAttachment } | null {
+    const sockets = this.state.getWebSockets("runtime");
+    let selected: { ws: WebSocket; attachment: SocketAttachment } | null = null;
     for (const ws of sockets) {
       const attachment = ws.deserializeAttachment() as SocketAttachment;
       if (socketOwner(attachment) !== owner) continue;
@@ -692,7 +700,7 @@ export class RuntimeSession {
     return selected;
   }
 
-  private async proveFresh(active: { ws: any; attachment: SocketAttachment }): Promise<string> {
+  private async proveFresh(active: { ws: WebSocket; attachment: SocketAttachment }): Promise<string> {
     const nonce = `ping_${crypto.randomUUID()}`;
     const wait = this.waitFor(
       `pong:${nonce}`,
@@ -745,10 +753,14 @@ export class RuntimeSession {
     });
   }
 
-  private async dispatch(request: any): Promise<Json> {
-    if (!request || request.schema !== "okx.agent.request/v1" || typeof request.request_id !== "string") {
+  private async dispatch(raw: unknown): Promise<Json> {
+    if (!isObject(raw) || raw.schema !== "okx.agent.request/v1" || typeof raw.request_id !== "string") {
       return transportFailure("INVALID_REQUEST", false);
     }
+    const request = raw;
+    const requestId: string = raw.request_id;
+    const operation = isObject(request.operation) ? request.operation : null;
+    const payload = isObject(operation?.request) ? operation.request : null;
     if (request.target_owner !== undefined && request.target_owner !== "research" &&
         request.target_owner !== "engine") return transportFailure("INVALID_OWNER", false);
     // Ownership follows the operation, independently of credential configuration.
@@ -775,19 +787,19 @@ export class RuntimeSession {
     }
 
     const admission = this.admissions[owner === "research" ? "research" : "engine"];
-    if(admission.activeRequests.has(request.request_id))
+    if(admission.activeRequests.has(requestId))
       return transportFailure("REQUEST_ALREADY_IN_FLIGHT",false);
     // Keep protective trading commands and exact-intent status above both
     // read-only traffic AND ordinary research/strategy/new-risk mutations.
     // Ordinary mutations NEVER wait: BUSY is returned before native delivery.
-    const type=request.operation?.type;
-    const action=request.operation?.request?.action;
+    const type=operation?.type;
+    const action=payload?.action;
     const protective=(type==="trade" && (["status","cancel","close"].includes(String(action)) ||
-      (action==="execute"&&["reduce","close"].includes(String(request.operation?.request?.operation))))) ||
+      (action==="execute"&&["reduce","close"].includes(String(payload?.operation))))) ||
       (type==="strategies"&&action==="stop") ||
       (type==="research"&&action==="cancel");
     const queuedRead=!protective&&!isExecutionMutation(type,action);
-    admission.activeRequests.add(request.request_id);
+    admission.activeRequests.add(requestId);
     let admitted=false;
     try {
       if(queuedRead){
@@ -810,8 +822,8 @@ export class RuntimeSession {
 
       // Production writes and exact-intent terminal status both need the
       // current native governance configuration for its own finance decisions.
-      const tradeMutation = isExecutionMutation(request.operation?.type,request.operation?.request?.action)&&request.operation?.type!=="connect_account";
-      const terminalStatus = request.operation?.type === "trade";
+      const tradeMutation = isExecutionMutation(operation?.type,payload?.action)&&operation?.type!=="connect_account";
+      const terminalStatus = operation?.type === "trade";
       let operator_governance: Record<string, unknown> | undefined;
       if ((tradeMutation || terminalStatus) &&
           active.attachment.runtimeProfile === "engine" &&
@@ -820,7 +832,7 @@ export class RuntimeSession {
         if(current!==undefined){
           if(!validGovernance(current))
             return transportFailure("CENTRAL_GOVERNANCE_CORRUPT",false);
-          if(request.operation?.type==="trade"&&request.operation?.request?.action==="execute" && ["open","add","replace"].includes(request.operation?.request?.operation) &&
+          if(operation?.type==="trade"&&payload?.action==="execute" && ["open","add","replace"].includes(String(payload.operation)) &&
              !current.accounts.some(a=>accessEnabled(a)&&(a.id===request.account||a.account_key===request.account)))
             return transportFailure("CENTRAL_NEW_RISK_STOPPED",false);
           // Typed fresh request-scoped delivery proof. This is NOT the POST
@@ -837,12 +849,12 @@ export class RuntimeSession {
         }
       }
       const ack = this.waitFor(
-        `ack:${request.request_id}`,
+        `ack:${requestId}`,
         active.attachment.generation,
         ACK_DEADLINE_MS,
       );
       const response = this.waitFor(
-        `response:${request.request_id}`,
+        `response:${requestId}`,
         active.attachment.generation,
         RESPONSE_DEADLINE_MS,
       );
@@ -873,7 +885,7 @@ export class RuntimeSession {
         throw new Error(ownerOfflineReason(owner));
       }
       const [,reply]=await completion;
-      return reply as Json;
+      return reply;
     } catch (error) {
       // An exchange request may already have reached the one Rust owner
       // even when this HTTP/WS envelope loses ACK or response. Returning a
@@ -883,12 +895,11 @@ export class RuntimeSession {
       // dry-run collect have no catalog write. A lost write acknowledgement
       // must instead be reconciled against the durable Research catalog;
       // unlike a backtest, it does not create a job/idempotency receipt.
-      if (request.operation?.type === "research" &&
-          request.operation?.request?.action === "retention") {
-        const operation = request.operation.request.operation;
-        if (isObject(operation) && (operation.type === "inspect" ||
-            (operation.type === "collect" &&
-             (operation.dry_run === undefined || operation.dry_run === true)))) {
+      if (operation?.type === "research" && payload?.action === "retention") {
+        const retentionOperation = payload.operation;
+        if (isObject(retentionOperation) && (retentionOperation.type === "inspect" ||
+            (retentionOperation.type === "collect" &&
+             (retentionOperation.dry_run === undefined || retentionOperation.dry_run === true)))) {
           return transportFailure(error instanceof Error ? error.message : "TRANSPORT_FAILURE");
         }
         // Fail closed for malformed/unknown direct-native retention requests.
@@ -897,8 +908,8 @@ export class RuntimeSession {
           reason:"RESEARCH_RETENTION_OUTCOME_UNKNOWN_RECONCILE_CATALOG",scope:"research",
           retryable:false,next_action:"inspect_retention_or_collect_dry_run_before_retry"};
       }
-      if (request.operation?.type === "research" &&
-          isExecutionMutation("research", request.operation?.request?.action)) {
+      if (operation?.type === "research" &&
+          isExecutionMutation("research", payload?.action)) {
         // Backtest/grid/benchmark create durable jobs; cancel/record_decision
         // can also commit before the transport drops. Their recovery owner is
         // the Research job/idempotency receipt, not a financial trade intent.
@@ -906,7 +917,7 @@ export class RuntimeSession {
           reason: "RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB", scope: "research",
           retryable: false, next_action: "inspect_research_job_or_idempotency_receipt" };
       }
-      if (isExecutionMutation(request.operation?.type,request.operation?.request?.action)) {
+      if (isExecutionMutation(operation?.type,payload?.action)) {
         return transportFailure("MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT", false);
       }
       return transportFailure(error instanceof Error ? error.message : "TRANSPORT_FAILURE");
@@ -917,9 +928,9 @@ export class RuntimeSession {
         if(queuedRead)admission.readonlyInflight--;
         this.grantWaitingReads(admission);
       }
-      admission.activeRequests.delete(request.request_id);
-      this.clearPending(`ack:${request.request_id}`,active.attachment.generation);
-      this.clearPending(`response:${request.request_id}`,active.attachment.generation);
+      admission.activeRequests.delete(requestId);
+      this.clearPending(`ack:${requestId}`,active.attachment.generation);
+      this.clearPending(`response:${requestId}`,active.attachment.generation);
     }
   }
 
@@ -977,10 +988,10 @@ export class RuntimeSession {
     };
   }
 
-  private waitFor(key: string, generation: number, timeoutMs: number): Promise<any> {
+  private waitFor(key: string, generation: number, timeoutMs: number): Promise<Json> {
     const handle = pendingKey(generation, key);
     if(this.pending.has(handle))return Promise.reject(new Error("REQUEST_ALREADY_IN_FLIGHT"));
-    return new Promise((resolve, reject) => {
+    return new Promise<Json>((resolve, reject) => {
       const timer = setTimeout(() => {
         const current = this.pending.get(handle);
         if (current?.generation === generation) {
@@ -992,7 +1003,7 @@ export class RuntimeSession {
     });
   }
 
-  private resolvePending(key: string, generation: number, value: any): void {
+  private resolvePending(key: string, generation: number, value: Json): void {
     const handle = pendingKey(generation, key);
     const pending = this.pending.get(handle);
     if (!pending) return;

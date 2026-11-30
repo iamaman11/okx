@@ -5,6 +5,7 @@ import {initializeGovernance, lowerCampaignLimit} from "./account_governance_sto
 import {disableLegacyFinance, inspectLegacyFinanceCutover, LEGACY_FINANCE_DISABLED_KEY,
   LEGACY_FINANCE_DISABLED} from "./legacy_finance_cutover.js";
 import {RuntimeSession} from "./runtime_session.js";
+import type {Env} from "./shared.js";
 
 function check(value: unknown, message: string): asserts value {if(!value)throw Error(message);}
 class Store {
@@ -72,8 +73,12 @@ check((await initializeGovernance(storage,initial)).body.reason===LEGACY_FINANCE
 check((await lowerCampaignLimit(storage,{campaign_loss_limit_usd:"9",expected_revision:0,
   idempotency_key:"lower_original_0001"})).body.reason===LEGACY_FINANCE_DISABLED,
   "governance budget mutation guarded");
-const owner1=new RuntimeSession({storage,getWebSockets:()=>[]},{} as any);
-const owner2=new RuntimeSession({storage,getWebSockets:()=>[]},{} as any);
+// The two rebuilt objects share the same intentionally minimal persistent
+// fixture; only read-only fetch paths are exercised after retirement.
+const retiredReadbackState = {storage,getWebSockets:()=>[]} as unknown as DurableObjectState;
+const retiredReadbackEnv = {} as Env;
+const owner1=new RuntimeSession(retiredReadbackState,retiredReadbackEnv);
+const owner2=new RuntimeSession(retiredReadbackState,retiredReadbackEnv);
 for(const owner of [owner1,owner2]){
   const response=await owner.fetch(new Request("https://runtime.internal/installation/legacy-finance-readback"));
   check(response.status===200,"new RuntimeSession retains same durable retirement");

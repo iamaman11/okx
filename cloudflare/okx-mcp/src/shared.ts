@@ -33,12 +33,11 @@ export const PUBLIC_ORIGIN = "https://okx-cloudflare-mcp.okx-794.workers.dev";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export interface Env {
-  OAUTH_KV: any;
-  RUNTIME: any;
+// Binding names and platform shapes come from Wrangler's generated
+// Cloudflare.Env. Only values injected separately as secrets or OAuth
+// middleware are declared here; never duplicate configured bindings.
+export interface Env extends Cloudflare.Env {
   MCP_OWNER_SECRET: string;
-  /** Engine bearer fingerprint, absent in an installation with only Research. */
-  RUNTIME_TOKEN_SHA256?: string;
   /** Optional independent Research bearer fingerprint; never a finance credential. */
   RESEARCH_RUNTIME_TOKEN_SHA256?: string;
   /** Optional dedicated CONTROL attestor bearer fingerprint. Never reuse either runtime credential. */
@@ -92,7 +91,7 @@ export interface ControlAttestorAttachment {
 
 export interface Pending {
   generation: number;
-  resolve: (value: any) => void;
+  resolve: (value: Json) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -169,15 +168,18 @@ export function sameHex(left: string, right: string): boolean {
   return mismatch === 0;
 }
 
-export async function runtimeStub(env: Env): Promise<any> {
+export async function runtimeStub(env: Env): Promise<ReturnType<Env["RUNTIME"]["get"]>> {
   const id = env.RUNTIME.idFromName(RUNTIME_OBJECT_NAME);
   return env.RUNTIME.get(id);
 }
 
-export async function runtimeFetch(env: Env, path: string, init?: RequestInit): Promise<any> {
+export async function runtimeFetch(env: Env, path: string, init?: RequestInit): Promise<Json> {
   const stub = await runtimeStub(env);
   const response = await stub.fetch(`https://runtime.internal${path}`, init);
-  return response.json();
+  // JSON is a wire value, not an unchecked business DTO. Callers validate
+  // its exact operation schema before assigning any success semantics.
+  const parsed: unknown = await response.json();
+  return parsed as Json;
 }
 
 export async function dispatchRuntime(
