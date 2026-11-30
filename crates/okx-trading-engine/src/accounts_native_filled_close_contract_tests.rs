@@ -111,8 +111,7 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
     let entry = first["intent_id"].as_str().unwrap().to_owned();
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     assert!(
-        fixture.market_boundary.updates.load(Ordering::SeqCst)
-            <= MAX_ENTRY_MARKET_OBSERVATIONS
+        fixture.market_boundary.updates.load(Ordering::SeqCst) <= MAX_ENTRY_MARKET_OBSERVATIONS
     );
     phases.mark("entry_execute");
     // Admission retains ordinary periodic NAV capture. Only after the signed
@@ -252,7 +251,12 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
 
     // Close is independently authorized from the actual SQL lot, fresh venue
     // exposure and its own public market observation. ACK loss cannot resend.
-    close_market(&socket, &public).await;
+    close_market_after_recorded_updates(
+        &socket,
+        &public,
+        fixture.market_boundary.updates.load(Ordering::SeqCst),
+    )
+    .await;
     fixture.feed.expect_current_public_clock();
     if emergency {
         order(&fixture.feed, OPEN_ORDER, "buy", opened_at);

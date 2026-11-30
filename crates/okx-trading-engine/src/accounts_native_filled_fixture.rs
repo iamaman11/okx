@@ -607,6 +607,26 @@ pub(super) async fn close_market(
     socket: &RecordedWsConnector,
     public: &okx_market_runtime::PublicWsHandle,
 ) {
+    // Historical callers use exactly two inventory-triggered observations.
+    close_market_after_recorded_updates(socket, public, 2).await;
+}
+
+pub(super) async fn close_market_after_recorded_updates(
+    socket: &RecordedWsConnector,
+    public: &okx_market_runtime::PublicWsHandle,
+    prior_updates: usize,
+) {
+    // The raw snapshot starts at books seqId=10. Every subsequent recorded
+    // market observation advances this same parser-owned contiguous sequence.
+    // The first Execute may need finite additional observations on slow CI;
+    // its Close must continue from the actual last parsed book frame.
+    let prior_updates = i64::try_from(prior_updates).expect("bounded recorded market updates");
+    let previous_sequence = 10_i64
+        .checked_add(prior_updates)
+        .expect("bounded previous Close books sequence");
+    let sequence = previous_sequence
+        .checked_add(1)
+        .expect("bounded next Close books sequence");
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     let mut parsed = public.subscribe_market_updates();
     socket.send_public_frame(
@@ -628,7 +648,7 @@ pub(super) async fn close_market(
     socket.send_public_frame(
         json!({"arg":{"channel":"books","instId":INSTRUMENT},"action":"update","data":[{
         "asks":[["1000","10","0","1"]],"bids":[["999.9","10","0","1"]],
-        "seqId":13,"prevSeqId":12,"ts":at}]})
+        "seqId":sequence,"prevSeqId":previous_sequence,"ts":at}]})
         .to_string(),
     );
     tokio::time::timeout(Duration::from_secs(2), async {
