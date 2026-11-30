@@ -4752,7 +4752,8 @@ mod portfolio_backtest_contract_tests {
 
     #[test]
     fn portfolio_rejects_malformed_budgets_grid_currencies_or_future_data() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        type InvalidPortfolioCase = (&'static str, Box<dyn Fn(&mut Value)>);
+        let cases: Vec<InvalidPortfolioCase> = vec![
             (
                 "sources:EXACT_GRID_REQUIRED",
                 Box::new(|v| v["secondary"]["start_ms"] = json!(3_600_000)),
