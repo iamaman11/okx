@@ -2568,12 +2568,30 @@ jobs:
         if: matrix.profile == 'release'
         shell: pwsh
         run: |
-          # On a Cargo miss, build in the ordinary target directory so the
-          # original rust-cache seed still saves fresh release fingerprints.
-          # Only an exact hit needs a cold target to force compiler invocations
-          # for the separately requested sccache object-cache prime.
+          # A rust-cache exact hit already contains release outputs. Clear only
+          # this ephemeral runner's release build files to force sccache reads
+          # and writes with the same default target path as PR release builds.
           if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
-            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'okx-release-sccache-seed'
+            cargo clean --release
+            if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_CLEAN_FAILED' }
+          }
+          # Seed the exact standalone Engine PR package/feature selection first.
+          # Building all four owners together also enables Research-specific
+          # dependency features, so the resulting compiler-cache keys can
+          # differ from the separate Engine-only release invocation.
+          cargo build --locked --release -p okx-trading-engine --timings
+          if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_ENGINE_ONLY_BUILD_FAILED' }
+          # Non-acceptance telemetry for this exact Engine-only selection,
+          # before the four-owner build can change the aggregate counters.
+          try {
+            $engineStats = @(& sccache --show-stats --stats-format=json 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+              "ENGINE_ONLY_RELEASE_CACHE_STATS=$($engineStats -join '')" | Out-Host
+            } else {
+              Write-Host 'ENGINE_ONLY_RELEASE_CACHE_STATS_UNAVAILABLE'
+            }
+          } catch {
+            Write-Host 'ENGINE_ONLY_RELEASE_CACHE_STATS_UNAVAILABLE'
           }
           cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service
           if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_BUILD_FAILED' }
