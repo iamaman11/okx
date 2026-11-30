@@ -1,7 +1,6 @@
 //! Immutable wire oracles for the typed Portfolio projection. These fixtures
 //! deliberately describe the pre-DTO JSON contract, not the new Rust structs.
 use super::*;
-use base64::Engine as _;
 use serde_json::json;
 
 fn empty_nav(scope: &str, coverage: &str) -> okx_trade_execution::NavWindow {
