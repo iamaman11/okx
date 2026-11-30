@@ -445,76 +445,131 @@ pub(super) fn verified_terminal_order_update_time(
 /// The native SQL owner independently verifies both records on readback.
 /// An observed price-only quote is NOT authority to submit. A fully sourced
 /// admission is still cost evidence, not an exchange POST authorization.
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum EntryCostStatus {
+    NotProven {
+        all_in_entry_cost_proven: bool,
+        entry_budget_upper_reporting: Option<String>,
+        reason_codes: Vec<&'static str>,
+        next_action: &'static str,
+    },
+    HistoricalKnownCostOnly {
+        schema: &'static str,
+        known_notional_usdt: String,
+        known_fee_usdt: String,
+        known_entry_total_usd: String,
+        source: HistoricalQuoteSource,
+        all_in_entry_cost_proven: bool,
+        entry_budget_upper_reporting: Option<String>,
+        reason_codes: Vec<&'static str>,
+        next_action: &'static str,
+    },
+    SourceBoundEntryCost {
+        schema: &'static str,
+        known_notional_usdt: String,
+        known_fee_usdt: String,
+        known_entry_total_usd: String,
+        all_in_entry_cost_proven: bool,
+        entry_budget_upper_reporting: String,
+        entry_budget_metric: &'static str,
+        valuation_mode: &'static str,
+        entry_proof_digest: String,
+        source: AdmissionCostSource,
+        authorization: &'static str,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct HistoricalQuoteSource {
+    observed_at_ms: i64,
+    fee_generation: String,
+    reference_generation: String,
+    conversion_source_digest: String,
+}
+
+#[derive(serde::Serialize)]
+struct AdmissionCostSource {
+    quote_digest: String,
+    observed_at_ms: i64,
+}
+
 fn entry_cost_status(
     stored: Option<okx_trade_execution::EntryQuoteEvidence>,
     admission: Option<okx_trade_execution::EntryAdmissionEvidence>,
 ) -> Result<Value, String> {
-    let Some(quote) = stored else {
-        return Ok(json!({
-            "state": "not_proven",
-            "all_in_entry_cost_proven": false,
-            "entry_budget_upper_reporting": null,
-            "reason_codes": ["ENTRY_QUOTE_NOT_RECORDED"],
-            "next_action": "RECONCILE_ENTRY_COST_SOURCES"
-        }));
-    };
-    let known = entry_budget::quote(
-        quote.quantity,
-        quote.contract_value,
-        quote.limit_price,
-        quote.fee_rate,
-        quote.usd_per_usdt,
-    )?;
-    if known.notional_usdt != quote.notional_usdt
-        || known.fee_usdt != quote.fee_usdt
-        || known.total_usdt != quote.total_usdt
-        || known.total_usd != quote.total_usd
-    {
-        return Err("ENTRY_QUOTE_READBACK_MISMATCH".into());
-    }
-    if let Some(cost) = admission {
-        if cost.intent_id != quote.intent_id
-            || cost.plan_hash != quote.plan_hash
-            || cost.account_key != quote.account_key
-            || cost.installation_id != quote.installation_id
-            || cost.entry_upper_usd < quote.total_usd
-            || cost.entry_upper_usd <= Decimal::ZERO
-        {
-            return Err("ENTRY_ADMISSION_READBACK_MISMATCH".into());
-        }
-        return Ok(json!({
-            "schema":"okx.entry-admission/v2",
-            "state":"source_bound_entry_cost",
-            "known_notional_usdt":exact(quote.notional_usdt),
-            "known_fee_usdt":exact(quote.fee_usdt),
-            "known_entry_total_usd":exact(quote.total_usd),
-            "all_in_entry_cost_proven":true,
-            "entry_budget_upper_reporting":exact(cost.entry_upper_usd),
-            "entry_budget_metric":"OpeningNotionalPlusEntryFees",
-            "valuation_mode":"AdmissionSnapshot",
-            "entry_proof_digest":cost.entry_proof_digest,
-            "source":{"quote_digest":cost.quote_digest,"observed_at_ms":cost.observed_at},
-            "authorization":"COST_PROOF_ONLY_NOT_POST_AUTHORITY",
-        }));
-    }
-    let proof = entry_budget::EntryCostProof::unproven_linear_quote(known);
-    Ok(json!({
-        "schema": "okx.entry-known-quote/v1",
-        "state": "historical_known_cost_only",
-        "known_notional_usdt": exact(quote.notional_usdt),
-        "known_fee_usdt": exact(quote.fee_usdt),
-        "known_entry_total_usd": exact(quote.total_usd),
-        "source": {
-            "observed_at_ms": quote.observed_at,
-            "fee_generation": quote.fee_generation,
-            "reference_generation": quote.reference_generation,
-            "conversion_source_digest": quote.conversion_digest,
+    let status = match stored {
+        None => EntryCostStatus::NotProven {
+            all_in_entry_cost_proven: false,
+            entry_budget_upper_reporting: None,
+            reason_codes: vec!["ENTRY_QUOTE_NOT_RECORDED"],
+            next_action: "RECONCILE_ENTRY_COST_SOURCES",
         },
-        "all_in_entry_cost_proven": false,
-        "entry_budget_upper_reporting": null,
-        "reason_codes": proof.missing_reasons(),
-        "next_action": "RECONCILE_ENTRY_COST_SOURCES"
-    }))
+        Some(quote) => {
+            let known = entry_budget::quote(
+                quote.quantity,
+                quote.contract_value,
+                quote.limit_price,
+                quote.fee_rate,
+                quote.usd_per_usdt,
+            )?;
+            if known.notional_usdt != quote.notional_usdt
+                || known.fee_usdt != quote.fee_usdt
+                || known.total_usdt != quote.total_usdt
+                || known.total_usd != quote.total_usd
+            {
+                return Err("ENTRY_QUOTE_READBACK_MISMATCH".into());
+            }
+            if let Some(cost) = admission {
+                if cost.intent_id != quote.intent_id
+                    || cost.plan_hash != quote.plan_hash
+                    || cost.account_key != quote.account_key
+                    || cost.installation_id != quote.installation_id
+                    || cost.entry_upper_usd < quote.total_usd
+                    || cost.entry_upper_usd <= Decimal::ZERO
+                {
+                    return Err("ENTRY_ADMISSION_READBACK_MISMATCH".into());
+                }
+                EntryCostStatus::SourceBoundEntryCost {
+                    schema: "okx.entry-admission/v2",
+                    known_notional_usdt: exact(quote.notional_usdt),
+                    known_fee_usdt: exact(quote.fee_usdt),
+                    known_entry_total_usd: exact(quote.total_usd),
+                    all_in_entry_cost_proven: true,
+                    entry_budget_upper_reporting: exact(cost.entry_upper_usd),
+                    entry_budget_metric: "OpeningNotionalPlusEntryFees",
+                    valuation_mode: "AdmissionSnapshot",
+                    entry_proof_digest: cost.entry_proof_digest,
+                    source: AdmissionCostSource {
+                        quote_digest: cost.quote_digest,
+                        observed_at_ms: cost.observed_at,
+                    },
+                    authorization: "COST_PROOF_ONLY_NOT_POST_AUTHORITY",
+                }
+            } else {
+                let proof = entry_budget::EntryCostProof::unproven_linear_quote(known);
+                EntryCostStatus::HistoricalKnownCostOnly {
+                    schema: "okx.entry-known-quote/v1",
+                    known_notional_usdt: exact(quote.notional_usdt),
+                    known_fee_usdt: exact(quote.fee_usdt),
+                    known_entry_total_usd: exact(quote.total_usd),
+                    source: HistoricalQuoteSource {
+                        observed_at_ms: quote.observed_at,
+                        fee_generation: quote.fee_generation,
+                        reference_generation: quote.reference_generation,
+                        conversion_source_digest: quote.conversion_digest,
+                    },
+                    all_in_entry_cost_proven: false,
+                    entry_budget_upper_reporting: None,
+                    reason_codes: proof.missing_reasons(),
+                    next_action: "RECONCILE_ENTRY_COST_SOURCES",
+                }
+            }
+        }
+    };
+    // The trade.status wire boundary is the only JSON conversion; all
+    // financial validation and branch decisions above use Rust values.
+    serde_json::to_value(status).map_err(err)
 }
 
 #[cfg(test)]

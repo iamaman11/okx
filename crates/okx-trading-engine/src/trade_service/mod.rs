@@ -14,6 +14,7 @@ use okx_trade_execution::{
     CentralReceipt, Decision, IntentPlan, IntentState, NewIntent, StoredIntent, StrategyInstance,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -215,11 +216,312 @@ pub(super) fn build_risk_command(
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
+#[derive(Serialize)]
+struct CompletedTradeReadback<'a> {
+    status: &'static str,
+    as_of_ms: i64,
+    data: &'a Value,
+    quality: UnevaluatedQuality,
+    warnings: [&'static str; 0],
+}
+
+#[derive(Serialize)]
+struct UnevaluatedQuality {
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+struct UnknownTradeReadback<'a> {
+    status: &'static str,
+    intent_id: &'a str,
+    reason_code: &'a str,
+    scope: &'static str,
+    retryable: bool,
+    next_action: &'static str,
+    as_of_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsent_resolution: Option<UnsentResolutionReadback<'a>>,
+}
+
+#[derive(Serialize)]
+struct UnsentResolutionReadback<'a> {
+    state: &'static str,
+    reason_code: &'a str,
+    send_permission: &'static str,
+}
+
 fn completed(data: Value) -> Value {
-    json!({"status":"completed","as_of_ms":now(),"data":data,"quality":{"state":"not_evaluated"},"warnings":[]})
+    // The operation result remains a Value only at the existing public wire boundary.
+    json!(CompletedTradeReadback {
+        status: "completed",
+        as_of_ms: now(),
+        data: &data,
+        quality: UnevaluatedQuality {
+            state: "not_evaluated",
+        },
+        warnings: [],
+    })
 }
 fn uncertain(intent: &str, reason: &str) -> Value {
-    json!({"status":"unknown","intent_id":intent,"reason_code":reason,"scope":"intent","retryable":false,"next_action":"trade.status","as_of_ms":now()})
+    json!(unknown_trade_readback(intent, reason))
+}
+
+fn unknown_trade_readback<'a>(intent: &'a str, reason: &'a str) -> UnknownTradeReadback<'a> {
+    UnknownTradeReadback {
+        status: "unknown",
+        intent_id: intent,
+        reason_code: reason,
+        scope: "intent",
+        retryable: false,
+        next_action: "trade.status",
+        as_of_ms: now(),
+        unsent_resolution: None,
+    }
+}
+
+fn uncertain_with_unproved_unsent_resolution(
+    intent: &str,
+    reason: &str,
+    resolution_reason: &str,
+) -> Value {
+    let mut readback = unknown_trade_readback(intent, reason);
+    readback.unsent_resolution = Some(UnsentResolutionReadback {
+        state: "NOT_PROVEN",
+        reason_code: resolution_reason,
+        send_permission: "NOT_GRANTED",
+    });
+    json!(readback)
+}
+
+/// A finite SQL-policy readback. The unavailable variant intentionally omits
+/// observed SQL fields rather than synthesizing a revision or campaign.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SqlPolicyReceipt {
+    Observed {
+        schema: &'static str,
+        source: &'static str,
+        revision: i64,
+        paused: bool,
+        campaign_id: String,
+        campaign_limit_usd: String,
+        matches_governance: bool,
+        state: &'static str,
+    },
+    Unavailable {
+        schema: &'static str,
+        source: &'static str,
+        state: &'static str,
+        reason_code: &'static str,
+        matches_governance: bool,
+    },
+}
+
+impl SqlPolicyReceipt {
+    fn matches_governance(&self) -> bool {
+        matches!(self, Self::Observed { matches_governance: true, .. })
+    }
+
+    fn unavailable() -> Self {
+        Self::Unavailable {
+            schema: "okx.native-policy-sql-receipt/v1",
+            source: "account_sql",
+            state: "unavailable",
+            reason_code: "NATIVE_SQL_POLICY_UNAVAILABLE",
+            matches_governance: false,
+        }
+    }
+}
+
+/// Internal status keeps the policy decision typed; existing diagnostics still
+/// serialize the exact versioned JSON shape at the public response boundary.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DiagnosticAccess {
+    Configured {
+        state: &'static str,
+        enabled: bool,
+        explicit_pause: bool,
+        policy_revision: u64,
+        revision: u64,
+        limits: Box<okx_ipc_contracts::account_governance::AccountLimits>,
+        issued_at_ms: u64,
+        session_generation: u64,
+    },
+    NotEvaluated {
+        state: &'static str,
+        reason_code: &'static str,
+    },
+    Busy {
+        state: &'static str,
+        reason_code: &'static str,
+        quality: &'static str,
+    },
+}
+
+impl DiagnosticAccess {
+    fn allows_preflight_access(&self) -> bool {
+        matches!(
+            self,
+            Self::Configured {
+                enabled: true,
+                explicit_pause: false,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ExecutorConfigReadback {
+    Observed {
+        state: &'static str,
+        source: &'static str,
+        as_of_ms: i64,
+        read: bool,
+        trade: bool,
+        withdraw: bool,
+        uid_match: bool,
+    },
+    Unavailable {
+        state: &'static str,
+        source: &'static str,
+        reason_code: &'static str,
+    },
+}
+
+impl ExecutorConfigReadback {
+    fn verified(&self) -> bool {
+        matches!(self, Self::Observed { state: "verified", .. })
+    }
+}
+
+#[derive(Serialize)]
+struct CapabilitiesObserverReadback<'a> {
+    source: &'static str,
+    permissions: Option<&'a Vec<String>>,
+    source_received_at: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct CapabilitiesReadback<'a> {
+    schema: &'static str,
+    account: String,
+    order_types: [&'static str; 5],
+    operations: [&'static str; 5],
+    protection: [&'static str; 2],
+    account_level: Option<&'a str>,
+    position_mode: Option<&'a str>,
+    api_key_permissions: Option<&'a Vec<String>>,
+    observer: CapabilitiesObserverReadback<'a>,
+    executor: ExecutorConfigReadback,
+    account_source_received_at: Option<&'a str>,
+    account_source_fresh: bool,
+    governance: DiagnosticAccess,
+    native_sql_policy: SqlPolicyReceipt,
+    quality: &'static str,
+    admission_state: &'static str,
+    ready_for_post: bool,
+    reason_code: &'static str,
+}
+
+#[derive(Serialize)]
+struct PreflightReadback<'a> {
+    schema: &'static str,
+    account: String,
+    state: &'static str,
+    ready_for_new_risk: bool,
+    reason_code: &'static str,
+    blockers: Vec<&'static str>,
+    account_source_fresh: bool,
+    identity_verified: bool,
+    financial_risk: &'a okx_trade_execution::FinancialRisk,
+    stops: usize,
+    central_budget: Option<Value>,
+    side_effects: &'static str,
+    quality: &'static str,
+}
+
+/// Preview observations are finite and non-authoritative; a typed readback
+/// cannot be mistaken for an admission or permission to send a venue order.
+#[derive(Serialize)]
+struct PreviewEntryCostsReadback<'a> {
+    price_bound_usdt: String,
+    notional_usdt: String,
+    entry_fee_usdt: String,
+    entry_total_usdt: String,
+    entry_total_usd: String,
+    usd_per_usdt: String,
+    admission_fx_snapshot_state: &'static str,
+    entry_total_usd_basis: &'static str,
+    fee_rate: String,
+    fee_model_currency: &'static str,
+    actual_fee_settlement_currency: Option<&'static str>,
+    actual_fee_settlement_currency_state: &'static str,
+    fee_rounding: &'static str,
+    entry_cap_usd: Option<String>,
+    account_entry_cap_usd: Option<&'a String>,
+    price_enforcement: &'static str,
+    remaining_cap_for_unproven_costs_usd: Option<String>,
+    all_in_entry_cost_proven: bool,
+    entry_budget_upper_reporting: Option<String>,
+    entry_cost_proof_schema: &'static str,
+    entry_cost_reason_codes: Vec<&'static str>,
+    other_costs: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PreviewCensusReadback {
+    Verified {
+        state: &'static str,
+        source: &'static str,
+        generated_at_ms: u64,
+        complete: bool,
+    },
+    Blocked {
+        state: &'static str,
+        reason_code: String,
+    },
+    NotEvaluated {
+        state: &'static str,
+    },
+}
+
+#[derive(Serialize)]
+struct PreviewExposureReadback {
+    source: &'static str,
+    state: &'static str,
+    source_received_at: String,
+    nonzero_positions: usize,
+    pending_ordinary_orders: usize,
+    pending_algo_orders: Option<usize>,
+    unknown_intents: Option<usize>,
+    flat_verified: bool,
+    reason_code: &'static str,
+}
+
+#[derive(Serialize)]
+struct PreviewFinancialAdmissionReadback {
+    state: &'static str,
+    reason_code: Option<&'static str>,
+    ready_for_post: bool,
+    instance_nav_complete: Option<bool>,
+    capital_scope: &'static str,
+}
+
+#[derive(Serialize)]
+struct PreviewOperationReadback<'a> {
+    plan: &'a IntentPlan,
+    entry_costs: Option<PreviewEntryCostsReadback<'a>>,
+    access: bool,
+    policy_revision: u64,
+    admission: &'static str,
+    side_effects: &'static str,
+    census: PreviewCensusReadback,
+    account_exposure: PreviewExposureReadback,
+    financial_admission: PreviewFinancialAdmissionReadback,
 }
 /// Observational context supplied by the public dispatcher.
 #[derive(Clone, Copy)]
@@ -315,20 +617,31 @@ impl TradeService {
         Ok(())
     }
     pub async fn diagnostic_access(&self, key: &str) -> Value {
+        json!(self.diagnostic_access_typed(key).await)
+    }
+    async fn diagnostic_access_typed(&self, key: &str) -> DiagnosticAccess {
         let latest = self.governance.read().await;
         Self::diagnostic_access_snapshot(latest.as_ref(), key)
     }
     pub(crate) fn diagnostic_access_now(&self, key: &str) -> Value {
         match self.governance.try_read() {
-            Ok(latest) => Self::diagnostic_access_snapshot(latest.as_ref(), key),
-            Err(_) => {
-                json!({"state":"not_evaluated","reason_code":"AUTHORITY_SNAPSHOT_BUSY","quality":"partial"})
-            }
+            Ok(latest) => json!(Self::diagnostic_access_snapshot(latest.as_ref(), key)),
+            Err(_) => json!(DiagnosticAccess::Busy {
+                state: "not_evaluated",
+                reason_code: "AUTHORITY_SNAPSHOT_BUSY",
+                quality: "partial",
+            }),
         }
     }
-    fn diagnostic_access_snapshot(latest: Option<&CentralGovernanceSnapshot>, key: &str) -> Value {
+    fn diagnostic_access_snapshot(
+        latest: Option<&CentralGovernanceSnapshot>,
+        key: &str,
+    ) -> DiagnosticAccess {
         let Some(snapshot) = latest else {
-            return json!({"state":"not_evaluated","reason_code":"AUTHORITY_UNAVAILABLE"});
+            return DiagnosticAccess::NotEvaluated {
+                state: "not_evaluated",
+                reason_code: "AUTHORITY_UNAVAILABLE",
+            };
         };
         match snapshot
             .state
@@ -336,12 +649,20 @@ impl TradeService {
             .iter()
             .find(|a| a.account_key == key || a.id == key)
         {
-            Some(a) => {
-                json!({"state":"configured","enabled":a.enabled,"explicit_pause":a.explicit_pause,"policy_revision":a.policy_revision,"revision":snapshot.state.revision,
-                    "limits":a.limits,"issued_at_ms":snapshot.issued_at_ms,
-                    "session_generation":snapshot.session_generation})
-            }
-            None => json!({"state":"not_evaluated","reason_code":"ACCOUNT_ACCESS_MISSING"}),
+            Some(a) => DiagnosticAccess::Configured {
+                state: "configured",
+                enabled: a.enabled,
+                explicit_pause: a.explicit_pause,
+                policy_revision: a.policy_revision,
+                revision: snapshot.state.revision,
+                limits: Box::new(a.limits.clone()),
+                issued_at_ms: snapshot.issued_at_ms,
+                session_generation: snapshot.session_generation,
+            },
+            None => DiagnosticAccess::NotEvaluated {
+                state: "not_evaluated",
+                reason_code: "ACCOUNT_ACCESS_MISSING",
+            },
         }
     }
     pub async fn risk_summary(&self) -> Result<Value, String> {
@@ -443,8 +764,8 @@ impl TradeService {
             .account_policy(deadline())
             .await
             .map_err(err)?;
-        if Self::sql_policy_receipt(&policy, Some(&state), &r.configuration.account_key.wire())["matches_governance"]
-            != true
+        if !Self::sql_policy_receipt(&policy, Some(&state), &r.configuration.account_key.wire())
+            .matches_governance()
         {
             return Err("NATIVE_SQL_POLICY_NOT_APPLIED".into());
         }
@@ -454,7 +775,7 @@ impl TradeService {
         policy: &okx_trade_execution::AccountPolicySnapshot,
         governance: Option<&CentralGovernanceSnapshot>,
         account_key: &str,
-    ) -> Value {
+    ) -> SqlPolicyReceipt {
         let matched = governance.is_some_and(|snapshot| {
             let Some(account) = snapshot
                 .state
@@ -471,16 +792,16 @@ impl TradeService {
                 && dec(&snapshot.state.campaign_loss_limit_usd)
                     .is_ok_and(|value| policy.campaign_limit == value)
         });
-        json!({
-            "schema":"okx.native-policy-sql-receipt/v1",
-            "source":"account_sql",
-            "revision":policy.revision,
-            "paused":policy.paused,
-            "campaign_id":policy.campaign_id,
-            "campaign_limit_usd":exact(policy.campaign_limit),
-            "matches_governance":matched,
-            "state":if matched {"applied"} else {"mismatch"},
-        })
+        SqlPolicyReceipt::Observed {
+            schema: "okx.native-policy-sql-receipt/v1",
+            source: "account_sql",
+            revision: policy.revision,
+            paused: policy.paused,
+            campaign_id: policy.campaign_id.clone(),
+            campaign_limit_usd: exact(policy.campaign_limit),
+            matches_governance: matched,
+            state: if matched { "applied" } else { "mismatch" },
+        }
     }
 
     pub fn trade<'a>(
@@ -516,7 +837,7 @@ impl TradeService {
             match request {
                 TradeRequest::Capabilities {} => {
                     let access = self
-                        .diagnostic_access(&r.configuration.account_key.wire())
+                        .diagnostic_access_typed(&r.configuration.account_key.wire())
                         .await;
                     let snapshot = r.latest_snapshot.read().await.clone();
                     let fresh = snapshot
@@ -541,15 +862,9 @@ impl TradeService {
                             governance.as_ref(),
                             &r.configuration.account_key.wire(),
                         ),
-                        Err(_) => json!({
-                            "schema":"okx.native-policy-sql-receipt/v1",
-                            "source":"account_sql",
-                            "state":"unavailable",
-                            "reason_code":"NATIVE_SQL_POLICY_UNAVAILABLE",
-                            "matches_governance":false
-                        }),
+                        Err(_) => SqlPolicyReceipt::unavailable(),
                     };
-                    let policy_applied = sql_receipt["matches_governance"] == true;
+                    let policy_applied = sql_receipt.matches_governance();
                     drop(governance);
                     // Query the actual Executor key, not the Observer-only account snapshot.
                     // Never return key material, passphrase, or exchange UID.
@@ -566,44 +881,74 @@ impl TradeService {
                             let withdraw = permissions.contains(&"withdraw");
                             let uid_match = okx_api::account_uid_fingerprint(&config.uid)
                                 == r.configuration.account_key.verified_uid;
-                            json!({"state":if permissions.len()==2 && read && trade && !withdraw && uid_match
-                                  {"verified"}else{"blocked"},
-                               "source":"executor_okx_account_config","as_of_ms":now(),
-                               "read":read,"trade":trade,"withdraw":withdraw,
-                               "uid_match":uid_match})
+                            ExecutorConfigReadback::Observed {
+                                state: if permissions.len() == 2
+                                    && read
+                                    && trade
+                                    && !withdraw
+                                    && uid_match
+                                {
+                                    "verified"
+                                } else {
+                                    "blocked"
+                                },
+                                source: "executor_okx_account_config",
+                                as_of_ms: now(),
+                                read,
+                                trade,
+                                withdraw,
+                                uid_match,
+                            }
                         }
-                        Err(_) => {
-                            json!({"state":"unavailable","source":"executor_okx_account_config",
-                                     "reason_code":"EXECUTOR_CONFIG_UNAVAILABLE"})
-                        }
+                        Err(_) => ExecutorConfigReadback::Unavailable {
+                            state: "unavailable",
+                            source: "executor_okx_account_config",
+                            reason_code: "EXECUTOR_CONFIG_UNAVAILABLE",
+                        },
                     };
-                    let executor_verified = executor["state"] == "verified";
-                    Ok(
-                        json!({"schema":"okx.trade.capabilities/v1","account":r.configuration.account_key.wire(),
-                    "order_types":["limit","market","post_only","ioc","fok"],
-                    "operations":["open","add","reduce","close","replace"],
-                    "protection":["stop_price","stop_distance_bps"],
-                    "account_level":snapshot.as_ref().map(|s|s.account_level.as_str()),
-                    "position_mode":snapshot.as_ref().map(|s|s.position_mode.as_str()),
-                    "api_key_permissions":snapshot.as_ref().map(|s|&s.api_key_permissions),
-                    "observer":{"source":"observer_account_snapshot",
-                                "permissions":snapshot.as_ref().map(|s|&s.api_key_permissions),
-                                "source_received_at":snapshot.as_ref().map(|s|s.source_received_at.as_str())},
-                    "executor":executor,
-                    "account_source_received_at":snapshot.as_ref().map(|s|s.source_received_at.as_str()),
-                    "account_source_fresh":fresh,"governance":access,
-                    "native_sql_policy":sql_receipt,
-                    "quality":if fresh&&policy_applied&&executor_verified{"complete"}else{"partial"},
-                    "admission_state":"not_evaluated",
-                    "ready_for_post":false,
-                    "reason_code":if !policy_applied {"NATIVE_SQL_POLICY_NOT_APPLIED"}
-                      else if !executor_verified {"EXECUTOR_PERMISSION_NOT_VERIFIED"}
-                      else {"VENUE_PER_INSTRUMENT_ADMISSION_REQUIRES_TRADE_PLAN"}}),
-                    )
+                    let executor_verified = executor.verified();
+                    Ok(json!(CapabilitiesReadback {
+                        schema: "okx.trade.capabilities/v1",
+                        account: r.configuration.account_key.wire(),
+                        order_types: ["limit", "market", "post_only", "ioc", "fok"],
+                        operations: ["open", "add", "reduce", "close", "replace"],
+                        protection: ["stop_price", "stop_distance_bps"],
+                        account_level: snapshot.as_ref().map(|s| s.account_level.as_str()),
+                        position_mode: snapshot.as_ref().map(|s| s.position_mode.as_str()),
+                        api_key_permissions: snapshot.as_ref().map(|s| &s.api_key_permissions),
+                        observer: CapabilitiesObserverReadback {
+                            source: "observer_account_snapshot",
+                            permissions: snapshot.as_ref().map(|s| &s.api_key_permissions),
+                            source_received_at: snapshot
+                                .as_ref()
+                                .map(|s| s.source_received_at.as_str()),
+                        },
+                        executor,
+                        account_source_received_at: snapshot
+                            .as_ref()
+                            .map(|s| s.source_received_at.as_str()),
+                        account_source_fresh: fresh,
+                        governance: access,
+                        native_sql_policy: sql_receipt,
+                        quality: if fresh && policy_applied && executor_verified {
+                            "complete"
+                        } else {
+                            "partial"
+                        },
+                        admission_state: "not_evaluated",
+                        ready_for_post: false,
+                        reason_code: if !policy_applied {
+                            "NATIVE_SQL_POLICY_NOT_APPLIED"
+                        } else if !executor_verified {
+                            "EXECUTOR_PERMISSION_NOT_VERIFIED"
+                        } else {
+                            "VENUE_PER_INSTRUMENT_ADMISSION_REQUIRES_TRADE_PLAN"
+                        },
+                    }))
                 }
                 TradeRequest::Preflight {} => {
                     let access = self
-                        .diagnostic_access(&r.configuration.account_key.wire())
+                        .diagnostic_access_typed(&r.configuration.account_key.wire())
                         .await;
                     let identity = r.source_identity_ready().await;
                     let snapshot = r.latest_snapshot.read().await.clone();
@@ -625,10 +970,7 @@ impl TradeService {
                         .map_err(err)?;
                     let budget = self.risk_summary().await;
                     let mut blockers = Vec::new();
-                    if access["state"] != "configured"
-                        || access["enabled"] != true
-                        || access["explicit_pause"] == true
-                    {
+                    if !access.allows_preflight_access() {
                         blockers.push("ACCOUNT_ACCESS_UNAVAILABLE");
                     }
                     if !identity || !fresh {
@@ -643,15 +985,29 @@ impl TradeService {
                     if budget.is_err() {
                         blockers.push("CENTRAL_BUDGET_UNAVAILABLE");
                     }
-                    Ok(json!({"schema":"okx.trade.preflight/v1",
-                    "account":r.configuration.account_key.wire(),
-                    "state":if blockers.is_empty(){"not_evaluated"}else{"blocked"},
-                    "ready_for_new_risk":false,
-                    "reason_code":if blockers.is_empty(){"FULL_ADMISSION_REQUIRES_EXACT_TRADE_PLAN"}else{"READINESS_BLOCKERS"},
-                    "blockers":blockers,"account_source_fresh":fresh,
-                    "identity_verified":identity,"financial_risk":financial,
-                    "stops":stops,"central_budget":budget.ok(),
-                    "side_effects":"none","quality":"partial"}))
+                    Ok(json!(PreflightReadback {
+                        schema: "okx.trade.preflight/v1",
+                        account: r.configuration.account_key.wire(),
+                        state: if blockers.is_empty() {
+                            "not_evaluated"
+                        } else {
+                            "blocked"
+                        },
+                        ready_for_new_risk: false,
+                        reason_code: if blockers.is_empty() {
+                            "FULL_ADMISSION_REQUIRES_EXACT_TRADE_PLAN"
+                        } else {
+                            "READINESS_BLOCKERS"
+                        },
+                        blockers,
+                        account_source_fresh: fresh,
+                        identity_verified: identity,
+                        financial_risk: &financial,
+                        stops,
+                        central_budget: budget.ok(),
+                        side_effects: "none",
+                        quality: "partial",
+                    }))
                 }
                 TradeRequest::Status { reference } => {
                     self.status_intent(
@@ -830,30 +1186,40 @@ impl TradeService {
                         let all_in_upper = proof.proven_upper_usd()?;
                         let missing = proof.missing_reasons();
                         quote_snapshot = Some(source);
-                        json!({"price_bound_usdt":exact(plan.limit_price),
-                           "notional_usdt":exact(entry.notional_usdt),
-                           "entry_fee_usdt":exact(entry.fee_usdt),
-                           "entry_total_usdt":exact(entry.total_usdt),
-                           "entry_total_usd":exact(entry.total_usd),
-                           "usd_per_usdt":exact(fx),
-                           "admission_fx_snapshot_state":if all_in_upper.is_some() {"SOURCE_CLASSIFIED_CANDIDATE"} else {"PENDING_INDEPENDENT_COST_SOURCES"},
-                           "entry_total_usd_basis":"QUOTED_FX_PREVIEW_NOT_FROZEN_ADMISSION",
-                           "fee_rate":exact(fee_rate),
-                           "fee_model_currency":"USDT",
-                           "actual_fee_settlement_currency":null,
-                           "actual_fee_settlement_currency_state":"UNPROVEN",
-                           "fee_rounding":"CEIL_0.000001",
-                           "entry_cap_usd":entry_ceiling.map(exact),
-                           "account_entry_cap_usd":c.limits.max_entry_usd,
-                           "price_enforcement":"VENUE_LIMIT_OR_IOC_FOK",
-                           "remaining_cap_for_unproven_costs_usd":unproven_headroom.map(exact),
-                           "all_in_entry_cost_proven":all_in_upper.is_some(),
-                           "entry_budget_upper_reporting":all_in_upper.map(exact),
-                           "entry_cost_proof_schema":"okx.entry-cost-proof/v1",
-                           "entry_cost_reason_codes":missing,
-                           "other_costs":if all_in_upper.is_some() {"CLASSIFIED"} else {"UNAVAILABLE_NOT_INCLUDED"}})
+                        Some(PreviewEntryCostsReadback {
+                            price_bound_usdt: exact(plan.limit_price),
+                            notional_usdt: exact(entry.notional_usdt),
+                            entry_fee_usdt: exact(entry.fee_usdt),
+                            entry_total_usdt: exact(entry.total_usdt),
+                            entry_total_usd: exact(entry.total_usd),
+                            usd_per_usdt: exact(fx),
+                            admission_fx_snapshot_state: if all_in_upper.is_some() {
+                                "SOURCE_CLASSIFIED_CANDIDATE"
+                            } else {
+                                "PENDING_INDEPENDENT_COST_SOURCES"
+                            },
+                            entry_total_usd_basis: "QUOTED_FX_PREVIEW_NOT_FROZEN_ADMISSION",
+                            fee_rate: exact(fee_rate),
+                            fee_model_currency: "USDT",
+                            actual_fee_settlement_currency: None,
+                            actual_fee_settlement_currency_state: "UNPROVEN",
+                            fee_rounding: "CEIL_0.000001",
+                            entry_cap_usd: entry_ceiling.map(exact),
+                            account_entry_cap_usd: c.limits.max_entry_usd.as_ref(),
+                            price_enforcement: "VENUE_LIMIT_OR_IOC_FOK",
+                            remaining_cap_for_unproven_costs_usd: unproven_headroom.map(exact),
+                            all_in_entry_cost_proven: all_in_upper.is_some(),
+                            entry_budget_upper_reporting: all_in_upper.map(exact),
+                            entry_cost_proof_schema: "okx.entry-cost-proof/v1",
+                            entry_cost_reason_codes: missing,
+                            other_costs: if all_in_upper.is_some() {
+                                "CLASSIFIED"
+                            } else {
+                                "UNAVAILABLE_NOT_INCLUDED"
+                            },
+                        })
                     } else {
-                        json!(null)
+                        None
                     };
                     // This is a fresh exchange-side census, not a reservation or
                     // authorization to POST. Any gap is reported, never guessed flat.
@@ -861,13 +1227,21 @@ impl TradeService {
                         == okx_ipc_contracts::accounts::Environment::Real
                     {
                         match self.census(&a).await {
-                            Ok(proof) => json!({"state":"verified","source":"native_risk_census",
-                                            "generated_at_ms":proof.generated_at_ms,
-                                            "complete":proof.complete}),
-                            Err(reason) => json!({"state":"blocked","reason_code":reason}),
+                            Ok(proof) => PreviewCensusReadback::Verified {
+                                state: "verified",
+                                source: "native_risk_census",
+                                generated_at_ms: proof.generated_at_ms,
+                                complete: proof.complete,
+                            },
+                            Err(reason) => PreviewCensusReadback::Blocked {
+                                state: "blocked",
+                                reason_code: reason,
+                            },
                         }
                     } else {
-                        json!({"state":"not_evaluated"})
+                        PreviewCensusReadback::NotEvaluated {
+                            state: "not_evaluated",
+                        }
                     };
                     // The Observer's ordinary positions/orders are distinct from
                     // pending algos, open UNKNOWN intents and central reservations.
@@ -895,29 +1269,46 @@ impl TradeService {
                     let visible_positions = plan::visible_nonzero_position_count(
                         exposure.positions.iter().map(|p| p.position.as_str()),
                     )?;
-                    let account_exposure = json!({
-                        "source":"observer_account_snapshot",
-                        "state":if exposure_fresh {"partial"} else {"stale"},
-                        "source_received_at":exposure.source_received_at,
-                        "nonzero_positions":visible_positions,
-                        "pending_ordinary_orders":exposure.pending_orders.len(),
-                        "pending_algo_orders":null,
-                        "unknown_intents":null,
-                        "flat_verified":false,
-                        "reason_code":"ALGO_INTENTS_AND_RESERVATIONS_REQUIRE_INDEPENDENT_READBACK"
-                    });
-                    Ok(completed(
-                        json!({"plan":plan,"entry_costs":costs,"access":c.access_enabled(),"policy_revision":a.state.revision,
-                        "admission":"preview_only","side_effects":"none","census":census,
-                        "account_exposure":account_exposure,
-                        "financial_admission":{
-                            "state":if instance_nav_blocked {"blocked"} else {"not_evaluated"},
-                            "reason_code":if instance_nav_blocked {Some("INSTANCE_NAV_INCOMPLETE")} else {None},
-                            "ready_for_post":false,
-                            "instance_nav_complete":instance_nav_complete,
-                            "capital_scope":if independent_capital {"strategy"} else {"account"}
-                        }}),
-                    ))
+                    let account_exposure = PreviewExposureReadback {
+                        source: "observer_account_snapshot",
+                        state: if exposure_fresh { "partial" } else { "stale" },
+                        source_received_at: exposure.source_received_at,
+                        nonzero_positions: visible_positions,
+                        pending_ordinary_orders: exposure.pending_orders.len(),
+                        pending_algo_orders: None,
+                        unknown_intents: None,
+                        flat_verified: false,
+                        reason_code: "ALGO_INTENTS_AND_RESERVATIONS_REQUIRE_INDEPENDENT_READBACK",
+                    };
+                    Ok(completed(json!(PreviewOperationReadback {
+                        plan: &plan,
+                        entry_costs: costs,
+                        access: c.access_enabled(),
+                        policy_revision: a.state.revision,
+                        admission: "preview_only",
+                        side_effects: "none",
+                        census,
+                        account_exposure,
+                        financial_admission: PreviewFinancialAdmissionReadback {
+                            state: if instance_nav_blocked {
+                                "blocked"
+                            } else {
+                                "not_evaluated"
+                            },
+                            reason_code: if instance_nav_blocked {
+                                Some("INSTANCE_NAV_INCOMPLETE")
+                            } else {
+                                None
+                            },
+                            ready_for_post: false,
+                            instance_nav_complete,
+                            capital_scope: if independent_capital {
+                                "strategy"
+                            } else {
+                                "account"
+                            },
+                        },
+                    })))
                 }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
@@ -1066,11 +1457,28 @@ mod governance_sql_proof_tests {
             Decimal::from(10),
             Decimal::ZERO,
         );
-        let receipt =
-            TradeService::sql_policy_receipt(&original.clone().into(), Some(&governance), &key);
+        let receipt = serde_json::to_value(TradeService::sql_policy_receipt(
+            &original.clone().into(),
+            Some(&governance),
+            &key,
+        ))
+        .unwrap();
         assert_eq!(receipt["state"], "applied");
         assert_eq!(receipt["revision"], 2);
         assert_eq!(receipt["matches_governance"], true);
+        assert_eq!(
+            receipt,
+            json!({
+                "schema":"okx.native-policy-sql-receipt/v1",
+                "source":"account_sql",
+                "revision":2,
+                "paused":false,
+                "campaign_id":original.2.clone(),
+                "campaign_limit_usd":"10",
+                "matches_governance":true,
+                "state":"applied"
+            })
+        );
         for failed in [
             (
                 1_i64,
@@ -1101,19 +1509,238 @@ mod governance_sql_proof_tests {
                 Decimal::ZERO,
             ),
         ] {
-            assert_eq!(
-                TradeService::sql_policy_receipt(&failed.into(), Some(&governance), &key)["matches_governance"],
-                false
+            assert!(
+                !TradeService::sql_policy_receipt(&failed.into(), Some(&governance), &key)
+                    .matches_governance()
             );
         }
-        assert_eq!(
-            TradeService::sql_policy_receipt(&original.clone().into(), Some(&governance), "wrong")
-                ["matches_governance"],
-            false
+        assert!(
+            !TradeService::sql_policy_receipt(
+                &original.clone().into(),
+                Some(&governance),
+                "wrong"
+            )
+            .matches_governance()
+        );
+        assert!(
+            !TradeService::sql_policy_receipt(&original.clone().into(), None, &key)
+                .matches_governance()
         );
         assert_eq!(
-            TradeService::sql_policy_receipt(&original.clone().into(), None, &key)["matches_governance"],
-            false
+            serde_json::to_value(SqlPolicyReceipt::unavailable()).unwrap(),
+            json!({
+                "schema":"okx.native-policy-sql-receipt/v1",
+                "source":"account_sql",
+                "state":"unavailable",
+                "reason_code":"NATIVE_SQL_POLICY_UNAVAILABLE",
+                "matches_governance":false
+            })
         );
+    }
+
+    #[test]
+    fn typed_diagnostic_access_and_trade_envelopes_keep_exact_wire() {
+        let governance = fixture();
+        let key = format!("okx:real:{}", "b".repeat(64));
+        let access = TradeService::diagnostic_access_snapshot(Some(&governance), &key);
+        assert!(access.allows_preflight_access());
+        let access_wire = serde_json::to_value(access).unwrap();
+        assert_eq!(access_wire["state"], "configured");
+        assert_eq!(
+            access_wire["limits"],
+            serde_json::to_value(&governance.state.accounts[0].limits).unwrap()
+        );
+        assert_eq!(access_wire["revision"], 2);
+        assert!(access_wire.get("reason_code").is_none());
+        let unavailable = TradeService::diagnostic_access_snapshot(None, &key);
+        assert!(!unavailable.allows_preflight_access());
+        assert_eq!(
+            serde_json::to_value(unavailable).unwrap(),
+            json!({"state":"not_evaluated","reason_code":"AUTHORITY_UNAVAILABLE"})
+        );
+        let wire = completed(json!({"operation":"preview"}));
+        let at = wire["as_of_ms"].as_i64().unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "status":"completed",
+                "as_of_ms":at,
+                "data":{"operation":"preview"},
+                "quality":{"state":"not_evaluated"},
+                "warnings":[]
+            })
+        );
+        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN");
+        let at = wire["as_of_ms"].as_i64().unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "status":"unknown",
+                "intent_id":"intent-1",
+                "reason_code":"VENUE_REPLY_UNKNOWN",
+                "scope":"intent",
+                "retryable":false,
+                "next_action":"trade.status",
+                "as_of_ms":at
+            })
+        );
+    }
+
+    #[test]
+    fn preview_typed_optional_evidence_preserves_explicit_nulls() {
+        let costs = PreviewEntryCostsReadback {
+            price_bound_usdt: "100".into(),
+            notional_usdt: "10".into(),
+            entry_fee_usdt: "0.01".into(),
+            entry_total_usdt: "10.01".into(),
+            entry_total_usd: "10.01".into(),
+            usd_per_usdt: "1".into(),
+            admission_fx_snapshot_state: "PENDING_INDEPENDENT_COST_SOURCES",
+            entry_total_usd_basis: "QUOTED_FX_PREVIEW_NOT_FROZEN_ADMISSION",
+            fee_rate: "0.001".into(),
+            fee_model_currency: "USDT",
+            actual_fee_settlement_currency: None,
+            actual_fee_settlement_currency_state: "UNPROVEN",
+            fee_rounding: "CEIL_0.000001",
+            entry_cap_usd: None,
+            account_entry_cap_usd: None,
+            price_enforcement: "VENUE_LIMIT_OR_IOC_FOK",
+            remaining_cap_for_unproven_costs_usd: None,
+            all_in_entry_cost_proven: false,
+            entry_budget_upper_reporting: None,
+            entry_cost_proof_schema: "okx.entry-cost-proof/v1",
+            entry_cost_reason_codes: vec!["UNPROVEN_COST_SOURCE"],
+            other_costs: "UNAVAILABLE_NOT_INCLUDED",
+        };
+        assert_eq!(
+            serde_json::to_value(costs).unwrap(),
+            json!({
+                "price_bound_usdt":"100",
+                "notional_usdt":"10",
+                "entry_fee_usdt":"0.01",
+                "entry_total_usdt":"10.01",
+                "entry_total_usd":"10.01",
+                "usd_per_usdt":"1",
+                "admission_fx_snapshot_state":"PENDING_INDEPENDENT_COST_SOURCES",
+                "entry_total_usd_basis":"QUOTED_FX_PREVIEW_NOT_FROZEN_ADMISSION",
+                "fee_rate":"0.001",
+                "fee_model_currency":"USDT",
+                "actual_fee_settlement_currency":null,
+                "actual_fee_settlement_currency_state":"UNPROVEN",
+                "fee_rounding":"CEIL_0.000001",
+                "entry_cap_usd":null,
+                "account_entry_cap_usd":null,
+                "price_enforcement":"VENUE_LIMIT_OR_IOC_FOK",
+                "remaining_cap_for_unproven_costs_usd":null,
+                "all_in_entry_cost_proven":false,
+                "entry_budget_upper_reporting":null,
+                "entry_cost_proof_schema":"okx.entry-cost-proof/v1",
+                "entry_cost_reason_codes":["UNPROVEN_COST_SOURCE"],
+                "other_costs":"UNAVAILABLE_NOT_INCLUDED"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(PreviewCensusReadback::NotEvaluated {
+                state: "not_evaluated",
+            })
+            .unwrap(),
+            json!({"state":"not_evaluated"})
+        );
+        assert_eq!(
+            serde_json::to_value(PreviewFinancialAdmissionReadback {
+                state: "not_evaluated",
+                reason_code: None,
+                ready_for_post: false,
+                instance_nav_complete: None,
+                capital_scope: "account",
+            })
+            .unwrap(),
+            json!({
+                "state":"not_evaluated",
+                "reason_code":null,
+                "ready_for_post":false,
+                "instance_nav_complete":null,
+                "capital_scope":"account"
+            })
+        );
+    }
+
+    #[test]
+    fn capabilities_and_preflight_typed_readbacks_do_not_invent_permission() {
+        let access = DiagnosticAccess::NotEvaluated {
+            state: "not_evaluated",
+            reason_code: "AUTHORITY_UNAVAILABLE",
+        };
+        let capabilities = CapabilitiesReadback {
+            schema: "okx.trade.capabilities/v1",
+            account: "account".into(),
+            order_types: ["limit", "market", "post_only", "ioc", "fok"],
+            operations: ["open", "add", "reduce", "close", "replace"],
+            protection: ["stop_price", "stop_distance_bps"],
+            account_level: None,
+            position_mode: None,
+            api_key_permissions: None,
+            observer: CapabilitiesObserverReadback {
+                source: "observer_account_snapshot",
+                permissions: None,
+                source_received_at: None,
+            },
+            executor: ExecutorConfigReadback::Unavailable {
+                state: "unavailable",
+                source: "executor_okx_account_config",
+                reason_code: "EXECUTOR_CONFIG_UNAVAILABLE",
+            },
+            account_source_received_at: None,
+            account_source_fresh: false,
+            governance: access,
+            native_sql_policy: SqlPolicyReceipt::unavailable(),
+            quality: "partial",
+            admission_state: "not_evaluated",
+            ready_for_post: false,
+            reason_code: "NATIVE_SQL_POLICY_NOT_APPLIED",
+        };
+        let wire = serde_json::to_value(capabilities).unwrap();
+        assert_eq!(wire["account_level"], Value::Null);
+        assert_eq!(wire["position_mode"], Value::Null);
+        assert_eq!(wire["api_key_permissions"], Value::Null);
+        assert_eq!(wire["account_source_received_at"], Value::Null);
+        assert_eq!(wire["observer"]["permissions"], Value::Null);
+        assert_eq!(wire["observer"]["source_received_at"], Value::Null);
+        assert_eq!(wire["executor"]["state"], "unavailable");
+        assert_eq!(wire["native_sql_policy"]["state"], "unavailable");
+        assert!(wire["native_sql_policy"].get("revision").is_none());
+        assert_eq!(wire["ready_for_post"], false);
+        assert_eq!(wire["reason_code"], "NATIVE_SQL_POLICY_NOT_APPLIED");
+
+        let financial = okx_trade_execution::FinancialRisk {
+            daily_loss_usd: Decimal::ZERO,
+            drawdown_ratio: Decimal::ZERO,
+            nav_complete: false,
+            source_as_of: 1,
+        };
+        let preflight = PreflightReadback {
+            schema: "okx.trade.preflight/v1",
+            account: "account".into(),
+            state: "blocked",
+            ready_for_new_risk: false,
+            reason_code: "READINESS_BLOCKERS",
+            blockers: vec!["ACCOUNT_ACCESS_UNAVAILABLE", "NAV_SOURCE_INCOMPLETE"],
+            account_source_fresh: false,
+            identity_verified: false,
+            financial_risk: &financial,
+            stops: 0,
+            central_budget: None,
+            side_effects: "none",
+            quality: "partial",
+        };
+        let wire = serde_json::to_value(preflight).unwrap();
+        assert_eq!(
+            wire["blockers"],
+            json!(["ACCOUNT_ACCESS_UNAVAILABLE", "NAV_SOURCE_INCOMPLETE"])
+        );
+        assert_eq!(wire["central_budget"], Value::Null);
+        assert_eq!(wire["financial_risk"]["nav_complete"], false);
+        assert_eq!(wire["ready_for_new_risk"], false);
+        assert_eq!(wire["side_effects"], "none");
     }
 }
