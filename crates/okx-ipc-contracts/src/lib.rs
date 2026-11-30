@@ -924,8 +924,7 @@ mod product_contract_tests {
         let decoded_null: AgentResponse =
             serde_json::from_slice(&serde_json::to_vec(&explicit_null).unwrap()).unwrap();
         assert_eq!(
-            decoded_null.result,
-            None,
+            decoded_null.result, None,
             "serde collapses explicit JSON null"
         );
         assert_eq!(decoded_null.validate(), Ok(()));
