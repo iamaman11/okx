@@ -5325,17 +5325,17 @@ mod joint_gate_portfolio_backtest_contract_tests {
     #[test]
     fn joint_gate_portfolio_roundtrips_exact_typed_wire_and_allows_rotation() {
         let source = request();
-        let request: ResearchRequest = serde_json::from_value(source.clone()).unwrap();
-        assert_eq!(request.validate_joint_gate_portfolio_backtest(), Ok(()));
-        assert!(request.valid());
-        assert_eq!(serde_json::to_value(&request).unwrap(), source);
+        let parsed: ResearchRequest = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(parsed.validate_joint_gate_portfolio_backtest(), Ok(()));
+        assert!(parsed.valid());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), source);
         let ResearchRequest::JointGatePortfolioBacktest {
             gate,
             targets,
             primary_graph,
             secondary_graph,
             ..
-        } = request
+        } = parsed
         else {
             panic!("wrong action");
         };
