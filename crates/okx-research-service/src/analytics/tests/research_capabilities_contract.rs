@@ -30,7 +30,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         "graph_grid_oos_multi_period_robustness",
         "graph_grid_anchor_transfer",
     ] {
-        assert!(names.iter().any(|value| value == action), "missing {action}");
+        assert!(
+            names.iter().any(|value| value == action),
+            "missing {action}"
+        );
     }
 
     let legacy = research_capabilities();
@@ -82,8 +85,14 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             assert!(legacy.get(name.as_str().unwrap()).is_none());
             assert_eq!(response["descriptor"]["action"], *name);
             assert_eq!(response["descriptor"]["trading_authority"], false);
-            assert_eq!(response["descriptor"]["historical_publication_verified"], false);
-            assert_eq!(response["descriptor"]["statistical_significance_verified"], false);
+            assert_eq!(
+                response["descriptor"]["historical_publication_verified"],
+                false
+            );
+            assert_eq!(
+                response["descriptor"]["statistical_significance_verified"],
+                false
+            );
             assert_eq!(
                 response["descriptor"]["available_result_views"],
                 json!(["summary", "variants", "export"])
@@ -169,14 +178,23 @@ fn graph_grid_derived_capabilities_describe_exact_immutable_source_chains() {
     }
     let stress = research_capabilities_section(Some(Section::GraphGridCostStress));
     assert_eq!(stress["descriptor"]["scenarios"]["max"], 4);
-    assert_eq!(stress["descriptor"]["scenarios"]["adverse_delta_bps"]["max"], 1000);
+    assert_eq!(
+        stress["descriptor"]["scenarios"]["adverse_delta_bps"]["max"],
+        1000
+    );
     let multi = research_capabilities_section(Some(Section::GraphGridOosMultiPeriodRobustness));
     assert_eq!(multi["descriptor"]["sources"]["min"], 2);
     assert_eq!(multi["descriptor"]["sources"]["max"], 8);
-    assert_eq!(multi["descriptor"]["sources"]["nonoverlapping_periods"], true);
+    assert_eq!(
+        multi["descriptor"]["sources"]["nonoverlapping_periods"],
+        true
+    );
     let transfer = research_capabilities_section(Some(Section::GraphGridAnchorTransfer));
     assert_eq!(transfer["descriptor"]["targets"]["kind"], "graph_grid");
-    assert_eq!(transfer["descriptor"]["targets"]["schema"], "okx.research.graph-grid/v2");
+    assert_eq!(
+        transfer["descriptor"]["targets"]["schema"],
+        "okx.research.graph-grid/v2"
+    );
     assert_eq!(transfer["descriptor"]["targets"]["min"], 1);
     assert_eq!(transfer["descriptor"]["targets"]["max"], 8);
 }
