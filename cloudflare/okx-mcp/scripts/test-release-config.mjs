@@ -10,6 +10,12 @@ const tree = 'a'.repeat(40);
 const researchFingerprint = 'b'.repeat(64);
 const controlFingerprint = 'c'.repeat(64);
 const original = JSON.stringify(canonical);
+assert.deepEqual(canonical.observability, {
+  enabled: true,
+  redact_query_string: true,
+  logs: { enabled: true, head_sampling_rate: 0.1 },
+  traces: { enabled: true, head_sampling_rate: 0.01 },
+}, 'Workers Logs and sampled Traces must be explicitly configured');
 const deployWorkflow = readFileSync('../../.github/workflows/cloudflare-mcp-deploy.yml', 'utf8');
 function section(start, end) {
   const from = deployWorkflow.indexOf(start);
@@ -37,6 +43,8 @@ assert.equal(final.vars.RESEARCH_RUNTIME_TOKEN_SHA256, researchFingerprint);
 assert.deepEqual(final.kv_namespaces, canonical.kv_namespaces);
 assert.deepEqual(final.durable_objects, canonical.durable_objects);
 assert.deepEqual(final.migrations, canonical.migrations);
+assert.deepEqual(final.observability, canonical.observability,
+  'release configuration must preserve the explicit logging and tracing sampling rates');
 assert.equal(JSON.stringify(canonical), original, 'canonical configuration cannot be mutated');
 assert.deepEqual(Object.keys(final.vars).sort(),
   [...Object.keys(canonical.vars), 'RELEASE_SOURCE_TREE', 'RESEARCH_RUNTIME_TOKEN_SHA256',

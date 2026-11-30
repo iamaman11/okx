@@ -157,6 +157,8 @@ const COLUMNS: &str = "substr(id,1,129),state,progress,
       WHEN error GLOB 'LIMIT_TOTAL_BARS:*' THEN 'LIMIT_TOTAL_BARS'
       WHEN error GLOB 'LIMIT_BARS:*' THEN 'LIMIT_BARS'
       WHEN error GLOB 'RESOURCE_BUSY:*' THEN 'RESOURCE_BUSY'
+      WHEN error GLOB 'RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:*'
+        THEN 'RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED'
       WHEN error GLOB 'OKX rate/backpressure defer:*'
         OR error GLOB 'public OKX market API error: OKX rate/backpressure defer:*' THEN 'MARKET_SOURCE_RETRYABLE'
       ELSE 'UNCLASSIFIED_RESEARCH_ERROR' END,pinned,
@@ -473,6 +475,9 @@ pub(in crate::analytics) fn safe_reason(error: &str) -> &'static str {
             "MARKET_SOURCE_RETRYABLE"
         }
         _ if error.starts_with("RESOURCE_BUSY:") => "RESOURCE_BUSY",
+        _ if error.starts_with("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:") => {
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"
+        }
         _ if error.starts_with("LIMIT_TOTAL_BARS:") => "LIMIT_TOTAL_BARS",
         _ if error.starts_with("LIMIT_BARS:") => "LIMIT_BARS",
         _ if error.starts_with("LIMIT_EXCEEDED:") => "LIMIT_EXCEEDED",
@@ -532,6 +537,7 @@ fn failure_class(code: &str) -> FailureClass {
         | "LIMIT_TOTAL_BARS"
         | "LIMIT_BARS"
         | "RESOURCE_BUSY"
+        | "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"
         | "CACHE_MEMORY_LIMIT"
         | "JOINT_SERIES_BAR_LIMIT" => FailureClass::Resource,
         "JOINT_GRAPH_TOTAL_BARS_LIMIT"

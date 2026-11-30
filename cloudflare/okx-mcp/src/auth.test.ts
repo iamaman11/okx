@@ -66,3 +66,70 @@ storage.map.delete('account_access_v1');
 const missing:any=await(await defaultHandler.fetch(inspection('Bearer fixture_secret'),env)).json();
 if(missing.state!=='MISSING_OR_INVALID')throw Error('missing governance must fail closed');
 console.log('owner_only_installation_inspection_no_mutation PASS');
+
+// The browser's real multipart OAuth approval must remain functional while
+// oversized streams, forged lengths and malformed forms fail before CSRF.
+let authorizationCompleted=0;
+const oauthEnv:any={...env,OAUTH_PROVIDER:{
+ parseAuthRequest:async()=>({scope:['mcp:use']}),
+ completeAuthorization:async()=>{
+  authorizationCompleted++;
+  return {redirectTo:'https://client.example/callback?code=fixture'};
+ }
+}};
+const oauthUrl='https://fixture/authorize?client_id=fixture&redirect_uri=https%3A%2F%2Fclient.example%2Fcallback';
+const oauthPage=await defaultHandler.fetch(new Request(oauthUrl),oauthEnv);
+if(oauthPage.status!==200)throw Error('OAuth authorization page must be available');
+const csrf=/name="csrf" value="([^"]+)"/.exec(await oauthPage.text())?.[1];
+if(!csrf)throw Error('OAuth authorization must provide a signed CSRF token');
+const approvalForm=new FormData();
+approvalForm.set('csrf',csrf);
+approvalForm.set('secret','fixture_secret');
+const oauthApproved=await defaultHandler.fetch(new Request(oauthUrl,{
+ method:'POST',headers:{accept:'application/json'},body:approvalForm,
+}),oauthEnv);
+const approval:any=await oauthApproved.json();
+if(oauthApproved.status!==200||approval.status!=='PASS'||
+ typeof approval.continue_url!=='string'||!approval.continue_url.includes('approval='))
+ throw Error('small multipart OAuth owner approval must succeed');
+const oauthCompleted=await defaultHandler.fetch(new Request('https://fixture'+approval.continue_url),oauthEnv);
+if(oauthCompleted.status!==302||oauthCompleted.headers.get('location')!=='https://client.example/callback?code=fixture'||authorizationCompleted!==1)
+ throw Error('valid signed approval must complete OAuth authorization');
+
+async function expectOAuthFailure(request:Request,status:number,reason:string){
+ const result=await defaultHandler.fetch(request,oauthEnv);
+ const payload:any=await result.json();
+ if(result.status!==status||payload.status!=='FAILED'||payload.reason!==reason||
+  result.headers.get('cache-control')!=='no-store'||authorizationCompleted!==1)
+  throw Error(`OAuth malformed/oversized request must fail ${status} ${reason} without approval`);
+}
+const jsonHeaders={accept:'application/json','content-type':'application/x-www-form-urlencoded'};
+await expectOAuthFailure(new Request(oauthUrl,{
+ method:'POST',headers:{accept:'application/json','content-type':'application/json'},body:'{"secret":"fixture_secret"}',
+}),400,'INVALID_AUTHORIZATION_FORM');
+await expectOAuthFailure(new Request(oauthUrl,{
+ method:'POST',headers:{accept:'application/json','content-type':'multipart/form-data; boundary=broken'},body:'no multipart framing',
+}),400,'INVALID_AUTHORIZATION_FORM');
+await expectOAuthFailure(new Request(oauthUrl,{
+ method:'POST',headers:jsonHeaders,body:'csrf=forged&secret=fixture_secret',
+}),400,'INVALID_CSRF');
+// Content-Length can be absent, wrong, or contradictory with transfer framing.
+// Measure bytes from the stream, not from the declared header.
+await expectOAuthFailure(new Request(oauthUrl,{
+ method:'POST',headers:{...jsonHeaders,'content-length':'1'},
+ body:`csrf=${encodeURIComponent(csrf)}&secret=${'x'.repeat(9000)}`,
+}),413,'AUTHORIZATION_FORM_TOO_LARGE');
+const streamedBody=new ReadableStream<Uint8Array>({start(controller){
+ controller.enqueue(new TextEncoder().encode(`csrf=${csrf}&secret=`));
+ controller.enqueue(new Uint8Array(8192));
+ controller.close();
+}});
+await expectOAuthFailure(new Request(oauthUrl,{
+ method:'POST',headers:jsonHeaders,body:streamedBody,duplex:'half',
+} as RequestInit & {duplex:'half'}),413,'AUTHORIZATION_FORM_TOO_LARGE');
+const plainOversized=await defaultHandler.fetch(new Request(oauthUrl,{
+ method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'x'.repeat(8193),
+}),oauthEnv);
+if(plainOversized.status!==413||authorizationCompleted!==1)
+ throw Error('oversized browser form response must be 413 without OAuth completion');
+console.log('oauth_authorization_bounded_real_bytes_malformed_and_valid PASS');

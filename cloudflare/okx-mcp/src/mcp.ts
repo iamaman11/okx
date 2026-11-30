@@ -1,4 +1,4 @@
-import {PUBLIC_TOOLS,isExecutionMutation,validTool} from './execution_tools.js';
+import {PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool} from './execution_tools.js';
 import {CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
 const NORMAL_RESULT_BYTES=12_288;
 const RESEARCH_OWNER = {target_owner:'research'} as const;
@@ -55,14 +55,56 @@ function nativeEnvelope(value:Record<string,unknown>):Record<string,unknown>|und
  }
  return undefined;
 }
+function readOnlyRetention(action:unknown,operation:unknown):boolean{
+ return action==='retention'&&isObject(operation)&&
+   (operation.type==='inspect'||(operation.type==='collect'&&
+     (operation.dry_run===undefined||operation.dry_run===true)));
+}
+function dispatchIsMutation(request:Record<string,unknown>):boolean{
+ const operation=isObject(request.operation)?request.operation:{};
+ const details=isObject(operation.request)?operation.request:{};
+ if(operation.type==='research'&&readOnlyRetention(details.action,details.operation))return false;
+ return isExecutionMutation(operation.type,details.action)||
+   operation.type==='connect_account'||operation.type==='market'&&details.action==='screen';
+}
+function invalidRuntimeResult(request:Record<string,unknown>,reason:string):Json{
+ const research=request.target_owner==='research';
+ const mutation=dispatchIsMutation(request);
+ const operation=isObject(request.operation)?request.operation:{};
+ const details=isObject(operation.request)?operation.request:{};
+ const retention=research&&operation.type==='research'&&details.action==='retention';
+ return {schema:'okx.direct-transport.result/v1',request_id:String(request.request_id),
+   status:mutation?'UNKNOWN':'FAILED',data:null,
+   reason:mutation?'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN':reason,retryable:false,
+   scope:research?'research':'engine',
+   next_action:mutation?(retention?'inspect_retention_or_collect_dry_run_before_retry':
+     research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'):'inspect_diagnostics'};
+}
+function validNativeResult(value:Record<string,unknown>):boolean{
+ if(typeof value.request_id!=='string'||!['completed','failed','rejected'].includes(String(value.status))||
+    !('result' in value||'failure' in value))return false;
+ // A successful AgentResponse with a failure is contradictory, even if it
+ // contains a well-formed result. Failure status may contain null result.
+ if(value.status==='completed')return 'result' in value&&
+   (value.failure===undefined||value.failure===null);
+ return isObject(value.failure)&&typeof value.failure.code==='string';
+}
+function validDirectFailure(value:Record<string,unknown>):boolean{
+ return ['FAILED','UNKNOWN'].includes(String(value.status))&&
+   typeof value.reason==='string'&&/^[A-Z][A-Z0-9_]{0,95}$/.test(value.reason)&&
+   (value.data===undefined||value.data===null)&&
+   (value.retryable===undefined||typeof value.retryable==='boolean')&&
+   (value.scope===undefined||typeof value.scope==='string'&&/^[a-z][a-z_]{0,63}$/.test(value.scope))&&
+   (value.next_action===undefined||typeof value.next_action==='string'&&/^[a-z][a-z_]{0,95}$/.test(value.next_action))&&
+   Object.keys(value).every(key=>['schema','request_id','status','reason','retryable','data','scope','next_action'].includes(key));
+}
 /** Bind an early transport failure to the same request as the native call.
  * Never accept a different native response identity as mutation proof.
  */
 async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promise<Json>{
  const expected=String(request.request_id);
  const raw=await dispatchRuntime(env,request);
- if(!isObject(raw))return {schema:'okx.direct-transport.result/v1',request_id:expected,
-   status:'FAILED',data:null,reason:'INVALID_RUNTIME_RESULT',retryable:false};
+ if(!isObject(raw))return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
  const native=nativeEnvelope(raw);
  if((raw.request_id!==undefined&&raw.request_id!==expected)||
     (native&&native.request_id!==expected)){
@@ -72,8 +114,20 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
      scope:research?'research':'engine',
      next_action:research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'};
  }
- // A pre-delivery DO error has no native request_id and is safe to bind.
- // A malformed AgentResponse is already rejected by its strict mismatch.
+ // /dispatch has only two valid result protocols: the native AgentResponse
+ // (possibly inside a typed native wrapper) and the explicit direct-transport
+ // failure. A free-form DO object must never inherit `completed` from the
+ // projection's legacy non-dispatch fallback.
+ const direct=raw.schema==='okx.direct-transport.result/v1';
+ if((raw.schema!==undefined&&raw.schema!=='okx.agent.response/v1'&&!direct)||
+    (!native&&!direct)||
+    (native&&!validNativeResult(native))||
+    (native!==raw&&native&&['failed','rejected','unknown'].includes(String(raw.status).toLowerCase())&&
+      native.status==='completed')||
+    (direct&&(!validDirectFailure(raw)||native!==undefined)))
+   return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
+ // A pre-delivery typed transport error has no native request_id and is safe
+ // to bind. A malformed native envelope fails validation at projection.
  return {...raw,request_id:expected} as Json;
 }
 function normalizedStatus(outer:Record<string,unknown>,frame:Record<string,unknown>,result:Record<string,unknown>|undefined):string{
@@ -437,8 +491,16 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
  if(name==='strategies'&&isObject(args)&&args.action==='start'&&
     (!('expected_revision' in args)||!('configuration_digest' in args)))
    return jsonRpcError(id,-32602,'strategy start requires expected_revision and configuration_digest from status');
- if(!published||(scopedAction!==null&&'action' in args)||
-    !validTool(nativeName,nativeArgs))return jsonRpcError(id,-32602,'invalid tool action payload');
+ if(!published||(scopedAction!==null&&'action' in args))
+   return jsonRpcError(id,-32602,'invalid tool action payload');
+ if(!validTool(nativeName,nativeArgs)){
+   const diagnostic=invalidToolDiagnostic(nativeName,nativeArgs);
+   return Response.json({jsonrpc:'2.0',id,error:{code:-32602,
+     message:'invalid tool action payload',
+     data:{reason_code:diagnostic?.reason_code??'INVALID_TOOL_ACTION_PAYLOAD',
+       field_path:diagnostic?.field_path??'arguments',
+       expected:diagnostic?.expected??'valid public tool arguments'}}});
+ }
  const edgeRequestId=requestId();
  try{
       if (name === "accounts") {
@@ -672,19 +734,31 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:any):Promise<Respon
    nativeName==='diagnostics'&&nativeArgs.action==='explain'&&
    (nativeArgs.view==='research'||nativeArgs.view==='operation')
      ?{view:nativeArgs.view,reference:typeof nativeArgs.reference==='string'?nativeArgs.reference:undefined}:undefined));
- }catch{
+ }catch(error){
    const research=nativeName==='research'||nativeName==='market'||
      (nativeName==='diagnostics'&&nativeArgs.view==='research')||
      (nativeName==='portfolio'&&nativeArgs.action==='scenario');
-   const mutation=isExecutionMutation(nativeName,nativeArgs.action)||
+   const retentionRead=nativeName==='research'&&
+     readOnlyRetention(nativeArgs.action,nativeArgs.operation);
+   const retentionMutation=nativeName==='research'&&nativeArgs.action==='retention'&&!retentionRead;
+   const mutation=(!retentionRead&&isExecutionMutation(nativeName,nativeArgs.action))||
      (nativeName==='accounts'&&!['list','status'].includes(String(nativeArgs.action)))||
      (nativeName==='market'&&nativeArgs.action==='screen');
+   // Structured, fixed-field diagnostic only: do not log exception messages,
+   // request payloads, bearer material, account labels or response bodies.
+   console.error(JSON.stringify({event:'edge_dispatch_unavailable',request_id:edgeRequestId,
+     tool:nativeName,action:String(nativeArgs.action),owner:research?'research':'engine',
+     outcome:mutation?'unknown':'failed',
+     error_class:error instanceof TypeError?'TypeError':error instanceof SyntaxError?'SyntaxError':
+       error instanceof Error?'Error':'non_error'}));
    return jsonRpc(id,toolResult({schema:'okx.direct-transport.result/v1',request_id:edgeRequestId,
      status:mutation?'UNKNOWN':'FAILED',data:null,
-     reason:mutation?(research?'RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB':
+     reason:mutation?(retentionMutation?'RESEARCH_RETENTION_OUTCOME_UNKNOWN_RECONCILE_CATALOG':
+       research?'RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB':
        'MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT'):'EDGE_DISPATCH_UNAVAILABLE',
      retryable:!mutation,scope:research?'research':'engine',
-     next_action:mutation?(research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'):
+     next_action:mutation?(retentionMutation?'inspect_retention_or_collect_dry_run_before_retry':
+       research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'):
        'inspect_diagnostics'}));
  }
 }};

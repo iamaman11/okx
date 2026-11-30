@@ -1086,6 +1086,16 @@ fn terminal_reason_classification_matches_live_reason_and_durable_sql_projection
         ("LIMIT_EXCEEDED:WORK_UNITS", "LIMIT_EXCEEDED", "resource"),
         ("RESOURCE_BUSY:QUEUE_FULL", "RESOURCE_BUSY", "resource"),
         (
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used=4096,new=512,limit=4096",
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED",
+            "resource",
+        ),
+        (
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used=4096,new=512,limit=4096;PRIVATE_QUOTA_DETAILS",
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED",
+            "resource",
+        ),
+        (
             "UNSUPPORTED_INSTRUMENT_TYPE",
             "UNSUPPORTED_INSTRUMENT_TYPE",
             "contract",
@@ -1141,6 +1151,11 @@ fn terminal_reason_classification_matches_live_reason_and_durable_sql_projection
             "unclassified",
         ),
         (
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED_suffix:private",
+            "UNCLASSIFIED_RESEARCH_ERROR",
+            "unclassified",
+        ),
+        (
             "okx rate/backpressure defer: secret",
             "UNCLASSIFIED_RESEARCH_ERROR",
             "unclassified",
@@ -1158,6 +1173,7 @@ fn terminal_reason_classification_matches_live_reason_and_durable_sql_projection
         assert_eq!(observed["job"]["observed_stage"], "terminal");
         assert!(!observed.to_string().contains("secret"));
         assert!(!observed.to_string().contains("private"));
+        assert!(!observed.to_string().contains("PRIVATE_QUOTA_DETAILS"));
     }
 
     let waiting = "f".repeat(64);
@@ -1188,6 +1204,7 @@ fn terminal_reason_classification_matches_live_reason_and_durable_sql_projection
         );
         assert_eq!(observed["job"]["observed_stage"], "terminal");
         assert_eq!(observed["job"]["origin"], "durable_startup_subset");
+        assert!(!observed.to_string().contains("PRIVATE_QUOTA_DETAILS"));
     }
 }
 

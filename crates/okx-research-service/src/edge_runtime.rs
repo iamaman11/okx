@@ -818,6 +818,10 @@ fn response_for(id: &str, result: Result<serde_json::Value, String>) -> AgentRes
                 "GRAPH_OPERATOR_NOT_INCREMENTAL".into()
             } else if let Some((_, reason)) = graph_field {
                 format!("GRAPH_PREFLIGHT_{reason}")
+            } else if code.starts_with("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:") {
+                // Research's durable job projection publishes the same fixed
+                // reason, never the byte counts or any appended raw context.
+                "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED".into()
             } else if code == "GLOBAL_RANK_UNIVERSE_LIMIT:512"
                 || (code.len() <= 96
                     && code
@@ -1101,6 +1105,33 @@ mod tests {
             .code,
             "RESEARCH_OPERATION_FORBIDDEN",
         );
+    }
+
+    #[test]
+    fn storage_byte_quota_response_exposes_only_typed_reason() {
+        for raw in [
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used=4096,new=512,limit=4096",
+            "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used=4096,new=512,limit=4096;SECRET_QUOTA_PAYLOAD",
+        ] {
+            let response = response_for("research_request_0123456789", Err(raw.into()));
+            assert_eq!(response.status, AgentResponseStatus::Failed);
+            let failure = response.failure.unwrap();
+            assert_eq!(failure.code, "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED");
+            assert_eq!(failure.message, "Research request unavailable");
+            assert!(!failure.retryable);
+            assert!(!serde_json::to_string(&failure)
+                .unwrap()
+                .contains("SECRET_QUOTA_PAYLOAD"));
+        }
+
+        let failure = response_for(
+            "research_request_0123456789",
+            Err("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED_suffix:PRIVATE".into()),
+        )
+        .failure
+        .unwrap();
+        assert_eq!(failure.code, "RESEARCH_REQUEST_FAILED");
+        assert_eq!(failure.message, "Research request unavailable");
     }
 
     #[test]
