@@ -147,3 +147,30 @@ intent, idempotency receipt or Research job via read-only owner diagnostics.
 Routing and the total of 13 public MCP tools remain unchanged. Changes to
 their descriptions or bounded schema diagnostics do not introduce a new
 transport, operation or trading authority.
+
+## Native response consistency before operator diagnosis
+
+An owner-authored reply is valid only when its versioned envelope and
+request identity are valid **and** its terminal status agrees with its
+payload. The Engine's `okx.agent.response/v1` accepts `completed` only
+without a failure, and `rejected`/`failed` only with a typed failure and
+without a result. The wire uses `Option<serde_json::Value>`: a successful
+JSON `null` roundtrips as an absent optional result, so a completed response
+cannot require a non-null payload at this generic envelope boundary.
+Operation-specific business DTOs remain responsible for required fields.
+`result_schema` is independent: existing rejected replies may name the
+expected product schema, or omit it.
+
+CONTROL `okx.host-control.result/v1` accepts `PASS` without a failure
+(`details` may be absent), or `FAIL` with a failure and no successful
+`details`. Its nested operation must also be valid. The read-only CONTROL
+bridge binds both `request_id` **and the exact requested operation** before
+accepting a result. A same-ID reply for a different operation cannot stand
+in for the requested status. The operation check already existed at the
+bridge caller; the validator now enforces it at the result-consumption
+boundary with an explicit regression test.
+
+These are consistency checks on existing typed envelopes, not new actions,
+diagnostic storage or an assertion of physical owner health. An invalid or
+unmatched response provides no evidence that a financial mutation did not
+happen, and never permits automatic retry of an `UNKNOWN` intent.

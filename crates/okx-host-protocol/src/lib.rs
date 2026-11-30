@@ -353,7 +353,19 @@ impl HostControlResult {
         if self.schema != HOST_CONTROL_RESULT_SCHEMA_V1 {
             return Err(ProtocolError::UnsupportedSchema(self.schema.clone()));
         }
-        validate_host_control_request_id(&self.request_id)
+        validate_host_control_request_id(&self.request_id)?;
+        self.operation.validate()?;
+        // CONTROL reports either an observed success or a typed failure.
+        // A PASS can legitimately have no details (e.g. status/handoff), but
+        // it can never carry a failure. A FAIL carries no success details.
+        let coherent = match self.status {
+            HostControlStatus::Pass => self.failure.is_none(),
+            HostControlStatus::Fail => self.details.is_none() && self.failure.is_some(),
+        };
+        if !coherent {
+            return Err(ProtocolError::InvalidHostControlResult);
+        }
+        Ok(())
     }
 }
 
@@ -429,6 +441,73 @@ mod tests {
                 .unwrap()
                 .validate()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn control_result_requires_one_coherent_terminal_outcome() {
+        let pass = HostControlResult {
+            schema: HOST_CONTROL_RESULT_SCHEMA_V1.to_owned(),
+            request_id: "ctl_envelope_0123456789".to_owned(),
+            operation: HostControlOperation::Status,
+            status: HostControlStatus::Pass,
+            observed_at: "2026-11-30T00:00:00Z".to_owned(),
+            details: None,
+            failure: None,
+        };
+        assert!(
+            pass.validate().is_ok(),
+            "PASS without details remains valid"
+        );
+        let with_details = HostControlResult {
+            details: Some(serde_json::json!({"ready": true})),
+            ..pass.clone()
+        };
+        assert!(with_details.validate().is_ok());
+
+        let failure = HostControlFailure {
+            code: "CONTROL_UNAVAILABLE".to_owned(),
+            message: "CONTROL returned no accepted result".to_owned(),
+        };
+        let failed = HostControlResult {
+            status: HostControlStatus::Fail,
+            failure: Some(failure.clone()),
+            ..pass.clone()
+        };
+        assert!(
+            failed.validate().is_ok(),
+            "FAIL with failure and no details"
+        );
+        for invalid in [
+            HostControlResult {
+                failure: Some(failure.clone()),
+                ..pass.clone()
+            },
+            HostControlResult {
+                status: HostControlStatus::Fail,
+                ..pass.clone()
+            },
+            HostControlResult {
+                details: Some(serde_json::json!({"ready": true})),
+                ..failed
+            },
+        ] {
+            assert_eq!(
+                invalid.validate(),
+                Err(ProtocolError::InvalidHostControlResult)
+            );
+        }
+
+        let invalid_operation = HostControlResult {
+            operation: HostControlOperation::StartResearch {
+                expected_installed_worker_sha256: "not-a-sha".to_owned(),
+                existing_catalog_scope_sha256: None,
+            },
+            ..pass
+        };
+        assert_eq!(
+            invalid_operation.validate(),
+            Err(ProtocolError::InvalidSha256)
         );
     }
 

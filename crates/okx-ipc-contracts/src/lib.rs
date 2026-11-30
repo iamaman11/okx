@@ -118,6 +118,12 @@ pub enum ProtocolError {
 
     #[error("invalid connection generation")]
     InvalidConnectionGeneration,
+
+    #[error("inconsistent agent response status and payload")]
+    InvalidAgentResponse,
+
+    #[error("inconsistent host-control result status and payload")]
+    InvalidHostControlResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -761,7 +767,23 @@ impl AgentResponse {
         if self.schema != AGENT_RESPONSE_SCHEMA_V1 {
             return Err(ProtocolError::UnsupportedSchema(self.schema.clone()));
         }
-        validate_request_id(&self.request_id)
+        validate_request_id(&self.request_id)?;
+        // A terminal failure must never masquerade as a completed reply, or
+        // carry business data that callers might treat as successful. A
+        // completed result may be absent/null: serde Option<Value> cannot
+        // distinguish JSON null from omission after a wire roundtrip. The
+        // optional result_schema is independent: historical Native rejections
+        // keep the declared product schema even without a result payload.
+        let coherent = match self.status {
+            AgentResponseStatus::Completed => self.failure.is_none(),
+            AgentResponseStatus::Rejected | AgentResponseStatus::Failed => {
+                self.result.is_none() && self.failure.is_some()
+            }
+        };
+        if !coherent {
+            return Err(ProtocolError::InvalidAgentResponse);
+        }
+        Ok(())
     }
 }
 
@@ -876,6 +898,63 @@ fn validate_instrument(value: &str) -> Result<(), ProtocolError> {
 #[cfg(test)]
 mod product_contract_tests {
     use super::*;
+    #[test]
+    fn agent_response_requires_status_result_failure_coherence() {
+        let success = AgentResponse {
+            schema: AGENT_RESPONSE_SCHEMA_V1.into(),
+            request_id: "request_12345678".into(),
+            status: AgentResponseStatus::Completed,
+            generated_at: "2026-11-30T00:00:00Z".into(),
+            quality: DataQuality::Fresh,
+            result_schema: Some("okx.product/v1".into()),
+            result: Some(serde_json::json!({"state": "ready"})),
+            failure: None,
+            warnings: Vec::new(),
+        };
+        assert_eq!(success.validate(), Ok(()));
+        let mut missing = success.clone();
+        missing.result = None;
+        assert_eq!(
+            missing.validate(),
+            Ok(()),
+            "completed null is wire-compatible"
+        );
+        let mut explicit_null = success.clone();
+        explicit_null.result = Some(serde_json::Value::Null);
+        let decoded_null: AgentResponse =
+            serde_json::from_slice(&serde_json::to_vec(&explicit_null).unwrap()).unwrap();
+        assert_eq!(
+            decoded_null.result, None,
+            "serde collapses explicit JSON null"
+        );
+        assert_eq!(decoded_null.validate(), Ok(()));
+        let mut forged = success.clone();
+        forged.failure = Some(AgentFailure {
+            code: "FAILED".into(),
+            message: "failed".into(),
+            retryable: false,
+        });
+        assert_eq!(forged.validate(), Err(ProtocolError::InvalidAgentResponse));
+        for status in [AgentResponseStatus::Failed, AgentResponseStatus::Rejected] {
+            let mut failure = success.clone();
+            failure.status = status;
+            failure.result = None;
+            failure.failure = forged.failure.clone();
+            // Both existing native styles are legal: the Engine query owner
+            // retains its product schema, while Once transport failures omit it.
+            assert_eq!(failure.validate(), Ok(()));
+            failure.result_schema = None;
+            assert_eq!(failure.validate(), Ok(()));
+            failure.result = Some(serde_json::json!({"forged": true}));
+            assert_eq!(failure.validate(), Err(ProtocolError::InvalidAgentResponse));
+            failure.result = None;
+            failure.failure = None;
+            assert_eq!(failure.validate(), Err(ProtocolError::InvalidAgentResponse));
+        }
+        let decoded: AgentResponse =
+            serde_json::from_slice(&serde_json::to_vec(&success).unwrap()).unwrap();
+        assert_eq!(decoded.validate(), Ok(()), "wire roundtrip remains valid");
+    }
     #[test]
     fn removed_period_and_activation_operations_are_rejected() {
         for operation in [
