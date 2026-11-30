@@ -7,8 +7,8 @@ use okx_research::graph_grid_oos_temporal::{
     GraphGridOosTemporalSourceCase, preflight_graph_grid_oos_temporal, run_graph_grid_oos_temporal,
 };
 
-const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-temporal/v1";
-const OOS_SOURCE_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
+pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-temporal/v1";
+pub(super) const OOS_SOURCE_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
 const MAX_WINDOWS: usize = 3;
 const MAX_RESPONSE_BYTES: usize = 14_336;
 

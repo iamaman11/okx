@@ -8,8 +8,8 @@ use okx_research::graph_grid_oos_multi_period::{
     GraphGridOosMultiPeriodSource, aggregate_graph_grid_oos_multi_period,
 };
 
-const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-multi-period/v1";
-const TEMPORAL_SCHEMA: &str = "okx.research.graph-grid-oos-temporal/v1";
+pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-multi-period/v1";
+pub(super) const TEMPORAL_SCHEMA: &str = "okx.research.graph-grid-oos-temporal/v1";
 const MAX_RESPONSE_BYTES: usize = 14_336;
 
 fn invalid() -> String {

@@ -9,8 +9,8 @@ use okx_research::{
     graph_grid::{preflight_graph_grid_oos_cost_stress, run_graph_grid_oos_cost_stress},
 };
 
-const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
-const TRAIN_STRESS_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
+pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
+pub(super) const TRAIN_STRESS_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
 const MAX_PAGE: usize = 4;
 const MAX_RESPONSE_BYTES: usize = 10_240;
 

@@ -11,8 +11,8 @@ use okx_research::graph_grid_anchor_transfer::{
     aggregate_graph_grid_anchor_transfer,
 };
 
-const ROOT_SCHEMA: &str = "okx.research.graph-grid-anchor-transfer/v1";
-const SOURCE_SCHEMA: &str = "okx.research.graph-grid/v2";
+pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-anchor-transfer/v1";
+pub(super) const SOURCE_SCHEMA: &str = "okx.research.graph-grid/v2";
 const MAX_RESPONSE_BYTES: usize = 14_336;
 const MAX_SOURCE_VARIANTS: u64 = 100;
 const MAX_TOTAL_VARIANTS: u64 = 900;

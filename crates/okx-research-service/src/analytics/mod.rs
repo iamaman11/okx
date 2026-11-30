@@ -1669,6 +1669,22 @@ fn research_capabilities() -> Value {
     })
 }
 
+// One already-executable Research job lifecycle, not a second workflow DSL.
+// The returned job_id selects status/result; the immutable job_id/result_id
+// pair is the next step's source reference. Export is a result view.
+fn research_job_lifecycle(submit_action: &str) -> Value {
+    json!({
+        "submit":submit_action,
+        "status":"status",
+        "result":"result",
+        "export":{"action":"result","view":"export"},
+        "required_fields":{"status":["job_id"],"result":["job_id","limit"]},
+        "result_limit":{"min":1,"max":50},
+        "source_reference_from_status":{
+            "job_id":"id","result_id":"artifact","required_state":"completed"},
+    })
+}
+
 fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> Value {
     use ResearchCapabilitySection as Section;
     let Some(section) = section else {
@@ -1682,6 +1698,11 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::StrategyIds,
         Section::GraphBacktest,
         Section::GraphGrid,
+        Section::GraphGridCostStress,
+        Section::GraphGridOosCostStress,
+        Section::GraphGridOosTemporalAttribution,
+        Section::GraphGridOosMultiPeriodRobustness,
+        Section::GraphGridAnchorTransfer,
         Section::CompareResults,
         Section::JointAnalysis,
         Section::JointGraphStudy,
@@ -1740,6 +1761,81 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "available_result_views":["summary","trades","equity","export"],
             "semantic_export":"full_reexecution_two_money_windows",
             "historical_publication_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::GraphGridCostStress {
+        json!({
+            "action":"graph_grid_cost_stress",
+            "version":graph_grid_cost_stress::ROOT_SCHEMA,
+            "source":{"kind":"graph_grid","schema":graph_grid_cost_stress::SOURCE_SCHEMA},
+            "reference_fields":["job_id","result_id"],
+            "scenarios":{"min":1,"max":4,
+                "fields":["id","taker_fee_delta_bps","slippage_delta_bps"],
+                "adverse_delta_bps":{"min":0,"max":1000}},
+            "train_selection":"frozen_no_reselection",
+            "available_result_views":["summary","variants","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_cost_stress"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::GraphGridOosCostStress {
+        json!({
+            "action":"graph_grid_oos_cost_stress",
+            "version":graph_grid_oos_cost_stress::ROOT_SCHEMA,
+            "source":{"kind":"graph_grid_cost_stress",
+                "schema":graph_grid_oos_cost_stress::TRAIN_STRESS_SCHEMA},
+            "reference_fields":["job_id","result_id"],
+            "replay":"frozen_train_winner_all_original_scenarios_no_oos_tuning",
+            "available_result_views":["summary","variants","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_oos_cost_stress"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::GraphGridOosTemporalAttribution {
+        json!({
+            "action":"graph_grid_oos_temporal_attribution",
+            "version":graph_grid_oos_temporal_attribution::ROOT_SCHEMA,
+            "source":{"kind":"graph_grid_oos_cost_stress",
+                "schema":graph_grid_oos_temporal_attribution::OOS_SOURCE_SCHEMA},
+            "reference_fields":["job_id","result_id"],
+            "holdout_windows":3,
+            "window_policy":"native_fixed_chronological_no_repartition_or_tuning",
+            "available_result_views":["summary","variants","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_oos_temporal_attribution"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::GraphGridOosMultiPeriodRobustness {
+        json!({
+            "action":"graph_grid_oos_multi_period_robustness",
+            "version":graph_grid_oos_multi_period_robustness::ROOT_SCHEMA,
+            "sources":{"kind":"graph_grid_oos_temporal_attribution",
+                "schema":graph_grid_oos_multi_period_robustness::TEMPORAL_SCHEMA,
+                "min":2,"max":8,"nonoverlapping_periods":true},
+            "reference_fields":["job_id","result_id"],
+            "comparison":"descriptive_no_period_weights_or_winner_selection",
+            "available_result_views":["summary","variants","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_oos_multi_period_robustness"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
+            "trading_authority":false,
+        })
+    } else if section == Section::GraphGridAnchorTransfer {
+        json!({
+            "action":"graph_grid_anchor_transfer",
+            "version":graph_grid_anchor_transfer::ROOT_SCHEMA,
+            "anchor":{"kind":"graph_grid","schema":graph_grid_anchor_transfer::SOURCE_SCHEMA},
+            "targets":{"kind":"graph_grid","schema":graph_grid_anchor_transfer::SOURCE_SCHEMA,
+                "min":1,"max":8},
+            "reference_fields":["job_id","result_id"],
+            "transfer":"frozen_anchor_train_selection_no_target_reselection",
+            "available_result_views":["summary","variants","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_anchor_transfer"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
             "trading_authority":false,
         })
     } else if section == Section::PinDataset {
