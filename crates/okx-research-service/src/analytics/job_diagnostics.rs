@@ -693,7 +693,7 @@ fn read_retry_invocations(
 
 enum CatalogRequestMatch {
     Missing,
-    Unique(Snapshot),
+    Unique(Box<Snapshot>),
     Ambiguous,
 }
 
@@ -740,7 +740,7 @@ fn lookup_catalog_request(
     snapshot.observed_at_ms = jiff::Timestamp::now().as_millisecond();
     // Reading an old catalog row is not an observed publication event.
     snapshot.origin = "durable_catalog_lookup";
-    Ok(CatalogRequestMatch::Unique(snapshot))
+    Ok(CatalogRequestMatch::Unique(Box::new(snapshot)))
 }
 
 #[derive(Default)]
@@ -796,7 +796,7 @@ impl Projection {
                     snapshot.generation = recent.generation;
                     snapshot.observed_at_ms = recent.observed_at_ms;
                 }
-                self.render(&state, Some(&snapshot), false, true, Some(verified))
+                self.render(&state, Some(snapshot.as_ref()), false, true, Some(verified))
             }
             CatalogRequestMatch::Ambiguous => self.render(&state, None, true, true, Some(verified)),
         }
