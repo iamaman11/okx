@@ -1119,9 +1119,11 @@ mod tests {
             assert_eq!(failure.code, "RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED");
             assert_eq!(failure.message, "Research request unavailable");
             assert!(!failure.retryable);
-            assert!(!serde_json::to_string(&failure)
-                .unwrap()
-                .contains("SECRET_QUOTA_PAYLOAD"));
+            assert!(
+                !serde_json::to_string(&failure)
+                    .unwrap()
+                    .contains("SECRET_QUOTA_PAYLOAD")
+            );
         }
 
         let failure = response_for(
