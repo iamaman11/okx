@@ -769,11 +769,13 @@ impl AgentResponse {
         }
         validate_request_id(&self.request_id)?;
         // A terminal failure must never masquerade as a completed reply, or
-        // carry business data that callers might treat as successful. The
+        // carry business data that callers might treat as successful. A
+        // completed result may be absent/null: serde Option<Value> cannot
+        // distinguish JSON null from omission after a wire roundtrip. The
         // optional result_schema is independent: historical Native rejections
         // keep the declared product schema even without a result payload.
         let coherent = match self.status {
-            AgentResponseStatus::Completed => self.result.is_some() && self.failure.is_none(),
+            AgentResponseStatus::Completed => self.failure.is_none(),
             AgentResponseStatus::Rejected | AgentResponseStatus::Failed => {
                 self.result.is_none() && self.failure.is_some()
             }
@@ -912,7 +914,21 @@ mod product_contract_tests {
         assert_eq!(success.validate(), Ok(()));
         let mut missing = success.clone();
         missing.result = None;
-        assert_eq!(missing.validate(), Err(ProtocolError::InvalidAgentResponse));
+        assert_eq!(
+            missing.validate(),
+            Ok(()),
+            "completed null is wire-compatible"
+        );
+        let mut explicit_null = success.clone();
+        explicit_null.result = Some(serde_json::Value::Null);
+        let decoded_null: AgentResponse =
+            serde_json::from_slice(&serde_json::to_vec(&explicit_null).unwrap()).unwrap();
+        assert_eq!(
+            decoded_null.result,
+            None,
+            "serde collapses explicit JSON null"
+        );
+        assert_eq!(decoded_null.validate(), Ok(()));
         let mut forged = success.clone();
         forged.failure = Some(AgentFailure {
             code: "FAILED".into(),

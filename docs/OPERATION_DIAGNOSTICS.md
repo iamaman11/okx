@@ -152,10 +152,14 @@ transport, operation or trading authority.
 
 An owner-authored reply is valid only when its versioned envelope and
 request identity are valid **and** its terminal status agrees with its
-payload. The Engine's `okx.agent.response/v1` accepts `completed` only with
-a result and without a failure, and `rejected`/`failed` only with a typed
-failure and without a result. `result_schema` is independent: existing
-rejected replies may name the expected product schema, or omit it.
+payload. The Engine's `okx.agent.response/v1` accepts `completed` only
+without a failure, and `rejected`/`failed` only with a typed failure and
+without a result. The wire uses `Option<serde_json::Value>`: a successful
+JSON `null` roundtrips as an absent optional result, so a completed response
+cannot require a non-null payload at this generic envelope boundary.
+Operation-specific business DTOs remain responsible for required fields.
+`result_schema` is independent: existing rejected replies may name the
+expected product schema, or omit it.
 
 CONTROL `okx.host-control.result/v1` accepts `PASS` without a failure
 (`details` may be absent), or `FAIL` with a failure and no successful
