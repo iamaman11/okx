@@ -1,3 +1,4 @@
+use super::retention_dto::{RetentionCatalogStats, RetentionOperation, RetentionReceipt};
 use okx_research_protocol::research_ipc::{IdempotencyKey, JobId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 #[path = "job_diagnostics.rs"]
@@ -1238,35 +1239,20 @@ impl Jobs {
 
     /// Bounded Research-only durable policy readback. A reference ID is an
     /// already admitted catalog job, never a caller-supplied filesystem path.
-    pub fn retention_inspect(&self, id: &str) -> Result<serde_json::Value, String> {
+    pub(super) fn retention_inspect(&self, id: &str) -> Result<RetentionReceipt, String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let job = Self::read(&db, id)?.ok_or("JOB_NOT_FOUND")?;
-        Ok(Self::retention_receipt(&job, "inspect"))
-    }
-
-    fn retention_receipt(job: &Job, operation: &str) -> serde_json::Value {
-        serde_json::json!({
-            "schema":"okx.research.retention/v1",
-            "operation":operation,
-            "job_id":job.id,
-            "state":job.state,
-            "created_ms":job.created_ms,
-            "result_id":job.artifact,
-            "decision_id":job.decision_artifact,
-            "pinned":job.pinned,
-            "expires_at_ms":job.expires_at_ms,
-            "retention_days":7,
-            "pin_quota":MAX_PINNED_JOBS,
-            "decision_protected":job.decision_artifact.is_some(),
-            "trading_authority":false,
-        })
+        Ok(RetentionReceipt::from_job(
+            &job,
+            RetentionOperation::Inspect,
+        ))
     }
 
     /// Transactional explicit retention control, separate from the internal
     /// historical pin fixture. The cap is checked in the same IMMEDIATE SQL
     /// transaction that changes the row, including under concurrent callers.
     /// Terminal identity and the old seven-day deadline cannot be revived.
-    pub fn retention_pin(&self, id: &str, pinned: bool) -> Result<serde_json::Value, String> {
+    pub(super) fn retention_pin(&self, id: &str, pinned: bool) -> Result<RetentionReceipt, String> {
         let mut db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         if self.retention_in_progress.load(Ordering::Acquire) {
             return Err("RESEARCH_RETENTION_BUSY".into());
@@ -1317,15 +1303,19 @@ impl Jobs {
         tx.commit().map_err(|e| e.to_string())?;
         let updated = Self::read(&db, id)?.ok_or("JOB_NOT_FOUND")?;
         self.diagnostic.publish_id(&db, id);
-        Ok(Self::retention_receipt(
+        Ok(RetentionReceipt::from_job(
             &updated,
-            if pinned { "pin" } else { "unpin" },
+            if pinned {
+                RetentionOperation::Pin
+            } else {
+                RetentionOperation::Unpin
+            },
         ))
     }
 
     /// SQL counts only: never scans SHA files, leaks catalog pages, or loads
     /// jobs into memory. Suitable for bounded collection preflight receipts.
-    pub fn retention_stats(&self) -> Result<serde_json::Value, String> {
+    pub(super) fn retention_stats(&self) -> Result<RetentionCatalogStats, String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let pinned: i64 = db
             .query_row(
@@ -1341,14 +1331,7 @@ impl Jobs {
                 |row| row.get(0),
             )
             .map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({
-            "schema":"okx.research.retention-stats/v1",
-            "pinned_jobs":pinned,
-            "retained_result_jobs":retained,
-            "pin_quota":MAX_PINNED_JOBS,
-            "retention_days":7,
-            "trading_authority":false,
-        }))
+        Ok(RetentionCatalogStats::new(pinned, retained))
     }
 }
 

@@ -48,6 +48,7 @@ mod resource_observation;
 mod result;
 mod result_integrity;
 mod result_reexecution;
+mod retention_dto;
 pub mod sources;
 mod strategy_signal;
 
@@ -58,6 +59,7 @@ use okx_research::{
 };
 use okx_research_protocol::analytics::*;
 use okx_research_protocol::research_ipc::{SignalDecision, SignalPosition, SignalRequest};
+use retention_dto::{RetentionCollectionCounts, RetentionCollectionReceipt, RetentionStorageStats};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -126,27 +128,6 @@ impl ShaWalk<'_> {
             startup.into()
         } else {
             retention.into()
-        }
-    }
-}
-
-impl StartupOrphanSweep {
-    fn as_value(&self) -> Value {
-        match self {
-            Self::Completed { removed_files } => json!({
-                "schema":"okx.research.startup-orphan-sweep/v1",
-                "status":"COMPLETED",
-                "removed_files":removed_files,
-                "reason_code":null,
-                "scope":"research_evidence_json_only",
-            }),
-            Self::Deferred { reason_code } => json!({
-                "schema":"okx.research.startup-orphan-sweep/v1",
-                "status":"DEFERRED",
-                "removed_files":0,
-                "reason_code":reason_code,
-                "scope":"research_evidence_json_only",
-            }),
         }
     }
 }
@@ -497,21 +478,30 @@ impl AnalyticsService {
             ResearchRequest::Retention { operation } => match operation {
                 ResearchRetentionOperation::Inspect { job_id } => {
                     let jobs = self.jobs.clone();
-                    tokio::task::spawn_blocking(move || jobs.retention_inspect(&job_id))
-                        .await
-                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                    let receipt =
+                        tokio::task::spawn_blocking(move || jobs.retention_inspect(&job_id))
+                            .await
+                            .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())??;
+                    serde_json::to_value(receipt)
+                        .map_err(|_| "RESEARCH_RETENTION_SERIALIZATION_FAILED".to_owned())
                 }
                 ResearchRetentionOperation::Pin { job_id } => {
                     let jobs = self.jobs.clone();
-                    tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, true))
-                        .await
-                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                    let receipt =
+                        tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, true))
+                            .await
+                            .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())??;
+                    serde_json::to_value(receipt)
+                        .map_err(|_| "RESEARCH_RETENTION_SERIALIZATION_FAILED".to_owned())
                 }
                 ResearchRetentionOperation::Unpin { job_id } => {
                     let jobs = self.jobs.clone();
-                    tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, false))
-                        .await
-                        .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())?
+                    let receipt =
+                        tokio::task::spawn_blocking(move || jobs.retention_pin(&job_id, false))
+                            .await
+                            .map_err(|_| "RESEARCH_RETENTION_WORKER_FAILED".to_owned())??;
+                    serde_json::to_value(receipt)
+                        .map_err(|_| "RESEARCH_RETENTION_SERIALIZATION_FAILED".to_owned())
                 }
                 ResearchRetentionOperation::Collect { dry_run, limit } => {
                     let cancel = Arc::new(cpu_executor::Cancel::default());
@@ -519,7 +509,8 @@ impl AnalyticsService {
                         resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
                             .await?;
                     let service = self.clone();
-                    self.cpu
+                    let receipt = self
+                        .cpu
                         .run(cancel, move |_| {
                             service.collect_retention(
                                 jiff::Timestamp::now().as_millisecond().max(0) as u64,
@@ -527,7 +518,9 @@ impl AnalyticsService {
                                 dry_run,
                             )
                         })
-                        .await
+                        .await?;
+                    serde_json::to_value(receipt)
+                        .map_err(|_| "RESEARCH_RETENTION_SERIALIZATION_FAILED".to_owned())
                 }
             },
             ResearchRequest::Result {
@@ -639,29 +632,15 @@ fn publish_replay(
 impl AnalyticsService {
     /// Read-only measured SHA payload occupancy; excluded SQLite, logs and
     /// filesystem allocation overhead are declared rather than hidden.
-    fn retention_storage_stats(&self) -> Value {
+    fn retention_storage_stats(&self) -> RetentionStorageStats {
         match self.artifacts.storage_stats() {
-            Ok(stats) => json!({
-                "schema":"okx.research.sha-payload-storage/v1",
-                "available":true,
-                "used_bytes":stats.used_bytes,
-                "max_bytes":stats.max_bytes,
-                "evidence_files":stats.evidence_files,
-                "source_files":stats.source_files,
-                "orphan_sweep":self.orphan_sweep.as_value(),
-                "scope":"research_evidence_and_source_cache_regular_file_lengths_only",
-            }),
+            Ok(stats) => RetentionStorageStats::available(stats, &self.orphan_sweep),
             Err(error) => {
                 tracing::warn!(reason = %error, "research SHA storage occupancy unavailable");
                 // Storage diagnostics cannot prevent startup or read-only
                 // research; publication itself still fails closed on an
                 // inventory error and cannot evade the byte quota.
-                json!({
-                    "schema":"okx.research.sha-payload-storage/v1",
-                    "available":false,
-                    "reason_code":"RESEARCH_STORAGE_STATS_UNAVAILABLE",
-                    "orphan_sweep":self.orphan_sweep.as_value(),
-                })
+                RetentionStorageStats::unavailable(&self.orphan_sweep)
             }
         }
     }
@@ -756,7 +735,7 @@ impl AnalyticsService {
     /// Seven-day default retention. Active jobs protect their complete working set.
     pub fn apply_retention(&self, now_ms: u64) -> Result<usize, String> {
         match self.collect_retention(now_ms, 128, false) {
-            Ok(report) => Ok(report["collected_jobs"].as_u64().unwrap_or(0) as usize),
+            Ok(report) => Ok(report.collected_jobs),
             // Startup and test compatibility: never collect while work runs.
             Err(reason) if reason == "RESEARCH_RETENTION_ACTIVE_JOBS" => Ok(0),
             // A very old or unusually large catalog must not turn a safe
@@ -786,7 +765,12 @@ impl AnalyticsService {
     /// Bounded, Research-only mark/sweep. The SQLite admission/commit lease
     /// fences concurrent publication, pinning and new submissions for the
     /// complete graph walk and subsequent immutable file deletion.
-    fn collect_retention(&self, now_ms: u64, limit: usize, dry_run: bool) -> Result<Value, String> {
+    fn collect_retention(
+        &self,
+        now_ms: u64,
+        limit: usize,
+        dry_run: bool,
+    ) -> Result<RetentionCollectionReceipt, String> {
         if !(1..=128).contains(&limit) {
             return Err("RESEARCH_RETENTION_LIMIT:1..128".into());
         }
@@ -796,21 +780,13 @@ impl AnalyticsService {
         let cutoff = now_ms.saturating_sub(7 * 86400000);
         let expired = self.jobs.retention_candidates(cutoff, limit)?;
         if expired.is_empty() {
-            return Ok(json!({
-                "schema":"okx.research.retention-collection/v1",
-                "dry_run":dry_run,
-                "limit":limit,
-                "retention_days":7,
-                "expired_jobs":0,
-                "collected_jobs":0,
-                "planned_artifacts":0,
-                "removed_artifacts":0,
-                "examined_catalog_roots":0,
-                "catalog":self.jobs.retention_stats()?,
-                "storage":self.retention_storage_stats(),
-                "side_effects":"none",
-                "trading_authority":false,
-            }));
+            return Ok(RetentionCollectionReceipt::new(
+                dry_run,
+                limit,
+                RetentionCollectionCounts::default(),
+                self.jobs.retention_stats()?,
+                self.retention_storage_stats(),
+            ));
         }
         let expired_roots = expired
             .iter()
@@ -878,21 +854,19 @@ impl AnalyticsService {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok(json!({
-            "schema":"okx.research.retention-collection/v1",
-            "dry_run":dry_run,
-            "limit":limit,
-            "retention_days":7,
-            "expired_jobs":expired.len(),
-            "collected_jobs":if dry_run {0} else {expired.len()},
-            "planned_artifacts":garbage.len(),
-            "removed_artifacts":if dry_run {0} else {garbage.len()},
-            "examined_catalog_roots":scanned_roots,
-            "catalog":self.jobs.retention_stats()?,
-            "storage":self.retention_storage_stats(),
-            "side_effects":if dry_run {"none"} else {"research_catalog_and_immutable_evidence_only"},
-            "trading_authority":false,
-        }))
+        Ok(RetentionCollectionReceipt::new(
+            dry_run,
+            limit,
+            RetentionCollectionCounts {
+                expired_jobs: expired.len(),
+                collected_jobs: if dry_run { 0 } else { expired.len() },
+                planned_artifacts: garbage.len(),
+                removed_artifacts: if dry_run { 0 } else { garbage.len() },
+                examined_catalog_roots: scanned_roots,
+            },
+            self.jobs.retention_stats()?,
+            self.retention_storage_stats(),
+        ))
     }
     fn artifact_graph(
         &self,

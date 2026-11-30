@@ -15,6 +15,84 @@ fn completed_result(jobs: &Jobs, id: &str, pinned: bool, decision: bool) {
 }
 
 #[test]
+fn retention_receipt_dto_preserves_exact_inspect_pin_unpin_wire_and_explicit_nulls() {
+    let jobs = Jobs::open(path("retention-dto-wire-oracle")).unwrap();
+    let id = "e".repeat(64);
+    jobs.enqueue("retention-dto-wire".into(), id.clone())
+        .unwrap();
+    completed_result(&jobs, &id, false, false);
+    let observed = jobs.get(&id).unwrap();
+    let result_id = format!("sha256:{}", "a".repeat(64));
+    let expected = serde_json::json!({
+        "schema":"okx.research.retention/v1",
+        "operation":"inspect",
+        "job_id":id,
+        "state":"completed",
+        "created_ms":observed.created_ms,
+        "result_id":result_id,
+        "decision_id":null,
+        "pinned":false,
+        "expires_at_ms":observed.expires_at_ms,
+        "retention_days":7,
+        "pin_quota":MAX_PINNED_JOBS,
+        "decision_protected":false,
+        "trading_authority":false,
+    });
+    let inspect = serde_json::to_value(jobs.retention_inspect(&id).unwrap()).unwrap();
+    assert_eq!(inspect, expected);
+    for field in ["result_id", "decision_id", "expires_at_ms"] {
+        assert!(inspect.get(field).is_some(), "{field} must be on wire");
+    }
+
+    let pinned = serde_json::to_value(jobs.retention_pin(&id, true).unwrap()).unwrap();
+    let mut expected_pinned = expected.clone();
+    expected_pinned["operation"] = serde_json::json!("pin");
+    expected_pinned["pinned"] = serde_json::json!(true);
+    expected_pinned["expires_at_ms"] = serde_json::Value::Null;
+    assert_eq!(pinned, expected_pinned);
+    assert!(pinned.get("expires_at_ms").is_some());
+    assert!(pinned["expires_at_ms"].is_null());
+
+    let unpinned = serde_json::to_value(jobs.retention_pin(&id, false).unwrap()).unwrap();
+    let mut expected_unpinned = expected;
+    expected_unpinned["operation"] = serde_json::json!("unpin");
+    assert_eq!(unpinned, expected_unpinned);
+    assert_eq!(unpinned["trading_authority"], false);
+}
+
+#[test]
+fn retention_catalog_stats_dto_is_exact_and_has_no_trading_authority() {
+    let jobs = Jobs::open(path("retention-stats-dto-wire")).unwrap();
+    assert_eq!(
+        serde_json::to_value(jobs.retention_stats().unwrap()).unwrap(),
+        serde_json::json!({
+            "schema":"okx.research.retention-stats/v1",
+            "pinned_jobs":0,
+            "retained_result_jobs":0,
+            "pin_quota":MAX_PINNED_JOBS,
+            "retention_days":7,
+            "trading_authority":false,
+        })
+    );
+    let id = "d".repeat(64);
+    jobs.enqueue("retention-stats-dto-pin".into(), id.clone())
+        .unwrap();
+    completed_result(&jobs, &id, false, false);
+    jobs.retention_pin(&id, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(jobs.retention_stats().unwrap()).unwrap(),
+        serde_json::json!({
+            "schema":"okx.research.retention-stats/v1",
+            "pinned_jobs":1,
+            "retained_result_jobs":1,
+            "pin_quota":MAX_PINNED_JOBS,
+            "retention_days":7,
+            "trading_authority":false,
+        })
+    );
+}
+
+#[test]
 fn explicit_retention_pin_is_durable_typed_idempotent_and_does_not_revive_old_results() {
     let file = path("retention-explicit-pin");
     let jobs = Jobs::open(file.clone()).unwrap();
@@ -26,23 +104,24 @@ fn explicit_retention_pin_is_durable_typed_idempotent_and_does_not_revive_old_re
         "RESULT_NOT_READY"
     );
     completed_result(&jobs, &id, false, false);
-    assert_eq!(jobs.retention_inspect(&id).unwrap()["pinned"], false);
+    assert!(!jobs.retention_inspect(&id).unwrap().pinned);
     let pinned = jobs.retention_pin(&id, true).unwrap();
-    assert_eq!(pinned["schema"], "okx.research.retention/v1");
-    assert_eq!(pinned["operation"], "pin");
-    assert_eq!(pinned["pinned"], true);
-    assert!(pinned["expires_at_ms"].is_null());
+    let pinned_wire = serde_json::to_value(&pinned).unwrap();
+    assert_eq!(pinned_wire["schema"], "okx.research.retention/v1");
+    assert_eq!(pinned_wire["operation"], "pin");
+    assert_eq!(pinned_wire["pinned"], true);
+    assert!(pinned_wire["expires_at_ms"].is_null());
     assert_eq!(jobs.retention_pin(&id, true).unwrap(), pinned);
-    assert_eq!(jobs.retention_stats().unwrap()["pinned_jobs"], 1);
+    assert_eq!(jobs.retention_stats().unwrap().pinned_jobs, 1);
     drop(jobs);
 
     let restarted = reopen_after_root_release(file);
-    assert_eq!(restarted.retention_inspect(&id).unwrap()["pinned"], true);
+    assert!(restarted.retention_inspect(&id).unwrap().pinned);
     let unpinned = restarted.retention_pin(&id, false).unwrap();
-    assert_eq!(unpinned["pinned"], false);
-    assert!(unpinned["expires_at_ms"].is_number());
+    assert!(!unpinned.pinned);
+    assert!(serde_json::to_value(&unpinned).unwrap()["expires_at_ms"].is_number());
     assert_eq!(restarted.retention_pin(&id, false).unwrap(), unpinned);
-    assert_eq!(restarted.retention_stats().unwrap()["pinned_jobs"], 0);
+    assert_eq!(restarted.retention_stats().unwrap().pinned_jobs, 0);
     assert_eq!(
         restarted.retention_inspect(&"f".repeat(64)).unwrap_err(),
         "JOB_NOT_FOUND"
@@ -56,11 +135,18 @@ fn explicit_retention_cannot_unpin_decision_or_resurrect_expired_result() {
     jobs.enqueue("retention-decision".into(), decision.clone())
         .unwrap();
     completed_result(&jobs, &decision, true, true);
+    let decision_wire = serde_json::to_value(jobs.retention_inspect(&decision).unwrap()).unwrap();
+    assert_eq!(
+        decision_wire["decision_id"],
+        format!("sha256:{}", "b".repeat(64))
+    );
+    assert_eq!(decision_wire["decision_protected"], true);
+    assert!(decision_wire["expires_at_ms"].is_null());
     assert_eq!(
         jobs.retention_pin(&decision, false).unwrap_err(),
         "RESEARCH_DECISION_PIN_PROTECTED"
     );
-    assert_eq!(jobs.retention_inspect(&decision).unwrap()["pinned"], true);
+    assert!(jobs.retention_inspect(&decision).unwrap().pinned);
     let stale = "3".repeat(64);
     jobs.enqueue("retention-stale".into(), stale.clone())
         .unwrap();
@@ -70,7 +156,7 @@ fn explicit_retention_cannot_unpin_decision_or_resurrect_expired_result() {
         jobs.retention_pin(&stale, true).unwrap_err(),
         "RESULT_EXPIRED"
     );
-    assert_eq!(jobs.retention_inspect(&stale).unwrap()["pinned"], false);
+    assert!(!jobs.retention_inspect(&stale).unwrap().pinned);
 }
 
 #[test]
@@ -96,10 +182,7 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         }
         tx.commit().unwrap();
     }
-    assert_eq!(
-        jobs.retention_stats().unwrap()["pinned_jobs"],
-        MAX_PINNED_JOBS
-    );
+    assert_eq!(jobs.retention_stats().unwrap().pinned_jobs, MAX_PINNED_JOBS);
     assert_eq!(
         jobs.retention_pin(&additional, true).unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
@@ -114,10 +197,7 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         .unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
     );
-    assert_eq!(
-        jobs.retention_inspect(&additional).unwrap()["pinned"],
-        false
-    );
+    assert!(!jobs.retention_inspect(&additional).unwrap().pinned);
 }
 
 #[test]
@@ -160,18 +240,14 @@ fn retention_lease_fences_new_catalog_references_but_preserves_existing_retries(
         .unwrap_err(),
         "RESEARCH_RETENTION_BUSY"
     );
-    assert_eq!(jobs.retention_inspect(&first).unwrap()["pinned"], false);
+    assert!(!jobs.retention_inspect(&first).unwrap().pinned);
     let (retried, is_new, _) = jobs
         .enqueue("lease-first-key".into(), first.clone())
         .unwrap();
     assert!(!is_new);
     assert_eq!(retried.id, first);
     drop(lease);
-    assert!(
-        jobs.retention_pin(&first, true).unwrap()["pinned"]
-            .as_bool()
-            .unwrap()
-    );
+    assert!(jobs.retention_pin(&first, true).unwrap().pinned);
     assert!(
         jobs.enqueue("lease-second-key".into(), "5".repeat(64))
             .is_ok()
