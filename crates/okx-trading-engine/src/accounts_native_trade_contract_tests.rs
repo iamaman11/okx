@@ -86,7 +86,7 @@ async fn risk_book_contract_native_maintenance_installs_original_opening_before_
         }
     })
     .await
-    .expect("production maintenance must install an opening from captured Native facts");
+    .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
     let request = execute();
     let result = fixture
         .trade

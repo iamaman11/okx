@@ -347,6 +347,15 @@ impl Jobs {
                     .map_err(|e| e.to_string())?;
             }
         }
+        // Existing owners already persist the JSON-encoded original invocation.
+        // Index it for bounded exact recovery without adding a second job store.
+        migration
+            .execute(
+                "CREATE INDEX IF NOT EXISTS idx_research_jobs_origin_invocation
+                    ON research_jobs(origin_invocation) WHERE origin_invocation IS NOT NULL",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
         migration.commit().map_err(|e| e.to_string())?;
         let diagnostic = Arc::new(job_diagnostics::Projection::default());
         diagnostic.restore(&connection);
@@ -816,9 +825,24 @@ impl Jobs {
     pub fn diagnostic_readback(&self, id: &str) -> serde_json::Value {
         self.diagnostic.read(id)
     }
-    /// A bounded invocation lookup uses the exact same non-blocking projection.
+    /// Exact read-only request lookup against existing indexed catalog metadata.
+    /// Never wait on a mutation's SQL lock or infer a missing/unique job if the
+    /// owner is busy or unavailable.
     pub fn diagnostic_by_invocation(&self, invocation: &str) -> serde_json::Value {
-        self.diagnostic.read_by_invocation(invocation)
+        let Ok(verified) =
+            okx_research_protocol::research_ipc::InvocationId::new(invocation.to_owned())
+        else {
+            return self.diagnostic.read_by_invocation(invocation);
+        };
+        match self.db.try_lock() {
+            Ok(db) => self.diagnostic.read_catalog_invocation(&db, &verified),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.diagnostic.catalog_unavailable("JOB_TRACE_BUSY")
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                self.diagnostic.catalog_unavailable("JOB_TRACE_UNAVAILABLE")
+            }
+        }
     }
     pub fn update(
         &self,

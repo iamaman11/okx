@@ -1309,7 +1309,12 @@ fn edge_request_diagnostic_is_bounded_nonblocking_and_ambiguous_fail_closed() {
     let result = rx.recv_timeout(std::time::Duration::from_millis(200));
     drop(lock);
     thread.join().unwrap();
-    assert_eq!(result.unwrap()["state"], "OBSERVED");
+    // The SQL owner is busy. A cached observation alone cannot establish
+    // uniqueness across older catalog rows, so remain explicitly unknown.
+    let busy = result.unwrap();
+    assert_eq!(busy["state"], "NOT_EVALUATED");
+    assert_eq!(busy["reason_code"], "JOB_TRACE_BUSY");
+    assert!(busy.get("matched_request_id").is_none());
 
     // A request may have produced more than one job: no guessed winner.
     let (second, _, _) = jobs

@@ -6,7 +6,7 @@ and a CI job is evidence. They are not interchangeable.
 
 ## Four application owners
 
-The workspace has four logical owners across 21 Cargo packages in PR #581. Shared
+The workspace has four logical owners across 21 Cargo packages. Shared
 libraries are compile-time dependencies. The source paths describe ownership
 in the workspace. Runtime boundaries are tracked separately.
 
@@ -19,14 +19,11 @@ in the workspace. Runtime boundaries are tracked separately.
 
 `okx-engine-domain` owns Engine facts and fee rules. `okx-research-domain`
 owns analytical inputs and public market facts for Research.
-`okx-ipc-contracts` carries the Engine-facing wire. Its historical import of
-`okx-research-protocol` is an S1 build-coupling defect, not an accepted
-cross-owner dependency: the target Engine normal/build closure must contain
-**no Research protocol or domain**. The temporary `legacy-research-test`
-feature is a **dev-only debt**, not a waiver for final S1: normal/build/dev
-must all be clean after T06–T10 witnesses move to an independent test harness.
-Research owns its separate authenticated Edge request types. Host-control mailbox messages live
-in `okx-host-protocol`.
+`okx-ipc-contracts` carries the Engine-facing wire. Its former dependency on
+`okx-research-protocol` and the Engine `legacy-research-test` dev edge were
+removed; Engine normal/build/dev/test closures now exclude Research protocol
+and domain. Research owns its separate authenticated Edge request types.
+Host-control mailbox messages live in `okx-host-protocol`.
 `okx-api`, `okx-market-runtime`, `okx-observation`, `okx-ws` and
 `okx-github` contain current adapters/support code; their current broad
 dependency fan-out is **not** a reason to grant another owner financial
@@ -38,16 +35,15 @@ Cargo dependencies and the CI acceptance checks.
 ### Ownership is a runtime contract, not a crate count
 
 `Research` being compiled as separate crates does **not** on its own mean it
-can restart independently. The **previously installed** Engine-hosted mode
-started a Research child through `ResearchClient` and provided the public
-market source callback. This path is no longer the intended production
-execution architecture; the remaining child IPC and Engine test fixtures are
-explicit S2 deletion work. The new, opt-in CONTROL-owned mode has its own
-desired-state file, content-verified Research image, PID/process generation,
+can restart independently. The historical Engine-hosted mode started a
+Research child through `ResearchClient`; that Engine-owned child-client path
+and its dev-only dependency have since been removed. The CONTROL-owned mode
+has its own desired-state file, content-verified Research image, PID/process generation,
 Windows Job, restart policy, host-scoped SQLite catalog and Research-specific
 Cloudflare credential. CONTROL's `StatusResearch` reports only observed process
 state; `RUNNING_UNVERIFIED` explicitly **does not** attest an Edge handshake.
-The new mode is not an automatic migration of the installed Engine child.
+Historical Engine-hosted installation evidence is not proof of CONTROL-owned
+Research activation; use current process, image and authenticated Edge proof.
 
 `DeployResearch` still publishes only a verified installed image and reports
 `activation: requires_engine_observation`. It does not silently replace either
@@ -151,18 +147,15 @@ Virtual portfolio stress scenarios run directly in Research through
 Engine does not forward those requests. Actual account portfolio and NAV
 remain Engine-owned financial reads.
 
-### Confirmed remaining coupling and release rules
+### Current separation and release rules
 
-At PR #581, Engine's `trade_service/strategies.rs::strategy_turn` evaluates
+Engine's `trade_service/strategies.rs::strategy_turn` evaluates
 its installed rules locally against verified closed bars, then submits the
 decision to its own SQL/RiskBook authority. The Engine query dispatcher rejects
 Research operations with `RESEARCH_OWNER_REQUIRED`; Edge routes those to
-Research's separate socket. However, `research_client.rs` and historical
-child-process acceptance fixtures still compile under `#[cfg(test)]`, and
-the Research executable retains a legacy framed-IPC entrypoint. In addition,
-the old shared `okx-ipc-contracts → okx-research-protocol` dependency must be
-disabled for production, with a visibly unresolved dev-only exception until
-witness migration. The exact transition is tracked
+Research's separate socket. The former Engine `research_client.rs` and
+dev-only Research dependency were removed; retained T10 cross-owner checks
+use a non-shipping Research fixture. The historical transition is tracked
 in [the source and transition map](research-boundaries.md).
 
 An independent Research change is accepted only when it can compile/test,
@@ -184,10 +177,10 @@ checks and usable artifact, and is not yet proved for Engine changes.
 
 The classifier follows **runtime effects as well as Cargo imports**. Research
 analytics and its own Edge adapter can use the Research-only Windows route;
-`research_supervisor.rs` can use Host owner tests. While the old Engine-child
-mode still exists and its process tests remain mandatory, changes to Research's
-`main.rs` or `process_memory.rs` conservatively require full Engine/Finance
-acceptance. Likewise,
+`research_supervisor.rs` can use Host owner tests. Changes to Research's
+`main.rs` or `process_memory.rs` still require full Engine/Finance acceptance
+because they affect the independently exercised Research process and its
+Engine-under-load isolation witnesses, not because Engine launches Research. Likewise,
 Host `job.rs` and `lifecycle_executor.rs` own the Engine process and its
 Windows Job as well as Research: changing either must run the full native
 matrix. Shared IPC, Cargo lockfiles and CI build inputs remain full-scope.
@@ -211,7 +204,7 @@ a green classifier unit test alone does not prove a 1–2 minute owner-only run.
 | `okx-native-finance-check` | Engine's `native_finance_acceptance` example | CI-only executable that runs the financial witness binaries and verifies exact-tree receipts |
 | `okx-engine-domain` | `okx-domain-core` | Engine facts, fee rules and exact numeric inputs |
 | `okx-research-domain` | `okx-domain-core` | Public market facts, analytical inputs and numeric validation owned by Research |
-| `okx-ipc-contracts` | `okx-protocol` | Engine wire and migration-era compatibility; Research-protocol linkage must be removed for final S1 |
+| `okx-ipc-contracts` | `okx-protocol` | Engine-facing wire; Research protocol/domain dependencies are removed from normal/build/dev/test closures |
 | `okx-research-protocol` | part of `okx-ipc-contracts` | Research commands, Edge frames and source data contracts |
 | `okx-host-protocol` | new | Host installation/control command and result protocol for CONTROL and MCP bridge; no trading ownership |
 | `okx-market-runtime` | `okx-runtime` | Runtime market sources, venue API, WebSocket and observation integration |
@@ -270,7 +263,7 @@ means proven reusable binary bytes, not a runtime library. Existing
 
 ## CI job names and exact ownership
 
-One `.github/workflows/ci.yml` contains **19 job definitions**. GitHub renders
+One `.github/workflows/ci.yml` contains **20 job definitions**. GitHub renders
 all of their names even when the selected component route correctly skips a
 job. Four Windows regression matrix cells and at most two manual cache
 profiles can add displayed rows; they are **not extra application components**.
@@ -409,11 +402,10 @@ classifier cannot verify.
 
 In particular, modifying `okx-research-protocol` or `okx-research-domain`
 does **not** become Research-only merely because a source-path classifier says
-"Research". Until an exact Windows Cargo proof excludes those packages from
-the protected Engine, CONTROL, Launcher and MCP Bridge normal, build **and
-dev/test** closures, the conservative
-Full acceptance and financial witness route remains mandatory. Any missing,
-truncated or disputed diff or resolver output likewise falls back to Full.
+"Research". The exact Windows Cargo closure proof must remain valid for
+protected Engine, CONTROL, Launcher and MCP Bridge normal/build/dev/test
+dependencies; missing, truncated or disputed diff/resolver evidence falls
+back to Full financial acceptance.
 
 The financial collector runs the seven wall-clock scenarios in an isolated
 two-thread test group. Each test that expects a fresh public-time response

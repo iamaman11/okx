@@ -558,7 +558,7 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             }
         })
         .await
-        .expect("Native private source identity must be independently verified");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
         crate::source_capture::capture_account_sources_measured(
             &account.observer,
             &account.private_ws,
