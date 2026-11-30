@@ -197,7 +197,7 @@ fn explicit_retention_pin_quota_is_atomic_and_uses_research_catalog_only() {
         .unwrap_err(),
         "RESOURCE_BUSY:RESEARCH_PIN_QUOTA"
     );
-    assert_eq!(jobs.retention_inspect(&additional).unwrap().pinned, false);
+    assert!(!jobs.retention_inspect(&additional).unwrap().pinned);
 }
 
 #[test]
