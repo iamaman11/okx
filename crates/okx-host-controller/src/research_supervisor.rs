@@ -683,7 +683,9 @@ impl ResearchSupervisor {
         Ok(())
     }
 
-    pub fn status(&mut self) -> HostControlResult<Value> {
+    /// The single typed Research status observation shared by CONTROL and its
+    /// attestor. It does not launch a child or change desired process state.
+    pub(crate) fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
         // A readback must not spawn a child or write its desired state.
         let running = self.running()?;
         let (installed, image_issue) = match resolve_verified_installed_research(&self.runtime_root)
@@ -742,7 +744,12 @@ impl ResearchSupervisor {
                 .or(image_issue),
         };
         status.validate()?;
-        Ok(serde_json::to_value(status)?)
+        Ok(status)
+    }
+
+    /// Preserve the published CONTROL JSON reply at its serialization edge.
+    pub fn status(&mut self) -> HostControlResult<Value> {
+        Ok(serde_json::to_value(self.status_snapshot()?)?)
     }
 
     pub fn verified_installed_image(&self) -> HostControlResult<PathBuf> {
@@ -861,6 +868,34 @@ impl Drop for ResearchSupervisor {
 mod tests {
     use super::*;
     use catalog::CATALOG_DB;
+
+    #[test]
+    fn typed_research_status_preserves_public_nulls_and_wire_shape() {
+        let root = std::env::temp_dir().join(format!(
+            "okx-research-status-dto-{}-{}",
+            std::process::id(),
+            fresh_scope().unwrap()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut owner = ResearchSupervisor::at(root.clone(), root.join("runtime")).unwrap();
+        let typed = owner.status_snapshot().unwrap();
+        let wire = owner.status().unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+        assert_eq!(wire["schema"], HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1);
+        assert_eq!(wire["phase"], "STOPPED");
+        for optional in [
+            "pid",
+            "active_worker_sha256",
+            "installed_worker_sha256",
+            "retry_in_ms",
+        ] {
+            assert!(wire.get(optional).is_some(), "{optional} must remain present");
+            assert!(wire[optional].is_null());
+        }
+        assert!(wire.get("last_error").is_some());
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn controller_handoff_rejects_desired_or_unverified_research_ownership() {

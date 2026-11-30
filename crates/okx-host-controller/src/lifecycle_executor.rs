@@ -57,6 +57,23 @@ const NATIVE_JOB_ACCOUNTING_GRACE: Duration = Duration::from_millis(500);
 const NATIVE_REPLY_MAX_BYTES: u64 = 4096;
 const IDENTITY_PROBE_SCHEMA_V1: &str = "okx.agent.identity-probe/v1";
 
+/// Fixed, operation-owned WorkspaceStatus projection. All git observations
+/// remain in the existing CONTROL owner; JSON is produced only at the public
+/// `HostControlResult.details` boundary.
+#[derive(Debug, serde::Serialize)]
+struct WorkspaceStatusDetails {
+    repo_root: &'static str,
+    branch: String,
+    head: String,
+    origin_main: String,
+    divergence_left_right: String,
+    clean: bool,
+    changes_total: usize,
+    changes_returned: usize,
+    changes: Vec<String>,
+    changes_truncated: bool,
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct NativeAgentIdentity {
@@ -405,8 +422,16 @@ impl HostExecutor {
 
     /// Independent read-only observation. Keep the supervisor private: callers
     /// cannot use this witness channel to start, stop or reconcile Research.
+    pub(crate) fn observe_research_read_only_typed(
+        &mut self,
+    ) -> HostControlResult<okx_host_protocol::ResearchRuntimeStatus> {
+        self.research.status_snapshot()
+    }
+
+    // Keep the established public Rust API for external observer callers;
+    // CONTROL's attestor consumes the typed observation directly.
     pub fn observe_research_read_only(&mut self) -> HostControlResult<Value> {
-        self.research.status()
+        Ok(serde_json::to_value(self.observe_research_read_only_typed()?)?)
     }
 
     pub fn canonical() -> HostControlResult<Self> {
@@ -696,9 +721,7 @@ impl HostExecutor {
         // One existing Status/TransportStatus request now yields the complete
         // LOCAL owner chain. Research status is a bounded, read-only process
         // observation; failure stays explicit instead of hiding Engine status.
-        let research_runtime = self.research.status().ok().and_then(|value| {
-            serde_json::from_value::<okx_host_protocol::ResearchRuntimeStatus>(value).ok()
-        });
+        let research_runtime = self.research.status_snapshot().ok();
         let owner_diagnostics = crate::owner_diagnostics::summarize(
             &launcher,
             current_controller_sha256.as_deref(),
@@ -778,18 +801,18 @@ impl HostExecutor {
                 .take(WORKSPACE_STATUS_MAX_CHANGES)
                 .any(|line| line.len() > WORKSPACE_STATUS_MAX_CHANGE_BYTES);
 
-        Ok(json!({
-            "repo_root": CANONICAL_ROOT,
-            "branch": branch,
-            "head": head,
-            "origin_main": origin_main,
-            "divergence_left_right": divergence,
-            "clean": changes_total == 0,
-            "changes_total": changes_total,
-            "changes_returned": changes.len(),
-            "changes": changes,
-            "changes_truncated": truncated
-        }))
+        Ok(serde_json::to_value(WorkspaceStatusDetails {
+            repo_root: CANONICAL_ROOT,
+            branch,
+            head,
+            origin_main,
+            divergence_left_right: divergence,
+            clean: changes_total == 0,
+            changes_total,
+            changes_returned: changes.len(),
+            changes,
+            changes_truncated: truncated,
+        })?)
     }
 
     fn sync(&mut self) -> HostControlResult<Value> {
@@ -2388,6 +2411,41 @@ fn direct_git_command(repo_root: &Path, args: &[&str]) -> std::process::Command 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_status_dto_keeps_exact_public_wire_and_bounded_change_fields() {
+        let details = WorkspaceStatusDetails {
+            repo_root: CANONICAL_ROOT,
+            branch: "main".into(),
+            head: "a".repeat(40),
+            origin_main: "b".repeat(40),
+            divergence_left_right: "1\t0".into(),
+            clean: false,
+            changes_total: 3,
+            changes_returned: 2,
+            changes: vec![" M Cargo.toml".into(), "?? docs/new.md".into()],
+            changes_truncated: true,
+        };
+        let wire = serde_json::to_value(details).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "repo_root":CANONICAL_ROOT,
+                "branch":"main",
+                "head":"a".repeat(40),
+                "origin_main":"b".repeat(40),
+                "divergence_left_right":"1\t0",
+                "clean":false,
+                "changes_total":3,
+                "changes_returned":2,
+                "changes":[" M Cargo.toml","?? docs/new.md"],
+                "changes_truncated":true,
+            })
+        );
+        assert_eq!(wire.as_object().unwrap().len(), 10);
+        assert!(wire.get("schema").is_none());
+        assert!(wire.get("operation").is_none());
+    }
 
     #[cfg(windows)]
     #[test]

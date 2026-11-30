@@ -181,6 +181,28 @@ work, with zero collected/removed counts and `side_effects: none`; real
 collection remains confined to Research catalog and immutable evidence.
 No receipt grants trading authority or changes Engine, CONTROL or Edge access.
 
+### CONTROL readback: operation-specific DTOs
+
+`StatusResearch`, `WorkspaceStatus` and `AccountCatalog` belong to the
+existing CONTROL owner. Use the already validated `ResearchRuntimeStatus`
+through internal supervisor, owner diagnostics and attestor readback; do not
+serialize it to `Value` merely to deserialize it again. Give the fixed
+workspace and account-catalog projections their own finite `Serialize`
+types. Convert to JSON only at the existing public CONTROL result boundary.
+
+Keep the `HostControlResult.details: Option<Value>` envelope and
+`okx.windows.control.result/v1` unchanged. In particular, an existing valid
+`PASS` with absent details stays valid; nullable process/status fields,
+bounded workspace changes, account rows and known failure behavior retain
+their current wire shape. `WorkspaceStatus` retains its established
+`git fetch --prune origin main` observation and limits; `AccountCatalog`
+remains read-only, with no credential or account mutation authority.
+
+CONTROL lifecycle source is shared with Engine release authority. Changes
+there require the existing **full** native/financial CI route and Host
+regression witnesses; a convenient DTO refactor is not evidence for
+narrowing that gate. No second router, database or status protocol is added.
+
 ### Independent Research export proof
 
 The existing native Research export returns separate, bounded verification
