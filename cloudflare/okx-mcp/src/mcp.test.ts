@@ -1624,7 +1624,7 @@ for(const [label,makeReply,expectedReason] of [
  ['native wrong credential',sent=>{const proof=nativeConnectProof(sent);return {...proof,
   result:{...proof.result,credential_ref:'other-reference'}};},'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
  ['native wrong verified uid',sent=>{const proof=nativeConnectProof(sent);return {...proof,
-  result:{...proof.result,account_key:{...proof.result.account_key,verified_uid:'invalid'}};},
+  result:{...proof.result,account_key:{...proof.result.account_key,verified_uid:'invalid'}}};},
   'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
 ] as [string,(sent:NativeConnectRequest)=>unknown,string][]){
  const visits:string[]=[];
