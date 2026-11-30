@@ -10,6 +10,54 @@ import {
 
 const AUTH_CSRF_TTL_MS = 5 * 60 * 1000;
 const AUTH_APPROVAL_TTL_MS = 2 * 60 * 1000;
+// Authorization contains only one CSRF token and one owner credential. Keep
+// this independent of the larger MCP JSON request budget.
+const AUTH_FORM_MAX_BYTES = 8 * 1024;
+
+type AuthorizationFormRead =
+  | { status: "OK"; form: FormData }
+  | { status: "TOO_LARGE" | "INVALID_FORM" };
+
+async function readAuthorizationForm(request: Request): Promise<AuthorizationFormRead> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!/^(?:application\/x-www-form-urlencoded|multipart\/form-data)(?:;|$)/i.test(contentType)) {
+    return { status: "INVALID_FORM" };
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return { status: "INVALID_FORM" };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > AUTH_FORM_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return { status: "TOO_LARGE" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { status: "INVALID_FORM" };
+  } finally {
+    reader.releaseLock();
+  }
+  const bounded = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bounded.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return {
+      status: "OK",
+      form: await new Response(bounded, { headers: { "content-type": contentType } }).formData(),
+    };
+  } catch {
+    return { status: "INVALID_FORM" };
+  }
+}
 
 async function hmacSha256Hex(secret: string, value: string): Promise<string> {
   const key = await crypto.subtle.importKey(
@@ -166,7 +214,18 @@ export const defaultHandler = {
 
     if (request.method === "POST") {
       const wantsJson = request.headers.get("accept")?.includes("application/json") ?? false;
-      const form = await request.formData();
+      const parsed = await readAuthorizationForm(request);
+      if (parsed.status !== "OK") {
+        const tooLarge = parsed.status === "TOO_LARGE";
+        const status = tooLarge ? 413 : 400;
+        if (wantsJson) {
+          return Response.json({ status: "FAILED", reason: tooLarge ? "AUTHORIZATION_FORM_TOO_LARGE" : "INVALID_AUTHORIZATION_FORM" },
+            { status, headers: { "cache-control": "no-store" } });
+        }
+        return new Response(tooLarge ? "authorization form too large" : "invalid authorization form",
+          { status, headers: { "cache-control": "no-store" } });
+      }
+      const form = parsed.form;
       const csrf = String(form.get("csrf") ?? "");
       if (!(await verifyAuthorizationCsrf(env, oauthUrl, csrf))) {
         if (wantsJson) {

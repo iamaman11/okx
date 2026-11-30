@@ -307,7 +307,8 @@ const fixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='execute')!;
 let earlyRequestId='';
 const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  earlyRequestId=JSON.parse(String(init.body)).request_id;
- return Response.json({status:'FAILED',reason:'MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT',retryable:false});
+ return Response.json({schema:'okx.direct-transport.result/v1',status:'FAILED',
+  reason:'MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT',retryable:false});
 }})}};
 const unknown:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:publicArgs('trade',fixture.positive)})}),env,ctx)).json();
 if(unknown.result.structuredContent.status!=='unknown'||unknown.result.structuredContent.retryable!==false||
@@ -332,6 +333,74 @@ for(const [tool,args,scope,next] of [
   throw Error('mismatched native reply falsely claimed operation success '+tool);
 }
 console.log('mcp_exact_request_identity_fail_closed PASS');
+// /dispatch accepts only exact versioned native success and typed transport
+// failure; arbitrary objects, old schemas and contradictory envelopes may not
+// become `completed`. A malformed reply after a mutation is UNKNOWN, never
+// evidence of a safe retry.
+const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
+ ['empty object',()=>({})],
+ ['junk object',()=>({junk:'ok',execution_outcome:'success'})],
+ ['schemaless completed',()=>({status:'completed',data:{ok:true}})],
+ ['unknown schema',id=>({schema:'okx.agent.response/v999',request_id:id,
+  status:'completed',result:{ok:true}})],
+ ['fake typed success',()=>({schema:'okx.direct-transport.result/v1',status:'COMPLETED',
+  reason:'SUCCESS',data:{ok:true}})],
+ ['direct failure with nested native success',id=>({schema:'okx.direct-transport.result/v1',
+  status:'FAILED',reason:'TRANSPORT_FAILURE',data:{schema:'okx.agent.response/v1',
+   request_id:id,status:'completed',result:{ok:true}}})],
+ ['schemaless failure with nested native success',id=>({status:'FAILED',reason:'TRANSPORT_FAILURE',
+  data:{schema:'okx.agent.response/v1',request_id:id,
+   status:'completed',quality:'FRESH',warnings:[],result:{ok:true}}})],
+ ['native completed plus failure',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
+ ['native success missing result',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'completed',quality:'FRESH',warnings:[]})],
+ ['private direct reason',()=>({schema:'okx.direct-transport.result/v1',status:'FAILED',
+  reason:'Bearer private credential not for public logs',retryable:false})],
+];
+for(const [label,makeReply] of invalidDoReplies){
+ for(const [tool,args,mutation,scope,nextAction] of [
+  ['research',{action:'capabilities'},false,'research','inspect_diagnostics'],
+  ['trade',fixture.positive,true,'engine','inspect_exact_intent'],
+ ] as const){
+  let sentId='';
+  const invalidEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+   sentId=JSON.parse(String(init.body)).request_id;
+   return Response.json(makeReply(sentId));
+  }})}};
+  const actual:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+   body:JSON.stringify({jsonrpc:'2.0',id:313,method:'tools/call',params:publicArgs(tool,args)})}),invalidEnv,ctx)).json();
+  const projected=actual.result?.structuredContent;
+  if(projected?.status!==(mutation?'unknown':'failed')||
+     projected.request_id!==sentId||projected.data!==null||projected.retryable!==false||
+     projected.reason_code!==(mutation?'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN':'INVALID_RUNTIME_RESULT')||
+     projected.scope!==scope||projected.next_action!==nextAction||
+     JSON.stringify(projected).includes('private credential'))
+   throw Error(`malformed /dispatch response became trusted: ${label} ${tool}: ${JSON.stringify(projected)}`);
+ }
+}
+for(const [label,makeReply,expectedStatus,expectedReason] of [
+ ['matched native',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'completed',quality:'FRESH',warnings:[],result:{marker:'native_ok'}}),'completed',undefined],
+ ['matched direct',id=>({schema:'okx.direct-transport.result/v1',request_id:id,
+  status:'FAILED',reason:'RUNTIME_OFFLINE',retryable:false}),'failed','RUNTIME_OFFLINE'],
+ ['mismatched direct',()=>({schema:'okx.direct-transport.result/v1',request_id:'req_foreign',
+  status:'FAILED',reason:'RUNTIME_OFFLINE',retryable:false}),'unknown','RESPONSE_REQUEST_ID_MISMATCH'],
+] as [string,(id:string)=>unknown,string,string|undefined][]){
+ let sentId='';
+ const matchingEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  sentId=JSON.parse(String(init.body)).request_id;return Response.json(makeReply(sentId));
+ }})}};
+ const actual:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+  body:JSON.stringify({jsonrpc:'2.0',id:314,method:'tools/call',
+   params:publicArgs('trade',fixture.positive)})}),matchingEnv,ctx)).json();
+ const projected=actual.result?.structuredContent;
+ if(projected?.status!==expectedStatus||projected.request_id!==sentId||
+    (expectedReason!==undefined&&projected.reason_code!==expectedReason)||
+    (expectedStatus==='completed'&&projected.data?.marker!=='native_ok'))
+  throw Error(`typed dispatch ${label} did not preserve identity/outcome`);
+}
+console.log('mcp_dispatch_protocol_fail_closed PASS 10 invalid replies × 2 routes, native/direct matched and mismatched');
 for(const [tool,args,expectedStatus,expectedReason] of [
  ['trade',fixture.positive,'unknown','MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT'],
  ['research',{action:'benchmark',idempotency_key:'research_benchmark_01'},'unknown',
@@ -360,6 +429,43 @@ for(const action of ['capabilities','preflight'] as const){
  if(result?.status!=='failed'||result?.reason_code!=='EDGE_DISPATCH_UNAVAILABLE'||result?.next_action!=='inspect_diagnostics')
   throw Error(`read-only trade.${action} was classified as uncertain mutation`);
 }
+// A transport exception on inspect or collect(dry_run=true) has no catalog
+// write; pin/unpin and real collect must instead reconcile before retry.
+for(const [type,extras,mutation] of [
+ ['inspect',{job_id:'a'.repeat(64)},false],
+ ['collect',{limit:12,dry_run:true},false],
+ ['collect',{limit:12},false],
+ ['pin',{job_id:'a'.repeat(64)},true],
+ ['unpin',{job_id:'a'.repeat(64)},true],
+ ['collect',{limit:12,dry_run:false},true],
+] as const){
+ const originalLog=console.error;
+ const logs:string[]=[];
+ console.error=(...parts:unknown[])=>{logs.push(parts.map(String).join(' '));};
+ let sentId='';
+ const unavailable:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+  sentId=JSON.parse(String(init.body)).request_id;
+  throw Error('Bearer dangerous_private_token must not appear');
+ }})}};
+ let projected:any;
+ try{
+  const response:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+   body:JSON.stringify({jsonrpc:'2.0',id:6,method:'tools/call',params:{name:'research',
+    arguments:{action:'retention',operation:{type,...extras}}}})}),unavailable,ctx)).json();
+  projected=response.result?.structuredContent;
+ }finally{console.error=originalLog;}
+ if(projected?.status!==(mutation?'unknown':'failed')||projected?.request_id!==sentId||
+    projected?.reason_code!==(mutation?'RESEARCH_RETENTION_OUTCOME_UNKNOWN_RECONCILE_CATALOG':
+     'EDGE_DISPATCH_UNAVAILABLE')||projected?.retryable!==!mutation||
+    projected?.next_action!==(mutation?'inspect_retention_or_collect_dry_run_before_retry':
+     'inspect_diagnostics')||projected?.scope!=='research'||
+    JSON.stringify(projected).includes('dangerous_private_token'))
+  throw Error(`research.retention ${type} catch classified incorrectly`);
+ if(logs.length!==1||logs[0].length>512||logs[0].includes('dangerous_private_token')||
+    !logs[0].includes('edge_dispatch_unavailable')||!logs[0].includes(sentId))
+  throw Error(`unbounded or private transport diagnostic: ${type}`);
+}
+console.log('mcp_retention_transport_outcome_and_safe_logging PASS');
 console.log('mcp_interrupted_dispatch_tracks_original_request PASS');
 
 const nestedUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_unknown',status:'completed',quality:'FRESH',warnings:['native_warning'],result:{status:'UNKNOWN',reason_code:'POSTING_UNKNOWN',intent_id:'intent_398'}});
@@ -525,6 +631,14 @@ const nativeResponse=(response:unknown):any=>({RUNTIME:{idFromName:()=>0,get:()=
  const isNative=(value:any)=>value?.schema==='okx.agent.response/v1';
  const align=(value:any):any=>isNative(value)?{...value,request_id:id}:value;
  const fixed=align(response&&typeof response==='object'?{...response}:response);
+ // Diagnostic fixture rows below intentionally model native *products*, not
+ // wire envelopes. Wrap those products as genuine AgentResponse messages so
+ // /dispatch does not depend on accepting schemaless success from the DO.
+ if(fixed&&!fixed.schema&&['completed','partial'].includes(fixed.status)&&
+    'data' in fixed&&!isNative(fixed.data))
+  return Response.json({schema:'okx.agent.response/v1',request_id:id,
+   status:'completed',quality:fixed.status==='partial'?'partial':'FRESH',
+   warnings:[],result:fixed.data});
  if(fixed?.data&&isNative(fixed.data))fixed.data=align(fixed.data);
  if(fixed?.result&&isNative(fixed.result))fixed.result=align(fixed.result);
  return Response.json(fixed);
@@ -729,7 +843,8 @@ for(const configured of [false,true]){
  const routeEnv:any={...(configured?{RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64)}:{}),
   RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
    seen.push(JSON.parse(String(init.body)));
-   return Response.json({status:'completed',data:{ok:true}});
+   return Response.json({schema:'okx.agent.response/v1',request_id:seen.at(-1).request_id,
+    status:'completed',quality:'FRESH',warnings:[],result:{ok:true}});
   }})}};
  for(const [name,args,operation,researchOwned] of researchRoutes){
   const reply:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({
@@ -1140,12 +1255,16 @@ for(const [tool,action] of fakeMutationActions){
    const path=new URL(url).pathname;
    const request=init?.body?JSON.parse(String(init.body)):null;
    visits.push({path,request});
-   if(negative)return Response.json({status:'failed',reason_code:'FAKE_VENUE_REJECTED',retryable:false});
+   if(negative)return Response.json(path==='/dispatch'
+    ?{schema:'okx.direct-transport.result/v1',status:'FAILED',reason:'FAKE_VENUE_REJECTED',retryable:false}
+    :{status:'failed',reason_code:'FAKE_VENUE_REJECTED',retryable:false});
    if(path==='/dispatch'&&request?.operation?.type==='connect_account'){
     const op=request.operation;
-    return Response.json({status:'completed',result:{alias:op.alias,credential_ref:op.credential_ref,
-     connect_operation_id:op.operation_id,configuration_digest:op.request_digest,
-     account_key:{venue:'okx',environment:'demo',verified_uid:'a'.repeat(64)}}});
+    return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+     status:'completed',quality:'FRESH',warnings:[],result:{alias:op.alias,
+      credential_ref:op.credential_ref,connect_operation_id:op.operation_id,
+      configuration_digest:op.request_digest,
+      account_key:{venue:'okx',environment:'demo',verified_uid:'a'.repeat(64)}}});
    }
    if(path==='/account-governance')return Response.json({status:'CONFIGURED',revision:0,accounts:[]});
    if(path==='/dispatch')return Response.json({schema:'okx.agent.response/v1',
@@ -1187,6 +1306,28 @@ for(const [tool,action] of fakeMutationActions){
 console.log(`mcp_fake_venue_mutation_routes PASS ${fakeMutationActions.length} actions positive/negative 0 real exchange POST`);
 
 const connectFixture=payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='connect')!;
+for(const [label,makeReply] of [
+ ['empty',()=>({})],
+ ['schemaless completed',()=>({status:'completed',result:{verified:true}})],
+ ['contradictory native',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'completed',result:{verified:true},failure:{code:'REJECTED',retryable:false}})],
+] as [string,(id:string)=>unknown][]){
+ const visits:string[]=[];
+ const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(url:string,init:RequestInit)=>{
+  const path=new URL(url).pathname;
+  visits.push(path);
+  if(path!=='/dispatch')throw Error('malformed account.connect reached central enrollment: '+path);
+  const sent=JSON.parse(String(init.body));return Response.json(makeReply(sent.request_id));
+ }})}};
+ const rpc:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+  body:JSON.stringify({jsonrpc:'2.0',id:991,method:'tools/call',
+   params:publicArgs('accounts',connectFixture.positive)})}),env,ctx)).json();
+ const response=rpc.result?.structuredContent;
+ if(visits.join(',')!=='/dispatch'||response?.status!=='unknown'||
+    response?.reason_code!=='INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'||response?.retryable!==false)
+  throw Error(`malformed account.connect ${label} reached governance or claimed success`);
+}
+console.log('mcp_connect_malformed_native_no_enrollment PASS');
 const attachArgs={...connectFixture.positive,enabled:false};
 const attachedUid='a'.repeat(64),attachedKey='okx:demo:'+attachedUid;
 const attachedAccount={id:attachArgs.alias,label:attachArgs.label??attachArgs.alias,
@@ -1205,9 +1346,11 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
   visits.push({path,request});
   if(path==='/dispatch'){
    const op=request.operation;
-   return Response.json({status:'completed',result:{alias:op.alias,credential_ref:op.credential_ref,
-    connect_operation_id:op.operation_id,configuration_digest:op.request_digest,
-    account_key:{venue:'okx',environment:'demo',verified_uid:attachedUid}}});
+   return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+    status:'completed',quality:'FRESH',warnings:[],result:{alias:op.alias,
+     credential_ref:op.credential_ref,connect_operation_id:op.operation_id,
+     configuration_digest:op.request_digest,
+     account_key:{venue:'okx',environment:'demo',verified_uid:attachedUid}}});
   }
   if(path==='/account-governance')return Response.json(state);
   if(path==='/account-governance/pause'){

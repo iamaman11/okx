@@ -446,6 +446,119 @@ export function matches(s:Schema,v:unknown):boolean {
  if(s.type==='integer'||s.type==='number')return typeof v==='number'&&Number.isFinite(v)&&(s.type!=='integer'||Number.isSafeInteger(v))&&v>=(s.minimum??-Infinity)&&v<=(s.maximum??Infinity);
  if(s.type==='boolean')return typeof v==='boolean';return true;
 }
+// A small, bounded, schema-derived diagnostic for an already rejected MCP
+// invocation. Keep the authoritative validation in validTool/matches: this
+// helper explains a failure, but can never broaden accepted native arguments.
+// Paths consist only of schema-owned names and bounded array indices. Neither
+// values nor unknown caller-provided keys enter any diagnostic string.
+export type InvalidToolDiagnostic={
+ reason_code:'UNSUPPORTED_ACTION'|'MISSING_REQUIRED_FIELD'|'UNRECOGNIZED_FIELD'|
+  'INVALID_FIELD_TYPE'|'INVALID_FIELD_VALUE'|'INCOMPATIBLE_FIELDS';
+ field_path:string;
+ expected:string;
+};
+function diagnostic(reason_code:InvalidToolDiagnostic['reason_code'],field_path:string,
+ expected:string):InvalidToolDiagnostic {
+ return {reason_code,field_path:field_path.slice(0,96)||'$',expected:expected.slice(0,64)};
+}
+function schemaExpectation(schema:Schema):string {
+ if(schema.type==='integer'||schema.type==='number'){
+  const type=schema.type;
+  if(Number.isFinite(schema.minimum)&&Number.isFinite(schema.maximum))
+   return `${type} in [${schema.minimum}, ${schema.maximum}]`;
+  return type;
+ }
+ if(schema.type==='string'){
+  if(schema.pattern==='^sha256:[0-9a-f]{64}$')return 'sha256:<64 lowercase hex chars>';
+  if(schema.pattern==='^[0-9a-f]{64}$')return '64 lowercase hex chars';
+  if(schema.pattern==='^[a-z0-9_]{1,32}$')return 'lowercase step ID (1..32 chars)';
+  return schema.pattern?'string matching declared format':'string';
+ }
+ if(schema.type==='array')return 'array matching declared item constraints';
+ if(schema.type==='object'||schema.properties)return 'object with declared fields';
+ if(schema.enum)return 'one declared enum value';
+ if('const'in schema)return 'declared fixed value';
+ return schema.type||'declared schema constraints';
+}
+function schemaTypeMatches(schema:Schema,value:unknown):boolean {
+ if(schema.type==='object')return isObject(value);
+ if(schema.type==='array')return Array.isArray(value);
+ if(schema.type==='null')return value===null;
+ if(schema.type==='string')return typeof value==='string';
+ if(schema.type==='integer')return typeof value==='number'&&Number.isSafeInteger(value);
+ if(schema.type==='number')return typeof value==='number'&&Number.isFinite(value);
+ if(schema.type==='boolean')return typeof value==='boolean';
+ return true;
+}
+function firstSchemaIssue(schema:Schema,value:unknown,path:string,depth:number):InvalidToolDiagnostic|null {
+ // Only inspect a short path and at most the first eight items per array.
+ // Other malformed shapes receive a safe generic fallback from the caller.
+ if(depth>=9)return diagnostic('INVALID_FIELD_VALUE',path,'declared nested shape');
+ if(!schemaTypeMatches(schema,value))
+  return diagnostic('INVALID_FIELD_TYPE',path,schemaExpectation(schema));
+ if(schema.enum&&!schema.enum.includes(value))
+  return diagnostic('INVALID_FIELD_VALUE',path,'one declared enum value');
+ if('const'in schema&&value!==schema.const)
+  return diagnostic('INVALID_FIELD_VALUE',path,'declared fixed value');
+ if(schema.oneOf||schema.anyOf){
+  const branches:Schema[]=schema.oneOf||schema.anyOf;
+  const matched=branches.filter(branch=>matches(branch,value));
+  if((schema.oneOf&&matched.length===1)||(schema.anyOf&&matched.length>0))return null;
+  // Only drill into a unique structural branch. Picking an arbitrary union
+  // alternative would incorrectly recommend irrelevant fields.
+  if(isObject(value)){
+   const candidates=branches.filter(branch=>branch.properties&&
+    (!branch.required||branch.required.every((key:string)=>key in value))&&
+    (!('kind'in branch.properties)||branch.properties.kind.const===value.kind));
+   if(candidates.length===1)
+    return firstSchemaIssue(candidates[0],value,path,depth+1)||
+     diagnostic('INVALID_FIELD_VALUE',path,'one supported object shape');
+  }
+  return diagnostic('INVALID_FIELD_VALUE',path,'one supported shape');
+ }
+ if(schema.required&&(!isObject(value)||schema.required.some((key:string)=>!(key in value)))){
+  if(!isObject(value))return diagnostic('INVALID_FIELD_TYPE',path,'object with declared fields');
+  const missing=(schema.required as string[]).find(key=>!(key in value))!;
+  return diagnostic('MISSING_REQUIRED_FIELD',path?`${path}.${missing}`:missing,
+   schemaExpectation(schema.properties?.[missing]||{}));
+ }
+ if(schema.properties){
+  if(!isObject(value))return diagnostic('INVALID_FIELD_TYPE',path,'object with declared fields');
+  if(schema.additionalProperties===false&&Object.keys(value).some(key=>!(key in schema.properties)))
+   return diagnostic('UNRECOGNIZED_FIELD',path,'declared fields only');
+  for(const [key,child]of Object.entries(schema.properties)){
+   if(key in value){
+    const issue=firstSchemaIssue(child as Schema,value[key],path?`${path}.${key}`:key,depth+1);
+    if(issue)return issue;
+   }
+  }
+ }
+ if(schema.type==='array'&&Array.isArray(value)){
+  if(value.length<(schema.minItems??0)||value.length>(schema.maxItems??100))
+   return diagnostic('INVALID_FIELD_VALUE',path,'array within declared length bounds');
+  if(schema.uniqueItems&&new Set(value.map(item=>JSON.stringify(item))).size!==value.length)
+   return diagnostic('INVALID_FIELD_VALUE',path,'array of unique items');
+  for(let i=0;schema.items&&i<Math.min(value.length,8);i++){
+   const issue=firstSchemaIssue(schema.items,value[i],`${path}[${i}]`,depth+1);
+   if(issue)return issue;
+  }
+ }
+ if(schema.allOf&&!schema.allOf.every((branch:Schema)=>matches(branch,value)))
+  return diagnostic('INCOMPATIBLE_FIELDS',path,'action-specific field combination');
+ if(!matches(schema,value))return diagnostic('INVALID_FIELD_VALUE',path,schemaExpectation(schema));
+ return null;
+}
+export function invalidToolDiagnostic(name:string,args:unknown):InvalidToolDiagnostic|null {
+ if(validTool(name,args))return null;
+ const branches=ACTION_SCHEMAS[name];
+ if(!branches)return null;
+ if(!isObject(args))return diagnostic('INVALID_FIELD_TYPE','$','object with action');
+ if(!('action'in args))return diagnostic('MISSING_REQUIRED_FIELD','action','declared tool action');
+ const branch=branches.find(schema=>schema.properties?.action&&matches(schema.properties.action,args.action));
+ if(!branch)return diagnostic('UNSUPPORTED_ACTION','action','declared tool action');
+ return firstSchemaIssue(branch,args,'',0)||
+  diagnostic('INCOMPATIBLE_FIELDS','$','action-specific constraints');
+}
 function validMarketOperatorRefs(args:Record<string,unknown>):boolean {
  if(args.action!=='screen'&&args.action!=='compare')return true;
  if(!Array.isArray(args.fields)||!args.fields.every(knownMarketOperator))return false;
