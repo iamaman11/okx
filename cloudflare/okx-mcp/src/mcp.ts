@@ -363,7 +363,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  // Native and validated direct transport own their separate codes.
  const edgeGovernanceFailure=['GOVERNANCE_MUTATION_RESULT_UNVERIFIED',
    'ACCOUNT_CONNECT_RESULT_UNVERIFIED','ACCOUNT_CONNECT_GOVERNANCE_UNVERIFIED',
-   'INVALID_GOVERNANCE_RESULT','INVALID_RUNTIME_STATUS'];
+   'INVALID_GOVERNANCE_RESULT','INVALID_RUNTIME_STATUS','UNKNOWN_ACCOUNT'];
  const recognizedReason=untrustedOwnerFailure
    ?isGovernanceReason(rawReason)||edgeGovernanceFailure.includes(String(rawReason))
      ?rawReason as string:undefined
