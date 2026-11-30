@@ -228,6 +228,19 @@ fn remove_fixture_root(root: std::path::PathBuf) {
     }
 }
 
+async fn drain_research_workers(service: &AnalyticsService) {
+    // A durable Completed state can precede release of the runner's final
+    // SQLite handle. Windows disallows removing the fixture until the owner
+    // has actually finished, regardless of filesystem cleanup retries.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.begin_drain().await.unwrap().active_jobs != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("P1-C1 Research workers must drain before fixture disposal");
+}
+
 /// Numeric oracle independent of the portfolio replay's internal Money:
 /// sum executed quote cashflows and base inventory from immutable fills,
 /// then reconstruct each NAV from external source closes. This runs over
@@ -401,6 +414,7 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     for child in manifest["fold_artifacts"].as_array().unwrap() {
         assert!(reachable.contains(child.as_str().unwrap()));
     }
+    drain_research_workers(&service).await;
     drop(service);
     remove_fixture_root(root);
 }
@@ -448,6 +462,7 @@ async fn maximum_fold_candidate_projection_stays_below_mcp_response_limit() {
     );
     assert_eq!(export["integrity"]["source_checksums_verified"], true);
     assert!(transport.routes.lock().unwrap().is_empty());
+    drain_research_workers(&service).await;
     drop(service);
     remove_fixture_root(root);
 }
@@ -488,6 +503,7 @@ async fn future_suffix_poison_cannot_change_initial_train_selection_or_hash() {
         after["computed"]["folds"][0]["selected_train_hash"],
     );
     assert!(transport.routes.lock().unwrap().is_empty());
+    drain_research_workers(&service).await;
     drop(service);
     remove_fixture_root(root);
 }
@@ -514,6 +530,7 @@ async fn native_warmup_cannot_consume_train_sample_and_is_rejected_before_sql() 
     );
     assert_eq!(service.jobs.snapshot().len(), before);
     assert!(transport.routes.lock().unwrap().is_empty());
+    drain_research_workers(&service).await;
     drop(service);
     remove_fixture_root(root);
 }
