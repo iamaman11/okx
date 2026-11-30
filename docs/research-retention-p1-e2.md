@@ -21,7 +21,9 @@ dependency. The following mechanisms have deliberately different roles:
 | P1-E1 `collect` | Expired, terminal, unpinned SQLite job roots | Bounded live operation; dry-run by default; compare-and-swap retires catalog links before deleting proven-unreachable descendants. |
 | P1-E2 orphan sweep | Unreferenced SHA `evidence/*.json` left by interrupted publication or a crash between catalog retirement and file deletion | Runs synchronously during Research startup, before the service begins handling requests. Never relies on file age alone. |
 
-The default Research SHA-storage capacity is **8 GiB**. It counts byte lengths
+The Research SHA-storage capacity is **8 GiB** in the normal service; a
+smaller limit can be supplied to the storage owner for deterministic tests.
+There is no new MCP request field to change this limit. It counts byte lengths
 of **all regular files** in the Research-owned `evidence` and `source-cache`
 directories, including stranded temporary publication files; this is **not** a
 quota for the complete disk, filesystem allocation blocks, SQLite catalog,
@@ -65,7 +67,10 @@ The startup sweep:
    forged identities and unexpected breadth/depth are hard refusals.
 4. Deletes only individually validated evidence SHA files that are absent
    from the complete reachable set. On a crash while deleting, repeating
-   startup must be idempotent. Read-only source provenance remains intact.
+   startup must be idempotent. A filesystem deletion error may stop a batch
+   partway through; its remaining orphans are retried on a future startup,
+   while already deleted unreferenced files are not restored. Read-only
+   source provenance remains intact.
 
 The search is bounded to **8,192 evidence inventory entries**, **8,192
 catalog roots**, **65,536 graph nodes**, **96 graph levels**, and at most
@@ -93,15 +98,25 @@ Capacity and cleanup must have distinct owner-scoped diagnostics:
   financial SQLite, Engine process or live trading command is involved.
 - A malformed/unsafe evidence inventory, filesystem error, unreachable or
   corrupt retained root, or traversal budget breach leaves files untouched.
-- Read-only `storage_stats()` reports `used_bytes`, `max_bytes`,
-  `evidence_files` and `source_files` (with temporary regular files counted);
-  the existing public `retention.collect` receipt adds those numbers under
-  `storage` for both dry-run and actual collection. Neither response discloses
-  local absolute paths, tokens or user secrets.
+- The internal read-only `storage_stats()` reports `used_bytes`, `max_bytes`,
+  `evidence_files` and `source_files` (with temporary regular files counted).
+  The existing public `retention.collect` response adds an informational
+  `storage` field containing those numbers, in both dry-run and actual
+  collection. This is an additive response field, not a new operation or
+  request parameter. Neither response discloses local absolute paths,
+  tokens or user secrets.
+- The existing `retention.collect` response includes the actual persisted
+  `storage.orphan_sweep` startup status: `COMPLETED` or `DEFERRED`, a
+  reclaimed-file count and an explanatory reason on deferral. This is a
+  **readback of the last bounded startup attempt**, not an endpoint to start
+  collection. `COMPLETED` must not imply source-cache or temporary-file
+  recovery, nor promise zero remaining orphans after the 128-file cap.
+  `research.capabilities(section=retention).descriptor.startup_orphan_sweep`
+  describes the supported schema, readback location, status values and scope;
+  it is **static discoverability metadata**, not the current startup status.
 - A structured startup log reports the actual number of reclaimed files;
-  refusal emits a warning. No new public retention operation or response
-  shape is required. A logged deferral must never be described as
-  successful reclamation.
+  refusal emits a warning. A logged or returned deferral must never be
+  described as successful reclamation.
 
 ## Scope and honest limits
 

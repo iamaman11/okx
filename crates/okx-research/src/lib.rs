@@ -13,7 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
@@ -261,7 +261,10 @@ impl ResearchArtifactStore {
     pub fn begin_evidence_collection(&self) -> Result<EvidenceCollectionGuard<'_>, ResearchError> {
         Ok(EvidenceCollectionGuard {
             store: self,
-            inventory: self.storage.lock().map_err(|_| ResearchError::StorageLockPoisoned)?,
+            inventory: self
+                .storage
+                .lock()
+                .map_err(|_| ResearchError::StorageLockPoisoned)?,
         })
     }
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -348,7 +351,11 @@ impl ResearchArtifactStore {
         let counts = storage.counts(&self.root)?;
         let additional =
             u64::try_from(bytes.len()).map_err(|_| ResearchError::StorageInventoryLimit)?;
-        if counts.used_bytes.checked_add(additional).is_none_or(|sum| sum > self.max_bytes) {
+        if counts
+            .used_bytes
+            .checked_add(additional)
+            .is_none_or(|sum| sum > self.max_bytes)
+        {
             return Err(ResearchError::StorageByteQuotaExceeded {
                 used: counts.used_bytes,
                 additional,
@@ -479,10 +486,10 @@ fn publish_atomic_verified(path: &Path, bytes: &[u8]) -> Result<(), ResearchErro
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    if temp.exists() {
-        fs::remove_file(&temp)?;
-    }
-    let mut file = File::create(&temp)?;
+    // A predictable PID/counter name must never permit following an existing
+    // symlink or overwriting a stale crash artifact. The counter is unique
+    // within this process; a collision after PID reuse fails closed.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
@@ -550,7 +557,9 @@ mod tests {
             ResearchError::StorageByteQuotaExceeded { .. }
         ));
         assert!(matches!(
-            other.publish_source_bytes(&sha256_bytes(b"x"), b"x").unwrap_err(),
+            other
+                .publish_source_bytes(&sha256_bytes(b"x"), b"x")
+                .unwrap_err(),
             ResearchError::StorageByteQuotaExceeded { .. }
         ));
         assert_eq!(store.storage_stats().unwrap().used_bytes, limit);
@@ -573,7 +582,11 @@ mod tests {
         let (_, path) = store.publish_evidence(&vec![4, 5]).unwrap();
         let payload_len = fs::metadata(&path).unwrap().len();
         drop(store);
-        fs::write(root.join(EVIDENCE_DIR).join("uncommitted.tmp-9"), b"partial").unwrap();
+        fs::write(
+            root.join(EVIDENCE_DIR).join("uncommitted.tmp-9"),
+            b"partial",
+        )
+        .unwrap();
         let store = ResearchArtifactStore::at_with_byte_limit(&root, payload_len + 7);
         let stats = store.storage_stats().unwrap();
         assert_eq!(stats.used_bytes, payload_len + 7);
@@ -640,14 +653,20 @@ mod tests {
             ResearchError::StorageUnsafeEntry
         ));
         assert!(matches!(
-            store.begin_evidence_collection().unwrap().inventory_evidence(8).unwrap_err(),
+            store
+                .begin_evidence_collection()
+                .unwrap()
+                .inventory_evidence(8)
+                .unwrap_err(),
             ResearchError::StorageUnsafeEntry
         ));
         fs::remove_file(root.join(EVIDENCE_DIR)).unwrap();
         symlink(&outside, root.join(SOURCE_CACHE_DIR)).unwrap();
         let source = b"source";
         assert!(matches!(
-            store.publish_source_bytes(&sha256_bytes(source), source).unwrap_err(),
+            store
+                .publish_source_bytes(&sha256_bytes(source), source)
+                .unwrap_err(),
             ResearchError::StorageUnsafeEntry
         ));
         drop(store);

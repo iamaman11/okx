@@ -74,7 +74,10 @@ async fn orphan_after_catalog_retirement_is_collected_without_a_dangling_referen
     let preview = collect(&service, true, 16).await.unwrap();
     assert_eq!(preview["dry_run"], true);
     assert_eq!(preview["collected_jobs"], 0);
-    assert_eq!(preview["storage"]["schema"], "okx.research.sha-payload-storage/v1");
+    assert_eq!(
+        preview["storage"]["schema"],
+        "okx.research.sha-payload-storage/v1"
+    );
     assert!(preview["storage"]["used_bytes"].as_u64().unwrap() > 0);
     assert_eq!(
         preview["storage"]["max_bytes"],
@@ -94,6 +97,14 @@ async fn orphan_after_catalog_retirement_is_collected_without_a_dangling_referen
     assert!(restarted.artifacts.read_evidence(&root).is_err());
     assert!(restarted.artifacts.read_evidence(&leaf).is_err());
     assert!(restarted.jobs.get(&job_id).unwrap().artifact.is_none());
+    let readback = collect(&restarted, true, 16).await.unwrap();
+    assert_eq!(
+        readback["storage"]["orphan_sweep"]["schema"],
+        "okx.research.startup-orphan-sweep/v1"
+    );
+    assert_eq!(readback["storage"]["orphan_sweep"]["status"], "COMPLETED");
+    assert_eq!(readback["storage"]["orphan_sweep"]["removed_files"], 2);
+    assert!(readback["storage"]["orphan_sweep"]["reason_code"].is_null());
     drop(restarted);
 
     // Repeated startup remains idempotent and must not revive old references.
@@ -159,9 +170,15 @@ async fn orphan_preview_never_changes_any_canonical_sha_file() {
 
     let preview = collect(&service, true, 1).await.unwrap();
     assert_eq!(preview["side_effects"], "none");
-    assert_eq!(service.artifacts.read_evidence(&orphan).unwrap(), orphan_bytes);
+    assert_eq!(
+        service.artifacts.read_evidence(&orphan).unwrap(),
+        orphan_bytes
+    );
     assert_eq!(service.artifacts.read_evidence(&live).unwrap(), live_bytes);
-    assert_eq!(service.jobs.get(&id).unwrap().artifact.as_deref(), Some(live.as_str()));
+    assert_eq!(
+        service.jobs.get(&id).unwrap().artifact.as_deref(),
+        Some(live.as_str())
+    );
     drop(service);
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -192,6 +209,87 @@ async fn malformed_live_graph_defers_orphan_reclaim_without_preventing_startup()
     );
     drop(restarted);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn corrupt_orphan_defers_the_entire_startup_sweep_before_first_deletion() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (first_id, first_path) = service
+        .artifacts
+        .publish_evidence(&json!({"crash":"orphan-a"}))
+        .unwrap();
+    let (second_id, second_path) = service
+        .artifacts
+        .publish_evidence(&json!({"crash":"orphan-b"}))
+        .unwrap();
+    let (valid_id, valid_path, corrupt_path) = if first_id < second_id {
+        (first_id, first_path, second_path)
+    } else {
+        (second_id, second_path, first_path)
+    };
+    let valid_bytes = service.artifacts.read_evidence(&valid_id).unwrap();
+    std::fs::write(&corrupt_path, b"not-the-published-SHA-payload").unwrap();
+    drop(service);
+
+    // Even though the valid file precedes the damaged file in sorted SHA
+    // order, no reclaim may start until every planned deletion was verified.
+    let restarted = restart(&directory);
+    assert_eq!(restarted.artifacts.read_evidence(&valid_id).unwrap(), valid_bytes);
+    assert!(valid_path.is_file());
+    assert!(corrupt_path.is_file());
+    drop(restarted);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn malformed_catalog_root_cannot_escape_evidence_directory_during_startup() {
+    let (directory, service) = artifact_job_fixtures::service();
+    let (orphan, _) = service
+        .artifacts
+        .publish_evidence(&json!({"abandoned":"but-still-owned-by-research"}))
+        .unwrap();
+    let (retained, _) = service
+        .artifacts
+        .publish_evidence(&json!({"result":"must-remain-in-catalog"}))
+        .unwrap();
+    let id = completed_root(&service, 408, &retained);
+    service.jobs.retention_pin(&id, true).unwrap();
+
+    // Simulate a damaged legacy catalog, bypassing normal typed requests.
+    // A root may not authorize filesystem traversal outside evidence/.
+    let stem = format!("{}-outside-sentinel", directory.file_name().unwrap().to_string_lossy());
+    let external = directory.parent().unwrap().join(format!("{stem}.json"));
+    std::fs::write(&external, b"untouched-external-file").unwrap();
+    let forged_root = format!("sha256:../../{stem}");
+    let db = rusqlite::Connection::open(directory.join("research-catalog.sqlite")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE research_jobs SET artifact=?2 WHERE id=?1",
+            rusqlite::params![id, forged_root],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    drop(service);
+
+    let restarted = restart(&directory);
+    assert!(restarted.artifacts.read_evidence(&orphan).is_ok());
+    assert_eq!(
+        restarted.jobs.get(&id).unwrap().artifact.as_deref(),
+        Some(forged_root.as_str())
+    );
+    let readback = collect(&restarted, true, 16).await.unwrap();
+    assert_eq!(readback["storage"]["orphan_sweep"]["status"], "DEFERRED");
+    assert_eq!(readback["storage"]["orphan_sweep"]["removed_files"], 0);
+    assert_eq!(
+        readback["storage"]["orphan_sweep"]["reason_code"],
+        "RESEARCH_ORPHAN_INVALID_ID"
+    );
+    assert_eq!(std::fs::read(&external).unwrap(), b"untouched-external-file");
+    drop(restarted);
+    std::fs::remove_dir_all(directory).unwrap();
+    std::fs::remove_file(external).unwrap();
 }
 
 #[tokio::test]
@@ -270,7 +368,10 @@ async fn orphan_source_cache_remains_untouched_by_evidence_only_reclaimer() {
         .unwrap();
     let raw = vec![0x2a; 91];
     let raw_id = okx_research::sha256_bytes(&raw);
-    service.artifacts.publish_source_bytes(&raw_id, &raw).unwrap();
+    service
+        .artifacts
+        .publish_source_bytes(&raw_id, &raw)
+        .unwrap();
     drop(service);
 
     let restarted = restart(&directory);
@@ -304,12 +405,13 @@ async fn byte_quota_counts_evidence_and_raw_source_bytes_without_eviction() {
     let evidence_bytes = serde_json::to_vec(&first).unwrap();
     let raw_source = vec![0x42; 64];
     let limit = evidence_bytes.len() as u64 + raw_source.len() as u64;
-    let storage =
-        okx_research::ResearchArtifactStore::at_with_byte_limit(directory.clone(), limit);
+    let storage = okx_research::ResearchArtifactStore::at_with_byte_limit(directory.clone(), limit);
 
     let (first_id, first_path) = storage.publish_evidence(&first).unwrap();
     let source_id = okx_research::sha256_bytes(&raw_source);
-    storage.publish_source_bytes(&source_id, &raw_source).unwrap();
+    storage
+        .publish_source_bytes(&source_id, &raw_source)
+        .unwrap();
     let stats = storage.storage_stats().unwrap();
     assert_eq!(stats.used_bytes, limit);
     assert_eq!(stats.max_bytes, limit);
@@ -318,18 +420,26 @@ async fn byte_quota_counts_evidence_and_raw_source_bytes_without_eviction() {
 
     // Idempotent SHA-addressed publishing costs zero additional bytes.
     assert_eq!(storage.publish_evidence(&first).unwrap().0, first_id);
-    storage.publish_source_bytes(&source_id, &raw_source).unwrap();
+    storage
+        .publish_source_bytes(&source_id, &raw_source)
+        .unwrap();
     assert_eq!(storage.storage_stats().unwrap().used_bytes, limit);
     let extra = json!({"tiny":true});
     let err = storage.publish_evidence(&extra).unwrap_err().to_string();
-    assert!(err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"), "{err}");
+    assert!(
+        err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"),
+        "{err}"
+    );
     let oversized_raw = vec![0x99; 8];
     let oversized_id = okx_research::sha256_bytes(&oversized_raw);
     let err = storage
         .publish_source_bytes(&oversized_id, &oversized_raw)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"), "{err}");
+    assert!(
+        err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"),
+        "{err}"
+    );
     assert!(first_path.is_file());
     assert_eq!(storage.read_evidence(&first_id).unwrap(), evidence_bytes);
     assert_eq!(storage.read_source_bytes(&source_id).unwrap(), raw_source);
@@ -337,7 +447,10 @@ async fn byte_quota_counts_evidence_and_raw_source_bytes_without_eviction() {
     // Removing an exclusively owned evidence object releases real capacity;
     // no retained evidence is evicted implicitly to accommodate a write.
     storage.remove_evidence(&first_id).unwrap();
-    assert_eq!(storage.storage_stats().unwrap().used_bytes, raw_source.len() as u64);
+    assert_eq!(
+        storage.storage_stats().unwrap().used_bytes,
+        raw_source.len() as u64
+    );
     storage.publish_evidence(&extra).unwrap();
     drop(service);
     std::fs::remove_dir_all(directory).unwrap();
@@ -347,8 +460,7 @@ async fn byte_quota_counts_evidence_and_raw_source_bytes_without_eviction() {
 async fn over_quota_after_restart_is_readable_but_new_writes_stay_blocked() {
     let (directory, service) = artifact_job_fixtures::service();
     let current = json!({"existing":"never-evict-a-retained-result-on-quota-change"});
-    let existing =
-        okx_research::ResearchArtifactStore::at_with_byte_limit(directory.clone(), 2048);
+    let existing = okx_research::ResearchArtifactStore::at_with_byte_limit(directory.clone(), 2048);
     let (id, _) = existing.publish_evidence(&current).unwrap();
     let job_id = completed_root(&service, 405, &id);
     drop(existing);
@@ -365,11 +477,17 @@ async fn over_quota_after_restart_is_readable_but_new_writes_stay_blocked() {
         .publish_evidence(&json!({"new":true}))
         .unwrap_err()
         .to_string();
-    assert!(err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"), "{err}");
+    assert!(
+        err.contains("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED"),
+        "{err}"
+    );
     // The catalog and result remain accessible through a normal Research
     // process after the storage policy is tightened.
     let restarted = restart(&directory);
-    assert_eq!(restarted.jobs.get(&job_id).unwrap().artifact.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        restarted.jobs.get(&job_id).unwrap().artifact.as_deref(),
+        Some(id.as_str())
+    );
     assert!(restarted.artifacts.read_evidence(&id).is_ok());
     drop(restarted);
     std::fs::remove_dir_all(directory).unwrap();

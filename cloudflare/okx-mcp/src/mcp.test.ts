@@ -949,8 +949,15 @@ const retentionEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
   const native=JSON.parse(String(init.body));retentionCall.push(native);
   return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],
-   result:{schema:'okx.research.retention/v1',operation:native.operation.request.operation.type,
-    side_effects:'none',job_created:false,trading_authority:false}});
+   result:{schema:native.operation.request.operation.type==='collect'
+      ?'okx.research.retention-collection/v1':'okx.research.retention/v1',
+    operation:native.operation.request.operation.type,
+    side_effects:'none',job_created:false,trading_authority:false,
+    ...(native.operation.request.operation.type==='collect'?{storage:{
+      schema:'okx.research.sha-payload-storage/v1',used_bytes:1024,max_bytes:8589934592,
+      evidence_files:2,source_files:1,orphan_sweep:{
+        schema:'okx.research.startup-orphan-sweep/v1',status:'COMPLETED',
+        removed_files:3,reason_code:null,scope:'research_evidence_json_only'}}}:{})}});
  }})}};
 const invokeRetention=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
  method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:396,method:'tools/call',
@@ -967,6 +974,12 @@ for(const expected of [retentionRead,
     native.operation?.type!=='research'||native.target_owner!=='research'||
     JSON.stringify(native.operation.request)!==JSON.stringify(expected))
   throw Error('P1-E1 retention lost strict Research owner or exact native DTO');
+ if(expected.operation.type==='collect'&&
+    (accepted.result?.structuredContent?.data?.storage?.used_bytes!==1024||
+     accepted.result?.structuredContent?.data?.storage?.max_bytes!==8589934592||
+     accepted.result?.structuredContent?.data?.storage?.orphan_sweep?.status!=='COMPLETED'||
+     accepted.result?.structuredContent?.data?.storage?.orphan_sweep?.removed_files!==3))
+  throw Error('P1-E2 Research storage occupancy lost across MCP projection');
 }
 const acceptedRetentionCalls=retentionCall.length;
 for(const invalid of [
@@ -1069,6 +1082,9 @@ for(const [section,result] of [
  ['retention',{schema:'okx.research.capability-section/v1',section:'retention',
    descriptor:{action:'retention',operations:['inspect','pin','unpin','collect'],
      collection:'bounded_reachable_expired_only',max_jobs_per_sweep:128,
+     startup_orphan_sweep:{receipt_schema:'okx.research.startup-orphan-sweep/v1',
+       readback:'retention.collect.storage.orphan_sweep',status_values:['COMPLETED','DEFERRED'],
+       scope:'research_evidence_json_only'},
      trading_authority:false}}],
  ['portfolio_anchor_transfer',{schema:'okx.research.capability-section/v1',
    section:'portfolio_anchor_transfer',descriptor:{version:'okx.research.spot-portfolio-anchor-transfer/v1',
@@ -1096,6 +1112,10 @@ for(const [section,result] of [
     projected?.data?.schema!==result.schema||projectionBytes>12_288||
     JSON.stringify(projected).includes('RESPONSE_BUDGET_EXCEEDED'))
    throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
+ if(section==='retention'&&
+    projected?.data?.descriptor?.startup_orphan_sweep?.readback!==
+      'retention.collect.storage.orphan_sweep')
+   throw Error('P1-E2 startup orphan sweep readback descriptor lost across MCP');
 }
 console.log('research_bounded_capabilities_overview_and_section_mcp_projection PASS');
 

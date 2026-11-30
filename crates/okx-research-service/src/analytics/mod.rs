@@ -85,6 +85,53 @@ impl Drop for RunnerGuard {
 fn drain_count(durable: u64, runners: &AtomicUsize) -> u64 {
     durable.max(runners.load(Ordering::SeqCst) as u64)
 }
+
+/// The last startup-only sweep result is immutable after service admission.
+/// It is exposed through existing retention storage diagnostics, not a new API.
+#[derive(Clone)]
+enum StartupOrphanSweep {
+    Completed { removed_files: usize },
+    Deferred { reason_code: &'static str },
+}
+impl StartupOrphanSweep {
+    fn as_value(&self) -> Value {
+        match self {
+            Self::Completed { removed_files } => json!({
+                "schema":"okx.research.startup-orphan-sweep/v1",
+                "status":"COMPLETED",
+                "removed_files":removed_files,
+                "reason_code":null,
+                "scope":"research_evidence_json_only",
+            }),
+            Self::Deferred { reason_code } => json!({
+                "schema":"okx.research.startup-orphan-sweep/v1",
+                "status":"DEFERRED",
+                "removed_files":0,
+                "reason_code":reason_code,
+                "scope":"research_evidence_json_only",
+            }),
+        }
+    }
+}
+
+/// Catalog/OS errors are not public reason codes and may contain local paths.
+fn startup_orphan_reason_code(reason: &str) -> &'static str {
+    match reason {
+        "RESEARCH_ORPHAN_ROOT_SCAN_LIMIT" => "RESEARCH_ORPHAN_ROOT_SCAN_LIMIT",
+        "RESEARCH_ORPHAN_GRAPH_DEPTH_LIMIT" => "RESEARCH_ORPHAN_GRAPH_DEPTH_LIMIT",
+        "RESEARCH_ORPHAN_GRAPH_NODE_LIMIT" => "RESEARCH_ORPHAN_GRAPH_NODE_LIMIT",
+        "RESEARCH_ORPHAN_JSON_SCAN_LIMIT" => "RESEARCH_ORPHAN_JSON_SCAN_LIMIT",
+        "RESEARCH_ORPHAN_READ_BUDGET" => "RESEARCH_ORPHAN_READ_BUDGET",
+        "RESEARCH_ORPHAN_INVALID_ID" => "RESEARCH_ORPHAN_INVALID_ID",
+        "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID" => "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID",
+        "RESEARCH_ORPHAN_EVIDENCE_MISSING" => "RESEARCH_ORPHAN_EVIDENCE_MISSING",
+        "RESEARCH_ORPHAN_EVIDENCE_UNSAFE" => "RESEARCH_ORPHAN_EVIDENCE_UNSAFE",
+        "RESEARCH_ORPHAN_EVIDENCE_CORRUPT" => "RESEARCH_ORPHAN_EVIDENCE_CORRUPT",
+        "RESEARCH_ORPHAN_EVIDENCE_STAT_FAILED" => "RESEARCH_ORPHAN_EVIDENCE_STAT_FAILED",
+        _ => "RESEARCH_ORPHAN_SWEEP_FAILED",
+    }
+}
+
 #[derive(Clone)]
 pub struct AnalyticsService {
     sources: sources::Sources,
@@ -96,6 +143,7 @@ pub struct AnalyticsService {
     research_memory: Arc<tokio::sync::Semaphore>,
     runners: Arc<AtomicUsize>,
     signal_slots: Arc<tokio::sync::Semaphore>,
+    orphan_sweep: StartupOrphanSweep,
 }
 impl AnalyticsService {
     /// Legacy signal execution on the existing bounded Research CPU executor.
@@ -187,7 +235,7 @@ impl AnalyticsService {
         bootstrapper: crate::source_api::PublicSourceClient,
         jobs: jobs::Jobs,
     ) -> Result<Self, String> {
-        let service = Self {
+        let mut service = Self {
             sources: sources::Sources {
                 excluded: Default::default(),
                 cache: Default::default(),
@@ -203,6 +251,9 @@ impl AnalyticsService {
             research_memory: Arc::new(tokio::sync::Semaphore::new(
                 budget::MEMORY_TOTAL_MIB as usize,
             )),
+            orphan_sweep: StartupOrphanSweep::Deferred {
+                reason_code: "RESEARCH_ORPHAN_NOT_RUN",
+            },
         };
         service.apply_retention(jiff::Timestamp::now().as_millisecond().max(0) as u64)?;
         // A crashed worker can leave sealed SHA files after its catalog
@@ -210,17 +261,21 @@ impl AnalyticsService {
         // Reconcile only before this service is published to any request
         // handler: live collect cannot safely infer that an artifact newly
         // written outside a durable job has become unreachable forever.
-        match service.reclaim_startup_orphans() {
-            Ok(removed) if removed != 0 => {
-                tracing::info!(removed, "research startup orphan evidence reclaimed");
+        service.orphan_sweep = match service.reclaim_startup_orphans() {
+            Ok(removed_files) => {
+                if removed_files != 0 {
+                    tracing::info!(removed_files, "research startup orphan evidence reclaimed");
+                }
+                StartupOrphanSweep::Completed { removed_files }
             }
-            Ok(_) => {}
             Err(reason) => {
                 // A damaged graph or resource budget must never turn best-
                 // effort disk reclamation into a Research availability loss.
-                tracing::warn!(reason_code = %reason, "research startup orphan sweep safely deferred");
+                let reason_code = startup_orphan_reason_code(&reason);
+                tracing::warn!(reason_code, "research startup orphan sweep safely deferred");
+                StartupOrphanSweep::Deferred { reason_code }
             }
-        }
+        };
         Ok(service)
     }
     pub async fn begin_drain(
@@ -584,6 +639,7 @@ impl AnalyticsService {
                 "max_bytes":stats.max_bytes,
                 "evidence_files":stats.evidence_files,
                 "source_files":stats.source_files,
+                "orphan_sweep":self.orphan_sweep.as_value(),
                 "scope":"research_evidence_and_source_cache_regular_file_lengths_only",
             }),
             Err(error) => {
@@ -595,6 +651,7 @@ impl AnalyticsService {
                     "schema":"okx.research.sha-payload-storage/v1",
                     "available":false,
                     "reason_code":"RESEARCH_STORAGE_STATS_UNAVAILABLE",
+                    "orphan_sweep":self.orphan_sweep.as_value(),
                 })
             }
         }
@@ -684,7 +741,10 @@ impl AnalyticsService {
                 let filename = id
                     .strip_prefix("sha256:")
                     .ok_or("RESEARCH_ORPHAN_INVALID_ID")?;
-                let path = self.artifacts.evidence_dir().join(format!("{filename}.json"));
+                let path = self
+                    .artifacts
+                    .evidence_dir()
+                    .join(format!("{filename}.json"));
                 let metadata = std::fs::symlink_metadata(&path)
                     .map_err(|_| "RESEARCH_ORPHAN_EVIDENCE_MISSING")?;
                 if !metadata.file_type().is_file() {
@@ -732,6 +792,15 @@ impl AnalyticsService {
             let hex = id
                 .strip_prefix("sha256:")
                 .ok_or("RESEARCH_ORPHAN_INVALID_ID")?;
+            // A catalog root may predate current validation rules. Never
+            // construct a filesystem path from an unverified catalog value.
+            if hex.len() != 64
+                || !hex
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err("RESEARCH_ORPHAN_INVALID_ID".into());
+            }
             let path = self.artifacts.evidence_dir().join(format!("{hex}.json"));
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| "RESEARCH_ORPHAN_RETAINED_EVIDENCE_INVALID")?;
@@ -761,14 +830,13 @@ impl AnalyticsService {
                             continue;
                         };
                         if hex.len() != 64
-                            || !hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                            || !hex
+                                .bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                         {
                             continue;
                         }
-                        let candidate = self
-                            .artifacts
-                            .evidence_dir()
-                            .join(format!("{hex}.json"));
+                        let candidate = self.artifacts.evidence_dir().join(format!("{hex}.json"));
                         match std::fs::symlink_metadata(&candidate) {
                             Ok(metadata) if metadata.file_type().is_file() => {
                                 pending.push((value.clone(), depth + 1));
@@ -1148,11 +1216,11 @@ mod artifact_job_fixtures;
 mod pinned_replay;
 
 #[cfg(test)]
-#[path = "tests/retention.rs"]
-mod retention_tests;
-#[cfg(test)]
 #[path = "tests/retention_e2.rs"]
 mod retention_e2_tests;
+#[cfg(test)]
+#[path = "tests/retention.rs"]
+mod retention_tests;
 
 #[cfg(test)]
 #[path = "tests/joint_gate_portfolio.rs"]
@@ -1702,6 +1770,12 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "graph_limits":{"max_depth":96,"max_nodes":65536,"max_catalog_roots":8192},
             "concurrency":"exclusive_catalog_admission_and_commit_fence",
             "orphan_reclamation":"startup_only_bounded_evidence_sha",
+            "startup_orphan_sweep":{
+                "receipt_schema":"okx.research.startup-orphan-sweep/v1",
+                "readback":"retention.collect.storage.orphan_sweep",
+                "status_values":["COMPLETED","DEFERRED"],
+                "scope":"research_evidence_json_only"
+            },
             "sha_payload_storage":{"max_bytes":okx_research::DEFAULT_RESEARCH_STORAGE_BYTE_LIMIT,
                 "scope":"evidence_and_source_cache_regular_file_lengths_only",
                 "quota_behavior":"refuse_new_bytes_preserve_existing_sha",

@@ -9,11 +9,11 @@ not constitute a merged exact-tree Windows-installed physical PASS.
 
 | Evidence gate | Status | Acceptance condition |
 | --- | --- | --- |
-| Code and protocol | PENDING | SHA payload quota is enforced for both Research stores; existing retention DTO remains strict; no Engine or financial DB dependency. |
-| Independent numerical and filesystem oracle | PENDING | Byte counts agree with actual disposable SHA files; quota edge cases and crash-orphan restoration preserve every reachable SHA byte. |
+| Code and protocol | PENDING | SHA payload quota is enforced for both Research stores; existing retention request DTO remains strict; `retention.collect.storage.orphan_sweep` reads actual persisted startup status while capabilities expose only static schema/discoverability; no new deletion operation, Engine or financial DB dependency. |
+| Independent filesystem oracle | PENDING | Byte counts agree with actual disposable SHA files; quota edge cases and crash-orphan reclamation preserve every reachable SHA byte. |
 | Windows Research Ready CI | PENDING | Exact accepted commit/tree, Rust Research tests/Clippy/rustfmt, Edge contracts, architecture and dependency checks green. |
 | CONTROL Research-only installation and restart | PENDING | Signed exact-tree CONTROL receipt; Research installed/current and restart cleanup observed without updating Engine. |
-| Authenticated Edge live regression | PENDING | Retention capabilities and read-only/export requests unchanged; capacity observation consistent; no destructive production probe. |
+| Authenticated Edge live regression | PENDING | Static retention capabilities descriptor, actual persisted `collect(dry_run=true).storage.orphan_sweep` status and read-only/export requests are consistent; no destructive production probe. |
 | Physical Engine isolation | PENDING | Independent Engine PID, executable path, start and binary SHA unchanged before/after, with explicit financial SQLite proof limitations. |
 
 ## Independent test matrix
@@ -56,10 +56,18 @@ not constitute a merged exact-tree Windows-installed physical PASS.
    option is accepted by Edge or Native.
    Verify at most 128 evidence files are removed per startup, even when the
    bounded inventory identifies more unreachable objects.
-9. Reopen after exceeding the default cap with preexisting data: read and
+9. Reopen after exceeding the configured test cap with preexisting data: read and
    export remain available, new byte-consuming publication is refused,
    safe cleanup can reduce occupancy, and repeat publication of identical
-   existing bytes remains idempotent.
+   existing bytes remains idempotent. Also verify a deletion failure may
+   defer the remainder of the orphan batch without affecting retained roots.
+10. Inspect the last startup sweep through `retention.collect.storage.orphan_sweep`:
+    `COMPLETED` reflects a bounded attempt and real reclaimed-file count;
+    `DEFERRED` includes a typed reason without pretending files were deleted.
+    Verify `research.capabilities(section=retention).descriptor.startup_orphan_sweep`
+    remains a static schema/readback descriptor, not the current status.
+    Source-cache and temporary publication bytes remain counted toward logical
+    quota yet are not claimed as reclaimed SHA-orphan evidence.
 
 ## Required physical witness — not yet performed
 
