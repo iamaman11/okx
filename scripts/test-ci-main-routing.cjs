@@ -333,9 +333,39 @@ function validate(yaml, fileNames) {
   const releaseSeed = namedStep('trusted_main_cache_prime',
     'Prime Windows release compiler cache from trusted main');
   assert.match(releaseSeed, /^        if: matrix\.profile == 'release'$/m);
-  assert.match(releaseSeed, /if \('\$\{\{ steps\.prime-cache\.outputs\.cache-hit \}\}' -ceq 'true'\) \{/,
-    'RUST_CACHE_HIT_ONLY_MUST_USE_ISOLATED_COMPILE_TARGET');
-  assert.match(releaseSeed, /\$env:CARGO_TARGET_DIR = Join-Path \$env:RUNNER_TEMP 'okx-release-sccache-seed'/);
+  // An exact Cargo rust-cache hit needs a fresh compiler invocation, but the
+  // rustc output path must remain the same as the PR's ordinary target/ path.
+  // Only release outputs on this ephemeral trusted main runner may be cleaned.
+  const releaseClean = `          if ('\${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {
+            cargo clean --release
+            if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_RELEASE_CLEAN_FAILED' }
+          }`;
+  assert.ok(releaseSeed.includes(releaseClean),
+    'EXACT_CARGO_HIT_MUST_CLEAN_ONLY_RELEASE_OUTPUTS_WITH_FAIL_CLOSED_GUARD');
+  assert.equal((releaseSeed.match(/^\s*cargo clean --release$/gm) || []).length, 1,
+    'TRUSTED_SEED_MUST_NOT_CLEAN_RELEASE_OUTSIDE_EXACT_HIT_GUARD');
+  assert.doesNotMatch(releaseSeed, /\$env:CARGO_TARGET_DIR\s*=|Remove-Item|rd \/s/,
+    'TRUSTED_RELEASE_SEED_MUST_KEEP_CANONICAL_CARGO_TARGET_PATH');
+  // The trusted prime must compile the exact standalone Engine selection
+  // BEFORE the four-owner bundle. A broad Cargo selection can unify features
+  // differently and leave zero reusable compiler objects for Engine-only PRs.
+  const engineSeed = '          cargo build --locked --release -p okx-trading-engine --timings';
+  const allOwnersSeed = '          cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service';
+  const engineOffset = releaseSeed.indexOf('\n' + engineSeed + '\n');
+  const allOwnersOffset = releaseSeed.indexOf('\n' + allOwnersSeed + '\n');
+  assert.ok(engineOffset > 0 && allOwnersOffset > engineOffset,
+    'TRUSTED_RELEASE_SEED_MUST_PRIME_EXACT_ENGINE_ONLY_CARGO_SELECTION_FIRST');
+  assert.ok(releaseSeed.slice(engineOffset, allOwnersOffset).includes(
+    "if ($LASTEXITCODE -ne 0) { throw 'CACHE_SEED_ENGINE_ONLY_BUILD_FAILED' }"),
+  'TRUSTED_ENGINE_ONLY_SEED_MUST_FAIL_CLOSED');
+  const engineTelemetry = releaseSeed.indexOf('$engineStats = @(& sccache --show-stats --stats-format=json 2>&1)');
+  assert.ok(engineTelemetry > engineOffset && engineTelemetry < allOwnersOffset,
+    'ENGINE_ONLY_SCCACHE_STATS_MUST_PRECEDE_BROAD_FOUR_OWNER_BUILD');
+  const telemetryBlock = releaseSeed.slice(engineTelemetry, allOwnersOffset);
+  assert.match(telemetryBlock, /ENGINE_ONLY_RELEASE_CACHE_STATS=\$\(\$engineStats -join ''\)/);
+  assert.match(telemetryBlock, /ENGINE_ONLY_RELEASE_CACHE_STATS_UNAVAILABLE/);
+  assert.doesNotMatch(telemetryBlock, /\bthrow\b|\bexit\s+\d/,
+    'CACHE_TELEMETRY_FAILURE_MUST_NOT_CHANGE_RELEASE_ACCEPTANCE');
   assert.match(releaseSeed, /cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service/);
   assert.doesNotMatch(releaseSeed, /\bif:.*cache-hit|gh release|actions\/upload-artifact/,
     'TRUSTED_RELEASE_SCCACHE_SEED_MUST_COMPILE_EVEN_ON_RESTORED_CARGO_TARGET');
@@ -1601,12 +1631,27 @@ for (const [id, before, after, reason] of [
   ['trusted_main_cache_prime',
     "if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'true') {",
     "if ('${{ steps.prime-cache.outputs.cache-hit }}' -ceq 'false') {",
-    'CARGO_MISS_MUST_WARM_NORMAL_TARGET_AND_HIT_COMPILE_SCCACHE'],
-  ['trusted_main_cache_prime', "$env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'okx-release-sccache-seed'",
-    '$env:CARGO_TARGET_DIR = $env:RUNNER_TEMP', 'TRUSTED_CACHE_HIT_MUST_COMPILE_ISOLATED_TARGET'],
+    'CARGO_MISS_MUST_KEEP_EXISTING_RELEASE_OUTPUTS'],
+  ['trusted_main_cache_prime', 'cargo clean --release',
+    'cargo clean', 'TRUSTED_CLEAN_MUST_BE_RELEASE_SCOPED'],
+  ['trusted_main_cache_prime', 'CACHE_SEED_RELEASE_CLEAN_FAILED',
+    'CACHE_SEED_RELEASE_CLEAN_IGNORED', 'TRUSTED_RELEASE_CLEAN_MUST_FAIL_CLOSED'],
+  ['trusted_main_cache_prime', '          cargo clean --release',
+    "          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'isolated-prime'\n          cargo clean --release",
+    'TRUSTED_SEED_MUST_NOT_DRIFT_CARGO_TARGET_PATH'],
   ['trusted_main_cache_prime',
     'cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service',
     'cargo build --locked --release -p okx-trading-engine', 'TRUSTED_SEED_MUST_COMPILE_ALL_FOUR_OWNERS'],
+  ['trusted_main_cache_prime',
+    'cargo build --locked --release -p okx-trading-engine --timings',
+    'cargo build --locked --release -p okx-host-launcher --timings', 'TRUSTED_ENGINE_PRIME_MUST_MATCH_PR_PACKAGE'],
+  ['trusted_main_cache_prime',
+    'cargo build --locked --release -p okx-trading-engine --timings',
+    'cargo build --locked --release -p okx-trading-engine', 'TRUSTED_ENGINE_PRIME_MUST_MATCH_PR_CARGO_FLAGS'],
+  ['trusted_main_cache_prime', 'CACHE_SEED_ENGINE_ONLY_BUILD_FAILED',
+    'ENGINE_PRIME_FAILURE_IGNORED', 'TRUSTED_ENGINE_ONLY_BUILD_MUST_FAIL_CLOSED'],
+  ['trusted_main_cache_prime', "ENGINE_ONLY_RELEASE_CACHE_STATS=$($engineStats -join '')",
+    'ENGINE_ONLY_RELEASE_CACHE_STATS_HIDDEN', 'ENGINE_ONLY_COMPILER_CACHE_EVIDENCE_REQUIRED'],
   ['trading_engine_build_windows',
     'cargo build --locked --release -p okx-trading-engine --timings',
     'cargo build --locked --release -p okx-trading-engine', 'ENGINE_ONLY_CARGO_TIMINGS_REQUIRED'],
@@ -1629,6 +1674,19 @@ for (const [id, before, after, reason] of [
     "Set-Content -LiteralPath (Join-Path $dist 'not-manifest.json') -Encoding utf8NoBOM",
     'SHIPPING_MANIFEST_REQUIRED'],
 ]) rejectReleaseCacheMutation(id, before, after, reason);
+// The same two Cargo selections in reverse order are insufficient: broad
+// four-owner compilation changes feature unification before the exact PR
+// Engine-only compiler inputs are seeded.
+const engineSeedCommand = 'cargo build --locked --release -p okx-trading-engine --timings';
+const allOwnersSeedCommand = 'cargo build --locked --release -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-research-service';
+let reversedSeed = changeJobInput(source, 'trusted_main_cache_prime',
+  engineSeedCommand, '__SCCACHE_ENGINE_SEED_SWAP__');
+reversedSeed = changeJobInput(reversedSeed, 'trusted_main_cache_prime',
+  allOwnersSeedCommand, engineSeedCommand);
+reversedSeed = changeJobInput(reversedSeed, 'trusted_main_cache_prime',
+  '__SCCACHE_ENGINE_SEED_SWAP__', allOwnersSeedCommand);
+assert.throws(() => validate(reversedSeed, workflows),
+  'TRUSTED_ENGINE_SEED_MUST_PRECEDE_FOUR_OWNER_BUILD');
 function rejectReleaseNamedStepMutation(name, before, after, reason) {
   const title = `      - name: ${name}\n`;
   const begin = source.indexOf(title);
