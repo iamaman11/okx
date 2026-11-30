@@ -445,7 +445,12 @@ async fn queued_export_rechecks_retained_job_only_after_shared_heavy_admission()
         .unwrap();
     service
         .jobs
-        .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+        .update(
+            &job.id,
+            jobs::State::Completed,
+            Some(artifact.clone()),
+            None,
+        )
         .unwrap();
     let held = service.heavy.clone().acquire_many_owned(2).await.unwrap();
     let mut queued = Box::pin(service.research(ResearchRequest::Result {
@@ -700,7 +705,12 @@ async fn export_memory_upgrade_revalidates_job_after_retention_while_waiting() {
         .unwrap();
     service
         .jobs
-        .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+        .update(
+            &job.id,
+            jobs::State::Completed,
+            Some(artifact.clone()),
+            None,
+        )
         .unwrap();
 
     // Leave exactly the generic Export reservation free. The request must
@@ -736,7 +746,10 @@ async fn export_memory_upgrade_revalidates_job_after_retention_while_waiting() {
     })
     .await
     .unwrap();
-    assert!(!inflight.is_finished(), "validation upgrade must wait for memory");
+    assert!(
+        !inflight.is_finished(),
+        "validation upgrade must wait for memory"
+    );
 
     service
         .jobs

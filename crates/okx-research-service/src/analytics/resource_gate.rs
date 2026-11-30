@@ -287,9 +287,7 @@ mod tests {
             .await
             .unwrap();
         let waiting_token = Arc::new(cpu_executor::Cancel::default());
-        let waiting = acquire(&heavy, &memory, 256, &waiting_token)
-            .await
-            .unwrap();
+        let waiting = acquire(&heavy, &memory, 256, &waiting_token).await.unwrap();
         let mut upgrade = {
             let memory = memory.clone();
             let token = waiting_token.clone();
@@ -298,7 +296,11 @@ mod tests {
                 lease.extend_memory(&memory, 3072, &token).await
             })
         };
-        assert!(timeout(Duration::from_millis(200), &mut upgrade).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(200), &mut upgrade)
+                .await
+                .is_err()
+        );
         waiting_token.store(true, Ordering::Release);
         assert_eq!(
             timeout(Duration::from_secs(2), upgrade)

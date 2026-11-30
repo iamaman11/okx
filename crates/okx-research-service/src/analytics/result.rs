@@ -156,9 +156,7 @@ impl ResultKind {
     }
 
     fn larger(self, other: Self) -> Self {
-        if other.export_mib() > self.export_mib()
-            || (self == Self::Other && other != Self::Other)
-        {
+        if other.export_mib() > self.export_mib() || (self == Self::Other && other != Self::Other) {
             other
         } else {
             self
@@ -875,9 +873,7 @@ impl AnalyticsService {
                 if parts.len() != 3 || parts[2] != "0" {
                     return Err("INVALID_CURSOR".into());
                 }
-                let index = parts[1]
-                    .parse::<u64>()
-                    .map_err(|_| "INVALID_CURSOR")?;
+            let index = parts[1].parse::<u64>().map_err(|_| "INVALID_CURSOR")?;
                 let row = value
                     .get("instruments")
                     .and_then(Value::as_array)

@@ -546,13 +546,9 @@ impl AnalyticsService {
                     // replay reservation; no repeated SQL/SHA kind probes,
                     // unmetered queued manifest or second executor exists.
                     let cancel = Arc::new(cpu_executor::Cancel::default());
-                    let mut lease = resource_gate::acquire(
-                        &self.heavy,
-                        &self.research_memory,
-                        256,
-                        &cancel,
-                    )
-                    .await?;
+                    let mut lease =
+                        resource_gate::acquire(&self.heavy, &self.research_memory, 256, &cancel)
+                            .await?;
                     let lookup = job_id.clone();
                     let selection = cursor.clone();
                     let service = self.clone();
@@ -562,12 +558,9 @@ impl AnalyticsService {
                             service.prepare_result(&lookup, view, selection.as_deref())
                         })
                         .await?;
-                    lease.extend_memory(
-                        &self.research_memory,
-                        prepared.kind.export_mib(),
-                        &cancel,
-                    )
-                    .await?;
+                    lease
+                        .extend_memory(&self.research_memory, prepared.kind.export_mib(), &cancel)
+                        .await?;
                     let _lease = lease;
                     let service = self.clone();
                     return self
