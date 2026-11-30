@@ -1775,7 +1775,10 @@ console.log('mcp_governance_connected_exact_receipt_scrub PASS');
 for(const variation of ['requires_pause','already_disabled','wrong_identity','unsafe_enable','pause_refused']){
  const args={...attachArgs,enabled:variation==='unsafe_enable'};
  const account={...attachedAccount,...(variation==='already_disabled'?{enabled:false}:{})};
- if(variation==='wrong_identity')account.uid_fingerprint='b'.repeat(64);
+ if(variation==='wrong_identity'){
+  account.uid_fingerprint='b'.repeat(64);
+  account.account_key='okx:demo:'+account.uid_fingerprint;
+ }
  const state=configuredAccountState(account,3);
  const afterPause=configuredAccountState({...account,explicit_pause:true,policy_revision:4},4);
  let paused=false;
