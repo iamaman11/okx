@@ -189,9 +189,14 @@ async fn two_spot_pins_survive_restart_and_remain_executable_without_public_get(
             "PIN_DATASET_RESULT_VIEW_UNSUPPORTED"
         );
         assert_eq!(
-            result_view(&service, &job.id, ResearchResultView::Summary, Some("forged"))
-                .await
-                .unwrap_err(),
+            result_view(
+                &service,
+                &job.id,
+                ResearchResultView::Summary,
+                Some("forged")
+            )
+            .await
+            .unwrap_err(),
             "INVALID_CURSOR"
         );
     }
@@ -291,7 +296,13 @@ fn pin_request_never_accepts_caller_bars_money_or_trading_authority() {
     // properties. A malformed request must not wait for public I/O to fail.
     for (label, instrument, timeframe_ms, start_ms, end_ms) in [
         ("undersized", "BTC-USDT", BAR_MS, START, START + 29 * BAR_MS),
-        ("oversized", "BTC-USDT", BAR_MS, START, START + 8193 * BAR_MS),
+        (
+            "oversized",
+            "BTC-USDT",
+            BAR_MS,
+            START,
+            START + 8193 * BAR_MS,
+        ),
         ("wrong_timeframe", "BTC-USDT", 12_345, START, END),
         ("unaligned_start", "BTC-USDT", BAR_MS, START + 1, END),
         ("unaligned_end", "BTC-USDT", BAR_MS, START, END + 1),
@@ -305,8 +316,8 @@ fn pin_request_never_accepts_caller_bars_money_or_trading_authority() {
             "start_ms":start_ms,
             "end_ms":end_ms
         });
-        let admitted = serde_json::from_value::<ResearchRequest>(bad)
-            .is_ok_and(|request| request.valid());
+        let admitted =
+            serde_json::from_value::<ResearchRequest>(bad).is_ok_and(|request| request.valid());
         assert!(!admitted, "{label} must fail bounded admission");
     }
 }
@@ -345,9 +356,12 @@ async fn public_get_pin_requires_every_confirmed_candle_in_exact_requested_grid(
         let calls = transport.routes.lock().unwrap();
         assert_eq!(calls.len(), 1, "{label} must use one bounded public GET");
         assert_eq!(calls[0].0, "/api/v5/market/history-candles");
-        assert!(calls[0].1.iter().any(|(name, value)| {
-            *name == "instId" && value == "BTC-USDT"
-        }));
+        assert!(
+            calls[0]
+                .1
+                .iter()
+                .any(|(name, value)| { *name == "instId" && value == "BTC-USDT" })
+        );
         drop(calls);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();

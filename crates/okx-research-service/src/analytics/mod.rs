@@ -1277,7 +1277,9 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         });
     }
     let name = serde_json::to_value(section).expect("capability section serializes");
-    let key = name.as_str().expect("capability section is a snake_case name");
+    let key = name
+        .as_str()
+        .expect("capability section is a snake_case name");
     let descriptor = if section == Section::PinDataset {
         json!({
             "action":"pin_dataset",

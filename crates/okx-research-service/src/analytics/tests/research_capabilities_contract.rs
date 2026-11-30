@@ -10,9 +10,17 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["section_count"], 23);
     let names = overview["sections"].as_array().unwrap();
     let overview_bytes = serde_json::to_vec(&overview).unwrap();
-    assert!(overview_bytes.len() <= 2_000, "overview has {} bytes", overview_bytes.len());
+    assert!(
+        overview_bytes.len() <= 2_000,
+        "overview has {} bytes",
+        overview_bytes.len()
+    );
     assert!(names.iter().any(|value| value == "pin_dataset"));
-    assert!(names.iter().any(|value| value == "portfolio_anchor_transfer"));
+    assert!(
+        names
+            .iter()
+            .any(|value| value == "portfolio_anchor_transfer")
+    );
     assert!(names.iter().any(|value| value == "economics"));
 
     let legacy = research_capabilities();
@@ -24,9 +32,16 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         assert_eq!(response["trading_authority"], false);
         assert!(!response["descriptor"].is_null(), "missing section: {name}");
         let bytes = serde_json::to_vec(&response).unwrap();
-        assert!(bytes.len() <= 4_000, "section {name} has {} bytes", bytes.len());
+        assert!(
+            bytes.len() <= 4_000,
+            "section {name} has {} bytes",
+            bytes.len()
+        );
         if section == Section::PinDataset {
-            assert_eq!(response["descriptor"]["artifact_schema"], pinned_dataset::DATASET_SCHEMA);
+            assert_eq!(
+                response["descriptor"]["artifact_schema"],
+                pinned_dataset::DATASET_SCHEMA
+            );
         } else {
             assert_eq!(response["descriptor"], legacy[name.as_str().unwrap()]);
         }

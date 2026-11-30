@@ -143,14 +143,14 @@ impl Sources {
                                 Ok(n)
                             };
                             let next = Bar {
-                                    time: t,
-                                    open: num(&r.open)?,
-                                    high: num(&r.high)?,
-                                    low: num(&r.low)?,
-                                    close: num(&r.close)?,
-                                    volume: num(&r.volume)?,
-                                    funding_rate: None,
-                                };
+                                time: t,
+                                open: num(&r.open)?,
+                                high: num(&r.high)?,
+                                low: num(&r.low)?,
+                                close: num(&r.close)?,
+                                volume: num(&r.volume)?,
+                                funding_rate: None,
+                            };
                             match rows.entry(t) {
                                 std::collections::btree_map::Entry::Vacant(entry) => {
                                     entry.insert(next);

@@ -643,8 +643,7 @@ impl AnalyticsService {
             ResearchRequest::PinDataset {
                 idempotency_key, ..
             }
-            |
-            ResearchRequest::Backtest {
+            | ResearchRequest::Backtest {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphBacktest {

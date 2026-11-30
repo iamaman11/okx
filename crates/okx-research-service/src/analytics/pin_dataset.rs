@@ -100,11 +100,19 @@ pub(super) fn result_page(
     }
 }
 
-fn exact_closed_grid(bars: &[Bar], timeframe_ms: u64, start_ms: u64, end_ms: u64) -> Result<(), String> {
+fn exact_closed_grid(
+    bars: &[Bar],
+    timeframe_ms: u64,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<(), String> {
     let expected = (end_ms - start_ms) / timeframe_ms;
     if bars.len() as u64 != expected
         || bars.first().map(|bar| bar.time) != Some(start_ms)
-        || bars.last().and_then(|bar| bar.time.checked_add(timeframe_ms)) != Some(end_ms)
+        || bars
+            .last()
+            .and_then(|bar| bar.time.checked_add(timeframe_ms))
+            != Some(end_ms)
     {
         return Err("PIN_DATASET_INCOMPLETE_GRID".into());
     }
@@ -159,9 +167,8 @@ impl AnalyticsService {
             .map_err(|_| "research.pin_dataset.instrument:SPOT_REQUIRED")?;
         // A confirmed flag alone does not certify the close time of the next
         // in-flight native bar: always enforce a completed right boundary.
-        let last_closed_boundary = jiff::Timestamp::now().as_millisecond().max(0) as u64
-            / timeframe_ms
-            * timeframe_ms;
+        let last_closed_boundary =
+            jiff::Timestamp::now().as_millisecond().max(0) as u64 / timeframe_ms * timeframe_ms;
         if end_ms > last_closed_boundary {
             return Err("research.pin_dataset.range:NOT_CLOSED".into());
         }
@@ -285,12 +292,21 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000).is_ok());
         bars[10].time += 60_000;
-        assert_eq!(exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000), Err("PIN_DATASET_INCOMPLETE_GRID".into()));
+        assert_eq!(
+            exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000),
+            Err("PIN_DATASET_INCOMPLETE_GRID".into())
+        );
         bars[10].time -= 60_000;
         bars[10].low = 110.0;
-        assert_eq!(exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000), Err("PIN_DATASET_INVALID_OHLCV".into()));
+        assert_eq!(
+            exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000),
+            Err("PIN_DATASET_INVALID_OHLCV".into())
+        );
         bars[10].low = 99.0;
         bars[10].funding_rate = Some(0.0);
-        assert_eq!(exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000), Err("PIN_DATASET_INVALID_OHLCV".into()));
+        assert_eq!(
+            exact_closed_grid(&bars, 60_000, 60_000, 31 * 60_000),
+            Err("PIN_DATASET_INVALID_OHLCV".into())
+        );
     }
 }

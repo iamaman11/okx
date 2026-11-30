@@ -1101,15 +1101,15 @@ impl ResearchRequest {
             || quote.is_empty()
             || parts.next().is_some()
             || ![base, quote].iter().all(|part| {
-                part.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                part.bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
             })
         {
             return Err(format!("{SCOPE}.instrument:SPOT_REQUIRED"));
         }
         if !matches!(
             *timeframe_ms,
-            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000
-                | 14_400_000 | 86_400_000
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
         ) {
             return Err(format!("{SCOPE}.timeframe_ms:UNSUPPORTED"));
         }
@@ -3344,18 +3344,23 @@ mod batch_tests {
         assert!(matches!(r, ResearchRequest::Capabilities { section: None }));
         assert!(r.valid());
         let overview: ResearchRequest =
-            serde_json::from_str(r#"{"action":"capabilities","section":"overview"}"#)
-                .unwrap();
-        assert!(matches!(overview, ResearchRequest::Capabilities {
-            section: Some(ResearchCapabilitySection::Overview)
-        }));
+            serde_json::from_str(r#"{"action":"capabilities","section":"overview"}"#).unwrap();
+        assert!(matches!(
+            overview,
+            ResearchRequest::Capabilities {
+                section: Some(ResearchCapabilitySection::Overview)
+            }
+        ));
         let detailed: ResearchRequest = serde_json::from_str(
             r#"{"action":"capabilities","section":"portfolio_anchor_transfer"}"#,
         )
         .unwrap();
-        assert!(matches!(detailed, ResearchRequest::Capabilities {
-            section: Some(ResearchCapabilitySection::PortfolioAnchorTransfer)
-        }));
+        assert!(matches!(
+            detailed,
+            ResearchRequest::Capabilities {
+                section: Some(ResearchCapabilitySection::PortfolioAnchorTransfer)
+            }
+        ));
         for malformed in [
             r#"{"action":"capabilities","section":"unknown"}"#,
             r#"{"action":"capabilities","section":42}"#,
