@@ -6,10 +6,13 @@ two-instrument portfolio and frozen transfer contracts remain in
 [`research-portfolio-validation.md`](research-portfolio-validation.md) and
 [`research-portfolio-anchor-transfer.md`](research-portfolio-anchor-transfer.md).
 
-**Acceptance status: implementation in progress; CI, Windows installation,
-Edge live and physical canary are not yet attested.** Do not interpret this
-contract document as a publication, production readiness or proof of
-historical profitability.
+**Acceptance status: P1-C3 CODE, Research-only Windows CI, CONTROL installation,
+Edge and authenticated physical canary PASS on 2026-11-30.** See the
+[exact-tree CI](https://github.com/iamaman11/okx/actions/runs/46337314646),
+[Research-only CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7266565922),
+[Edge deployment](https://github.com/iamaman11/okx/actions/runs/46337884486) and
+[physical proof](https://github.com/iamaman11/okx/issues/537#issuecomment-7266621762).
+This is **not** proof of historical profitability or actual venue execution.
 
 ## User operation
 

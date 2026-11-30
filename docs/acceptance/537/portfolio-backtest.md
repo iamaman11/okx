@@ -11,7 +11,7 @@ account, change Engine/RiskBook, or touch Engine's financial SQLite.
 | `research.portfolio_backtest` | **PASS** [#717](https://github.com/iamaman11/okx/pull/717) | **PASS** [#46316568603](https://github.com/iamaman11/okx/actions/runs/46316568603) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7263570866) | **PASS** [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46317261904) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_backtest` with P1-C1 `validation` | **PASS** [#719](https://github.com/iamaman11/okx/pull/719), [#720](https://github.com/iamaman11/okx/pull/720) | **PASS** [#46324606637](https://github.com/iamaman11/okx/actions/runs/46324606637) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7264707660) | **PASS** [guarded Edge](https://github.com/iamaman11/okx/actions/runs/46325128277) and authenticated multi-fold canaries | **PASS** Engine PID/executable SHA unchanged |
 | `research.portfolio_anchor_transfer` | **PASS** [#722](https://github.com/iamaman11/okx/pull/722) | **PASS** [#46328588925](https://github.com/iamaman11/okx/actions/runs/46328588925) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7265299753) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46329147574) and authenticated canary | **PASS** Engine PID/executable SHA unchanged |
-| `research.pin_dataset` | **IN PROGRESS** P1-C3 intake and bounded capability discovery | **PENDING** exact new HEAD CI | **PENDING** | **PENDING** authenticated source-to-portfolio canary | **PENDING** independent Engine identity |
+| `research.pin_dataset` | **PASS** [#724](https://github.com/iamaman11/okx/pull/724), baseline [#725](https://github.com/iamaman11/okx/pull/725) | **PASS** [#46337314646](https://github.com/iamaman11/okx/actions/runs/46337314646) | **PASS** [CONTROL receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7266565922) | **PASS** [Edge deploy](https://github.com/iamaman11/okx/actions/runs/46337884486), source-to-portfolio canary | **PASS** independent Engine PID/SHA unchanged |
 
 The first row refers to the **exact accepted P1-B1 source tree**
 `fed1e27cae16fb18ecea1867359d075f45d1549d`, merged in `main` as
@@ -428,8 +428,26 @@ publication timing remains unverified even when OKX reports each candle
 as closed. See [`docs/research-pinned-dataset-intake.md`](../../research-pinned-dataset-intake.md)
 for the strict input, resource, lineage and required test contract.
 
-**Evidence is pending:** this stage requires its own exact-head Ready CI,
-Windows Research-only installation, guarded Edge deployment and authenticated
-source-to-portfolio canary before any matrix cell may read PASS. No older
-P1-B1/P1-C1/P1-C2 receipt is sufficient for those new source-publication
-claims.
+**P1-C3 accepted on 2026-11-30** with its own evidence, independently of
+P1-B1/P1-C1/P1-C2. The [exact-tree Ready CI](https://github.com/iamaman11/okx/actions/runs/46337314646)
+passed in **4m01s** (under the hard five-minute limit), including independent
+Windows Research, IPC, Clippy and component jobs. PR [#724](https://github.com/iamaman11/okx/pull/724)
+merged as `7f609a23665d7de3410d7b3ad0b935b01284c7d4` with verified
+source tree `6777df313a23bb39c2dc268435a7752f43237566`.
+[CONTROL](https://github.com/iamaman11/okx/issues/12#issuecomment-7266565922)
+installed only Research; [Edge deployment](https://github.com/iamaman11/okx/actions/runs/46337884486)
+passed. Authenticated live `pin_dataset` independently reproduced 58 closed
+BTC-USDT and ETH-USDT bars with the exact prior source manifest IDs
+`sha256:43d39630…` and `sha256:5936bc3e…`. Both exports rehashed the pages;
+repeating the same idempotency key reused the original Research job.
+
+The subsequent portfolio job produced two modelled next-open buys in each of
+train and OOS; its full export verified both source checksums and **semantic
+reexecution of two ledger windows**. Independent decimal arithmetic reproduced
+train and OOS cash balances exactly. Windows process readback before and after
+the canary proved Engine PID `13048` and binary SHA-256
+`1afb9370c64d2b2db68fe6aeebddcdfdb55a653e3f52e65ea2420e0750d06031`
+unchanged. Full job IDs, manifests, cashflow equalities, CONTROL receipts and
+quality caveats are retained in the [P1-C3 physical evidence](https://github.com/iamaman11/okx/issues/537#issuecomment-7266621762).
+Publication time, historical fee schedules and venue execution remain
+**unverified**, and the model has no real-order authority.
