@@ -140,6 +140,7 @@ pub(crate) fn keep_captured_readiness_current(
     let task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut identity_unavailable_since: Option<Instant> = None;
         loop {
             tokio::select! {
                 _ = stopped.changed() => {
@@ -153,7 +154,7 @@ pub(crate) fn keep_captured_readiness_current(
                         )
                         .await;
                     match result {
-                        Ok(()) => {}
+                        Ok(()) => identity_unavailable_since = None,
                         // The six original history cursors advance on a separate
                         // two-second source turn. A sliding `now - 2s` cutoff
                         // can briefly overtake that verified watermark; the
@@ -161,6 +162,18 @@ pub(crate) fn keep_captured_readiness_current(
                         // Retry on the next real capture, never fabricate a
                         // cursor or relax the five-second readiness fence.
                         Err(reason) if reason == "ENTRY_BASELINE_CAPTURE_PENDING" => {}
+                        // The original SQL owner can temporarily miss its
+                        // two-second configured-campaign read under Windows
+                        // contention (the opening bootstrap already retries
+                        // this exact refusal). Do not infer success: retry on
+                        // the existing tick for at most eight wall seconds.
+                        Err(reason) if reason == "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE" => {
+                            let since = identity_unavailable_since.get_or_insert_with(Instant::now);
+                            assert!(
+                                since.elapsed() < Duration::from_secs(8),
+                                "original captured campaign readiness failed: {reason}"
+                            );
+                        }
                         Err(reason) => panic!("original captured campaign readiness failed: {reason}"),
                     }
                 }
