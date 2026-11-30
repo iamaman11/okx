@@ -20,19 +20,6 @@ use std::sync::{Arc, atomic::Ordering};
 pub(super) const ROOT_SCHEMA: &str = "okx.research.joint-gate-spot-portfolio/v1";
 const BAD_ROOT: &str = "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID";
 
-/// The full semantic Export must hold the same heavy/RAM permit as a job.
-pub(super) fn is_joint_gate_portfolio_job(
-    service: &AnalyticsService,
-    job_id: &str,
-) -> Result<bool, String> {
-    let job = service.jobs.get(job_id)?;
-    let Some(root_id) = job.artifact.as_deref() else {
-        return Ok(false);
-    };
-    let root: Value = read_verified_result(&service.artifacts, root_id)?;
-    Ok(root["kind"] == "joint_gate_portfolio_backtest")
-}
-
 fn provenance(request: &ResearchRequest) -> Result<Value, String> {
     let ResearchRequest::JointGatePortfolioBacktest {
         gate,

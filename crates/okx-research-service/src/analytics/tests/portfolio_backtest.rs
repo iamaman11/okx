@@ -428,3 +428,332 @@ async fn retention_preserves_both_port_sources_and_full_export_across_restart() 
     drop(restarted);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn queued_export_rechecks_retained_job_only_after_shared_heavy_admission() {
+    let (root, service) = artifact_job_fixtures::service();
+    // No replay is needed: a terminal SQL tombstone must be observed before
+    // inspecting even a malformed immutable portfolio root. Otherwise a
+    // preloaded snapshot could be projected after retention retired its job.
+    let (artifact, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"portfolio_backtest","fixture":"expired-during-queue"}))
+        .unwrap();
+    let (job, _, _) = service
+        .jobs
+        .enqueue("portfolio-export-queue-expired".into(), "9".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+        .unwrap();
+    let held = service.heavy.clone().acquire_many_owned(2).await.unwrap();
+    let mut queued = Box::pin(service.research(ResearchRequest::Result {
+        job_id: job.id.clone(),
+        cursor: None,
+        limit: 8,
+        view: ResearchResultView::Export,
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut queued)
+            .await
+            .is_err(),
+        "Export must wait for the existing heavy gate"
+    );
+    service
+        .jobs
+        .expire_terminal_artifact(&job.id, &artifact)
+        .unwrap();
+    assert!(service.jobs.get(&job.id).unwrap().artifact.is_none());
+    drop(held);
+    let rejected = tokio::time::timeout(Duration::from_secs(5), queued)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(rejected, "RESULT_EXPIRED");
+    assert!(service.artifacts.read_evidence(&artifact).is_ok());
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn ordinary_export_waits_for_shared_admission_and_cancelled_waiter_leaks_no_permits() {
+    let (root, service) = artifact_job_fixtures::service();
+    let (artifact, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"legacy_simple_result"}))
+        .unwrap();
+    let (job, _, _) = service
+        .jobs
+        .enqueue("ordinary-export-shared-gate".into(), "7".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(&job.id, jobs::State::Completed, Some(artifact), None)
+        .unwrap();
+    let held = service.heavy.clone().acquire_many_owned(2).await.unwrap();
+    let mut queued = Box::pin(service.research(ResearchRequest::Result {
+        job_id: job.id.clone(),
+        cursor: None,
+        limit: 8,
+        view: ResearchResultView::Export,
+    }));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut queued)
+            .await
+            .is_err(),
+        "even ordinary Export must wait before decoding its immutable root"
+    );
+    // Cancel a caller that never obtained either permit. Its cancellation
+    // cannot leave the shared Research queue smaller for subsequent jobs.
+    drop(queued);
+    drop(held);
+    assert_eq!(service.heavy.available_permits(), 2);
+    assert_eq!(
+        service.research_memory.available_permits(),
+        budget::MEMORY_TOTAL_MIB as usize
+    );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
+    use super::result::ResultKind;
+
+    let (root, service) = artifact_job_fixtures::service();
+    // A wrapper may point to a different execution kind. Always reserve the
+    // stronger verified kind; no leaf can turn a heavy Export into a cheap
+    // generic export just because its root has an unfamiliar wrapper kind.
+    for (index, root_kind, leaf_kind, expected, mib) in [
+        (
+            1,
+            "research_wrapper",
+            "portfolio_validation",
+            ResultKind::PortfolioValidation,
+            2304,
+        ),
+        (
+            2,
+            "portfolio_backtest",
+            "portfolio_anchor_transfer",
+            ResultKind::PortfolioAnchorTransfer,
+            3072,
+        ),
+        (
+            3,
+            "portfolio_validation",
+            "research_wrapper",
+            ResultKind::PortfolioValidation,
+            2304,
+        ),
+        (
+            4,
+            "joint_gate_portfolio_backtest",
+            "research_wrapper",
+            ResultKind::JointGatePortfolioBacktest,
+            256,
+        ),
+        (
+            5,
+            "research_wrapper",
+            "research_wrapper",
+            ResultKind::Other,
+            256,
+        ),
+    ] {
+        let (leaf_id, _) = service
+            .artifacts
+            .publish_evidence(&json!({"kind":leaf_kind,"fixture":index}))
+            .unwrap();
+        let (root_id, _) = service
+            .artifacts
+            .publish_evidence(&json!({"kind":root_kind,"result_artifact":leaf_id}))
+            .unwrap();
+        let (job, _, _) = service
+            .jobs
+            .enqueue(format!("export-prepared-{index}"), format!("{index:064x}"))
+            .unwrap();
+        service
+            .jobs
+            .update(&job.id, jobs::State::Completed, Some(root_id.clone()), None)
+            .unwrap();
+        let prepared = service
+            .prepare_result(&job.id, ResearchResultView::Export, None)
+            .unwrap();
+        assert_eq!(prepared.kind, expected);
+        assert_eq!(prepared.kind.export_mib(), mib);
+        assert_eq!(prepared.root_id, root_id);
+        assert_eq!(prepared.leaf_id, leaf_id);
+        assert_eq!(prepared.value["kind"], leaf_kind);
+    }
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn prepared_instrument_export_classifies_verified_selected_leaf() {
+    use super::result::ResultKind;
+
+    let (root, service) = artifact_job_fixtures::service();
+    let (child, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"portfolio_anchor_transfer"}))
+        .unwrap();
+    let (manifest, _) = service
+        .artifacts
+        .publish_evidence(&json!({
+            "kind":"research_batch",
+            "instruments":[{"index":0,"artifact":child}]
+        }))
+        .unwrap();
+    let (job, _, _) = service
+        .jobs
+        .enqueue("export-selected-leaf-admission".into(), "8".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(&job.id, jobs::State::Completed, Some(manifest), None)
+        .unwrap();
+    let selected = service
+        .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:0"))
+        .unwrap();
+    assert_eq!(selected.kind, ResultKind::PortfolioAnchorTransfer);
+    assert_eq!(selected.kind.export_mib(), 3072);
+    assert_eq!(
+        service
+            .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:1"))
+            .err()
+            .as_deref(),
+        Some("INVALID_CURSOR")
+    );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn export_rejects_oversized_verified_root_or_wrapper_leaf_before_replay() {
+    let (root, service) = artifact_job_fixtures::service();
+    // A correctly hashed file can still be too large to materialize in the
+    // small 256-MiB admission phase. Bound root and leaf independently.
+    let (oversized, _) = service
+        .artifacts
+        .publish_evidence(&json!({
+            "kind":"portfolio_validation",
+            "padding":"x".repeat(8 * 1024 * 1024)
+        }))
+        .unwrap();
+    let (wrapper, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"research_wrapper","result_artifact":oversized}))
+        .unwrap();
+    for (index, artifact) in [oversized, wrapper].into_iter().enumerate() {
+        let (job, _, _) = service
+            .jobs
+            .enqueue(
+                format!("oversized-export-{index}"),
+                format!("{:064x}", index + 20),
+            )
+            .unwrap();
+        service
+            .jobs
+            .update(&job.id, jobs::State::Completed, Some(artifact), None)
+            .unwrap();
+        assert_eq!(
+            service
+                .prepare_result(&job.id, ResearchResultView::Export, None)
+                .err()
+                .as_deref(),
+            Some("RESULT_MANIFEST_TOO_LARGE")
+        );
+        assert_eq!(
+            service
+                .research(ResearchRequest::Result {
+                    job_id: job.id,
+                    cursor: None,
+                    limit: 8,
+                    view: ResearchResultView::Export,
+                })
+                .await
+                .unwrap_err(),
+            "RESULT_MANIFEST_TOO_LARGE"
+        );
+    }
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn export_memory_upgrade_revalidates_job_after_retention_while_waiting() {
+    let (root, service) = artifact_job_fixtures::service();
+    let (leaf, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"portfolio_validation","fixture":"upgrade-wait"}))
+        .unwrap();
+    let (artifact, _) = service
+        .artifacts
+        .publish_evidence(&json!({"kind":"research_wrapper","result_artifact":leaf}))
+        .unwrap();
+    let (job, _, _) = service
+        .jobs
+        .enqueue("export-upgrade-retired-while-queued".into(), "6".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(&job.id, jobs::State::Completed, Some(artifact.clone()), None)
+        .unwrap();
+
+    // Leave exactly the generic Export reservation free. The request must
+    // inspect the verified wrapper+leaf under 256 MiB, retain its heavy slot,
+    // then wait to extend to the validation replay's required 2304 MiB.
+    let reserved_elsewhere = service
+        .research_memory
+        .clone()
+        .acquire_many_owned(budget::MEMORY_TOTAL_MIB - 256)
+        .await
+        .unwrap();
+    let caller = service.clone();
+    let job_id = job.id.clone();
+    let inflight = tokio::spawn(async move {
+        caller
+            .research(ResearchRequest::Result {
+                job_id,
+                cursor: None,
+                limit: 8,
+                view: ResearchResultView::Export,
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if service.heavy.available_permits() == 1
+                && service.research_memory.available_permits() == 0
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!inflight.is_finished(), "validation upgrade must wait for memory");
+
+    service
+        .jobs
+        .expire_terminal_artifact(&job.id, &artifact)
+        .unwrap();
+    drop(reserved_elsewhere);
+    let denial = tokio::time::timeout(Duration::from_secs(5), inflight)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(denial, "RESULT_EXPIRED");
+    assert_eq!(service.heavy.available_permits(), 2);
+    assert_eq!(
+        service.research_memory.available_permits(),
+        budget::MEMORY_TOTAL_MIB as usize
+    );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}

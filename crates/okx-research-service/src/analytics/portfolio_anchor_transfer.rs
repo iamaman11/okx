@@ -43,15 +43,6 @@ pub(super) struct TransferComputed {
     pub target_evidence: Vec<Value>,
 }
 
-pub(super) fn is_transfer_job(service: &AnalyticsService, job_id: &str) -> Result<bool, String> {
-    let job = service.jobs.get(job_id)?;
-    let Some(root_id) = job.artifact.as_deref() else {
-        return Ok(false);
-    };
-    let root: Value = read_verified_result(&service.artifacts, root_id)?;
-    Ok(root["kind"] == "portfolio_anchor_transfer")
-}
-
 fn bad_anchor() -> String {
     "PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_INVALID".into()
 }
