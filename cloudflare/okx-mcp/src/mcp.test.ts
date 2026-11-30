@@ -428,6 +428,22 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
   status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
  ['native success missing result',id=>({schema:'okx.agent.response/v1',request_id:id,
   status:'completed',quality:'FRESH',warnings:[]})],
+ // A native failure code is an ASCII, upper-case, bounded identifier, never
+ // a raw exception, secret, path, terminal control sequence or Unicode text.
+ ...[
+  ['raw exception','Error: private credential secret_engine_token'],
+  ['absolute path','/srv/private/token-store/engine-secret.json'],
+  ['oversized code','SECRET_ENGINE_TOKEN'.repeat(8192)],
+  ['empty code',''],
+  ['terminal escape','ORDER_FAILED\u001b[31msecret'],
+  ['Unicode code','РУССКИЙ_ОТКАЗ'],
+  ['embedded newline','ACCOUNT_UNAVAILABLE\nprivate'],
+ ].map(([label,code])=>[label,(id:string)=>({schema:'okx.agent.response/v1',request_id:id,
+    status:'rejected',result:null,quality:'NOT_READY',warnings:[],
+    failure:{code,message:'private diagnostic secret_engine_token',retryable:true}})] as
+    [string,(id:string)=>unknown]),
+ ['non-boolean native retry',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'rejected',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',retryable:'false'}})],
  ['private direct reason',()=>({schema:'okx.direct-transport.result/v1',status:'FAILED',
   reason:'Bearer private credential not for public logs',retryable:false})],
 ];
@@ -448,10 +464,18 @@ for(const [label,makeReply] of invalidDoReplies){
      projected.request_id!==sentId||projected.data!==null||projected.retryable!==false||
      projected.reason_code!==(mutation?'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN':'INVALID_RUNTIME_RESULT')||
      projected.scope!==scope||projected.next_action!==nextAction||
-     JSON.stringify(projected).includes('private credential'))
+     /private credential|secret_engine_token|token-store|\u001b|РУССКИЙ|ORDER_FAILED/.test(JSON.stringify(projected)))
    throw Error(`malformed /dispatch response became trusted: ${label} ${tool}: ${JSON.stringify(projected)}`);
  }
 }
+const directUnsafeNative=projectNativeResponse({schema:'okx.agent.response/v1',
+ request_id:'req_unsafe_native',status:'rejected',result:null,
+ failure:{code:'Error: /srv/private/secret_engine_token',
+  message:'private diagnostic secret_engine_token',retryable:true}});
+if(directUnsafeNative.status!=='failed'||directUnsafeNative.reason_code!=='INVALID_NATIVE_ENVELOPE'||
+ directUnsafeNative.retryable!==false||directUnsafeNative.data!==null||
+ JSON.stringify(directUnsafeNative).includes('secret_engine_token'))
+ throw Error('direct native projection exposed an untyped secret-bearing failure code');
 for(const [label,makeReply,expectedStatus,expectedReason] of [
  ['matched native',id=>({schema:'okx.agent.response/v1',request_id:id,
   status:'completed',quality:'FRESH',warnings:[],result:{marker:'native_ok'}}),'completed',undefined],
@@ -1540,6 +1564,15 @@ if(nativeNotFound.status!=='rejected'||nativeNotFound.reason_code!=='JOB_NOT_FOU
  nativeNotFound.data!==null||nativeNotFound.retryable!==false||
  !nativeNotFound.request_id.startsWith('req_mcp_'))throw Error('DO wrapped JOB_NOT_FOUND code lost');
 console.log('native_failure_code_passthrough PASS');
+
+// Research publishes exactly this colon-bearing rank limit by contract. Do
+// not broaden the exception to arbitrary free-form error strings.
+const nativeGlobalRankLimit=await mcpResponse('research',{action:'status',job_id:'missing_job_398'},
+ {status:'completed',data:rawFailure('GLOBAL_RANK_UNIVERSE_LIMIT:512')});
+if(nativeGlobalRankLimit.status!=='rejected'||
+ nativeGlobalRankLimit.reason_code!=='GLOBAL_RANK_UNIVERSE_LIMIT:512'||
+ nativeGlobalRankLimit.data!==null||nativeGlobalRankLimit.retryable!==false)
+ throw Error('bounded Research universe limit code must survive native projection');
 
 const previewFixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='preview')!;
 const nativeNotional=await mcpResponse('trade',previewFixture.positive,

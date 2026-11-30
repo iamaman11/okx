@@ -151,6 +151,168 @@ fn rejection(response: AgentResponse, code: &str) {
     assert_eq!(response.failure.unwrap().code, code);
 }
 
+#[test]
+fn native_owner_details_never_escape_agent_failure() {
+    // All of these strings may arise from owner, storage, OS or upstream
+    // errors. An uppercase-looking token is not proof of a published code.
+    let secret = "private-key-DO-NOT-PUBLISH";
+    for raw in [
+        format!("account token {secret}"),
+        format!("SECRET_{secret}_FAILURE"),
+        "PRIVATE_ACCESS_TOKEN_ABC123".into(),
+        format!("/var/lib/okx/{secret}/finance.sqlite: Permission denied"),
+        format!(r"C:\Users\trader\{secret}\finance.sqlite: Access is denied"),
+        format!("INVALID_COMMAND: {secret}"),
+        format!(" {secret} INVALID_COMMAND"),
+        format!("MARKET_SOURCE_RETRYABLE\n{secret}"),
+        format!("read failed; OKX rate/backpressure defer: {secret}"),
+        format!("{secret}\r\nX-Injection: true\u{001b}[31m"),
+        format!("{}-{secret}", "X".repeat(16_384)),
+    ] {
+        let reply = response("owner-boundary-secret-test", Err(raw.clone()));
+        assert_eq!(reply.status, AgentResponseStatus::Rejected);
+        assert_eq!(reply.quality, DataQuality::NotReady);
+        assert!(reply.result.is_none());
+        let failure = reply.failure.as_ref().unwrap();
+        assert_eq!(failure.code, "OWNER_FAILURE", "raw error: {raw}");
+        assert_eq!(failure.message, "OWNER_FAILURE", "raw error: {raw}");
+        assert!(!failure.retryable, "raw error: {raw}");
+        let wire = serde_json::to_string(&reply).unwrap();
+        assert!(
+            !wire.contains(secret),
+            "private text escaped into the reply"
+        );
+        assert!(!wire.contains("X-Injection"));
+    }
+}
+
+#[test]
+fn public_agent_failures_only_use_exact_stable_codes() {
+    for code in [
+        "INVALID_COMMAND",
+        "EXPLICIT_ACCOUNT_REQUIRED",
+        "RESEARCH_OWNER_REQUIRED",
+        "ACCOUNT_UNAVAILABLE",
+        "WAITING_ACCOUNT_EVIDENCE",
+        "ACCOUNT_SOURCE_TIME_INVALID",
+        "FINANCE_INSTALLATION_NOT_INITIALIZED",
+        "FINANCE_FILE_FORMAT_UNKNOWN",
+        "INVALID_CURSOR",
+        "IDEMPOTENCY_CONFLICT",
+        "POST_FENCE_OUTCOME_UNKNOWN_NO_POST",
+        "NATIVE_QUEUE_FULL",
+        "NATIVE_DIAGNOSTICS_BUSY",
+        "INSTANCE_REVISION_CONFLICT",
+        "STRATEGY_CONFIGURATION_DIGEST_MISMATCH",
+        "STRATEGY_UPDATE_REQUIRES_STOPPED",
+        "CAPITAL_AUTHORITY_REVISION_MISMATCH",
+    ] {
+        let reply = response("stable-code-test", Err(code.to_string()));
+        let failure = reply.failure.unwrap();
+        assert_eq!(failure.code, code);
+        assert_eq!(failure.message, code);
+        assert!(!failure.retryable, "financial actions must not auto-retry");
+    }
+
+    // The fixed producer prefix is recognized, but its internal details are
+    // stripped; an embedded similar phrase is not classified as retryable.
+    let secret = "private-key-DO-NOT-PUBLISH";
+    let deferred = response(
+        "rate-boundary-test",
+        Err(format!("OKX rate/backpressure defer: {secret}")),
+    );
+    let failure = deferred.failure.unwrap();
+    assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
+    assert_eq!(failure.message, "MARKET_SOURCE_RETRYABLE");
+    assert!(failure.retryable);
+    assert!(!failure.message.contains(secret));
+
+    let wrapped_deferred = response(
+        "wrapped-rate-boundary-test",
+        Err(format!(
+            "public OKX market API error: OKX rate/backpressure defer: {secret}"
+        )),
+    );
+    let failure = wrapped_deferred.failure.unwrap();
+    assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
+    assert_eq!(failure.message, "MARKET_SOURCE_RETRYABLE");
+    assert!(failure.retryable);
+
+    let wrapped_fixed = response(
+        "wrapped-owner-code-test",
+        Err("native financial evidence capture task failed: ACCOUNT_IDENTITY_MISMATCH".into()),
+    );
+    let failure = wrapped_fixed.failure.unwrap();
+    assert_eq!(failure.code, "ACCOUNT_IDENTITY_MISMATCH");
+    assert!(!failure.retryable);
+
+    let wrapped_unknown = response(
+        "wrapped-owner-secret-test",
+        Err(format!(
+            "native financial evidence capture task failed: {secret}"
+        )),
+    );
+    let failure = wrapped_unknown.failure.unwrap();
+    assert_eq!(failure.code, "OWNER_FAILURE");
+    assert_eq!(failure.message, "OWNER_FAILURE");
+    assert!(!failure.retryable);
+
+    let catalog_pending = response(
+        "operation-recovery-boundary-test",
+        Err(format!(
+            "ACCOUNT_CONNECTION_CATALOG_PUBLICATION_PENDING_RETRY_SAME_OPERATION: /secret/{secret}"
+        )),
+    );
+    let failure = catalog_pending.failure.unwrap();
+    assert_eq!(
+        failure.code,
+        "ACCOUNT_CONNECTION_CATALOG_PUBLICATION_PENDING_RETRY_SAME_OPERATION"
+    );
+    assert_eq!(failure.message, failure.code);
+    assert!(
+        !failure.retryable,
+        "only the same operator-provided identity may be retried"
+    );
+
+    // StoreError::Sql/Io includes unbounded platform detail. Preserve only
+    // the known class, and never suggest retrying a financial mutation.
+    let storage = response(
+        "storage-boundary-test",
+        Err(format!(
+            "ACCOUNT_STORAGE_UNAVAILABLE: /secret/{secret}/finance.sqlite"
+        )),
+    );
+    let failure = storage.failure.unwrap();
+    assert_eq!(failure.code, "ACCOUNT_STORAGE_UNAVAILABLE");
+    assert_eq!(failure.message, "ACCOUNT_STORAGE_UNAVAILABLE");
+    assert!(!failure.retryable);
+}
+
+#[test]
+fn rate_deferral_never_marks_a_financial_mutation_retryable() {
+    let deferred = Err("OKX rate/backpressure defer: owner detail never forwarded".to_string());
+    let account_connection = AgentOperation::ConnectAccount {
+        credential_ref: "secret-ref".into(),
+        alias: "operator".into(),
+        operation_id: "test-operation-123".into(),
+        request_digest: "a".repeat(64),
+    };
+    let mutating =
+        response_for_operation("mutation-no-retry", deferred.clone(), &account_connection);
+    let failure = mutating.failure.unwrap();
+    assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
+    assert!(
+        !failure.retryable,
+        "a write cannot be resubmitted from a deferral"
+    );
+
+    let readonly =
+        response_for_operation("read-deferral", deferred, &AgentOperation::MailboxTelemetry);
+    let failure = readonly.failure.unwrap();
+    assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
+    assert!(failure.retryable);
+}
+
 #[tokio::test]
 async fn trading_and_strategy_requests_reach_finance_owner_not_research_fallback() {
     use okx_ipc_contracts::trading::{StrategyRequest, TradeRequest};
@@ -487,18 +649,51 @@ async fn account_summary_checks_account_and_source_at_public_boundary() {
         "ACCOUNT_SOURCE_TIME_INVALID",
     );
     snapshot.source_received_at = Timestamp::now().to_string();
+    // Exercise the public wire shape with present/absent optional amounts and
+    // more currency rows than the documented bounded projection exposes.
+    snapshot.balance.initial_margin_requirement_usd = Some("1.250".into());
+    snapshot.balance.notional_usd = None;
+    let detail = snapshot.balance.details.first().cloned().unwrap();
+    snapshot.balance.details = (0..17)
+        .map(|i| {
+            let mut detail = detail.clone();
+            detail.currency = format!("TEST{i:02}");
+            if i == 0 {
+                detail.available_equity = None;
+            }
+            detail
+        })
+        .collect();
     *owner.latest_snapshot.write().await = Some(snapshot.clone());
     let response = fixture
         .request(AgentOperation::AccountSummary, Some(&config.alias))
         .await;
     assert_eq!(response.status, AgentResponseStatus::Completed);
+    response.validate().unwrap();
     let result = response.result.unwrap();
-    assert_eq!(result["account"], config.account_key.wire());
-    assert_eq!(result["source_received_at"], snapshot.source_received_at);
     assert_eq!(
-        result["total_equity_usd"],
-        json!(original.balance.total_equity_usd)
+        result,
+        json!({
+            "account": config.account_key.wire(),
+            "source_received_at": snapshot.source_received_at,
+            "total_equity_usd": snapshot.balance.total_equity_usd,
+            "initial_margin_usd": snapshot.balance.initial_margin_requirement_usd,
+            "notional_usd": snapshot.balance.notional_usd,
+            "position_count": snapshot.positions.len(),
+            "pending_order_count": snapshot.pending_orders.len(),
+            "currencies": snapshot.balance.details.iter().take(16).map(|d| json!({
+                "currency": d.currency,
+                "equity": d.equity,
+                "available": d.available_equity
+            })).collect::<Vec<_>>()
+        })
     );
+    assert_eq!(result["currencies"].as_array().unwrap().len(), 16);
+    assert_eq!(result["currencies"][0]["currency"], "TEST00");
+    assert!(result["currencies"][0]["available"].is_null());
+    assert_eq!(result["initial_margin_usd"], "1.250");
+    assert!(result["notional_usd"].is_null());
+    assert!(result["position_count"].is_number());
     assert_eq!(fixture.network.0.load(Ordering::Relaxed), 0);
     assert!(
         fixture
