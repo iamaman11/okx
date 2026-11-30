@@ -29,6 +29,8 @@ function validStrategies(v:unknown,accountCap:string):v is StrategyLimits[]{
   let total=0n;
   for(const s of v){
     if(!record(s)||typeof s.id!=="string"||!ID.test(s.id)||seen.has(s.id)
+      ||Object.keys(s).sort().join("|")!==["id","enabled","allocated_capital_usdt",
+        "max_modelled_loss_usdt","max_daily_realized_loss_usdt","max_drawdown_ratio"].sort().join("|")
       ||typeof s.enabled!=="boolean"||!positive(s.allocated_capital_usdt)
       ||!positive(s.max_modelled_loss_usdt)
       ||units(s.max_modelled_loss_usdt)!>units(s.allocated_capital_usdt)!
@@ -91,7 +93,7 @@ export function validLimits(value:unknown):value is Limits{
     &&x.allowed_instruments.every(t=>typeof t==="string"&&INSTR.test(t))
     &&new Set(x.allowed_instruments).size===x.allowed_instruments.length;
 }
-function validAccount(a:unknown):a is Account{
+export function validAccount(a:unknown):a is Account{
   if(!record(a))return false;
   const fields=["id","label","venue","environment","uid_fingerprint","identity_verified","enabled","limits","strategies","account_key","policy_revision","explicit_pause"];
   if(Object.keys(a).sort().join("|")!==fields.sort().join("|"))return false;

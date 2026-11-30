@@ -1,4 +1,6 @@
 import {PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
+import {isGovernanceReason} from './account_governance_reasons.js';
+import {validAccount,validGovernance,type Account} from './account_governance.js';
 import {CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
 import type {OAuthResourceContext} from '@cloudflare/workers-oauth-provider';
 const NORMAL_RESULT_BYTES=12_288;
@@ -44,6 +46,50 @@ function bytes(value:Json):number{return new TextEncoder().encode(JSON.stringify
 function stringField(value:Record<string,unknown>,field:string):string|undefined{return typeof value[field]==='string'?value[field]:undefined;}
 function numericField(value:Record<string,unknown>,field:string):number|undefined{return typeof value[field]==='number'&&Number.isFinite(value[field])?value[field]:undefined;}
 function warnings(...sources:Record<string,unknown>[]):string[]{return sources.flatMap(source=>Array.isArray(source.warnings)?source.warnings.filter((v):v is string=>typeof v==='string'):[]);}
+// Safe public reason syntax is shared by the native and legacy business
+// projections. Research deliberately owns one exact colon-bearing limit.
+function publicReason(value:unknown):string|undefined{
+ return typeof value==='string'&&(/^[A-Z][A-Z0-9_]{0,95}$/.test(value)||
+   value==='GLOBAL_RANK_UNIVERSE_LIMIT:512')?value:undefined;
+}
+function publicRequestId(value:unknown):string|undefined{
+ return typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value)?value:undefined;
+}
+function publicFailureScope(value:unknown):string{
+ return typeof value==='string'&&[
+   'request','transport','response','research','engine','trade','intent',
+   'account','strategy','governance','research_evidence_json_only',
+ ].includes(value)?value:'request';
+}
+function publicFailureAction(value:unknown,status:string):string{
+ return typeof value==='string'&&[
+   'inspect_diagnostics','inspect_exact_intent','inspect_exact_account_governance_receipt',
+   'inspect_research_job_or_idempotency_receipt',
+   'inspect_retention_or_collect_dry_run_before_retry',
+   'inspect_original_order_status_do_not_resend',
+   'inspect_original_and_replacement_status_do_not_resend',
+   'read_trade_status_for_authoritative_result','choose_supported_graph_operator',
+   'research.result','research.status','trade.status','diagnostics.explain',
+ ].includes(value)
+   ?value:status==='unknown'?'inspect_exact_intent':'inspect_diagnostics';
+}
+// An uncertain native business result is not an arbitrary passthrough. Keep
+// only the finite receipt fields needed for read-only reconciliation; neither
+// nested exception text nor unknown private attributes can enter MCP data.
+function publicUnknownBusinessData(value:unknown):Json{
+ const row=isObject(value)?value:{};
+ const safe:Record<string,Json>={status:'unknown',retryable:false,
+   reason_code:publicReason(row.reason_code??row.reason)??'REQUEST_FAILED'};
+ for(const field of ['intent_id']){
+   const id=row[field];
+   if(typeof id==='string'&&/^[A-Za-z0-9_:-]{1,128}$/.test(id))safe[field]=id;
+ }
+ if(typeof row.scope==='string'&&/^[a-z][a-z_]{0,63}$/.test(row.scope))safe.scope=row.scope;
+ if(typeof row.next_action==='string')safe.next_action=publicFailureAction(row.next_action,'unknown');
+ if(typeof row.as_of_ms==='number'&&Number.isSafeInteger(row.as_of_ms)&&row.as_of_ms>=0)
+   safe.as_of_ms=row.as_of_ms;
+ return safe;
+}
 function jobState(value:Record<string,unknown>):string|undefined {
  const state=stringField(value,'state')?.toLowerCase();
  return state&&['queued','running','completed','failed','cancelled','partial','interrupted','expired'].includes(state)?state:undefined;
@@ -123,10 +169,7 @@ function validNativeResult(value:Record<string,unknown>):boolean{
  // producers; Edge enforces the shared bounded wire grammar.
  // Research's bounded global-ranking limit predates the generic identifier
  // grammar and is an exact intentional public code, not an error detail.
- return isObject(value.failure)&&
-   typeof value.failure.code==='string'&&
-   (/^[A-Z][A-Z0-9_]{0,95}$/.test(value.failure.code)||
-     value.failure.code==='GLOBAL_RANK_UNIVERSE_LIMIT:512')&&
+ return isObject(value.failure)&&publicReason(value.failure.code)!==undefined&&
    (value.failure.retryable===undefined||typeof value.failure.retryable==='boolean');
 }
 function validDirectFailure(value:Record<string,unknown>):boolean{
@@ -137,6 +180,75 @@ function validDirectFailure(value:Record<string,unknown>):boolean{
    (value.scope===undefined||typeof value.scope==='string'&&/^[a-z][a-z_]{0,63}$/.test(value.scope))&&
    (value.next_action===undefined||typeof value.next_action==='string'&&/^[a-z][a-z_]{0,95}$/.test(value.next_action))&&
    Object.keys(value).every(key=>['schema','request_id','status','reason','retryable','data','scope','next_action'].includes(key));
+}
+// The account-governance DO has its own finite, typed business result owner.
+// An unrecognized owner reply after POST cannot establish whether the account
+// mutation committed; a fake success must never be projected as completed.
+function configuredGovernance(value:unknown):value is Record<string,unknown>&{accounts:Account[]} {
+ if(!isObject(value)||value.status!=='CONFIGURED'||!hasOnlyKeys(value,[
+   'schema','revision','installation_id','campaign_id','campaign_loss_limit_usd',
+   'campaign_entry_limit_usd','max_total_modelled_loss_usdt','accounts',
+   'status','access','readiness','last_admission','complete_all_account_census',
+   'available_for_new_risk_usdt']))return false;
+ const policy:Record<string,unknown>={schema:value.schema,revision:value.revision,
+   installation_id:value.installation_id,campaign_id:value.campaign_id,
+   campaign_loss_limit_usd:value.campaign_loss_limit_usd,
+   max_total_modelled_loss_usdt:value.max_total_modelled_loss_usdt,accounts:value.accounts};
+ if('campaign_entry_limit_usd' in value)policy.campaign_entry_limit_usd=value.campaign_entry_limit_usd;
+ if(!validGovernance(policy)||!isObject(value.readiness)||
+    !hasOnlyKeys(value.readiness,['state','reason'])||value.readiness.state!=='not_evaluated'||
+    value.readiness.reason!==null||value.last_admission!==null||
+    value.complete_all_account_census!=='not_evaluated'||
+    value.available_for_new_risk_usdt!==null||!Array.isArray(value.access)||
+    value.access.length!==policy.accounts.length)return false;
+ return value.access.every((row,i)=>isObject(row)&&
+   hasOnlyKeys(row,['account','enabled','explicit_pause','policy_revision'])&&
+   row.account===policy.accounts[i].id&&row.enabled===policy.accounts[i].enabled&&
+   row.explicit_pause===policy.accounts[i].explicit_pause&&
+   row.policy_revision===policy.accounts[i].policy_revision);
+}
+function connectedGovernance(value:unknown):value is Record<string,unknown>&{account:Account}{
+ if(!isObject(value)||value.status!=='CONNECTED'||!isObject(value.account)||
+    !isObject(value.readiness)||!hasOnlyKeys(value.readiness,['state'])||
+    value.readiness.state!=='not_evaluated'||
+    (value.reattached_existing!==undefined&&value.reattached_existing!==true)||
+    !Object.keys(value).every(k=>['status','account','configuration','readiness','reattached_existing'].includes(k)))return false;
+ const account=value.account;
+ return validAccount(account)&&account.venue==='okx'&&account.identity_verified===true&&
+   (value.configuration===undefined||(configuredGovernance(value.configuration)&&
+     value.configuration.accounts.some(row=>row.id===account.id&&canonical(row)===canonical(account))));
+}
+function publicGovernanceFailure(value:unknown):Json|null{
+ if(!isObject(value)||String(value.status).toUpperCase()!=='FAILED')return null;
+ const reason=value.reason??value.reason_code;
+ return isGovernanceReason(reason)?{status:'FAILED',reason,data:null,retryable:false}:null;
+}
+function governanceMutationUnknown():Json{
+ return {status:'UNKNOWN',reason:'GOVERNANCE_MUTATION_RESULT_UNVERIFIED',data:null,
+   retryable:false,next_action:'inspect_exact_account_governance_receipt'};
+}
+function checkedGovernanceMutation(value:Json,kind:'configured'|'connected'):Json{
+ const failure=publicGovernanceFailure(value);
+ if(failure)return failure;
+ if(kind==='configured'&&configuredGovernance(value))return value as Json;
+ if(kind==='connected'&&connectedGovernance(value))return value as Json;
+ return governanceMutationUnknown();
+}
+function checkedConfiguredMutation(value:Json,account:unknown,revision:unknown,
+ action:'pause'|'resume'|'set_limits',limits?:unknown):Json{
+ const checked=checkedGovernanceMutation(value,'configured');
+ if(!configuredGovernance(checked))return checked;
+ if(typeof account!=='string'||!Number.isSafeInteger(revision)||
+    !Number.isSafeInteger((revision as number)+1)||checked.revision!==(revision as number)+1)
+   return governanceMutationUnknown();
+ const selected=checked.accounts.filter(row=>row.id===account||row.account_key===account);
+ if(selected.length!==1)return governanceMutationUnknown();
+ const row=selected[0];
+ if(row.policy_revision!==checked.revision||
+    action==='pause'&&row.explicit_pause!==true||
+    action==='resume'&&row.explicit_pause!==false||
+    action==='set_limits'&&canonical(row.limits)!==canonical(limits))return governanceMutationUnknown();
+ return checked;
 }
 /** Bind an early transport failure to the same request as the native call.
  * Never accept a different native response identity as mutation proof.
@@ -189,7 +301,8 @@ function normalizedStatus(outer:Record<string,unknown>,frame:Record<string,unkno
  if(resultStatus==='accepted'||nativeStatus==='accepted')return 'accepted';
  if(['completed','configured','connected','observed','updated'].includes(nativeStatus??'')||
     ['completed','configured','connected','observed','updated'].includes(outerStatus??''))return 'completed';
- return nativeStatus??outerStatus??'completed';
+ // A missing or unrecognized owner status is not evidence of success.
+ return 'failed';
 }
 /** One legacy TradeService/Strategies completion shell inside the typed AgentResponse.
  * Exact field and status validation prevents arbitrary business objects being unwrapped.
@@ -209,7 +322,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const outer=isObject(value)?value:{data:value};
  const native=nativeEnvelope(outer);
  if(native&&!validNativeResult(native)){
-   return {request_id:stringField(outer,'request_id')??requestId(),status:'failed',as_of_ms:Date.now(),
+   return {request_id:publicRequestId(outer.request_id)??requestId(),status:'failed',as_of_ms:Date.now(),
      data:null,quality:'NOT_READY',warnings:[],reason_code:'INVALID_NATIVE_ENVELOPE',scope:'transport',retryable:false,next_action:'inspect_diagnostics'};
  }
  const frame=native??outer;
@@ -237,24 +350,46 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    failure.code==='BATCH_INSTRUMENT_SELECTION_REQUIRED'&&
    failure.message==='Research request unavailable';
  const job=jobState(result??{});
- const reason=stringField(failure??{},'code')??stringField(result??{},'reason_code')??
+ const rawReason=stringField(failure??{},'code')??stringField(result??{},'reason_code')??
    stringField(result??{},'reason')??stringField(frame,'reason_code')??stringField(frame,'reason')??
    stringField(outer,'reason_code')??stringField(outer,'reason');
+ const terminal=['failed','rejected','unknown'].includes(status);
+ const directFailure=!native&&outer.schema==='okx.direct-transport.result/v1'&&validDirectFailure(outer);
+ const nonNativeFailure=!native&&terminal;
+ const untrustedOwnerFailure=nonNativeFailure&&!directFailure;
+ // An unversioned owner frame has no authority to mint arbitrary public
+ // code-shaped strings; only the Governance owner's finite vocabulary can
+ // survive projection, along with exact Edge-owned fail-closed reasons.
+ // Native and validated direct transport own their separate codes.
+ const edgeGovernanceFailure=['GOVERNANCE_MUTATION_RESULT_UNVERIFIED',
+   'ACCOUNT_CONNECT_RESULT_UNVERIFIED','ACCOUNT_CONNECT_GOVERNANCE_UNVERIFIED',
+   'INVALID_GOVERNANCE_RESULT','INVALID_RUNTIME_STATUS','UNKNOWN_ACCOUNT'];
+ const recognizedReason=untrustedOwnerFailure
+   ?isGovernanceReason(rawReason)||edgeGovernanceFailure.includes(String(rawReason))
+     ?rawReason as string:undefined
+   :publicReason(rawReason);
+ const reason=recognizedReason??(job==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
+ const businessStatus=stringField(result??{},'status')?.toLowerCase();
  // Rejects carry null product data, never an entire AgentResponse nested inside
  // data. Completed research results preserve their bounded typed product fields.
- const data=native?(failure?null:rawResult??null):rawResult;
- const quality=(status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??outer.quality??{state:'not_evaluated'}) as Json;
+ const data=nonNativeFailure?null:native?(failure?null:
+   businessStatus==='unknown'?publicUnknownBusinessData(rawResult):
+   businessStatus==='failed'||businessStatus==='rejected'?null:rawResult??null):rawResult;
+ const quality=(terminal?{state:'not_evaluated'}:
+   status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??outer.quality??{state:'not_evaluated'}) as Json;
  const projected:Record<string,Json>={
-   request_id:stringField(frame,'request_id')??stringField(outer,'request_id')??requestId(),
+   request_id:untrustedOwnerFailure?requestId():
+     publicRequestId(frame.request_id)??publicRequestId(outer.request_id)??requestId(),
    status,as_of_ms:numericField(completedInner??{},'as_of_ms')??numericField(frame,'as_of_ms')??numericField(outer,'as_of_ms')??Date.now(),
-   data:data as Json,quality,warnings:warnings(outer,...(frame===outer?[]:[frame]),...(completedInner?[completedInner]:[]))
+   data:data as Json,quality,warnings:terminal?[]:
+     warnings(outer,...(frame===outer?[]:[frame]),...(completedInner?[completedInner]:[]))
  };
- if(['failed','rejected','unknown'].includes(status)){
-   projected.reason_code=reason??(job==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
-   projected.scope=(frame.scope??outer.scope??'request') as Json;
-   projected.retryable=status==='unknown'?false:!!(frame.retryable??failure?.retryable??outer.retryable);
-   projected.next_action=(frame.next_action??outer.next_action??
-     (status==='unknown'?'inspect_exact_intent':'inspect_diagnostics')) as Json;
+ if(terminal){
+   projected.reason_code=reason;
+   projected.scope=publicFailureScope(frame.scope??outer.scope);
+   projected.retryable=untrustedOwnerFailure||status==='unknown'?false:
+     !!(frame.retryable??failure?.retryable??outer.retryable);
+   projected.next_action=publicFailureAction(frame.next_action??outer.next_action,status);
    if(graphRejection){
      projected.diagnostic={stage:'graph_preflight',step_id:graphRejection[1],operator:graphRejection[2]};
      projected.next_action='choose_supported_graph_operator';
@@ -265,11 +400,18 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
      projected.next_action='research.result';
    }
  }
- const jobId=stringField(result??{},'job_id')??(job?stringField(result??{},'id'):undefined)??stringField(frame,'job_id');
- if(jobId)projected.job_id=jobId;
- const cursor=stringField(result??{},'cursor')??stringField(frame,'cursor');if(cursor)projected.cursor=cursor;
- const artifact=stringField(result??{},'artifact_id')??stringField(result??{},'artifact')??stringField(frame,'artifact_id');
- if(artifact)projected.artifact_id=artifact;
+ if(!terminal){
+   const jobId=stringField(result??{},'job_id')??(job?stringField(result??{},'id'):undefined)??stringField(frame,'job_id');
+   if(jobId)projected.job_id=jobId;
+   const cursor=stringField(result??{},'cursor')??stringField(frame,'cursor');if(cursor)projected.cursor=cursor;
+   const artifact=stringField(result??{},'artifact_id')??stringField(result??{},'artifact')??stringField(frame,'artifact_id');
+   if(artifact)projected.artifact_id=artifact;
+ }else if(native&&!failure&&job){
+   // A terminal Research job state may still be inspected by its immutable
+   // owner ID. Never promote arbitrary business tokens into MCP metadata.
+   const jobId=stringField(result??{},'job_id')??stringField(result??{},'id');
+   if(jobId&&/^[0-9a-f]{64}$/.test(jobId))projected.job_id=jobId;
+ }
  return projected;
 }
 type TraceSubject=
@@ -557,18 +699,22 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
       if (name === "accounts") {
         if((args.action==="list"||args.action==="status")&&hasOnlyKeys(args,["action","account"])){
           const state=await runtimeFetch(env,"/account-governance");
-          if(args.action==="status"&&isObject(state)&&Array.isArray(state.accounts)){
+          if(!configuredGovernance(state))
+            return jsonRpc(id,toolResult(publicGovernanceFailure(state)??
+              {status:'FAILED',reason:'INVALID_GOVERNANCE_RESULT',data:null,retryable:false}));
+          if(args.action==="status"){
             const account=state.accounts.find(a=>isObject(a)&&
               (a.id===args.account||a.account_key===args.account));
-            return jsonRpc(id,toolResult(account?{account,readiness:state.readiness as Json,last_admission:state.last_admission as Json}
+            return jsonRpc(id,toolResult(account?{status:'completed',data:{account,readiness:state.readiness as Json,last_admission:state.last_admission as Json}}
               :{status:"FAILED",reason:"ACCOUNT_NOT_FOUND"}));
           }
           return jsonRpc(id,toolResult(state));
         }
         if((args.action==="pause"||args.action==="resume")&&hasOnlyKeys(args,["action","account","expected_revision","idempotency_key"])){
-          return jsonRpc(id,toolResult(await runtimeFetch(env,"/account-governance/pause",{method:"POST",
+          return jsonRpc(id,toolResult(checkedConfiguredMutation(await runtimeFetch(env,"/account-governance/pause",{method:"POST",
             headers:{"content-type":"application/json"},body:JSON.stringify({account:args.account,
-              expected_revision:args.expected_revision,idempotency_key:args.idempotency_key,explicit_pause:args.action==="pause"})})));
+              expected_revision:args.expected_revision,idempotency_key:args.idempotency_key,explicit_pause:args.action==="pause"})}),
+              args.account,args.expected_revision,args.action==='pause'?'pause':'resume')));
         }
         if(args.action==="connect"&&hasOnlyKeys(args,["action","alias","label","limits","enabled","credential_ref","idempotency_key"])){
           if(typeof args.alias!=="string"||typeof args.credential_ref!=="string"||typeof args.idempotency_key!=="string"
@@ -576,24 +722,37 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
           const request_digest=await sha256Hex(canonical(args));
           const snapshot=await dispatchCorrelated(env,{schema:"okx.agent.request/v1",request_id:edgeRequestId,
             operation:{type:"connect_account",credential_ref:args.credential_ref,alias:args.alias,operation_id:args.idempotency_key,request_digest}});
-          if(!isObject(snapshot)||snapshot.status!=="completed"||!isObject(snapshot.result)||!isObject(snapshot.result.account_key)
+          if(!isObject(snapshot)||snapshot.status!=="completed")
+            return jsonRpc(id,toolResult(snapshot));
+          if(!isObject(snapshot.result)||!isObject(snapshot.result.account_key)
             ||snapshot.result.configuration_digest!==request_digest||snapshot.result.alias!==args.alias||snapshot.result.credential_ref!==args.credential_ref
             ||snapshot.result.connect_operation_id!==args.idempotency_key||snapshot.result.account_key.venue!=="okx"
             ||!["real","demo"].includes(String(snapshot.result.account_key.environment))
             ||typeof snapshot.result.account_key.verified_uid!=="string"||!/^[0-9a-f]{64}$/.test(snapshot.result.account_key.verified_uid))
-            return jsonRpc(id,toolResult(snapshot));
+            return jsonRpc(id,toolResult({status:'UNKNOWN',reason:'ACCOUNT_CONNECT_RESULT_UNVERIFIED',
+              data:null,retryable:false,next_action:'inspect_exact_account_governance_receipt'}));
           const enrollment={venue:"okx",environment:snapshot.result.account_key.environment,
             uid_fingerprint:snapshot.result.account_key.verified_uid,alias:args.alias,label:args.label??args.alias,
             credential_ref:args.credential_ref,limits:args.limits,enabled:args.enabled,idempotency_key:args.idempotency_key};
-          const enroll=()=>runtimeFetch(env,"/account-governance/enroll",{method:"POST",
-            headers:{"content-type":"application/json"},body:JSON.stringify(enrollment)});
+          const observedKey="okx:"+snapshot.result.account_key.environment+":"+snapshot.result.account_key.verified_uid;
+          const enroll=async()=>{
+            const checked=checkedGovernanceMutation(await runtimeFetch(env,"/account-governance/enroll",{method:"POST",
+              headers:{"content-type":"application/json"},body:JSON.stringify(enrollment)}),'connected');
+            if(isObject(checked)&&checked.status==='FAILED')return checked as Json;
+            if(!connectedGovernance(checked)||checked.account.id!==args.alias||
+               checked.account.account_key!==observedKey||checked.account.enabled!==args.enabled||
+               checked.account.label!==(args.label??args.alias)||
+               canonical(checked.account.limits)!==canonical(args.limits))
+              return governanceMutationUnknown();
+            return checked as Json;
+          };
           // One owner, one account. A clean local Windows catalog may be
           // attached to the verified account already held by this same DO.
           // Never reenroll the same venue identity or reset its RiskBook.
           const central=await runtimeFetch(env,"/account-governance");
-          if(!isObject(central)||!Array.isArray(central.accounts)||!Number.isSafeInteger(central.revision))
-            return jsonRpc(id,toolResult({status:"failed",reason_code:"CENTRAL_GOVERNANCE_UNAVAILABLE",retryable:false}));
-          const observedKey="okx:"+snapshot.result.account_key.environment+":"+snapshot.result.account_key.verified_uid;
+          if(!configuredGovernance(central))
+            return jsonRpc(id,toolResult({status:'UNKNOWN',reason:'ACCOUNT_CONNECT_GOVERNANCE_UNVERIFIED',
+              data:null,retryable:false,next_action:'inspect_exact_account_governance_receipt'}));
           const existing=central.accounts.filter((row:unknown)=>isObject(row)&&
             (row.id===args.alias||row.account_key===observedKey));
           if(existing.length){
@@ -612,14 +771,14 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
               return jsonRpc(id,toolResult(await enroll()));
             let stopped:Record<string,unknown>=central;
             if(old.enabled===true&&old.explicit_pause!==true){
-              const pause=await runtimeFetch(env,"/account-governance/pause",{method:"POST",
+              const pause=checkedConfiguredMutation(await runtimeFetch(env,"/account-governance/pause",{method:"POST",
                 headers:{"content-type":"application/json"},body:JSON.stringify({
                   account:args.alias,expected_revision:central.revision,
                   explicit_pause:true,idempotency_key:args.idempotency_key,
-                })});
-              if(!isObject(pause)||!isObject(pause.configuration))
+                })}),args.alias,central.revision,'pause');
+              if(!configuredGovernance(pause))
                 return jsonRpc(id,toolResult(pause));
-              stopped=pause.configuration;
+              stopped=pause;
             }
             const retained=Array.isArray(stopped.accounts)?stopped.accounts.filter((row:unknown)=>isObject(row)&&
               (row.id===args.alias||row.account_key===observedKey)):[];
@@ -636,7 +795,8 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
           return jsonRpc(id,toolResult(await enroll()));
         }
         if(args.action==="set_limits"){
-          return jsonRpc(id,toolResult(await runtimeFetch(env,"/account-governance/limits",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(args)})));
+          return jsonRpc(id,toolResult(checkedConfiguredMutation(await runtimeFetch(env,"/account-governance/limits",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(args)}),
+            args.account,args.expected_revision,'set_limits',args.limits)));
         }
         return jsonRpcError(id,-32602,"invalid accounts request");
       }

@@ -566,8 +566,70 @@ console.log('mcp_retention_transport_outcome_and_safe_logging PASS');
 console.log('mcp_interrupted_dispatch_tracks_original_request PASS');
 
 const nestedUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_unknown',status:'completed',quality:'FRESH',warnings:['native_warning'],result:{status:'UNKNOWN',reason_code:'POSTING_UNKNOWN',intent_id:'intent_398'}});
-if(nestedUnknown.status!=='unknown'||nestedUnknown.reason_code!=='POSTING_UNKNOWN'||nestedUnknown.retryable!==false||nestedUnknown.data.intent_id!=='intent_398'||nestedUnknown.warnings[0]!=='native_warning')throw Error('nested UNKNOWN must not become completed');
+if(nestedUnknown.status!=='unknown'||nestedUnknown.reason_code!=='POSTING_UNKNOWN'||
+ nestedUnknown.retryable!==false||nestedUnknown.data.intent_id!=='intent_398'||
+ nestedUnknown.warnings.length!==0)
+ throw Error('nested UNKNOWN must preserve its intent, not raw native warnings or false success');
 console.log("mcp_nested_failure_preserves_reason_code PASS");
+
+// Native completed business envelopes can still report an uncertain financial
+// outcome. Keep the exact intent for read-only reconciliation, but never echo
+// untrusted nested owner exception text into either reason_code or data.
+for(const rawReason of [
+ 'Error: /vault/private/secret_nested_token',
+ 'ACCOUNT_UNAVAILABLE\nAuthorization: Bearer secret_nested_token',
+ 'X'.repeat(4096)+'secret_nested_token',
+]){
+ const result=projectNativeResponse({schema:'okx.agent.response/v1',
+  request_id:'req_nested_unknown_private',status:'completed',
+  quality:{debug_path:'/vault/private/secret_nested_token'},
+  warnings:['Authorization: Bearer secret_nested_token'],
+  result:{status:'unknown',reason_code:rawReason,intent_id:'intent_398',
+   next_action:'trade.status',retryable:true,
+   private_text:'secret_nested_token',
+   data:{error_details:{trace:'/vault/private/secret_nested_token'},
+    nested_rows:[{raw_exception:'secret_nested_token'}]}}});
+ if(result.status!=='unknown'||result.reason_code!=='REQUEST_FAILED'||
+    result.retryable!==false||!('data' in result)||
+    !result.data||typeof result.data!=='object'||Array.isArray(result.data)||
+    (result.data as Record<string,unknown>).intent_id!=='intent_398'||
+    JSON.stringify(result).includes('secret_nested_token')||
+    JSON.stringify(result).includes('Authorization')||
+    JSON.stringify(result).includes('/vault/private/')||
+    JSON.stringify(result).includes('error_details')||
+    JSON.stringify(result).includes('nested_rows'))
+  throw Error('untrusted nested financial UNKNOWN reason escaped or lost the intent');
+}
+// A failed non-native governance envelope may contain arbitrary raw exception
+// details in its data, warning and metadata fields. Only its bounded public
+// identity should remain, with no business data or retry advice.
+for(const rawReason of [
+ 'Error: /vault/private/secret_governance_token',
+ 'STALE_ACCESS_REVISION\nsecret_governance_token',
+ 'PRIVATE_ACCESS_TOKEN_ABC123',
+ 'X'.repeat(4096)+'secret_governance_token',
+]){
+ const result=projectNativeResponse({status:'FAILED',reason_code:rawReason,
+  retryable:true,data:{secret:'secret_governance_token',account:'private'},
+  warnings:['secret_governance_token'],job_id:'secret_governance_token',
+  request_id:'secret_governance_token',scope:'secret_governance_token',
+  next_action:'retry_with_secret_governance_token'});
+ if(result.status!=='failed'||result.reason_code!=='REQUEST_FAILED'||
+    result.retryable!==false||result.data!==null||
+    JSON.stringify(result).includes('secret_governance_token')||
+    JSON.stringify(result).includes('PRIVATE_ACCESS_TOKEN_ABC123')||
+    JSON.stringify(result).includes('/vault/private/')||
+    'job_id' in result)
+  throw Error('non-native owner failure leaked raw data, reason or retry advice');
+}
+const boundedOwnerFailure=projectNativeResponse({status:'FAILED',
+ reason_code:'STALE_ACCESS_REVISION',retryable:false,
+ data:{private_text:'secret_governance_token'}});
+if(boundedOwnerFailure.status!=='failed'||
+ boundedOwnerFailure.reason_code!=='STALE_ACCESS_REVISION'||
+ boundedOwnerFailure.data!==null||boundedOwnerFailure.retryable!==false)
+ throw Error('deterministic governance failure lost its safe reason or leaked data');
+console.log('native_nested_and_nonnative_failure_details_bounded PASS');
 
 const failedEnvelope:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_failed',status:'failed',quality:'NOT_READY',warnings:[],failure:{code:'RESPONSE_TOO_LARGE',message:'native result bounded',retryable:false}});
 if(failedEnvelope.status!=='failed'||failedEnvelope.reason_code!=='RESPONSE_TOO_LARGE'||failedEnvelope.data!==null)throw Error('native envelope failure must keep exact failure code');
@@ -1394,6 +1456,12 @@ console.log('research_bounded_capabilities_overview_and_section_mcp_projection P
 
 // Worker MCP mutation routes through an in-memory DO with NO exchange access.
 // Success and business refusal: route fidelity, identity, retries, bounded shell.
+const fakeGovernanceBase={schema:'okx.governance/v3',revision:0,
+ installation_id:'fixture_installation',campaign_id:'sha256:'+'c'.repeat(64),
+ campaign_loss_limit_usd:'10',max_total_modelled_loss_usdt:'5',accounts:[]};
+const fakeGovernanceLimits={max_modelled_loss_usdt:'2',max_order_loss_usdt:'1',
+ max_notional_usdt:'100',max_leverage:'2',max_daily_realized_loss_usdt:'1',
+ max_drawdown_ratio:'0.1',allowed_instruments:['BTC-USDT']};
 const fakeMutationActions:[string,string][]=[
  ['accounts','connect'],['accounts','pause'],['accounts','resume'],['accounts','set_limits'],
  ['strategies','create'],['strategies','update'],['strategies','start'],['strategies','stop'],
@@ -1406,7 +1474,8 @@ for(const [tool,action] of fakeMutationActions){
     ?payloadFixtures.find(x=>x.tool===tool&&x.action===(action==='resume'?'pause':'start'))
     :undefined);
  if(!fixture)throw Error('missing mutation fixture '+tool+'.'+action);
- const args={...fixture.positive,action};
+ const args={...fixture.positive,action,...(tool==='accounts'&&
+   (action==='connect'||action==='set_limits')?{limits:fakeGovernanceLimits}:{})};
  for(const negative of [false,true]){
   const visits:{path:string;request:any}[]=[];
   const fakeHandler=async(url:string,init?:RequestInit)=>{
@@ -1415,7 +1484,7 @@ for(const [tool,action] of fakeMutationActions){
    visits.push({path,request});
    if(negative)return Response.json(path==='/dispatch'
     ?{schema:'okx.direct-transport.result/v1',status:'FAILED',reason:'FAKE_VENUE_REJECTED',retryable:false}
-    :{status:'failed',reason_code:'FAKE_VENUE_REJECTED',retryable:false});
+    :{status:'FAILED',reason:'STALE_ACCESS_REVISION',retryable:false});
    if(path==='/dispatch'&&request?.operation?.type==='connect_account'){
     const op=request.operation;
     return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
@@ -1424,11 +1493,29 @@ for(const [tool,action] of fakeMutationActions){
       configuration_digest:op.request_digest,
       account_key:{venue:'okx',environment:'demo',verified_uid:'a'.repeat(64)}}});
    }
-   if(path==='/account-governance')return Response.json({status:'CONFIGURED',revision:0,accounts:[]});
+   if(path==='/account-governance')return Response.json({...fakeGovernanceBase,
+    status:'CONFIGURED',access:[],readiness:{state:'not_evaluated',reason:null},
+    last_admission:null,complete_all_account_census:'not_evaluated',available_for_new_risk_usdt:null});
    if(path==='/dispatch')return Response.json({schema:'okx.agent.response/v1',
     request_id:request.request_id,status:'completed',quality:'FRESH',warnings:[],
     result:{schema:'okx.fake-venue.fixture/v1',venue:'fake',exchange_post_count:0}});
-   return Response.json({status:'completed',data:{venue:'fake',exchange_post_count:0}});
+   const uid='a'.repeat(64),accountKey='okx:demo:'+uid;
+   const id=path==='/account-governance/enroll'?request.alias:args.account;
+   const revision=path==='/account-governance/enroll'?1:Math.max(1,args.expected_revision+1);
+   const account={id,label:id,venue:'okx',environment:'demo',
+    uid_fingerprint:uid,identity_verified:true,account_key:accountKey,
+    enabled:action==='resume'||path==='/account-governance/enroll'&&request.enabled,
+    explicit_pause:action==='pause',policy_revision:revision,
+    limits:path==='/account-governance/enroll'?request.limits:fakeGovernanceLimits,
+    strategies:[]};
+   if(path==='/account-governance/enroll')return Response.json({status:'CONNECTED',
+    account,readiness:{state:'not_evaluated'}});
+   const policy={...fakeGovernanceBase,revision,accounts:[account]};
+   return Response.json({...policy,status:'CONFIGURED',
+    access:[{account:id,enabled:account.enabled,explicit_pause:account.explicit_pause,
+     policy_revision:revision}],readiness:{state:'not_evaluated',reason:null},
+    last_admission:null,complete_all_account_census:'not_evaluated',
+    available_for_new_risk_usdt:null});
   };
   const fake:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:fakeHandler})}};
   const rpc:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
@@ -1436,7 +1523,8 @@ for(const [tool,action] of fakeMutationActions){
   if(rpc.error||!rpc.result?.structuredContent)throw Error('mutation schema/dispatch failed '+tool+'.'+action+':'+JSON.stringify(rpc.error));
   const envelope=rpc.result.structuredContent;
   if(negative){
-   if(envelope.status!=='failed'||envelope.reason_code!=='FAKE_VENUE_REJECTED'||visits.length!==1)
+   const reason=tool==='accounts'&&action!=='connect'?'STALE_ACCESS_REVISION':'FAKE_VENUE_REJECTED';
+   if(envelope.status!=='failed'||envelope.reason_code!==reason||visits.length!==1)
     throw Error('fake venue business refusal not preserved '+tool+'.'+action);
   }else if(envelope.status!=='completed')throw Error('fake venue success not projected '+tool+'.'+action);
   const first=visits[0];
@@ -1463,26 +1551,101 @@ for(const [tool,action] of fakeMutationActions){
 }
 console.log(`mcp_fake_venue_mutation_routes PASS ${fakeMutationActions.length} actions positive/negative 0 real exchange POST`);
 
+// The governance endpoints are not /dispatch and have no AgentResponse wire
+// envelope. Exercise their actual public MCP tools with malicious owner error
+// payloads, including read-only list and mutating pause/limits.
+for(const [label,args] of [
+ ['pause',payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='pause')!.positive],
+ ['set_limits',payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='set_limits')!.positive],
+ ['list',{action:'list'}],
+] as const){
+ const poisoned=await mcpResponse('accounts',args,{status:'failed',
+  reason_code:'Error: /vault/private/secret_governance_token',retryable:true,
+  data:{credential:'secret_governance_token',raw_exception:'private'},
+  warnings:['secret_governance_token'],next_action:'retry_secret_governance_token'});
+ if(poisoned.status!==(label==='list'?'failed':'unknown')||poisoned.data!==null||
+    poisoned.reason_code!==(label==='list'?'INVALID_GOVERNANCE_RESULT':'GOVERNANCE_MUTATION_RESULT_UNVERIFIED')||
+    poisoned.retryable!==false||
+    JSON.stringify(poisoned).includes('secret_governance_token')||
+    JSON.stringify(poisoned).includes('/vault/private/'))
+  throw Error('public accounts.'+label+' leaked a non-native owner failure');
+ if(label!=='list'){
+  const ordinary=await mcpResponse('accounts',args,{status:'failed',
+   reason_code:'STALE_ACCESS_REVISION',retryable:false,
+   data:{private:'secret_governance_token'}});
+  if(ordinary.status!=='failed'||ordinary.reason_code!=='STALE_ACCESS_REVISION'||
+     ordinary.data!==null||ordinary.retryable!==false)
+   throw Error('public accounts.'+label+' lost a deterministic governance refusal');
+ }
+}
+const pauseArgs=payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='pause')!.positive;
+const contradictoryGovernanceFailure=await mcpResponse('accounts',pauseArgs,
+ {status:'FAILED',reason:'STALE_ACCESS_REVISION',reason_code:'PRIVATE_ACCESS_TOKEN_ABC123',
+  data:{secret:'secret_governance_token'},retryable:true});
+if(contradictoryGovernanceFailure.status!=='failed'||
+ contradictoryGovernanceFailure.reason_code!=='STALE_ACCESS_REVISION'||
+ contradictoryGovernanceFailure.data!==null||contradictoryGovernanceFailure.retryable!==false||
+ JSON.stringify(contradictoryGovernanceFailure).includes('PRIVATE_ACCESS_TOKEN_ABC123'))
+ throw Error('known governance reason lost precedence to forged uppercase secret code');
+const unknownGovernanceFailure=await mcpResponse('accounts',pauseArgs,
+ {status:'FAILED',reason:'PRIVATE_ACCESS_TOKEN_ABC123',retryable:true});
+if(unknownGovernanceFailure.status!=='unknown'||unknownGovernanceFailure.retryable!==false||
+ unknownGovernanceFailure.data!==null||
+ JSON.stringify(unknownGovernanceFailure).includes('PRIVATE_ACCESS_TOKEN_ABC123'))
+ throw Error('unrecognized owner code was trusted as a deterministic governance refusal');
+for(const invalidGovernance of [
+ {},
+ {...fakeGovernanceBase,status:'CONFIGURED',accounts:[{private_token:'secret_governance_token'}]},
+ {...fakeGovernanceBase,status:'CONFIGURED',private_token:'secret_governance_token'},
+]){
+ const observed=await mcpResponse('accounts',{action:'list'},invalidGovernance);
+ if(observed.status!=='failed'||observed.reason_code!=='INVALID_GOVERNANCE_RESULT'||
+    observed.retryable!==false||observed.data!==null||
+    JSON.stringify(observed).includes('secret_governance_token'))
+  throw Error('malformed governance GET became public account state or leaked owner details');
+}
+console.log('mcp_nonnative_governance_failure_scrub PASS');
+
 const connectFixture=payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='connect')!;
-for(const [label,makeReply] of [
- ['empty',()=>({})],
- ['schemaless completed',()=>({status:'completed',result:{verified:true}})],
- ['contradictory native',id=>({schema:'okx.agent.response/v1',request_id:id,
-  status:'completed',result:{verified:true},failure:{code:'REJECTED',retryable:false}})],
-] as [string,(id:string)=>unknown][]){
+type NativeConnectRequest={request_id:string;operation:{alias:string;credential_ref:string;
+ operation_id:string;request_digest:string}};
+const nativeConnectProof=(sent:NativeConnectRequest)=>({schema:'okx.agent.response/v1',
+ request_id:sent.request_id,status:'completed',quality:'FRESH',warnings:[],
+ result:{alias:sent.operation.alias,credential_ref:sent.operation.credential_ref,
+  connect_operation_id:sent.operation.operation_id,
+  configuration_digest:sent.operation.request_digest,
+  account_key:{venue:'okx',environment:'demo',verified_uid:'a'.repeat(64)}}});
+for(const [label,makeReply,expectedReason] of [
+ ['empty',()=>({}),'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
+ ['schemaless completed',()=>({status:'completed',result:{verified:true}}),'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
+ ['contradictory native',sent=>({schema:'okx.agent.response/v1',request_id:sent.request_id,
+  status:'completed',result:{verified:true},failure:{code:'REJECTED',retryable:false}}),
+  'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
+ ['native wrong alias',sent=>{const proof=nativeConnectProof(sent);return {...proof,
+  result:{...proof.result,alias:'other-alias'}};},'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
+ ['native wrong digest',sent=>{const proof=nativeConnectProof(sent);return {...proof,
+  result:{...proof.result,configuration_digest:'b'.repeat(64)}};},'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
+ ['native wrong credential',sent=>{const proof=nativeConnectProof(sent);return {...proof,
+  result:{...proof.result,credential_ref:'other-reference'}};},'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
+ ['native wrong verified uid',sent=>{const proof=nativeConnectProof(sent);return {...proof,
+  result:{...proof.result,account_key:{...proof.result.account_key,verified_uid:'invalid'}}};},
+  'ACCOUNT_CONNECT_RESULT_UNVERIFIED'],
+] as [string,(sent:NativeConnectRequest)=>unknown,string][]){
  const visits:string[]=[];
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(url:string,init:RequestInit)=>{
   const path=new URL(url).pathname;
   visits.push(path);
   if(path!=='/dispatch')throw Error('malformed account.connect reached central enrollment: '+path);
-  const sent=JSON.parse(String(init.body));return Response.json(makeReply(sent.request_id));
+  const sent=JSON.parse(String(init.body)) as NativeConnectRequest;
+  return Response.json(makeReply(sent));
  }})}};
  const rpc:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
   body:JSON.stringify({jsonrpc:'2.0',id:991,method:'tools/call',
    params:publicArgs('accounts',connectFixture.positive)})}),env,ctx)).json();
  const response=rpc.result?.structuredContent;
  if(visits.join(',')!=='/dispatch'||response?.status!=='unknown'||
-    response?.reason_code!=='INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'||response?.retryable!==false)
+    response?.reason_code!==expectedReason||response?.retryable!==false||
+    response?.data!==null)
   throw Error(`malformed account.connect ${label} reached governance or claimed success`);
 }
 console.log('mcp_connect_malformed_native_no_enrollment PASS');
@@ -1491,12 +1654,134 @@ const attachedUid='a'.repeat(64),attachedKey='okx:demo:'+attachedUid;
 const attachedAccount={id:attachArgs.alias,label:attachArgs.label??attachArgs.alias,
  account_key:attachedKey,uid_fingerprint:attachedUid,venue:'okx',environment:'demo',
  identity_verified:true,enabled:true,explicit_pause:false,policy_revision:3,
- limits:attachArgs.limits,strategies:[]};
+ limits:fakeGovernanceLimits,strategies:[]};
+const configuredAccountState=(row:typeof attachedAccount,revision:number)=>({
+ ...fakeGovernanceBase,revision,accounts:[row],status:'CONFIGURED',
+ access:[{account:row.id,enabled:row.enabled,explicit_pause:row.explicit_pause,
+  policy_revision:row.policy_revision}],readiness:{state:'not_evaluated',reason:null},
+ last_admission:null,complete_all_account_census:'not_evaluated',
+ available_for_new_risk_usdt:null
+});
+const validPauseRevision=pauseArgs.expected_revision+1;
+const validPauseAccount={...attachedAccount,id:pauseArgs.account,label:pauseArgs.account,
+ enabled:false,explicit_pause:true,policy_revision:validPauseRevision};
+const validPauseReceipt=configuredAccountState(validPauseAccount,validPauseRevision);
+const confirmedPause=await mcpResponse('accounts',pauseArgs,validPauseReceipt);
+if(confirmedPause.status!=='completed'||confirmedPause.data.status!=='CONFIGURED'||
+ confirmedPause.data.revision!==validPauseRevision)
+ throw Error('real typed account-governance CONFIGURED receipt was rejected');
+const secretStrategy={id:'strat_1',enabled:false,allocated_capital_usdt:'1',
+ max_modelled_loss_usdt:'1',max_daily_realized_loss_usdt:null,max_drawdown_ratio:null};
+for(const poisonedSuccess of [
+ {...validPauseReceipt,private_token:'secret_governance_token'},
+ {...validPauseReceipt,accounts:[{...validPauseAccount,private_token:'secret_governance_token'}]},
+ {...validPauseReceipt,accounts:[{...validPauseAccount,strategies:[
+  {...secretStrategy,private_token:'secret_governance_token'}]}]},
+]){
+ const outcome=await mcpResponse('accounts',pauseArgs,poisonedSuccess);
+ if(outcome.status!=='unknown'||outcome.retryable!==false||
+    outcome.reason_code!=='GOVERNANCE_MUTATION_RESULT_UNVERIFIED'||
+    outcome.data!==null||JSON.stringify(outcome).includes('secret_governance_token'))
+  throw Error('forged CONFIGURED receipt was promoted to account mutation success');
+}
+for(const reply of [
+ {status:'completed',data:{ok:true}},
+ {reason:'INVALID_REQUEST'},
+ {status:'CONFIGURED',revision:validPauseRevision,accounts:[],private_token:'secret_governance_token'},
+]){
+ const result=await mcpResponse('accounts',pauseArgs,reply);
+ if(result.status!=='unknown'||result.retryable!==false||
+    result.reason_code!=='GOVERNANCE_MUTATION_RESULT_UNVERIFIED'||result.data!==null||
+    JSON.stringify(result).includes('secret_governance_token'))
+  throw Error('schemaless or corrupted account mutation reply claimed successful commit');
+}
+// Account reads are equally strict: a valid-looking policy cannot smuggle a
+// secret through a nested strategy projection by adding an undeclared field.
+for(const poisonedRead of [
+ {...validPauseReceipt,accounts:[{...validPauseAccount,strategies:[
+  {...secretStrategy,private_token:'secret_governance_token'}]}]},
+ {...validPauseReceipt,accounts:[{...validPauseAccount,private_token:'secret_governance_token'}]},
+]){
+ const result=await mcpResponse('accounts',{action:'list'},poisonedRead);
+ if(result.status!=='failed'||result.reason_code!=='INVALID_GOVERNANCE_RESULT'||
+    result.retryable!==false||result.data!==null||
+    JSON.stringify(result).includes('secret_governance_token'))
+  throw Error('a nested strategy or account secret escaped read-only governance validation');
+}
+console.log('mcp_governance_configured_exact_receipt_scrub PASS');
+const legitimateStatus=await mcpResponse('accounts',{action:'status',account:validPauseAccount.id},
+ validPauseReceipt);
+if(legitimateStatus.status!=='completed'||legitimateStatus.data?.account?.id!==validPauseAccount.id||
+ legitimateStatus.data?.readiness?.state!=='not_evaluated')
+ throw Error('valid read-only account.status lost its synthesized typed result');
+
+// connect_account is native, but /account-governance/enroll is a second,
+// independently owned mutation. Even a forged-looking CONNECTED receipt must
+// not be accepted if its account/strategy or metadata has undeclared fields.
+const guardedConnectArgs={...connectFixture.positive,limits:fakeGovernanceLimits,enabled:false};
+const connectedAccount={id:guardedConnectArgs.alias,label:guardedConnectArgs.label??guardedConnectArgs.alias,
+ venue:'okx',environment:'demo',uid_fingerprint:attachedUid,identity_verified:true,
+ account_key:attachedKey,enabled:guardedConnectArgs.enabled,explicit_pause:false,
+ policy_revision:1,limits:fakeGovernanceLimits,strategies:[]};
+const connectedReceipt={status:'CONNECTED',account:connectedAccount,readiness:{state:'not_evaluated'}};
+const connectEnrollmentProbe=async(response:unknown):Promise<{outcome:any;visits:string[]}>=>{
+ const visits:string[]=[];
+ const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(url:string,init:RequestInit)=>{
+  const path=new URL(url).pathname;
+  visits.push(path);
+  if(path==='/dispatch'){
+   const sent=JSON.parse(String(init.body)) as NativeConnectRequest;
+   return Response.json(nativeConnectProof(sent));
+  }
+  if(path==='/account-governance')return Response.json({...fakeGovernanceBase,
+   status:'CONFIGURED',access:[],readiness:{state:'not_evaluated',reason:null},
+   last_admission:null,complete_all_account_census:'not_evaluated',
+   available_for_new_risk_usdt:null});
+  if(path==='/account-governance/enroll')return Response.json(response);
+  throw Error('account.connect reached unexpected route '+path);
+ }})}};
+ const rpc:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+  body:JSON.stringify({jsonrpc:'2.0',id:994,method:'tools/call',
+   params:publicArgs('accounts',guardedConnectArgs)})}),env,ctx)).json();
+ if(rpc.error)throw Error('account.connect enrollment fixture was rejected: '+JSON.stringify(rpc.error));
+ return {outcome:rpc.result?.structuredContent,visits};
+};
+const genuineConnected=await connectEnrollmentProbe(connectedReceipt);
+if(genuineConnected.outcome?.status!=='completed'||
+ genuineConnected.outcome.data?.account?.id!==guardedConnectArgs.alias||
+ genuineConnected.visits.join(',')!==
+ '/dispatch,/account-governance,/account-governance/enroll')
+ throw Error('valid typed CONNECTED owner receipt was rejected');
+for(const [label,forged] of [
+ ['schemaless completed',{status:'completed',data:{ok:true}}],
+ ['invalid request',{reason:'INVALID_REQUEST'}],
+ ['extra root field',{...connectedReceipt,private_token:'secret_governance_token'}],
+ ['extra account field',{...connectedReceipt,account:{...connectedAccount,
+   private_token:'secret_governance_token'}}],
+ ['extra account strategy field',{...connectedReceipt,account:{...connectedAccount,strategies:[
+   {...secretStrategy,private_token:'secret_governance_token'}]}}],
+ ['extra readiness field',{...connectedReceipt,readiness:{state:'not_evaluated',
+   private_token:'secret_governance_token'}}],
+ ['forged reattachment',{...connectedReceipt,reattached_existing:'secret_governance_token'}],
+] as [string,unknown][]){
+ const {outcome,visits}=await connectEnrollmentProbe(forged);
+ if(visits.join(',')!=='/dispatch,/account-governance,/account-governance/enroll'||
+    outcome?.status!=='unknown'||outcome.retryable!==false||
+    outcome.reason_code!=='GOVERNANCE_MUTATION_RESULT_UNVERIFIED'||
+    outcome.data!==null||JSON.stringify(outcome).includes('secret_governance_token'))
+  throw Error('forged CONNECTED enrollment escaped fail-closed projection: '+label);
+}
+console.log('mcp_governance_connected_exact_receipt_scrub PASS');
 for(const variation of ['requires_pause','already_disabled','wrong_identity','unsafe_enable','pause_refused']){
  const args={...attachArgs,enabled:variation==='unsafe_enable'};
  const account={...attachedAccount,...(variation==='already_disabled'?{enabled:false}:{})};
- if(variation==='wrong_identity')account.uid_fingerprint='b'.repeat(64);
- const state={status:'CONFIGURED',revision:3,accounts:[account]};
+ if(variation==='wrong_identity'){
+  account.uid_fingerprint='b'.repeat(64);
+  account.account_key='okx:demo:'+account.uid_fingerprint;
+ }
+ const state=configuredAccountState(account,3);
+ const afterPause=configuredAccountState({...account,explicit_pause:true,policy_revision:4},4);
+ let paused=false;
  const visits:{path:string;request:any}[]=[];
  const fakeHandler=async(url:string,init?:RequestInit)=>{
   const path=new URL(url).pathname;
@@ -1510,14 +1795,14 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
      configuration_digest:op.request_digest,
      account_key:{venue:'okx',environment:'demo',verified_uid:attachedUid}}});
   }
-  if(path==='/account-governance')return Response.json(state);
+  if(path==='/account-governance')return Response.json(paused?afterPause:state);
   if(path==='/account-governance/pause'){
    if(request.account!==args.alias||request.expected_revision!==3||
       request.explicit_pause!==true||request.idempotency_key!==args.idempotency_key)
     throw Error('unsafe attached account CAS pause');
    if(variation==='pause_refused')return Response.json({status:'FAILED',reason:'STALE_ACCESS_REVISION'});
-   return Response.json({status:'CONFIGURED',configuration:{...state,revision:4,
-    accounts:[{...account,explicit_pause:true,policy_revision:4}]}});
+   paused=true;
+   return Response.json(afterPause);
   }
   if(path==='/account-governance/enroll'&&variation==='unsafe_enable'){
    if(request.alias!==args.alias||request.enabled!==true)
@@ -1537,7 +1822,8 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
  if(variation==='requires_pause'){
   if(outcome.status!=='completed'||outcome.data.reattached_existing!==true||
      outcome.data.configuration.accounts.length!==1||outcome.data.account.explicit_pause!==true||
-     visits.map(v=>v.path).join(',')!=='/dispatch,/account-governance,/account-governance/pause')
+     visits.map(v=>v.path).join(',')!==
+      '/dispatch,/account-governance,/account-governance/pause')
    throw Error('existing verified account was not paused/reused exactly once');
  }else if(variation==='already_disabled'){
   if(outcome.status!=='completed'||outcome.data.reattached_existing!==true||
@@ -1631,6 +1917,20 @@ const deliveredUnknown=await mcpResponse('trade',payloadFixtures.find(x=>x.tool=
  {schema:'okx.direct-transport.result/v1',status:'FAILED',reason:'MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT',retryable:false});
 if(deliveredUnknown.status!=='unknown'||deliveredUnknown.retryable!==false||
  deliveredUnknown.next_action!=='inspect_exact_intent')throw Error('UNKNOWN exchange outcome can be retried');
+const deferredReadonly=await mcpResponse('research',
+ {action:'retention',operation:{type:'inspect',job_id:'a'.repeat(64)}},
+ {schema:'okx.direct-transport.result/v1',status:'FAILED',
+  reason:'MARKET_SOURCE_RETRYABLE',scope:'research',retryable:true});
+if(deferredReadonly.status!=='failed'||deferredReadonly.reason_code!=='MARKET_SOURCE_RETRYABLE'||
+ deferredReadonly.data!==null||deferredReadonly.retryable!==true)
+ throw Error('typed pre-delivery read-only transport defer lost finite retry classification');
+const forgedUnknownRetry=await mcpResponse('trade',
+ payloadFixtures.find(x=>x.tool==='trade'&&x.action==='execute')!.positive,
+ {schema:'okx.direct-transport.result/v1',status:'UNKNOWN',
+  reason:'MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT',retryable:true});
+if(forgedUnknownRetry.status!=='unknown'||forgedUnknownRetry.retryable!==false||
+ forgedUnknownRetry.data!==null)
+ throw Error('typed outcome UNKNOWN must never grant financial resubmission');
 const researchOutcomeUnknown=await mcpResponse('research',{action:'benchmark',idempotency_key:'research_benchmark_01'},
  {schema:'okx.direct-transport.result/v1',status:'UNKNOWN',reason:'RESEARCH_MUTATION_OUTCOME_UNKNOWN_CHECK_JOB',
   scope:'research',retryable:false,next_action:'inspect_research_job_or_idempotency_receipt'});
