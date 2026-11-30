@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use okx_host_protocol::HostControlOperation;
+use okx_host_protocol::{HostControlOperation, ResearchRuntimeStatus};
 use okx_ipc_contracts::{
     NATIVE_CHILD_CONTROL_MAX_BYTES, NATIVE_CHILD_CONTROL_PREFIX, NATIVE_CHILD_CONTROL_SCHEMA_V1,
     NativeChildOperation, NativeChildReply, NativeChildRequest,
@@ -30,6 +30,7 @@ use crate::{
     controller_update,
     desired::{AgentDesired, AgentDesiredState, DesiredStateStore},
     job::AgentJob,
+    owner_diagnostics::{EngineEvidence, LauncherEvidence, RuntimeObservation},
     provenance::{InstalledAgentProvenance, InstalledAgentProvenanceStore},
     research_supervisor::ResearchSupervisor,
 };
@@ -72,6 +73,72 @@ struct WorkspaceStatusDetails {
     changes_returned: usize,
     changes: Vec<String>,
     changes_truncated: bool,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct ReleaseParity {
+    schema: &'static str,
+    state: &'static str,
+    source_tree: Option<String>,
+    blockers: Vec<&'static str>,
+    process_recovery_permitted: bool,
+}
+
+impl ReleaseParity {
+    fn matched(&self) -> bool {
+        self.state == "MATCHED"
+    }
+}
+
+#[derive(serde::Serialize)]
+struct StatusWorkspace {
+    repo_root: &'static str,
+    repo_present: bool,
+    repository: &'static str,
+    head: Option<String>,
+    branch: Option<String>,
+    clean: Option<bool>,
+    origin: Option<String>,
+    cargo_available: bool,
+}
+
+/// Operation-specific CONTROL readback. Internal attestation and admission
+/// inspect typed evidence; only the actual wire reply becomes a JSON Value.
+#[derive(serde::Serialize)]
+struct ControlStatusDetails {
+    workspace: StatusWorkspace,
+    installed_agent: crate::provenance::InstalledAgentStatus,
+    release_parity: ReleaseParity,
+    research_runtime: Option<ResearchRuntimeStatus>,
+    owner_diagnostics: RuntimeObservation,
+    account_catalog: Value,
+    agent_binary_present: bool,
+    agent_owned_running: bool,
+    agent_pid: Option<u32>,
+    agent_incarnation: Option<String>,
+    agent_desired: AgentDesired,
+    desired_state_path: PathBuf,
+    desired_state_error: Option<String>,
+    job_object_owned: bool,
+    native_child_control_pipe_attached: bool,
+    restart_attempt: usize,
+    retry_in_ms: Option<u128>,
+    last_reconcile: String,
+    runtime_diagnostics: RuntimeDiagnostics,
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeDiagnostics {
+    engine: Value,
+}
+
+#[derive(serde::Serialize)]
+struct TransportStatusDetails {
+    host: ControlStatusDetails,
+    identity: Value,
+    autostart: Value,
+    controller_update: Value,
+    controller_capabilities: Value,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -690,6 +757,10 @@ impl HostExecutor {
     }
 
     fn status(&mut self) -> HostControlResult<Value> {
+        Ok(serde_json::to_value(self.status_snapshot()?)?)
+    }
+
+    fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
         let repo_present = self.repo_root.join(".git").is_dir();
         let mut head = None;
         let mut branch = None;
@@ -708,29 +779,31 @@ impl HostExecutor {
 
         let running = self.agent_is_running()?;
         let agent_binary = self.agent_binary();
-        let installed_agent = self.agent_provenance().status_value(&agent_binary);
+        let installed_agent = self.agent_provenance().status_snapshot(&agent_binary);
         // Read-only release identity: the controller must not mistake an
         // independently updated agent for the same tested release set.
         let launcher = okx_host_launcher::status_value();
+        let launcher_evidence = LauncherEvidence::from_status(&launcher);
+        let engine_evidence = EngineEvidence::from_status(&installed_agent);
         let current_controller_sha256 = std::env::current_exe()
             .ok()
             .and_then(|path| okx_host_launcher::sha256_file(&path).ok());
         let release_parity = controller_agent_release_parity(
-            &installed_agent,
-            &launcher,
+            &engine_evidence,
+            &launcher_evidence,
             current_controller_sha256.as_deref(),
         );
         // One existing Status/TransportStatus request now yields the complete
         // LOCAL owner chain. Research status is a bounded, read-only process
         // observation; failure stays explicit instead of hiding Engine status.
         let research_runtime = self.research.status_snapshot().ok();
-        let owner_diagnostics = crate::owner_diagnostics::summarize(
-            &launcher,
+        let owner_diagnostics = crate::owner_diagnostics::summarize_snapshot(
+            &launcher_evidence,
             current_controller_sha256.as_deref(),
-            &installed_agent,
+            &engine_evidence,
             running,
             self.desired_agent == AgentDesired::Running,
-            &release_parity,
+            release_parity.matched(),
             research_runtime.as_ref(),
         );
         let owned_launch = if running {
@@ -739,42 +812,52 @@ impl HostExecutor {
             None
         };
 
-        Ok(json!({
-            "workspace": {
-                "repo_root": CANONICAL_ROOT,
-                "repo_present": repo_present,
-                "repository": "iamaman11/okx",
-                "head": head,
-                "branch": branch,
-                "clean": clean,
-                "origin": origin,
-                "cargo_available": command_available("cargo")
+        Ok(ControlStatusDetails {
+            workspace: StatusWorkspace {
+                repo_root: CANONICAL_ROOT,
+                repo_present,
+                repository: "iamaman11/okx",
+                head,
+                branch,
+                clean,
+                origin,
+                cargo_available: command_available("cargo"),
             },
-            "installed_agent": installed_agent,
-            "release_parity": release_parity,
-            "research_runtime": research_runtime,
-            "owner_diagnostics": owner_diagnostics,
+            installed_agent,
+            release_parity,
+            research_runtime,
+            owner_diagnostics,
             // Catalog errors must be visible but cannot alter the lifecycle owner.
-            "account_catalog": match AccountCatalogStore::canonical().status_summary() {
+            account_catalog: match AccountCatalogStore::canonical().status_summary() {
                 Ok(value) => value,
-                Err(_) => json!({"schema":"okx.account-catalog/v1","status":"CORRUPT_OR_UNAVAILABLE","selectable":false})
+                Err(_) => {
+                    json!({"schema":"okx.account-catalog/v1","status":"CORRUPT_OR_UNAVAILABLE","selectable":false})
+                }
             },
-            "agent_binary_present": agent_binary.is_file(),
-            "agent_owned_running": running,
-            "agent_pid": if running { self.agent_child.as_ref().map(Child::id) } else { None },
-            "agent_incarnation": if running { self.agent_launch.as_ref().map(|e| e.incarnation.as_str()) } else { None },
-            "agent_desired": self.desired_agent,
-            "desired_state_path": self.desired_store.path(),
-            "desired_state_error": self.desired_error.clone(),
-            "job_object_owned": true,
-            "native_child_control_pipe_attached": running && self.native_child_pipe.is_some(),
-            "restart_attempt": self.restart_attempt,
-            "retry_in_ms": self.retry_in_ms(),
-            "last_reconcile": self.last_reconcile.clone(),
-            "runtime_diagnostics": {
-                "engine": runtime_log_summary(owned_launch)
-            }
-        }))
+            agent_binary_present: agent_binary.is_file(),
+            agent_owned_running: running,
+            agent_pid: if running {
+                self.agent_child.as_ref().map(Child::id)
+            } else {
+                None
+            },
+            agent_incarnation: if running {
+                self.agent_launch.as_ref().map(|e| e.incarnation.clone())
+            } else {
+                None
+            },
+            agent_desired: self.desired_agent,
+            desired_state_path: self.desired_store.path().to_path_buf(),
+            desired_state_error: self.desired_error.clone(),
+            job_object_owned: true,
+            native_child_control_pipe_attached: running && self.native_child_pipe.is_some(),
+            restart_attempt: self.restart_attempt,
+            retry_in_ms: self.retry_in_ms(),
+            last_reconcile: self.last_reconcile.clone(),
+            runtime_diagnostics: RuntimeDiagnostics {
+                engine: runtime_log_summary(owned_launch),
+            },
+        })
     }
 
     fn workspace_status(&self) -> HostControlResult<Value> {
@@ -1136,10 +1219,8 @@ impl HostExecutor {
     }
     fn require_release(&mut self, release: &str) -> HostControlResult<()> {
         self.require_agent_binary()?;
-        let status = self.status()?;
-        if status["release_parity"]["state"] != "MATCHED"
-            || status["release_parity"]["source_tree"] != release
-        {
+        let parity = self.status_snapshot()?.release_parity;
+        if !parity.matched() || parity.source_tree.as_deref() != Some(release) {
             return Err(HostControlError::ArtifactVerification(
                 "native operation requires exact matched ReleaseSet",
             ));
@@ -1209,12 +1290,12 @@ impl HostExecutor {
     }
 
     fn transport_status(&mut self) -> HostControlResult<Value> {
-        Ok(json!({
-            "host": self.status()?,
-            "identity": self.read_agent_identity()?,
-            "autostart": autostart::status_value()?,
-            "controller_update": controller_update::status_value(),
-            "controller_capabilities": {
+        Ok(serde_json::to_value(TransportStatusDetails {
+            host: self.status_snapshot()?,
+            identity: self.read_agent_identity()?,
+            autostart: autostart::status_value()?,
+            controller_update: controller_update::status_value(),
+            controller_capabilities: json!({
                 "schema": HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
                 "verified_self_update": true,
                 "bounded_control_results": true,
@@ -1238,8 +1319,8 @@ impl HostExecutor {
                     "github_fallback_preserved": true
                 },
                 "engine": {"runtime_root":RUNTIME_ROOT,"mailbox_issue":10,"cloudflare_attached":true,"single_owner":true}
-            }
-        }))
+            }),
+        })?)
     }
 
     fn read_agent_identity(&self) -> HostControlResult<Value> {
@@ -2107,33 +2188,22 @@ fn command_available(command: &str) -> bool {
 /// a raw CONTROL operation cannot change the bound exchange environment.
 /// This is intentionally narrower than live trading admission.
 fn controller_agent_release_parity(
-    agent: &Value,
-    launcher: &Value,
+    agent: &EngineEvidence<'_>,
+    launcher: &LauncherEvidence<'_>,
     running_controller_sha256: Option<&str>,
-) -> Value {
+) -> ReleaseParity {
     let mut blockers = Vec::<&str>::new();
-    let agent_tree = agent
-        .pointer("/provenance/source_tree")
-        .and_then(Value::as_str);
-    let controller_tree = launcher
-        .pointer("/active/value/active/source_tree")
-        .and_then(Value::as_str);
-    let expected_controller_sha256 = launcher
-        .pointer("/active/value/active/controller_sha256")
-        .and_then(Value::as_str);
+    let agent_tree = agent.source_tree;
+    let controller_tree = launcher.source_tree;
+    let expected_controller_sha256 = launcher.controller_sha256;
 
-    if agent.pointer("/state").and_then(Value::as_str) != Some("VERIFIED") {
+    if !agent.verified {
         blockers.push("AGENT_BINARY_OR_PROVENANCE_UNVERIFIED");
     }
-    if launcher.pointer("/active/state").and_then(Value::as_str) != Some("READY")
-        || launcher
-            .pointer("/entrypoint_is_launcher")
-            .and_then(Value::as_bool)
-            != Some(true)
-    {
+    if launcher.active_state != Some("READY") || !launcher.entrypoint_is_launcher {
         blockers.push("ACTIVE_CONTROLLER_UNVERIFIED");
     }
-    if launcher.pointer("/pending/state").and_then(Value::as_str) != Some("NONE") {
+    if launcher.pending_state != Some("NONE") {
         blockers.push("CONTROLLER_ACTIVATION_INCOMPLETE");
     }
     if controller_tree.is_none() || agent_tree.is_none() || controller_tree != agent_tree {
@@ -2145,13 +2215,21 @@ fn controller_agent_release_parity(
         blockers.push("RUNNING_CONTROLLER_BINARY_MISMATCH");
     }
 
-    json!({
-        "schema": "okx.host-control.release-parity/v1",
-        "state": if blockers.is_empty() { "MATCHED" } else { "BLOCKED" },
-        "source_tree": if blockers.is_empty() { agent_tree } else { None },
-        "blockers": blockers,
-        "process_recovery_permitted": true
-    })
+    ReleaseParity {
+        schema: "okx.host-control.release-parity/v1",
+        state: if blockers.is_empty() {
+            "MATCHED"
+        } else {
+            "BLOCKED"
+        },
+        source_tree: if blockers.is_empty() {
+            agent_tree.map(str::to_owned)
+        } else {
+            None
+        },
+        blockers,
+        process_recovery_permitted: true,
+    }
 }
 
 pub fn install_current_executable(destination: &Path) -> HostControlResult<Value> {
@@ -2413,6 +2491,178 @@ fn direct_git_command(repo_root: &Path, args: &[&str]) -> std::process::Command 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_parity_dto_preserves_exact_wire_and_fails_closed_on_bad_launcher() {
+        let tree = "b".repeat(40);
+        let controller_hash = "a".repeat(64);
+        let launcher = json!({
+            "active":{"state":"READY","value":{"active":{
+                "source_tree":tree,"controller_sha256":controller_hash
+            }}},
+            "pending":{"state":"NONE"},
+            "entrypoint_is_launcher":true
+        });
+        let engine = EngineEvidence {
+            verified: true,
+            binary_sha256: Some("c"),
+            source_tree: Some(&tree),
+        };
+        let proof = LauncherEvidence::from_status(&launcher);
+        let matched = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
+        assert!(matched.matched());
+        assert_eq!(
+            serde_json::to_value(matched).unwrap(),
+            json!({
+                "schema":"okx.host-control.release-parity/v1",
+                "state":"MATCHED",
+                "source_tree":tree,
+                "blockers":[],
+                "process_recovery_permitted":true
+            })
+        );
+
+        let mut damaged = launcher;
+        damaged["pending"]["state"] = json!(false);
+        damaged["active"]["value"]["active"]["controller_sha256"] = json!(123);
+        let proof = LauncherEvidence::from_status(&damaged);
+        let blocked = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
+        assert!(!blocked.matched());
+        assert_eq!(
+            serde_json::to_value(blocked).unwrap(),
+            json!({
+                "schema":"okx.host-control.release-parity/v1",
+                "state":"BLOCKED",
+                "source_tree":null,
+                "blockers":["CONTROLLER_ACTIVATION_INCOMPLETE", "RUNNING_CONTROLLER_BINARY_MISMATCH"],
+                "process_recovery_permitted":true
+            })
+        );
+    }
+
+    #[test]
+    fn status_and_transport_dto_keep_exact_wire_nulls_and_nested_shape() {
+        let installed_agent = crate::provenance::InstalledAgentStatus {
+            state: "UNKNOWN",
+            reason: "PROVENANCE_MISSING",
+            binary_path: PathBuf::from("runtime/okx-agent.exe"),
+            binary_present: false,
+            binary_sha256: None,
+            provenance_path: PathBuf::from("runtime/installed-agent.json"),
+            provenance: None,
+            diagnostic: None,
+        };
+        let launcher = json!({"active":{"state":"NONE"},"pending":{"state":"NONE"},
+            "entrypoint_is_launcher":false});
+        let launcher_evidence = LauncherEvidence::from_status(&launcher);
+        let engine_evidence = EngineEvidence::from_status(&installed_agent);
+        let owner_diagnostics = crate::owner_diagnostics::summarize_snapshot(
+            &launcher_evidence,
+            None,
+            &engine_evidence,
+            false,
+            false,
+            false,
+            None,
+        );
+        let owner_wire = serde_json::to_value(&owner_diagnostics).unwrap();
+        let fallback = json!({"schema":"okx.account-catalog/v1",
+            "status":"CORRUPT_OR_UNAVAILABLE","selectable":false});
+        let status = ControlStatusDetails {
+            workspace: StatusWorkspace {
+                repo_root: CANONICAL_ROOT,
+                repo_present: false,
+                repository: "iamaman11/okx",
+                head: None,
+                branch: None,
+                clean: None,
+                origin: None,
+                cargo_available: false,
+            },
+            installed_agent,
+            release_parity: ReleaseParity {
+                schema: "okx.host-control.release-parity/v1",
+                state: "BLOCKED",
+                source_tree: None,
+                blockers: vec!["AGENT_BINARY_OR_PROVENANCE_UNVERIFIED"],
+                process_recovery_permitted: true,
+            },
+            research_runtime: None,
+            owner_diagnostics,
+            account_catalog: fallback.clone(),
+            agent_binary_present: false,
+            agent_owned_running: false,
+            agent_pid: None,
+            agent_incarnation: None,
+            agent_desired: AgentDesired::Stopped,
+            desired_state_path: PathBuf::from("runtime/engine-state.pb"),
+            desired_state_error: None,
+            job_object_owned: true,
+            native_child_control_pipe_attached: false,
+            restart_attempt: 0,
+            retry_in_ms: None,
+            last_reconcile: "NOT_RUN".into(),
+            runtime_diagnostics: RuntimeDiagnostics {
+                engine: json!({"state":"NONE"}),
+            },
+        };
+        let status_wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(
+            status_wire,
+            json!({
+                "workspace":{"repo_root":CANONICAL_ROOT,"repo_present":false,
+                    "repository":"iamaman11/okx","head":null,"branch":null,
+                    "clean":null,"origin":null,"cargo_available":false},
+                "installed_agent":{"state":"UNKNOWN","reason":"PROVENANCE_MISSING",
+                    "binary_path":"runtime/okx-agent.exe","binary_present":false,
+                    "binary_sha256":null,"provenance_path":"runtime/installed-agent.json",
+                    "provenance":null},
+                "release_parity":{"schema":"okx.host-control.release-parity/v1",
+                    "state":"BLOCKED","source_tree":null,
+                    "blockers":["AGENT_BINARY_OR_PROVENANCE_UNVERIFIED"],
+                    "process_recovery_permitted":true},
+                "research_runtime":null,
+                "owner_diagnostics":owner_wire,
+                "account_catalog":fallback,
+                "agent_binary_present":false,
+                "agent_owned_running":false,
+                "agent_pid":null,
+                "agent_incarnation":null,
+                "agent_desired":"STOPPED",
+                "desired_state_path":"runtime/engine-state.pb",
+                "desired_state_error":null,
+                "job_object_owned":true,
+                "native_child_control_pipe_attached":false,
+                "restart_attempt":0,
+                "retry_in_ms":null,
+                "last_reconcile":"NOT_RUN",
+                "runtime_diagnostics":{"engine":{"state":"NONE"}}
+            })
+        );
+        assert!(status_wire["installed_agent"].get("diagnostic").is_none());
+
+        let identity = json!({"schema":"okx.agent.identity/v1"});
+        let autostart = json!({"schema":"okx.autostart/v1"});
+        let controller_update = json!({"state":"NONE"});
+        let capabilities = json!({"schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1});
+        let transport = TransportStatusDetails {
+            host: status,
+            identity: identity.clone(),
+            autostart: autostart.clone(),
+            controller_update: controller_update.clone(),
+            controller_capabilities: capabilities.clone(),
+        };
+        assert_eq!(
+            serde_json::to_value(transport).unwrap(),
+            json!({
+                "host":status_wire,
+                "identity":identity,
+                "autostart":autostart,
+                "controller_update":controller_update,
+                "controller_capabilities":capabilities
+            })
+        );
+    }
 
     #[test]
     fn workspace_status_dto_keeps_exact_public_wire_and_bounded_change_fields() {

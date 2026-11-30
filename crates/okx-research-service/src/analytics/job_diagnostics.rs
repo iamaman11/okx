@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     sync::{
         RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -12,156 +12,13 @@ use std::{
 
 const LIMIT: usize = 128;
 // Do not even copy raw error payloads/cancellation keys into the projection.
+// Keep SQL output bounded; only Rust safe_reason() classifies the transient
+// error text. Untrusted error payloads never enter Snapshot or public JSON.
 const COLUMNS: &str = "substr(id,1,129),state,progress,
-    -- An interrupted, failed or cancelled job may retain a partial blob, but
-    -- only the completed state can advertise a usable result reference.
-    -- The durable result store emits sha256:<64 lowercase hex>. Retain the
-    -- older bare-hex references already accepted by the catalog, but never
-    -- copy arbitrary artifact text into this bounded read-only projection.
     CASE WHEN state='completed' AND (length(artifact)=64
         OR (length(artifact)=71 AND substr(artifact,1,7)='sha256:'))
       THEN artifact ELSE NULL END,
-    CASE WHEN error IS NULL THEN NULL
-      WHEN error IN ('RESULT_EXPIRED_BY_7_DAY_RETENTION','JOB_CANCELLED','CANCELLED',
-        'SOURCE_INVALID','NONFINITE_SOURCE','CANDLE_RANGE_UNAVAILABLE','CANDLE_RANGE_INCOMPLETE',
-        'CANDLE_INTERIOR_GAP','CANDLE_SOURCE_PAGE_CONFLICT',
-        'INVALID_FUNDING','FUNDING_RANGE_UNAVAILABLE','FUNDING_RANGE_INCOMPLETE',
-        'GLOBAL_RANK_SOURCE_INCOMPLETE','RESEARCH_MEMORY_LIMIT','CPU_QUEUE_FULL','LIVE_SOURCE_DEADLINE',
-        'UNSUPPORTED_STRATEGY','UNSUPPORTED_INVERSE_CONTRACT','UNSUPPORTED_INSTRUMENT_TYPE',
-        'CONTRACT_MULTIPLIER_MISSING','EMPTY_VARIANTS','RANGE_NOT_CLOSED',
-        'RESEARCH_BATCH_ALL_INSTRUMENTS_FAILED','RESEARCH_BATCH_SOURCE_RETRYABLE',
-        'RESEARCH_PUBLIC_TRANSPORT_FAILED','RESEARCH_PUBLIC_HTTP_FAILED',
-        'RESEARCH_PUBLIC_BODY_TOO_LARGE','FUNDING_REALIZED_RATE_UNAVAILABLE',
-        'FUNDING_REALIZED_RATE_INVALID','FUNDING_CONFLICTING_EVENT_TIMESTAMP',
-        'CACHE_MEMORY_LIMIT',
-        'PINNED_DATASET_INVALID','PINNED_DATASET_MISMATCH',
-        'PINNED_DATASET_EXPIRED','PINNED_DATASET_UNVERIFIED',
-        'PIN_DATASET_INCOMPLETE_GRID','PIN_DATASET_INVALID_OHLCV',
-        'PIN_DATASET_VERIFICATION_FAILED','PIN_DATASET_RESULT_INVALID',
-        'PIN_DATASET_RESULT_VIEW_UNSUPPORTED',
-        'JOINT_REQUEST_KIND_MISMATCH','JOINT_HISTORICAL_PUBLICATION_UNVERIFIED',
-        'JOINT_PRIMARY_RANGE_INVALID','JOINT_SECONDARY_RANGE_INVALID',
-        'JOINT_DATASET_RANGE_MISMATCH','JOINT_ECONOMIC_BASIS_MISMATCH',
-        'JOINT_QUOTE_CURRENCY_MISMATCH','JOINT_INVALID_MAX_AGE',
-        'JOINT_SERIES_INVALID_RANGE','JOINT_SERIES_BAR_LIMIT',
-        'JOINT_SERIES_SOURCE_LENGTH_MISMATCH','JOINT_SERIES_NONFINITE_VALUE',
-        'JOINT_PEARSON_LENGTH_MISMATCH','JOINT_PEARSON_INVALID_CLOSE',
-        'JOINT_PEARSON_RETURN_OVERFLOW','JOINT_PEARSON_STATISTICS_OVERFLOW',
-        'JOINT_PEARSON_NUMERIC_INCONSISTENCY',
-        'JOINT_GRAPH_REQUEST_KIND_MISMATCH',
-        'JOINT_GRAPH_HISTORICAL_PUBLICATION_UNVERIFIED',
-        'JOINT_GRAPH_PRIMARY_RANGE_INVALID','JOINT_GRAPH_SECONDARY_RANGE_INVALID',
-        'JOINT_GRAPH_DATASET_RANGE_MISMATCH','JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH',
-        'JOINT_GRAPH_INVALID_MAX_AGE','JOINT_GRAPH_TIMESTAMP_OVERFLOW',
-        'JOINT_GRAPH_INVALID_BOOLEAN_SIGNAL','JOINT_GRAPH_RESULT_MANIFEST_INVALID',
-        'JOINT_GRAPH_RESULT_SAMPLE_INVALID','JOINT_GRAPH_RESULT_VIEW_UNSUPPORTED',
-        'JOINT_GRAPH_RANGE_INVALID','JOINT_GRAPH_NATIVE_GRID_MISMATCH',
-        'JOINT_GRAPH_BOOLEAN_PROJECTION_REQUIRED','JOINT_GRAPH_GATE_UNSUPPORTED',
-        'JOINT_GRAPH_BOOLEAN_INVALID',
-        'JOINT_GRAPH_TOTAL_BARS_LIMIT','JOINT_GRAPH_CELLS_LIMIT',
-        'JOINT_GATE_PORTFOLIO_REQUEST_KIND_MISMATCH',
-        'JOINT_GATE_PORTFOLIO_EXACT_GRID_REQUIRED',
-        'JOINT_GATE_PORTFOLIO_DATASET_COUNT_MISMATCH',
-        'JOINT_GATE_PORTFOLIO_GRAPH_DECISION_COUNT_MISMATCH',
-        'JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID',
-        'JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH',
-        'JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH',
-        'JOINT_GATE_PORTFOLIO_RESULT_VIEW_UNSUPPORTED',
-        'PORTFOLIO_REQUEST_KIND_MISMATCH','PORTFOLIO_RANGE_INVALID',
-        'PORTFOLIO_TIMESTAMP_OVERFLOW','PORTFOLIO_EXACT_GRID_REQUIRED',
-        'PORTFOLIO_DATASET_COUNT_MISMATCH','PORTFOLIO_BARS_LIMIT',
-        'PORTFOLIO_GRAPH_CELLS_LIMIT','PORTFOLIO_GRAPH_DECISION_COUNT_MISMATCH',
-        'PORTFOLIO_INVALID_GRAPH_SIGNAL','PORTFOLIO_NAV_INVALID',
-        'PORTFOLIO_ACHIEVED_WEIGHTS_MISMATCH',
-        'PORTFOLIO_EXACT_SUMMARY_INVALID','PORTFOLIO_EXACT_SUMMARY_MISSING',
-        'PORTFOLIO_RESULT_MANIFEST_INVALID','PORTFOLIO_RESULT_ECONOMIC_MISMATCH',
-        'PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH',
-        'PORTFOLIO_RESULT_VIEW_UNSUPPORTED','PORTFOLIO_RESULT_ROWS_LIMIT',
-        'PORTFOLIO_RESULT_SERIALIZATION_FAILED','PORTFOLIO_BASELINE_SERIALIZATION_FAILED',
-        'PORTFOLIO_VALIDATION_REQUEST_KIND_MISMATCH',
-        'PORTFOLIO_VALIDATION_RANGE_INVALID','PORTFOLIO_VALIDATION_EXACT_GRID_REQUIRED',
-        'PORTFOLIO_VALIDATION_SOURCE_COUNT_MISMATCH',
-        'PORTFOLIO_VALIDATION_GRAPH_COUNT_MISMATCH',
-        'PORTFOLIO_VALIDATION_QUOTE_CURRENCY_INVALID',
-        'PORTFOLIO_VALIDATION_EXACT_FIELD_INVALID',
-        'PORTFOLIO_VALIDATION_INSUFFICIENT_TRAIN',
-        'PORTFOLIO_VALIDATION_BARS_LIMIT','PORTFOLIO_VALIDATION_CELLS_LIMIT',
-        'PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID',
-        'PORTFOLIO_VALIDATION_RESULT_ECONOMIC_MISMATCH',
-        'PORTFOLIO_VALIDATION_RESULT_SEMANTIC_REEXECUTION_MISMATCH',
-        'PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED',
-        'PORTFOLIO_VALIDATION_RESULT_ROWS_LIMIT',
-        'PORTFOLIO_VALIDATION_RESULT_RESPONSE_LIMIT',
-        'PORTFOLIO_ANCHOR_TRANSFER_REQUEST_KIND_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_ECONOMIC_BASIS_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_INVALID',
-        'PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_JOB_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SOURCE_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_CHRONOLOGY_OR_BASIS_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_EXACT_GRID_REQUIRED',
-        'PORTFOLIO_ANCHOR_TRANSFER_EXACT_PNL_INVALID',
-        'PORTFOLIO_ANCHOR_TRANSFER_GRAPH_CELLS_LIMIT',
-        'PORTFOLIO_ANCHOR_TRANSFER_GRAPH_COUNT_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_INSUFFICIENT_SCORED_BARS',
-        'PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID',
-        'PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_LIMIT',
-        'PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_TARGET_INVALID',
-        'PORTFOLIO_ANCHOR_TRANSFER_TRAIN_SELECTION_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_WORK_LIMIT',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_ECONOMIC_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_SEMANTIC_REEXECUTION_MISMATCH',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_VIEW_UNSUPPORTED',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_ROWS_LIMIT',
-        'PORTFOLIO_ANCHOR_TRANSFER_RESULT_RESPONSE_LIMIT',
-        'PAIR_RESIDUAL_REQUEST_KIND_MISMATCH',
-        'PAIR_RESIDUAL_HISTORICAL_PUBLICATION_UNVERIFIED',
-        'PAIR_RESIDUAL_PRIMARY_RANGE_INVALID','PAIR_RESIDUAL_SECONDARY_RANGE_INVALID',
-        'PAIR_RESIDUAL_DATASET_RANGE_MISMATCH','PAIR_RESIDUAL_ECONOMIC_BASIS_MISMATCH',
-        'PAIR_RESIDUAL_RESULT_MANIFEST_INVALID','PAIR_RESIDUAL_RESULT_SAMPLE_INVALID',
-        'PAIR_RESIDUAL_RESULT_VIEW_UNSUPPORTED',
-        'PAIR_RESIDUAL_INVALID_FIXED_BETA','PAIR_RESIDUAL_TIMEFRAME_MISMATCH',
-        'PAIR_RESIDUAL_TOTAL_BARS_LIMIT','PAIR_RESIDUAL_PRIMARY_LENGTH_MISMATCH',
-        'PAIR_RESIDUAL_INVALID_CLOSE','PAIR_RESIDUAL_INTERNAL_GAP',
-        'PAIR_RESIDUAL_RETURN_OVERFLOW','PAIR_RESIDUAL_NUMERIC_OVERFLOW',
-        'PAIR_RESIDUAL_STATISTICS_OVERFLOW',
-        'PAIR_RESIDUAL_TRAIN_INVALID_FRACTION','PAIR_RESIDUAL_TRAIN_SPLIT_INVALID',
-        'PAIR_RESIDUAL_TRAIN_STATISTICS_OVERFLOW','PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW',
-        'PAIR_RESIDUAL_HOLDOUT_SCORE_NUMERIC_OVERFLOW',
-        'PAIR_RESIDUAL_HOLDOUT_STATISTICS_OVERFLOW',
-        'PAIR_RESIDUAL_APPLICABILITY_NUMERIC_OVERFLOW',
-        'PAIR_RESIDUAL_WALK_FORWARD_INVALID_FOLDS',
-        'PAIR_RESIDUAL_WALK_FORWARD_INSUFFICIENT_GRID',
-        'PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID',
-        'PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID',
-        'PAIR_WALK_FORWARD_RESULT_VIEW_UNSUPPORTED',
-        'PAIR_SENSITIVITY_REQUEST_KIND_MISMATCH',
-        'PAIR_SENSITIVITY_RESOURCE_LIMIT',
-        'PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID',
-        'PAIR_SENSITIVITY_RESULT_VIEW_UNSUPPORTED',
-        'PAIR_LAGGED_REQUEST_KIND_MISMATCH',
-        'PAIR_LAGGED_RESULT_MANIFEST_INVALID',
-        'PAIR_LAGGED_RESULT_SAMPLE_INVALID',
-        'PAIR_LAGGED_RESULT_VIEW_UNSUPPORTED',
-        'PAIR_RESIDUAL_TRAIN_FITTED_BETA_LIMIT',
-        'PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS',
-        'PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE',
-        'SOURCE_ADMISSION_QUEUE_FULL','SOURCE_ADMISSION_TIMEOUT','SOURCE_ADMISSION_CLOSED',
-        'RESEARCH_PUBLIC_ADMISSION_QUEUE_FULL','RESEARCH_PUBLIC_ADMISSION_TIMEOUT',
-        'RESEARCH_PUBLIC_ADMISSION_CLOSED') THEN error
-      WHEN error='process restarted before completion' THEN 'RESEARCH_INTERRUPTED'
-      WHEN error='PORTFOLIO_BARS_LIMIT:8192' THEN 'PORTFOLIO_BARS_LIMIT'
-      WHEN error GLOB 'LIMIT_EXCEEDED:*' THEN 'LIMIT_EXCEEDED'
-      WHEN error GLOB 'LIMIT_TOTAL_BARS:*' THEN 'LIMIT_TOTAL_BARS'
-      WHEN error GLOB 'LIMIT_BARS:*' THEN 'LIMIT_BARS'
-      WHEN error GLOB 'RESOURCE_BUSY:*' THEN 'RESOURCE_BUSY'
-      WHEN error GLOB 'RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:*'
-        THEN 'RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED'
-      WHEN error GLOB 'OKX rate/backpressure defer:*'
-        OR error GLOB 'public OKX market API error: OKX rate/backpressure defer:*' THEN 'MARKET_SOURCE_RETRYABLE'
-      ELSE 'UNCLASSIFIED_RESEARCH_ERROR' END,pinned,
+    substr(error,1,256),pinned,
     CASE WHEN length(candidate_progress)<=512 THEN candidate_progress ELSE NULL END,
     CASE WHEN length(origin_invocation)<=256 THEN origin_invocation ELSE NULL END,
     CASE WHEN length(producer)<=512 THEN producer ELSE NULL END,
@@ -187,10 +44,8 @@ impl Evidence {
 
 /// Safe bounded event labels only; never emit raw source or request errors.
 ///
-/// This classifier also feeds live Research/Market terminal observations. Keep
-/// it in exact parity with the SQL projection above: one failed operation must
-/// not acquire a different public reason merely because its job was restored
-/// after restart or inspected through another read-only entry point.
+/// The single reason-code authority for both live errors and SQL readback.
+/// Stored legacy error forms are mapped here, never serialized verbatim.
 pub(in crate::analytics) fn safe_reason(error: &str) -> &'static str {
     match error {
         "RESULT_EXPIRED_BY_7_DAY_RETENTION" => "RESULT_EXPIRED_BY_7_DAY_RETENTION",
@@ -767,7 +622,11 @@ fn valid_result_reference(value: &str) -> bool {
 }
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
-    let error: Option<String> = row.get(4)?;
+    // SQL bounds the transient value before transfer. Only the reviewed code
+    // survives this stack frame; no source error enters the projection.
+    let error = row
+        .get::<_, Option<String>>(4)?
+        .map(|raw| safe_reason(&raw).to_owned());
     let artifact: Option<String> = row.get(3)?;
     let state: String = row.get(1)?;
     Ok(Snapshot {
@@ -801,7 +660,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
             .and_then(|value| serde_json::from_str::<Evidence>(&value).ok())
             .filter(Evidence::valid),
         result_ref: artifact.filter(|v| valid_result_reference(v)),
-        // SQL emits only the fixed whitelist above, never raw failure payloads.
+        // safe_reason emits only the reviewed Rust vocabulary.
         failure_class: error.as_deref().map(failure_class),
         error_code: error,
         pinned: row.get(5)?,
@@ -831,6 +690,59 @@ fn read_retry_invocations(
     })
     .collect()
 }
+
+enum CatalogRequestMatch {
+    Missing,
+    Unique(Box<Snapshot>),
+    Ambiguous,
+}
+
+// Both probes use Research's existing catalog, with at most two rows each.
+// Distinct jobs claiming one invocation are ambiguous even if only one was
+// recently observed by the 128-entry in-memory projection.
+fn lookup_catalog_request(
+    db: &Connection,
+    invocation: &okx_research_protocol::research_ipc::InvocationId,
+) -> rusqlite::Result<CatalogRequestMatch> {
+    let stored_origin =
+        serde_json::to_string(invocation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let mut job_ids = BTreeSet::new();
+    {
+        let mut query =
+            db.prepare("SELECT id FROM research_jobs WHERE origin_invocation=?1 LIMIT 2")?;
+        let ids = query.query_map([stored_origin], |row| row.get::<_, String>(0))?;
+        for id in ids {
+            job_ids.insert(id?);
+        }
+    }
+    {
+        let mut query =
+            db.prepare("SELECT job_id FROM research_invocation_links WHERE invocation=?1 LIMIT 2")?;
+        let ids = query.query_map([invocation.as_str()], |row| row.get::<_, String>(0))?;
+        for id in ids {
+            job_ids.insert(id?);
+        }
+    }
+    if job_ids.len() > 1 {
+        return Ok(CatalogRequestMatch::Ambiguous);
+    }
+    let Some(id) = job_ids.into_iter().next() else {
+        return Ok(CatalogRequestMatch::Missing);
+    };
+    // A corrupt catalog row is not a verified request-to-job relationship.
+    okx_research_protocol::research_ipc::JobId::new(id.clone())
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let mut snapshot = db.query_row(
+        &format!("SELECT {COLUMNS} FROM research_jobs WHERE id=?1"),
+        [id],
+        row,
+    )?;
+    snapshot.observed_at_ms = jiff::Timestamp::now().as_millisecond();
+    // Reading an old catalog row is not an observed publication event.
+    snapshot.origin = "durable_catalog_lookup";
+    Ok(CatalogRequestMatch::Unique(Box::new(snapshot)))
+}
+
 #[derive(Default)]
 struct State {
     entries: VecDeque<Snapshot>,
@@ -845,6 +757,51 @@ pub(super) struct Projection {
     restore_failed: AtomicBool,
 }
 impl Projection {
+    fn unavailable(&self, reason: &'static str) -> Value {
+        json!({"schema":"okx.research-job-diagnostics/v1","state":"NOT_EVALUATED",
+            "reason_code":reason,"quality":"partial","history":"UNKNOWN",
+            "dropped_events":self.dropped.load(Ordering::Relaxed),"read_only":true})
+    }
+
+    pub(super) fn catalog_unavailable(&self, reason: &'static str) -> Value {
+        self.unavailable(reason)
+    }
+
+    pub(super) fn read_catalog_invocation(
+        &self,
+        db: &Connection,
+        verified: &okx_research_protocol::research_ipc::InvocationId,
+    ) -> Value {
+        let outcome = match lookup_catalog_request(db, verified) {
+            Ok(outcome) => outcome,
+            Err(_) => return self.unavailable("JOB_TRACE_UNAVAILABLE"),
+        };
+        let state = match self.state.try_read() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return self.unavailable("JOB_TRACE_BUSY");
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return self.unavailable("JOB_TRACE_UNAVAILABLE");
+            }
+        };
+        match outcome {
+            CatalogRequestMatch::Missing => self.render(&state, None, false, true, Some(verified)),
+            CatalogRequestMatch::Unique(mut snapshot) => {
+                // Preserve the established observation origin/generation for
+                // recently published jobs. Only older evicted jobs acquire
+                // the explicit durable_catalog_lookup origin.
+                if let Some(recent) = state.entries.iter().find(|old| old.id == snapshot.id) {
+                    snapshot.origin = recent.origin;
+                    snapshot.generation = recent.generation;
+                    snapshot.observed_at_ms = recent.observed_at_ms;
+                }
+                self.render(&state, Some(snapshot.as_ref()), false, true, Some(verified))
+            }
+            CatalogRequestMatch::Ambiguous => self.render(&state, None, true, true, Some(verified)),
+        }
+    }
+
     fn publish(&self, mut snapshot: Snapshot) {
         if snapshot.id.len() > 128 {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -960,8 +917,6 @@ impl Projection {
         by_invocation: bool,
         verified_invocation: Option<&okx_research_protocol::research_ipc::InvocationId>,
     ) -> Value {
-        let dropped = self.dropped.load(Ordering::Relaxed);
-        let partial = self.restore_partial.load(Ordering::Relaxed);
         let lock = self.state.try_read();
         let reason = match &lock {
             Err(std::sync::TryLockError::WouldBlock) => Some("JOB_TRACE_BUSY"),
@@ -969,9 +924,7 @@ impl Projection {
             Ok(_) => None,
         };
         if let Some(reason) = reason {
-            return json!({"schema":"okx.research-job-diagnostics/v1","state":"NOT_EVALUATED",
-                "reason_code":reason,"quality":"partial","history":"UNKNOWN",
-                "dropped_events":dropped,"read_only":true});
+            return self.unavailable(reason);
         }
         let state = lock.expect("projection read lock checked above");
         let mut matching = state.entries.iter().filter(|snapshot| matches(snapshot));
@@ -979,7 +932,26 @@ impl Projection {
         // Multiple jobs may share one invocation. Never select a winner.
         let ambiguous = by_invocation && matching.next().is_some();
         let snapshot = if ambiguous { None } else { first };
+        self.render(
+            &state,
+            snapshot,
+            ambiguous,
+            by_invocation,
+            verified_invocation,
+        )
+    }
+
+    fn render(
+        &self,
+        state: &State,
+        snapshot: Option<&Snapshot>,
+        ambiguous: bool,
+        by_invocation: bool,
+        verified_invocation: Option<&okx_research_protocol::research_ipc::InvocationId>,
+    ) -> Value {
         let observed = snapshot.is_some();
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        let partial = self.restore_partial.load(Ordering::Relaxed);
         let mut result = json!({"schema":"okx.research-job-diagnostics/v1","owner":"research_job_catalog",
             "state":if ambiguous {"NOT_EVALUATED"}else if observed {"OBSERVED"}else{"NOT_OBSERVED"},
             "reason_code":if ambiguous {"AMBIGUOUS_REQUEST_ORIGIN"}else if observed {"JOB_SNAPSHOT"}else{"UNKNOWN_NOT_RETAINED"},

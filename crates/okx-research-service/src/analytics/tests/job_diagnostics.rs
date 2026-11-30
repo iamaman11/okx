@@ -962,36 +962,131 @@ fn restart_truncated_request_projection_never_invents_origin_or_retry_history() 
     }
     drop(jobs);
     let restored = Jobs::open(file).unwrap();
-    // The durable catalog still owns the old job, but the bounded, read-only
-    // startup trace cannot claim to remember an evicted request or its retry.
-    for reference in [
-        "req_retained_origin_0",
-        "req_retained_retry_0",
-        "req_never_seen_by_research",
+    // The 128-entry projection is still bounded, but the existing catalog
+    // indexes recover an exact old original or retained retry alias.
+    for (n, reference) in [
+        (0, "req_retained_origin_0"),
+        (0, "req_retained_retry_0"),
+        (129, "req_retained_origin_129"),
+        (129, "req_retained_retry_129"),
     ] {
-        let missing = restored.diagnostic_by_invocation(reference);
-        assert_eq!(missing["state"], "NOT_OBSERVED");
-        assert_eq!(missing["reason_code"], "UNKNOWN_NOT_RETAINED");
-        assert_eq!(missing["quality"], "partial");
-        assert_eq!(missing["startup_subset_truncated"], true);
-        assert_eq!(missing["history"], "UNKNOWN");
-        assert_eq!(missing["next_action"], "retry_read_only_diagnostic");
-        assert!(missing.get("matched_request_id").is_none());
-        assert!(missing["job"].is_null());
-    }
-    for reference in ["req_retained_origin_129", "req_retained_retry_129"] {
         let observed = restored.diagnostic_by_invocation(reference);
         assert_eq!(observed["state"], "OBSERVED");
         assert_eq!(observed["matched_request_id"], reference);
-        assert_eq!(observed["job"]["id"], format!("{:064x}", 129));
-        assert_eq!(observed["job"]["origin"], "durable_startup_subset");
+        assert_eq!(observed["job"]["id"], format!("{n:064x}"));
+        let origin = if n == 0 {
+            "durable_catalog_lookup"
+        } else {
+            "durable_startup_subset"
+        };
+        assert_eq!(observed["job"]["origin"], origin);
         assert_eq!(observed["job"]["error_code"], "CANDLE_RANGE_UNAVAILABLE");
         assert!(observed["job"]["result_ref"].is_null());
+        // A direct catalog read cannot inherit observed_at_ms=0 and appear
+        // decades old; avoid brittle seconds-scale scheduler assumptions.
+        assert!(observed["age_ms"].as_i64().unwrap() < 86_400_000);
+        assert_eq!(observed["startup_subset_truncated"], true);
     }
+    let missing = restored.diagnostic_by_invocation("req_never_seen_by_research");
+    assert_eq!(missing["state"], "NOT_OBSERVED");
+    assert_eq!(missing["reason_code"], "UNKNOWN_NOT_RETAINED");
+    assert_eq!(missing["quality"], "partial");
+    assert_eq!(missing["startup_subset_truncated"], true);
+    assert_eq!(missing["history"], "UNKNOWN");
+    assert_eq!(missing["next_action"], "retry_read_only_diagnostic");
+    assert!(missing.get("matched_request_id").is_none());
+    assert!(missing["job"].is_null());
     assert_eq!(
         restored.get(&format!("{:064x}", 0)).unwrap().state,
         JobState::Failed
     );
+}
+
+#[test]
+fn indexed_request_lookup_deduplicates_one_job_and_refuses_ambiguous_catalog() {
+    use okx_research_protocol::research_ipc::{IdempotencyKey, InvocationId};
+    let (jobs, _) = jobs("catalog-ambiguous-request");
+    let shared = InvocationId::new("req_shared_catalog".into()).unwrap();
+    let other = InvocationId::new("req_other_catalog".into()).unwrap();
+    let first_id = "a".repeat(64);
+    let second_id = "b".repeat(64);
+    let first_key = IdempotencyKey::new("shared-key".into()).unwrap();
+    jobs.enqueue_semantic_with_origin(
+        first_key.clone(),
+        first_id.clone(),
+        "shared-semantic".into(),
+        Some(shared.clone()),
+    )
+    .unwrap();
+    // The same invocation can be present as original and verified retry
+    // for the SAME job without creating a false ambiguity.
+    jobs.enqueue_semantic_with_origin(
+        first_key,
+        first_id.clone(),
+        "shared-semantic".into(),
+        Some(shared.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        jobs.diagnostic_by_invocation(shared.as_str())["job"]["id"],
+        first_id
+    );
+    jobs.enqueue_semantic_with_origin(
+        IdempotencyKey::new("other-key".into()).unwrap(),
+        second_id.clone(),
+        "other-semantic".into(),
+        Some(other),
+    )
+    .unwrap();
+    // A damaged/replayed alias table is untrusted. Never pick either job.
+    jobs.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO research_invocation_links(invocation,job_id) VALUES(?1,?2)",
+            rusqlite::params![shared.as_str(), second_id],
+        )
+        .unwrap();
+    let ambiguous = jobs.diagnostic_by_invocation(shared.as_str());
+    assert_eq!(ambiguous["state"], "NOT_EVALUATED");
+    assert_eq!(ambiguous["reason_code"], "AMBIGUOUS_REQUEST_ORIGIN");
+    assert!(ambiguous["job"].is_null());
+    assert!(ambiguous.get("matched_request_id").is_none());
+}
+
+#[test]
+fn indexed_request_lookup_is_fail_closed_on_lock_and_catalog_failure() {
+    use okx_research_protocol::research_ipc::{IdempotencyKey, InvocationId};
+    let (jobs, _) = jobs("catalog-request-error");
+    let invocation = InvocationId::new("req_catalog_unavailable".into()).unwrap();
+    jobs.enqueue_semantic_with_origin(
+        IdempotencyKey::new("busy-key".into()).unwrap(),
+        "c".repeat(64),
+        "busy-semantic".into(),
+        Some(invocation.clone()),
+    )
+    .unwrap();
+    let lock = jobs.db.lock().unwrap();
+    let busy = jobs.diagnostic_by_invocation(invocation.as_str());
+    assert_eq!(busy["state"], "NOT_EVALUATED");
+    assert_eq!(busy["reason_code"], "JOB_TRACE_BUSY");
+    assert!(busy.get("matched_request_id").is_none());
+    drop(lock);
+    jobs.db
+        .lock()
+        .unwrap()
+        .execute("DROP TABLE research_invocation_links", [])
+        .unwrap();
+    let unavailable = jobs.diagnostic_by_invocation(invocation.as_str());
+    assert_eq!(unavailable["state"], "NOT_EVALUATED");
+    assert_eq!(unavailable["reason_code"], "JOB_TRACE_UNAVAILABLE");
+    assert!(unavailable.get("matched_request_id").is_none());
+    let too_long = "a".repeat(129);
+    for invalid in ["", too_long.as_str()] {
+        let observation = jobs.diagnostic_by_invocation(invalid);
+        assert_ne!(observation["state"], "OBSERVED");
+        assert!(observation.get("matched_request_id").is_none());
+    }
 }
 
 #[test]

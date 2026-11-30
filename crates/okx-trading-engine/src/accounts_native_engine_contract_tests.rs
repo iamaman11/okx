@@ -71,7 +71,7 @@ async fn risk_book_contract_native_engine_tasks_initialize_opening_and_drain_ori
             }
         })
         .await
-        .expect("actual Engine maintenance must become ready before shutdown");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
         None
     };
     tokio::time::timeout(Duration::from_secs(20), run_engine_until(ctx, until))

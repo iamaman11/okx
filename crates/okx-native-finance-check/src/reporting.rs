@@ -43,6 +43,39 @@ pub(super) fn record_failures(
     }
 }
 
+/// Only an explicit, whole-line phase observation can attribute a timeout to
+/// readiness or teardown. `Elapsed(())` by itself proves neither: many native
+/// finance fixtures wait for their owner to terminate during cleanup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimeoutPhase {
+    Readiness,
+    Teardown,
+    Unknown,
+}
+
+fn timeout_phase(section: &str) -> TimeoutPhase {
+    let mut readiness = false;
+    let mut teardown = false;
+    for line in section.lines().map(str::trim) {
+        match line {
+            // An exact `expect(...)` timeout panic is phase evidence. A
+            // marker printed before an await or embedded in a source payload
+            // cannot prove where the timeout actually happened.
+            "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())" => readiness = true,
+            "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())" => teardown = true,
+            // Existing fixture `finish()` already has an exact expectation
+            // naming the phase. Preserve that proof without editing Engine.
+            "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())" => teardown = true,
+            _ => {}
+        }
+    }
+    match (readiness, teardown) {
+        (true, false) => TimeoutPhase::Readiness,
+        (false, true) => TimeoutPhase::Teardown,
+        _ => TimeoutPhase::Unknown,
+    }
+}
+
 /// Classify a libtest panic without copying untrusted test output (which can
 /// contain account data or credentials) into public CI annotations.
 fn failure_cause(output: &str, test: &str) -> &'static str {
@@ -53,8 +86,12 @@ fn failure_cause(output: &str, test: &str) -> &'static str {
     let section = after.split_once("\n---- ").map_or(after, |(part, _)| part);
     if section.contains("unsafe mutation clock evidence") {
         "CLOCK_EVIDENCE_REJECTED"
-    } else if section.contains("Elapsed(())") {
-        "TEST_READINESS_TIMEOUT"
+    } else if section.contains("panicked at") && section.contains("Elapsed(())") {
+        match timeout_phase(section) {
+            TimeoutPhase::Readiness => "TEST_READINESS_TIMEOUT",
+            TimeoutPhase::Teardown => "TEST_TEARDOWN_TIMEOUT",
+            TimeoutPhase::Unknown => "TEST_TIMEOUT_PHASE_UNKNOWN",
+        }
     } else if section.contains("panicked at") {
         "TEST_PANIC"
     } else {
@@ -92,6 +129,8 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
                     | "TEST_PANIC"
                     | "CLOCK_EVIDENCE_REJECTED"
                     | "TEST_READINESS_TIMEOUT"
+                    | "TEST_TEARDOWN_TIMEOUT"
+                    | "TEST_TIMEOUT_PHASE_UNKNOWN"
             )
         {
             continue;
@@ -285,11 +324,11 @@ mod tests {
         assert_eq!(witnesses[0]["test"], first);
         assert_eq!(witnesses[0]["cause_code"], "CLOCK_EVIDENCE_REJECTED");
         assert_eq!(witnesses[1]["test"], second);
-        assert_eq!(witnesses[1]["cause_code"], "TEST_READINESS_TIMEOUT");
+        assert_eq!(witnesses[1]["cause_code"], "TEST_TIMEOUT_PHASE_UNKNOWN");
         let lines = diagnostic_lines(&report);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("cause=CLOCK_EVIDENCE_REJECTED"));
-        assert!(lines[1].contains("cause=TEST_READINESS_TIMEOUT"));
+        assert!(lines[1].contains("cause=TEST_TIMEOUT_PHASE_UNKNOWN"));
         assert!(!lines.join("\n").contains("TOKEN"));
         assert!(!lines.join("\n").contains("PASSWORD"));
     }
@@ -315,6 +354,87 @@ mod tests {
             report["failed_witnesses"][1]["cause_code"],
             "LIBTEST_FAILED"
         );
+    }
+
+    #[test]
+    fn timeout_cause_requires_a_unique_explicit_phase() {
+        let test = "native::witness";
+        let cases = [
+            ("Elapsed(())", "TEST_TIMEOUT_PHASE_UNKNOWN"),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())",
+                "TEST_READINESS_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())",
+                "TEST_TEARDOWN_TIMEOUT",
+            ),
+            (
+                "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())",
+                "TEST_TEARDOWN_TIMEOUT",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
+            (
+                "FINANCE_OWNER_SHUTDOWN_TIMEOUT_AFTER_FIXTURE_DROP: Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
+            (
+                "Elapsed(()) NATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
+            (
+                "NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(()) secret=PASSWORD",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
+            ("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS", "TEST_PANIC"),
+            (
+                "Elapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=READINESS",
+                "TEST_TIMEOUT_PHASE_UNKNOWN",
+            ),
+        ];
+        for (index, (panic, expected)) in cases.into_iter().enumerate() {
+            let output = format!(
+                "test {test} ... FAILED\n---- {test} stdout ----\nthread 'x' panicked at\n{panic}\n"
+            );
+            assert_eq!(failure_cause(&output, test), expected, "case={index}");
+        }
+        let not_a_panic = format!(
+            "test {test} ... FAILED\n---- {test} stdout ----\nElapsed(())\nNATIVE_FINANCE_TIMEOUT_PHASE=READINESS: Elapsed(())\n"
+        );
+        assert_eq!(failure_cause(&not_a_panic, test), "LIBTEST_FAILED");
+    }
+
+    #[test]
+    fn another_witness_cannot_supply_a_timeout_phase() {
+        let first = "native::first";
+        let second = "native::second";
+        let expected = BTreeSet::from([first.to_owned(), second.to_owned()]);
+        let output = format!(
+            "test {first} ... FAILED\ntest {second} ... FAILED\n\
+             ---- {first} stdout ----\nthread 'a' panicked at\nElapsed(())\n\
+             ---- {second} stdout ----\nthread 'b' panicked at\nNATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN: Elapsed(())\nsecret=DO_NOT_EMIT\n"
+        );
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &expected,
+        );
+        assert_eq!(
+            report["failed_witnesses"][0]["cause_code"],
+            "TEST_TIMEOUT_PHASE_UNKNOWN"
+        );
+        assert_eq!(
+            report["failed_witnesses"][1]["cause_code"],
+            "TEST_TEARDOWN_TIMEOUT"
+        );
+        let lines = diagnostic_lines(&report);
+        assert_eq!(lines.len(), 2);
+        assert!(!lines.join("\n").contains("DO_NOT_EMIT"));
     }
 
     #[test]

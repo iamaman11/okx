@@ -6,7 +6,7 @@ use std::{
 
 use okx_github::REPOSITORY_ID;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{HostControlError, HostControlResult};
@@ -64,6 +64,33 @@ pub struct InstalledAgentProvenanceStore {
     path: PathBuf,
 }
 
+/// Verified on-disk Engine identity, before the public CONTROL JSON boundary.
+/// Keep the legacy nullable fields and optional diagnostic exactly as emitted.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct InstalledAgentStatus {
+    pub state: &'static str,
+    pub reason: &'static str,
+    pub binary_path: PathBuf,
+    pub binary_present: bool,
+    pub binary_sha256: Option<String>,
+    pub provenance_path: PathBuf,
+    pub provenance: Option<InstalledAgentProvenance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
+}
+
+impl InstalledAgentStatus {
+    pub(crate) fn verified(&self) -> bool {
+        self.state == "VERIFIED"
+    }
+
+    pub(crate) fn source_tree(&self) -> Option<&str> {
+        self.provenance
+            .as_ref()
+            .map(|value| value.source_tree.as_str())
+    }
+}
+
 impl InstalledAgentProvenanceStore {
     pub fn canonical() -> Self {
         Self::at(PathBuf::from(okx_host_launcher::RUNTIME_ROOT).join("installed-agent.json"))
@@ -110,64 +137,66 @@ impl InstalledAgentProvenanceStore {
         atomic_replace(staged, &self.path)
     }
 
-    pub fn status_value(&self, binary_path: &Path) -> Value {
+    pub(crate) fn status_snapshot(&self, binary_path: &Path) -> InstalledAgentStatus {
         let binary_present = binary_path.is_file();
         let binary_sha256 = binary_present.then(|| sha256_file(binary_path)).transpose();
 
         let record = match self.load() {
             Ok(value) => value,
             Err(error) => {
-                return json!({
-                    "state": "UNKNOWN",
-                    "reason": "PROVENANCE_INVALID",
-                    "binary_path": binary_path,
-                    "binary_present": binary_present,
-                    "binary_sha256": binary_sha256.ok().flatten(),
-                    "provenance_path": &self.path,
-                    "provenance": Value::Null,
-                    "diagnostic": error.to_string()
-                });
+                return InstalledAgentStatus {
+                    state: "UNKNOWN",
+                    reason: "PROVENANCE_INVALID",
+                    binary_path: binary_path.to_path_buf(),
+                    binary_present,
+                    binary_sha256: binary_sha256.ok().flatten(),
+                    provenance_path: self.path.clone(),
+                    provenance: None,
+                    diagnostic: Some(error.to_string()),
+                };
             }
         };
 
         let current_sha = match binary_sha256 {
             Ok(value) => value,
             Err(error) => {
-                return json!({
-                    "state": "UNKNOWN",
-                    "reason": "BINARY_HASH_UNAVAILABLE",
-                    "binary_path": binary_path,
-                    "binary_present": binary_present,
-                    "binary_sha256": Value::Null,
-                    "provenance_path": &self.path,
-                    "provenance": record,
-                    "diagnostic": error.to_string()
-                });
+                return InstalledAgentStatus {
+                    state: "UNKNOWN",
+                    reason: "BINARY_HASH_UNAVAILABLE",
+                    binary_path: binary_path.to_path_buf(),
+                    binary_present,
+                    binary_sha256: None,
+                    provenance_path: self.path.clone(),
+                    provenance: record,
+                    diagnostic: Some(error.to_string()),
+                };
             }
         };
 
         let Some(provenance) = record else {
-            return json!({
-                "state": "UNKNOWN",
-                "reason": "PROVENANCE_MISSING",
-                "binary_path": binary_path,
-                "binary_present": binary_present,
-                "binary_sha256": current_sha,
-                "provenance_path": &self.path,
-                "provenance": Value::Null
-            });
+            return InstalledAgentStatus {
+                state: "UNKNOWN",
+                reason: "PROVENANCE_MISSING",
+                binary_path: binary_path.to_path_buf(),
+                binary_present,
+                binary_sha256: current_sha,
+                provenance_path: self.path.clone(),
+                provenance: None,
+                diagnostic: None,
+            };
         };
 
         if !binary_present {
-            return json!({
-                "state": "MISMATCH",
-                "reason": "BINARY_MISSING",
-                "binary_path": binary_path,
-                "binary_present": false,
-                "binary_sha256": Value::Null,
-                "provenance_path": &self.path,
-                "provenance": provenance
-            });
+            return InstalledAgentStatus {
+                state: "MISMATCH",
+                reason: "BINARY_MISSING",
+                binary_path: binary_path.to_path_buf(),
+                binary_present: false,
+                binary_sha256: None,
+                provenance_path: self.path.clone(),
+                provenance: Some(provenance),
+                diagnostic: None,
+            };
         }
 
         let state = if current_sha.as_deref() == Some(provenance.agent_sha256.as_str()) {
@@ -181,15 +210,21 @@ impl InstalledAgentProvenanceStore {
             "BINARY_HASH_MISMATCH"
         };
 
-        json!({
-            "state": state,
-            "reason": reason,
-            "binary_path": binary_path,
-            "binary_present": true,
-            "binary_sha256": current_sha,
-            "provenance_path": &self.path,
-            "provenance": provenance
-        })
+        InstalledAgentStatus {
+            state,
+            reason,
+            binary_path: binary_path.to_path_buf(),
+            binary_present: true,
+            binary_sha256: current_sha,
+            provenance_path: self.path.clone(),
+            provenance: Some(provenance),
+            diagnostic: None,
+        }
+    }
+
+    pub fn status_value(&self, binary_path: &Path) -> Value {
+        serde_json::to_value(self.status_snapshot(binary_path))
+            .expect("installed Engine status has a fixed serializable shape")
     }
 
     pub(crate) fn load(&self) -> HostControlResult<Option<InstalledAgentProvenance>> {
@@ -280,6 +315,7 @@ pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> HostControlRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn temp_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -311,6 +347,42 @@ mod tests {
         let status = store.status_value(&binary);
         assert_eq!(status["state"], "UNKNOWN");
         assert_eq!(status["reason"], "PROVENANCE_MISSING");
+        assert_eq!(
+            status,
+            json!({
+                "state":"UNKNOWN",
+                "reason":"PROVENANCE_MISSING",
+                "binary_path":binary,
+                "binary_present":true,
+                "binary_sha256":sha256_file(&root.join("okx-agent.exe")).unwrap(),
+                "provenance_path":root.join("installed-agent.json"),
+                "provenance":null
+            })
+        );
+        assert!(status.get("diagnostic").is_none());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_provenance_has_typed_unknown_and_no_fabricated_identity() {
+        let root = temp_root("corrupt");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("root");
+        let binary = root.join("okx-agent.exe");
+        fs::write(&binary, b"agent").expect("binary");
+        let path = root.join("installed-agent.json");
+        fs::write(&path, b"{invalid json").expect("corrupt fixture");
+
+        let status = InstalledAgentProvenanceStore::at(&path).status_snapshot(&binary);
+        assert_eq!(status.state, "UNKNOWN");
+        assert_eq!(status.reason, "PROVENANCE_INVALID");
+        assert!(status.provenance.is_none());
+        let wire = serde_json::to_value(status).unwrap();
+        assert!(wire["diagnostic"].is_string());
+        assert_eq!(wire["provenance"], Value::Null);
+        assert_eq!(wire["binary_present"], true);
+        assert_eq!(wire.as_object().unwrap().len(), 8);
 
         let _ = fs::remove_dir_all(root);
     }
@@ -334,6 +406,18 @@ mod tests {
         assert_eq!(status["state"], "VERIFIED");
         assert_eq!(status["reason"], "HASH_MATCH");
         assert_eq!(status["binary_sha256"], hash);
+        assert_eq!(
+            status,
+            json!({
+                "state":"VERIFIED",
+                "reason":"HASH_MATCH",
+                "binary_path":binary,
+                "binary_present":true,
+                "binary_sha256":hash,
+                "provenance_path":path,
+                "provenance":fixture(hash.clone())
+            })
+        );
 
         let next = b"accepted successor";
         let next_hash = format!("{:x}", Sha256::digest(next));
