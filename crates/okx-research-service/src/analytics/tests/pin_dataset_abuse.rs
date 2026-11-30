@@ -113,6 +113,18 @@ fn root_manifest(service: &AnalyticsService, job: &jobs::Job) -> Value {
         .unwrap()
 }
 
+async fn finish_research_tasks(service: &AnalyticsService) {
+    // Completed is a durable catalog state; the asynchronous runner may
+    // still hold a Windows SQLite file handle until its cleanup finishes.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.begin_drain().await.unwrap().active_jobs != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Research runners must drain before fixture disposal");
+}
+
 async fn result_view(
     service: &AnalyticsService,
     job_id: &str,
@@ -218,13 +230,7 @@ async fn two_spot_pins_survive_restart_and_remain_executable_without_public_get(
 
     // Research-only evidence remains retrievable after a new process owns
     // the same store, without any public market source request or Engine.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while service.begin_drain().await.unwrap().active_jobs != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    finish_research_tasks(&service).await;
     drop(service);
     let reopened = AnalyticsService::new(root.clone(), transport.client()).unwrap();
     for (id, instrument) in ids.iter().zip(["BTC-USDT", "ETH-USDT"]) {
@@ -363,6 +369,7 @@ async fn public_get_pin_requires_every_confirmed_candle_in_exact_requested_grid(
                 .any(|(name, value)| { *name == "instId" && value == "BTC-USDT" })
         );
         drop(calls);
+        finish_research_tasks(&service).await;
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -390,6 +397,7 @@ async fn corrupt_cached_ohlcv_and_missing_native_grid_cannot_become_pinned_sourc
         assert_eq!(job.state, jobs::State::Failed, "{label}: {:?}", job.error);
         assert!(job.error.is_some(), "{label}: must expose typed failure");
         assert!(transport.routes.lock().unwrap().is_empty());
+        finish_research_tasks(&service).await;
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
