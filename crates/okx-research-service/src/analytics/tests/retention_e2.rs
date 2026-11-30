@@ -234,7 +234,10 @@ async fn corrupt_orphan_defers_the_entire_startup_sweep_before_first_deletion() 
     // Even though the valid file precedes the damaged file in sorted SHA
     // order, no reclaim may start until every planned deletion was verified.
     let restarted = restart(&directory);
-    assert_eq!(restarted.artifacts.read_evidence(&valid_id).unwrap(), valid_bytes);
+    assert_eq!(
+        restarted.artifacts.read_evidence(&valid_id).unwrap(),
+        valid_bytes
+    );
     assert!(valid_path.is_file());
     assert!(corrupt_path.is_file());
     drop(restarted);
@@ -257,7 +260,10 @@ async fn malformed_catalog_root_cannot_escape_evidence_directory_during_startup(
 
     // Simulate a damaged legacy catalog, bypassing normal typed requests.
     // A root may not authorize filesystem traversal outside evidence/.
-    let stem = format!("{}-outside-sentinel", directory.file_name().unwrap().to_string_lossy());
+    let stem = format!(
+        "{}-outside-sentinel",
+        directory.file_name().unwrap().to_string_lossy()
+    );
     let external = directory.parent().unwrap().join(format!("{stem}.json"));
     std::fs::write(&external, b"untouched-external-file").unwrap();
     let forged_root = format!("sha256:../../{stem}");
@@ -286,7 +292,10 @@ async fn malformed_catalog_root_cannot_escape_evidence_directory_during_startup(
         readback["storage"]["orphan_sweep"]["reason_code"],
         "RESEARCH_ORPHAN_INVALID_ID"
     );
-    assert_eq!(std::fs::read(&external).unwrap(), b"untouched-external-file");
+    assert_eq!(
+        std::fs::read(&external).unwrap(),
+        b"untouched-external-file"
+    );
     drop(restarted);
     std::fs::remove_dir_all(directory).unwrap();
     std::fs::remove_file(external).unwrap();

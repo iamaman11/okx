@@ -489,7 +489,10 @@ fn publish_atomic_verified(path: &Path, bytes: &[u8]) -> Result<(), ResearchErro
     // A predictable PID/counter name must never permit following an existing
     // symlink or overwriting a stale crash artifact. The counter is unique
     // within this process; a collision after PID reuse fails closed.
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
