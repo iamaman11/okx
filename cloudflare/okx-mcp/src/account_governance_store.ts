@@ -1,10 +1,11 @@
 import {GOVERNANCE_STORAGE_KEY,validGovernance,validLimits,accessEnabled,
   reviseGovernance,type GovernanceUpdate,type Governance,type Account,type Limits} from "./account_governance.js";
 import {units} from "./decimal.js";
+import {G,type GovernanceReason} from "./account_governance_reasons.js";
 export {GOVERNANCE_STORAGE_KEY} from "./account_governance.js";
 
 type Reply={status:number;body:Record<string,unknown>};
-const fail=(status:number,reason:string):Reply=>({status,body:{status:"FAILED",reason}});
+const fail=(status:number,reason:GovernanceReason):Reply=>({status,body:{status:"FAILED",reason}});
 const record=(v:unknown):v is Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const operationKey=(key:unknown):key is string=>typeof key==="string"&&/^[A-Za-z0-9_-]{8,128}$/.test(key);
 function canonical(v:unknown):string{
@@ -27,16 +28,16 @@ function result(policy:Governance){
  */
 export async function initializeGovernance(storage:any,configuration:Governance,lifecycle?:{operation_id:string;release_sha256:string;contract:string}):Promise<Reply>{
   if(!validGovernance(configuration)||configuration.revision!==0||configuration.accounts.length!==0)
-    return fail(400,"INVALID_INSTALLATION_CONFIGURATION");
+    return fail(400,G.INVALID_INSTALLATION_CONFIGURATION);
   const bodyHash=lifecycle?await digest({configuration,...lifecycle}):null;
   return storage.transaction(async(tx:any)=>{
     const receiptKey=lifecycle?"installation_operation:"+lifecycle.operation_id:null;
     const receipt=receiptKey?await tx.get(receiptKey):undefined;
-    if(receipt!==undefined)return receipt.hash===bodyHash?receipt.reply:fail(409,"IDEMPOTENCY_CONFLICT");
+    if(receipt!==undefined)return receipt.hash===bodyHash?receipt.reply:fail(409,G.IDEMPOTENCY_CONFLICT);
     const previous:unknown=await tx.get(GOVERNANCE_STORAGE_KEY);
-    if(previous!==undefined)return fail(409,"INSTALLATION_ALREADY_INITIALIZED");
+    if(previous!==undefined)return fail(409,G.INSTALLATION_ALREADY_INITIALIZED);
     if(await tx.get("installation_release_v1")!==undefined)
-      return fail(409,"INSTALLATION_STORAGE_ALREADY_INITIALIZED");
+      return fail(409,G.INSTALLATION_STORAGE_ALREADY_INITIALIZED);
     await tx.put(GOVERNANCE_STORAGE_KEY,configuration);
     const reply={status:200,body:result(configuration)};
     if(receiptKey)await tx.put(receiptKey,{hash:bodyHash,reply});
@@ -46,17 +47,17 @@ export async function initializeGovernance(storage:any,configuration:Governance,
 }
 /** Every accepted mutation has one durable body-bound outcome. */
 async function mutate(storage:any,key:unknown,input:unknown,fn:(policy:Governance,tx:any)=>Reply|Promise<Reply>):Promise<Reply>{
-  if(!operationKey(key))return fail(400,"IDEMPOTENCY_KEY_REQUIRED");
+  if(!operationKey(key))return fail(400,G.IDEMPOTENCY_KEY_REQUIRED);
   const hash=await digest(input),receiptKey="access_operation:"+key;
   return storage.transaction(async(tx:any)=>{
     const receipt=await tx.get(receiptKey);
-    if(receipt!==undefined)return receipt.hash===hash?receipt.reply:fail(409,"IDEMPOTENCY_CONFLICT");
+    if(receipt!==undefined)return receipt.hash===hash?receipt.reply:fail(409,G.IDEMPOTENCY_CONFLICT);
     const previous:unknown=await tx.get(GOVERNANCE_STORAGE_KEY);
-    if(!validGovernance(previous))return fail(503,"INSTALLATION_ACCESS_MISSING_OR_CORRUPT");
+    if(!validGovernance(previous))return fail(503,G.INSTALLATION_ACCESS_MISSING_OR_CORRUPT);
     const reply=await fn(previous,tx);
     if(reply.status===200){
       const next=reply.body.configuration as Governance;
-      if(!validGovernance(next))return fail(503,"ACCESS_INVARIANTS_REJECTED");
+      if(!validGovernance(next))return fail(503,G.ACCESS_INVARIANTS_REJECTED);
       await tx.put(GOVERNANCE_STORAGE_KEY,next);
       delete reply.body.configuration;
     }
@@ -67,35 +68,35 @@ async function mutate(storage:any,key:unknown,input:unknown,fn:(policy:Governanc
 export async function governanceRequest(storage:any,method:string,raw?:unknown):Promise<Reply>{
   if(method==="GET"){
     const policy:unknown=await storage.get(GOVERNANCE_STORAGE_KEY);
-    return validGovernance(policy)?{status:200,body:result(policy)}:fail(503,"INSTALLATION_ACCESS_MISSING_OR_CORRUPT");
+    return validGovernance(policy)?{status:200,body:result(policy)}:fail(503,G.INSTALLATION_ACCESS_MISSING_OR_CORRUPT);
   }
-  if(method!=="POST")return fail(405,"METHOD_NOT_ALLOWED");
-  if(!record(raw))return fail(400,"INVALID_ACCESS_REQUEST");
+  if(method!=="POST")return fail(405,G.METHOD_NOT_ALLOWED);
+  if(!record(raw))return fail(400,G.INVALID_ACCESS_REQUEST);
   const fields=["accounts","expected_revision","idempotency_key","max_total_modelled_loss_usdt"];
   if("campaign_entry_limit_usd" in raw)fields.push("campaign_entry_limit_usd");
   if(Object.keys(raw).sort().join(",")!==fields.sort().join(","))
-    return fail(400,"INVALID_ACCESS_REQUEST");
-  if(new TextEncoder().encode(JSON.stringify(raw)).byteLength>32768)return fail(413,"ACCESS_REQUEST_TOO_LARGE");
+    return fail(400,G.INVALID_ACCESS_REQUEST);
+  if(new TextEncoder().encode(JSON.stringify(raw)).byteLength>32768)return fail(413,G.ACCESS_REQUEST_TOO_LARGE);
   return mutate(storage,raw.idempotency_key,raw,policy=>{
     const revised=reviseGovernance(policy,raw as unknown as GovernanceUpdate);
-    if(!revised)return fail(409,"ACCESS_REVISION_OR_LIMITS_REJECTED");
+    if(!revised)return fail(409,G.ACCESS_REVISION_OR_LIMITS_REJECTED);
     return {status:200,body:{...result(revised),configuration:revised}};
   });
 }
 /** Owner-only, body-bound, monotonic campaign reduction. Financial enforcement belongs to the native finance owner. */
 export async function lowerCampaignLimit(storage:any,raw:unknown):Promise<Reply>{
- if(!record(raw)||Object.keys(raw).sort().join(",")!=="campaign_loss_limit_usd,expected_revision,idempotency_key"||typeof raw.campaign_loss_limit_usd!=="string"||!Number.isSafeInteger(raw.expected_revision)||!operationKey(raw.idempotency_key))return fail(400,"INVALID_CAMPAIGN_LIMIT_REQUEST");
+ if(!record(raw)||Object.keys(raw).sort().join(",")!=="campaign_loss_limit_usd,expected_revision,idempotency_key"||typeof raw.campaign_loss_limit_usd!=="string"||!Number.isSafeInteger(raw.expected_revision)||!operationKey(raw.idempotency_key))return fail(400,G.INVALID_CAMPAIGN_LIMIT_REQUEST);
  const requestedLimit=raw.campaign_loss_limit_usd as string;
- const requested=units(requestedLimit);if(requested===null||requested<=0n)return fail(400,"INVALID_CAMPAIGN_LIMIT_REQUEST");
+ const requested=units(requestedLimit);if(requested===null||requested<=0n)return fail(400,G.INVALID_CAMPAIGN_LIMIT_REQUEST);
  const hash=await digest(raw),receiptKey="campaign_limit_operation:"+raw.idempotency_key;
  return storage.transaction(async(tx:any)=>{
-   const receipt=await tx.get(receiptKey);if(receipt!==undefined)return receipt.hash===hash?receipt.reply:fail(409,"IDEMPOTENCY_CONFLICT");
+   const receipt=await tx.get(receiptKey);if(receipt!==undefined)return receipt.hash===hash?receipt.reply:fail(409,G.IDEMPOTENCY_CONFLICT);
    const previous:unknown=await tx.get(GOVERNANCE_STORAGE_KEY);
-   if(!validGovernance(previous))return fail(503,"INSTALLATION_ACCESS_MISSING_OR_CORRUPT");
-   if(previous.revision!==raw.expected_revision)return fail(409,"STALE_ACCESS_REVISION");
-   if(requested>=units(previous.campaign_loss_limit_usd)!)return fail(409,"CAMPAIGN_LIMIT_MUST_STRICTLY_DECREASE");
+   if(!validGovernance(previous))return fail(503,G.INSTALLATION_ACCESS_MISSING_OR_CORRUPT);
+   if(previous.revision!==raw.expected_revision)return fail(409,G.STALE_ACCESS_REVISION);
+   if(requested>=units(previous.campaign_loss_limit_usd)!)return fail(409,G.CAMPAIGN_LIMIT_MUST_STRICTLY_DECREASE);
    const next:Governance={...previous,revision:previous.revision+1,campaign_loss_limit_usd:requestedLimit};
-   if(!validGovernance(next))return fail(409,"INVALID_CAMPAIGN_LIMIT_REQUEST");
+   if(!validGovernance(next))return fail(409,G.INVALID_CAMPAIGN_LIMIT_REQUEST);
    const reply={status:200,body:{...result(next),campaign_limit_change:{previous_usd:previous.campaign_loss_limit_usd,current_usd:requestedLimit}}};
    await tx.put(GOVERNANCE_STORAGE_KEY,next);await tx.put(receiptKey,{hash,reply});return reply;
  });
@@ -109,27 +110,27 @@ export async function enrollObservedAccount(storage:any,observed:{uid_fingerprin
   if(!/^[0-9a-f]{64}$/.test(observed.uid_fingerprint)||observed.venue!=="okx"
     ||!["real","demo"].includes(observed.environment)||typeof observed.label!=="string"
     ||observed.label.length<1||observed.label.length>80||!/^[A-Za-z][A-Za-z0-9_-]{1,63}$/.test(observed.alias)
-    ||typeof observed.enabled!=="boolean"||!validLimits(observed.limits))return fail(400,"INVALID_ACCOUNT_CONNECTION");
+    ||typeof observed.enabled!=="boolean"||!validLimits(observed.limits))return fail(400,G.INVALID_ACCOUNT_CONNECTION);
   return mutate(storage,observed.idempotency_key,{action:"connect",...observed},previous=>{
     const key=observed.venue+":"+observed.environment+":"+observed.uid_fingerprint;
-    if(previous.accounts.some(a=>a.id===observed.alias||a.account_key===key))return fail(409,"ACCOUNT_ALREADY_CONNECTED");
-    if(previous.accounts.length>=32||previous.revision===Number.MAX_SAFE_INTEGER)return fail(409,"ACCOUNT_REGISTRY_CAPACITY");
+    if(previous.accounts.some(a=>a.id===observed.alias||a.account_key===key))return fail(409,G.ACCOUNT_ALREADY_CONNECTED);
+    if(previous.accounts.length>=32||previous.revision===Number.MAX_SAFE_INTEGER)return fail(409,G.ACCOUNT_REGISTRY_CAPACITY);
     const revision=previous.revision+1;
     const account:Account={id:observed.alias,label:observed.label,venue:observed.venue,environment:observed.environment,
       uid_fingerprint:observed.uid_fingerprint,identity_verified:true,account_key:key,enabled:observed.enabled,
       explicit_pause:false,policy_revision:revision,limits:observed.limits,strategies:[]};
     const next:Governance={...previous,revision,accounts:[...previous.accounts,account]};
-    if(!validGovernance(next))return fail(400,"INVALID_ACCOUNT_LIMITS");
+    if(!validGovernance(next))return fail(400,G.INVALID_ACCOUNT_LIMITS);
     return {status:200,body:{status:"CONNECTED",account,readiness:{state:"not_evaluated"},configuration:next}};
   });
 }
 export async function setAccountPause(storage:any,raw:unknown):Promise<Reply>{
   if(!record(raw)||Object.keys(raw).sort().join(",")!=="account,expected_revision,explicit_pause,idempotency_key"
     ||typeof raw.account!=="string"||typeof raw.explicit_pause!=="boolean"||!Number.isSafeInteger(raw.expected_revision))
-    return fail(400,"INVALID_PAUSE_REQUEST");
+    return fail(400,G.INVALID_PAUSE_REQUEST);
   return mutate(storage,raw.idempotency_key,{action:"pause",...raw},previous=>{
-    if(previous.revision!==raw.expected_revision||previous.revision===Number.MAX_SAFE_INTEGER)return fail(409,"STALE_ACCESS_REVISION");
-    if(!previous.accounts.some(a=>a.id===raw.account||a.account_key===raw.account))return fail(404,"ACCOUNT_NOT_FOUND");
+    if(previous.revision!==raw.expected_revision||previous.revision===Number.MAX_SAFE_INTEGER)return fail(409,G.STALE_ACCESS_REVISION);
+    if(!previous.accounts.some(a=>a.id===raw.account||a.account_key===raw.account))return fail(404,G.ACCOUNT_NOT_FOUND);
     const revision=previous.revision+1;
     const accounts=previous.accounts.map(a=>a.id===raw.account||a.account_key===raw.account
       ?{...a,explicit_pause:raw.explicit_pause as boolean,policy_revision:revision}:a);
@@ -142,7 +143,7 @@ export async function stopNewRealRisk(storage:any,idempotency_key:string):Promis
   return mutate(storage,idempotency_key,{action:"stop_real",idempotency_key},policy=>{
     if(!policy.accounts.some(a=>a.environment==="real"&&accessEnabled(a)))
       return {status:200,body:{...result(policy),configuration:policy}};
-    if(policy.revision===Number.MAX_SAFE_INTEGER)return fail(409,"ACCESS_REVISION_EXHAUSTED");
+    if(policy.revision===Number.MAX_SAFE_INTEGER)return fail(409,G.ACCESS_REVISION_EXHAUSTED);
     const revision=policy.revision+1;
     const next={...policy,revision,accounts:policy.accounts.map(a=>a.environment==="real"
       ?{...a,explicit_pause:true,policy_revision:revision}:a)};
@@ -151,13 +152,13 @@ export async function stopNewRealRisk(storage:any,idempotency_key:string):Promis
 }
 
 export async function setAccountLimits(storage:any,raw:unknown):Promise<Reply>{
- if(!record(raw)||Object.keys(raw).sort().join(',')!=="account,action,expected_revision,idempotency_key,limits"||raw.action!=="set_limits"||typeof raw.account!=="string"||!validLimits(raw.limits)||!Number.isSafeInteger(raw.expected_revision))return fail(400,"INVALID_LIMITS_REQUEST");
+ if(!record(raw)||Object.keys(raw).sort().join(',')!=="account,action,expected_revision,idempotency_key,limits"||raw.action!=="set_limits"||typeof raw.account!=="string"||!validLimits(raw.limits)||!Number.isSafeInteger(raw.expected_revision))return fail(400,G.INVALID_LIMITS_REQUEST);
  return mutate(storage,raw.idempotency_key,raw,previous=>{
- if(previous.revision!==raw.expected_revision)return fail(409,"STALE_ACCESS_REVISION");
- if(!previous.accounts.some(a=>a.id===raw.account||a.account_key===raw.account))return fail(404,"ACCOUNT_NOT_FOUND");
+ if(previous.revision!==raw.expected_revision)return fail(409,G.STALE_ACCESS_REVISION);
+ if(!previous.accounts.some(a=>a.id===raw.account||a.account_key===raw.account))return fail(404,G.ACCOUNT_NOT_FOUND);
  const revision=previous.revision+1;
  const next={...previous,revision,accounts:previous.accounts.map(a=>a.id===raw.account||a.account_key===raw.account?{...a,limits:raw.limits as Limits,policy_revision:revision}:a)};
- if(!validGovernance(next))return fail(400,"INVALID_ACCOUNT_LIMITS");
+ if(!validGovernance(next))return fail(400,G.INVALID_ACCOUNT_LIMITS);
  return {status:200,body:{...result(next),configuration:next}};
  });
 }

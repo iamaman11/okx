@@ -1,6 +1,7 @@
 import { executionProfilePermitsOperation, isExecutionMutation, isResearchNativeOperation } from "./execution_tools.js";
 import { initializeGovernance, setAccountLimits, governanceRequest, lowerCampaignLimit, enrollObservedAccount, stopNewRealRisk, setAccountPause, GOVERNANCE_STORAGE_KEY } from "./account_governance_store.js";
 import {validGovernance,accessEnabled,validLimits} from "./account_governance.js";
+import {G} from "./account_governance_reasons.js";
 import { handleNativeRiskCommand } from "./risk_authority.js";
 import {
   ACK_DEADLINE_MS,
@@ -177,21 +178,21 @@ export class RuntimeSession {
       },{headers:{"cache-control":"no-store"}});
     }
     if(url.pathname==="/installation/initialize"&&request.method==="POST"){
-      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_INSTALLATION"},{status:400});}
-      if(!isObject(raw)||raw.contract!==FRAME_SCHEMA||typeof raw.release_sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.release_sha256)||typeof raw.operation_id!=="string"||!/^[A-Za-z0-9_-]{8,128}$/.test(raw.operation_id)||!isObject(raw.configuration)||raw.configuration.campaign_loss_limit_usd!=="10")return Response.json({reason:"INVALID_INSTALLATION"},{status:400});
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:G.INVALID_INSTALLATION},{status:400});}
+      if(!isObject(raw)||raw.contract!==FRAME_SCHEMA||typeof raw.release_sha256!=="string"||!/^[0-9a-f]{64}$/.test(raw.release_sha256)||typeof raw.operation_id!=="string"||!/^[A-Za-z0-9_-]{8,128}$/.test(raw.operation_id)||!isObject(raw.configuration)||raw.configuration.campaign_loss_limit_usd!=="10")return Response.json({reason:G.INVALID_INSTALLATION},{status:400});
       // Keep the owner's historical INVALID_INSTALLATION_CONFIGURATION reply
       // for a well-formed envelope containing an invalid Governance DTO.
-      if(!validGovernance(raw.configuration))return Response.json({status:"FAILED",reason:"INVALID_INSTALLATION_CONFIGURATION"},{status:400});
+      if(!validGovernance(raw.configuration))return Response.json({status:"FAILED",reason:G.INVALID_INSTALLATION_CONFIGURATION},{status:400});
       const result=await initializeGovernance(this.state.storage,raw.configuration,{operation_id:raw.operation_id,release_sha256:raw.release_sha256,contract:raw.contract});
       if(result.status===200)await this.publishPolicy();
       return Response.json(result.body,{status:result.status});
     }
     if(url.pathname==="/account-governance/campaign-limit"&&request.method==="POST"){
-      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_REQUEST"},{status:400});}
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:G.INVALID_REQUEST},{status:400});}
       const result=await lowerCampaignLimit(this.state.storage,raw);if(result.status===200)await this.publishPolicy();return Response.json(result.body,{status:result.status,headers:{"cache-control":"no-store"}});
     }
     if(url.pathname==="/account-governance/limits"&&request.method==="POST"){
-      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_REQUEST"},{status:400});}
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:G.INVALID_REQUEST},{status:400});}
       const result=await setAccountLimits(this.state.storage,raw);if(result.status===200)await this.publishPolicy();return Response.json(result.body,{status:result.status});
     }
     if (url.pathname === "/runtime") {
@@ -209,7 +210,7 @@ export class RuntimeSession {
       return Response.json(observed);
     }
     if(url.pathname==="/account-governance/stop"&&request.method==="POST"){
-      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:"INVALID_STOP_REQUEST"},{status:400});}
+      let raw:unknown;try{raw=await request.json();}catch{return Response.json({reason:G.INVALID_STOP_REQUEST},{status:400});}
       const value=await stopNewRealRisk(this.state.storage,
         isObject(raw) && typeof raw.idempotency_key === "string" ? raw.idempotency_key : "");
       if(value.status===200)await this.publishPolicy();
@@ -217,8 +218,8 @@ export class RuntimeSession {
     }
     if(url.pathname==="/account-governance/pause"&&request.method==="POST"){
       const text=await request.text();
-      if(text.length>1024)return Response.json({reason:"REQUEST_TOO_LARGE"},{status:413});
-      let body:unknown;try{body=JSON.parse(text);}catch{return Response.json({reason:"INVALID_REQUEST"},{status:400});}
+      if(text.length>1024)return Response.json({reason:G.REQUEST_TOO_LARGE},{status:413});
+      let body:unknown;try{body=JSON.parse(text);}catch{return Response.json({reason:G.INVALID_REQUEST},{status:400});}
       const result=await setAccountPause(this.state.storage,body);
       if(result.status===200)await this.publishPolicy();
       return Response.json(result.body,{status:result.status});
@@ -227,18 +228,18 @@ export class RuntimeSession {
       // Internal DO endpoint; Worker alone constructs the observation from
       // an authenticated native trader_snapshot. It is never an MCP UID field.
       const body=await request.text();
-      if(body.length>8192)return Response.json({status:"FAILED",reason:"ENROLLMENT_TOO_LARGE"},{status:413});
+      if(body.length>8192)return Response.json({status:"FAILED",reason:G.ENROLLMENT_TOO_LARGE},{status:413});
       let raw:unknown;
       try{raw=JSON.parse(body);}catch{
-        return Response.json({status:"FAILED",reason:"INVALID_ENROLLMENT"},{status:400});
+        return Response.json({status:"FAILED",reason:G.INVALID_ENROLLMENT},{status:400});
       }
-      if(!isObject(raw))return Response.json({status:"FAILED",reason:"INVALID_ENROLLMENT"},{status:400});
+      if(!isObject(raw))return Response.json({status:"FAILED",reason:G.INVALID_ENROLLMENT},{status:400});
       const r=raw;
       if(typeof r.uid_fingerprint!=="string"||r.venue!=="okx"
         ||!["real","demo"].includes(String(r.environment))
         ||typeof r.label!=="string"||typeof r.alias!=="string"||typeof r.enabled!=="boolean"
         ||typeof r.idempotency_key!=="string"||typeof r.credential_ref!=="string"||!validLimits(r.limits))
-        return Response.json({status:"FAILED",reason:"INVALID_ENROLLMENT"},{status:400});
+        return Response.json({status:"FAILED",reason:G.INVALID_ENROLLMENT},{status:400});
       const out=await enrollObservedAccount(this.state.storage,{
         uid_fingerprint:r.uid_fingerprint,venue:"okx",
         environment:r.environment as "real"|"demo",label:r.label,alias:r.alias,enabled:r.enabled,limits:r.limits,idempotency_key:r.idempotency_key,credential_ref:r.credential_ref,
@@ -251,9 +252,9 @@ export class RuntimeSession {
       let update:unknown;
       if(request.method==="POST"){
         const body=await request.text();
-        if(body.length>32768)return Response.json({status:"FAILED",reason:"GOVERNANCE_TOO_LARGE"},{status:413});
+        if(body.length>32768)return Response.json({status:"FAILED",reason:G.GOVERNANCE_TOO_LARGE},{status:413});
         try{update=JSON.parse(body);}
-        catch{return Response.json({status:"FAILED",reason:"INVALID_GOVERNANCE_REQUEST"},{status:400});}
+        catch{return Response.json({status:"FAILED",reason:G.INVALID_GOVERNANCE_REQUEST},{status:400});}
       }
       const answer=await governanceRequest(this.state.storage,request.method,update);
       if(request.method==="POST"&&answer.status===200)await this.publishPolicy();

@@ -101,6 +101,28 @@ use the existing read-only `diagnostics.explain` flow above. `OWNER_FAILURE`
 is a safe summary, **not** proof that a financial operation was rejected
 before sending. Never resubmit a mutation based on this generic code alone.
 
+### Edge Governance and nested business failure boundaries
+
+The existing account-Governance owner and Edge use one typed, finite set of
+Governance refusal codes. A nonnative refusal exposes only its recognized
+reason and a bounded diagnostic envelope: internal exceptions, arbitrary
+`data`, warnings and file paths are not operator evidence. A response without
+a verified outcome is **not** successful merely because HTTP completed.
+
+For `accounts.pause`, `accounts.set_limits` and account enrollment, an invalid
+owner reply after submission is `UNKNOWN`, `retryable: false`, with no implied
+second POST. Inspect the exact original operation and the read-only account
+state before deciding what happened. A malformed read-only account-list reply
+is a failure, not a fabricated account snapshot.
+
+A native completed transport may still carry a trading business result with
+`status: "unknown"`. Edge preserves the bounded intent reference needed for
+`trade.status` while keeping the public outcome `unknown`, never `completed`.
+Untrusted nested reason text and unrelated owner exception fields do not
+become part of that diagnostic receipt. Normal successful Research and Engine
+products retain their operation-owned data; this is a failure-boundary rule,
+not a new business data store or a second execution authority.
+
 **Identity semantics:** `operation_trace.diagnostic_request_id` is the new
 read-only diagnostic call. For a matched Research job,
 `operation_trace.origin_request_id` is the **original** request that admitted
