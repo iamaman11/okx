@@ -35,9 +35,9 @@ mod pair_walk_forward;
 mod pair_walk_forward_result;
 mod pinned_dataset;
 pub mod planner;
-mod portfolio_backtest;
 mod portfolio_anchor_transfer;
 mod portfolio_anchor_transfer_result;
+mod portfolio_backtest;
 mod portfolio_validation;
 mod portfolio_validation_result;
 mod research;
@@ -421,11 +421,19 @@ impl AnalyticsService {
                         .await?;
                     let lookup = job_id.clone();
                     let service = self.clone();
-                    let is_transfer = self.cpu.run(Default::default(), move |_| {
-                        portfolio_anchor_transfer::is_transfer_job(&service, &lookup)
-                    }).await?;
-                    let export_mib = if is_transfer { 3072 }
-                        else if is_validation { 2304 } else { 256 };
+                    let is_transfer = self
+                        .cpu
+                        .run(Default::default(), move |_| {
+                            portfolio_anchor_transfer::is_transfer_job(&service, &lookup)
+                        })
+                        .await?;
+                    let export_mib = if is_transfer {
+                        3072
+                    } else if is_validation {
+                        2304
+                    } else {
+                        256
+                    };
                     let _lease = resource_gate::acquire(
                         &self.heavy,
                         &self.research_memory,
@@ -723,25 +731,32 @@ impl AnalyticsService {
             }
         }
         if value["kind"] == "portfolio_anchor_transfer" {
-            let anchor = value["anchor"]["result_id"].as_str()
+            let anchor = value["anchor"]["result_id"]
+                .as_str()
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
             self.artifact_graph(anchor, seen)?;
-            let periods = value["computed"]["targets"].as_array()
+            let periods = value["computed"]["targets"]
+                .as_array()
                 .filter(|rows| (2..=4).contains(&rows.len()))
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
             for target in periods {
                 for side in ["primary", "secondary"] {
-                    let source = target[side]["dataset_artifact"].as_str()
+                    let source = target[side]["dataset_artifact"]
+                        .as_str()
                         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
                     self.artifact_graph(source, seen)?;
                 }
             }
-            let leaves = value["target_artifacts"].as_array()
+            let leaves = value["target_artifacts"]
+                .as_array()
                 .filter(|rows| rows.len() == periods.len())
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
             for leaf in leaves {
-                self.artifact_graph(leaf.as_str()
-                    .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?, seen)?;
+                self.artifact_graph(
+                    leaf.as_str()
+                        .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?,
+                    seen,
+                )?;
             }
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {

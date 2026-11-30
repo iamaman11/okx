@@ -396,7 +396,8 @@ mod edge_lanes_tests {
         let envelope: ResearchRequestEnvelope = serde_json::from_value(wire.clone()).unwrap();
         let command = ResearchCommand::try_from(envelope).unwrap();
         assert_eq!(command.lane(), ResearchLane::Work);
-        assert!(matches!(command,
+        assert!(matches!(
+            command,
             ResearchCommand::Research(ResearchRequest::PortfolioAnchorTransfer { .. })
         ));
         for (field, value) in [
@@ -409,7 +410,10 @@ mod edge_lanes_tests {
         ] {
             let mut forbidden = wire.clone();
             forbidden["operation"]["request"][field] = value;
-            assert!(serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err(),"{field}");
+            assert!(
+                serde_json::from_value::<ResearchRequestEnvelope>(forbidden).is_err(),
+                "{field}"
+            );
         }
         let mut nested = wire.clone();
         nested["operation"]["request"]["targets"][0]["primary"]["raw_url"] =
@@ -418,23 +422,31 @@ mod edge_lanes_tests {
 
         let mut account = wire.clone();
         account["account"] = serde_json::json!("private");
-        assert!(ResearchCommand::try_from(
-            serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
-        ).is_err());
+        assert!(
+            ResearchCommand::try_from(
+                serde_json::from_value::<ResearchRequestEnvelope>(account).unwrap()
+            )
+            .is_err()
+        );
         let mut bad_anchor = wire.clone();
-        bad_anchor["operation"]["request"]["anchor"]["job_id"] =
-            serde_json::json!("A".repeat(64));
-        assert!(ResearchCommand::try_from(
-            serde_json::from_value::<ResearchRequestEnvelope>(bad_anchor).unwrap()
-        ).is_err());
+        bad_anchor["operation"]["request"]["anchor"]["job_id"] = serde_json::json!("A".repeat(64));
+        assert!(
+            ResearchCommand::try_from(
+                serde_json::from_value::<ResearchRequestEnvelope>(bad_anchor).unwrap()
+            )
+            .is_err()
+        );
         let mut overlapping = wire;
         overlapping["operation"]["request"]["targets"][1]["primary"]["start_ms"] =
             serde_json::json!(319 * TF);
         overlapping["operation"]["request"]["targets"][1]["secondary"]["start_ms"] =
             serde_json::json!(319 * TF);
-        assert!(ResearchCommand::try_from(
-            serde_json::from_value::<ResearchRequestEnvelope>(overlapping).unwrap()
-        ).is_err());
+        assert!(
+            ResearchCommand::try_from(
+                serde_json::from_value::<ResearchRequestEnvelope>(overlapping).unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

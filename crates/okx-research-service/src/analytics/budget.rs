@@ -53,11 +53,17 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // economic scenarios per target. The 4-GiB Research-only shared
         // gate reserves full anchor replay plus accumulated SHA-fold target
         // traces; no separate executor, service or account ledger exists.
-        let bars = targets.iter().try_fold(0_u64, |sum, target| {
-            let count = target.primary.end_ms.checked_sub(target.primary.start_ms)?
-                .checked_div(target.primary.timeframe_ms)?;
-            sum.checked_add(count)
-        }).ok_or("LIMIT_EXCEEDED:PORTFOLIO_ANCHOR_TRANSFER_BARS")?;
+        let bars = targets
+            .iter()
+            .try_fold(0_u64, |sum, target| {
+                let count = target
+                    .primary
+                    .end_ms
+                    .checked_sub(target.primary.start_ms)?
+                    .checked_div(target.primary.timeframe_ms)?;
+                sum.checked_add(count)
+            })
+            .ok_or("LIMIT_EXCEEDED:PORTFOLIO_ANCHOR_TRANSFER_BARS")?;
         if bars > 4 * 8_192 {
             return Err("LIMIT_EXCEEDED:PORTFOLIO_ANCHOR_TRANSFER_BARS".into());
         }

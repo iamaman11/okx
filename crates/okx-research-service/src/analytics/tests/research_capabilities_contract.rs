@@ -51,7 +51,10 @@ fn portfolio_anchor_transfer_advertises_only_frozen_research_and_fits_mcp_budget
     let capabilities = research_capabilities();
     let transfer = &capabilities["portfolio_anchor_transfer"];
     assert_eq!(transfer["action"], "portfolio_anchor_transfer");
-    assert_eq!(transfer["version"], super::portfolio_anchor_transfer::ROOT_SCHEMA);
+    assert_eq!(
+        transfer["version"],
+        super::portfolio_anchor_transfer::ROOT_SCHEMA
+    );
     assert_eq!(transfer["anchor_kind"], "portfolio_validation");
     assert_eq!(transfer["targets"], json!([2, 4]));
     assert_eq!(transfer["fixed_last_fold_winner"], true);

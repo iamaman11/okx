@@ -621,9 +621,11 @@ impl AnalyticsService {
             let service = self.clone();
             let anchor = anchor.clone();
             let targets = targets.clone();
-            self.cpu.run(Default::default(), move |_| {
-                service.preflight_portfolio_anchor_transfer(&anchor, &targets)
-            }).await?;
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_portfolio_anchor_transfer(&anchor, &targets)
+                })
+                .await?;
         }
         // Keep old immutable result IDs readable, but do not reuse the old
         // computation identity after a replay semantic change. The selected

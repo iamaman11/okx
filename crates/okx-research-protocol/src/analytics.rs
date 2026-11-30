@@ -1083,7 +1083,10 @@ impl ResearchRequest {
                 return Err(format!("{SCOPE}.{name}.sources:DUPLICATE"));
             }
             if primary.instrument.rsplit_once('-').map(|(_, quote)| quote)
-                != secondary.instrument.rsplit_once('-').map(|(_, quote)| quote)
+                != secondary
+                    .instrument
+                    .rsplit_once('-')
+                    .map(|(_, quote)| quote)
             {
                 return Err(format!("{SCOPE}.{name}.sources:QUOTE_CURRENCY_MISMATCH"));
             }
@@ -4394,8 +4397,10 @@ mod portfolio_anchor_transfer_contract_tests {
         assert_eq!(serde_json::to_value(typed).unwrap(), wire);
         let mut four = request();
         four["targets"] = json!([
-            target(200,300,'c','d'),target(300,355,'e','f'),
-            target(400,470,'1','2'),target(500,540,'3','4')
+            target(200, 300, 'c', 'd'),
+            target(300, 355, 'e', 'f'),
+            target(400, 470, '1', '2'),
+            target(500, 540, '3', '4')
         ]);
         let typed: ResearchRequest = serde_json::from_value(four.clone()).unwrap();
         assert_eq!(typed.validate_portfolio_anchor_transfer(), Ok(()));
@@ -4409,13 +4414,15 @@ mod portfolio_anchor_transfer_contract_tests {
         empty["targets"] = json!([]);
         cases.push((empty, "targets:INVALID_COUNT"));
         let mut one = request();
-        one["targets"] = json!([target(200,300,'c','d')]);
+        one["targets"] = json!([target(200, 300, 'c', 'd')]);
         cases.push((one, "targets:INVALID_COUNT"));
         let mut five = request();
         five["targets"] = json!([
-            target(200,300,'c','d'),target(300,355,'e','f'),
-            target(400,470,'1','2'),target(500,540,'3','4'),
-            target(600,640,'5','6')
+            target(200, 300, 'c', 'd'),
+            target(300, 355, 'e', 'f'),
+            target(400, 470, '1', '2'),
+            target(500, 540, '3', '4'),
+            target(600, 640, '5', '6')
         ]);
         cases.push((five, "targets:INVALID_COUNT"));
         let mut key = request();
@@ -4433,18 +4440,24 @@ mod portfolio_anchor_transfer_contract_tests {
         let mut bad_target_sha = request();
         bad_target_sha["targets"][0]["primary"]["artifact_id"] =
             json!(format!("sha256:{}", "C".repeat(64)));
-        cases.push((bad_target_sha, "targets[0].primary.artifact_id:INVALID_SHA256"));
+        cases.push((
+            bad_target_sha,
+            "targets[0].primary.artifact_id:INVALID_SHA256",
+        ));
         let mut invalid_spot = request();
         invalid_spot["targets"][0]["primary"]["instrument"] = json!("BTC-USDT-SWAP");
-        cases.push((invalid_spot, "targets[0].primary.instrument:INVALID_SPOT_INSTRUMENT"));
+        cases.push((
+            invalid_spot,
+            "targets[0].primary.instrument:INVALID_SPOT_INSTRUMENT",
+        ));
         let mut off_grid = request();
         off_grid["targets"][0]["primary"]["start_ms"] = json!(200 * TF + 1);
         cases.push((off_grid, "targets[0].primary.range:NOT_ALIGNED_OR_EMPTY"));
         let mut short = request();
-        short["targets"][0] = target(200,229,'c','d');
+        short["targets"][0] = target(200, 229, 'c', 'd');
         cases.push((short, "targets[0].sources:RESOURCE_LIMIT"));
         let mut huge = request();
-        huge["targets"][0] = target(200,8393,'c','d');
+        huge["targets"][0] = target(200, 8393, 'c', 'd');
         cases.push((huge, "targets[0].sources:RESOURCE_LIMIT"));
         let mut duplicate = request();
         duplicate["targets"][0]["secondary"]["instrument"] = json!("BTC-USDT");
@@ -4468,10 +4481,10 @@ mod portfolio_anchor_transfer_contract_tests {
         }
         cases.push((changed_tf, "targets[1].sources:TIMEFRAME_MISMATCH"));
         let mut overlap = request();
-        overlap["targets"][1] = target(299,355,'e','f');
+        overlap["targets"][1] = target(299, 355, 'e', 'f');
         cases.push((overlap, "targets[1].range:OUT_OF_ORDER_OR_OVERLAP"));
         let mut reversed = request();
-        reversed["targets"][1] = target(100,155,'e','f');
+        reversed["targets"][1] = target(100, 155, 'e', 'f');
         cases.push((reversed, "targets[1].range:OUT_OF_ORDER_OR_OVERLAP"));
         for (wire, reason) in cases {
             let typed: ResearchRequest = serde_json::from_value(wire).unwrap();
@@ -4492,7 +4505,7 @@ mod portfolio_anchor_transfer_contract_tests {
             ("selected_id", json!("best_future")),
             ("fold_index", json!(1)),
             ("primary_graph", json!({})),
-            ("weights", json!([7_000,3_000])),
+            ("weights", json!([7_000, 3_000])),
             ("costs", json!({"taker_fee_bps":0.0})),
             ("rules", json!({"min_notional_quote":"1"})),
             ("data_mode", json!("historical_observed")),
@@ -4501,7 +4514,10 @@ mod portfolio_anchor_transfer_contract_tests {
         ] {
             let mut wire = request();
             wire[field] = value;
-            assert!(serde_json::from_value::<ResearchRequest>(wire).is_err(), "{field}");
+            assert!(
+                serde_json::from_value::<ResearchRequest>(wire).is_err(),
+                "{field}"
+            );
         }
         let mut anchor = request();
         anchor["anchor"]["raw_rpc"] = json!("forbidden");

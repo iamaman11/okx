@@ -5,8 +5,8 @@
 //! same Research heavy memory lease as P1-C1, never using live orders.
 
 use super::{
-    AnalyticsService, cursor, portfolio_anchor_transfer,
-    result::read_verified_result, result_integrity,
+    AnalyticsService, cursor, portfolio_anchor_transfer, result::read_verified_result,
+    result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
 use okx_research_protocol::analytics::{
@@ -33,7 +33,11 @@ fn sha256(value: &str) -> Result<&str, String> {
     let Some(hex) = value.strip_prefix("sha256:") else {
         return Err(BAD_ROOT.into());
     };
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return Err(BAD_ROOT.into());
     }
     Ok(value)
@@ -66,9 +70,18 @@ fn checked_port(source: &Value, expected: &JointPinnedPort) -> Result<(), String
 fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
     let fields = root.as_object().ok_or(BAD_ROOT)?;
     let keys = [
-        "kind", "schema", "producer", "request", "anchor", "computed",
-        "target_artifacts", "data_mode", "historical_publication_verified",
-        "semantic_reexecution_supported", "trading_authority", "side_effects",
+        "kind",
+        "schema",
+        "producer",
+        "request",
+        "anchor",
+        "computed",
+        "target_artifacts",
+        "data_mode",
+        "historical_publication_verified",
+        "semantic_reexecution_supported",
+        "trading_authority",
+        "side_effects",
     ];
     if fields.len() != keys.len()
         || keys.iter().any(|key| !fields.contains_key(*key))
@@ -88,33 +101,40 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         serde_json::from_value(root["producer"].clone()).map_err(|_| BAD_ROOT)?;
     let request: ResearchRequest =
         serde_json::from_value(root["request"].clone()).map_err(|_| BAD_ROOT)?;
-    request.validate_portfolio_anchor_transfer().map_err(|_| BAD_ROOT)?;
+    request
+        .validate_portfolio_anchor_transfer()
+        .map_err(|_| BAD_ROOT)?;
     let ResearchRequest::PortfolioAnchorTransfer {
-        ref anchor, ref targets, ..
-    } = request else {
+        ref anchor,
+        ref targets,
+        ..
+    } = request
+    else {
         return Err(BAD_ROOT.into());
     };
     let selected_id = checked_text(&root["anchor"], "selected_id", 32)?;
     if root["anchor"]["job_id"].as_str() != Some(anchor.job_id.as_str())
         || root["anchor"]["result_id"].as_str() != Some(anchor.result_id.as_str())
         || root["anchor"]["selection_basis"] != "last_fold_train_only"
-        || root["anchor"]["last_fold_index"].as_u64().is_none_or(|index| index >= 4)
+        || root["anchor"]["last_fold_index"]
+            .as_u64()
+            .is_none_or(|index| index >= 4)
         || root["anchor"]["anchor_dataset_end_ms"].as_u64().is_none()
         || serde_json::from_value::<PortfolioSignalWeights>(
             root["anchor"]["primary_weights"].clone(),
-        ).is_err()
+        )
+        .is_err()
         || serde_json::from_value::<PortfolioSignalWeights>(
             root["anchor"]["secondary_weights"].clone(),
-        ).is_err()
-        || root["computed"]["schema"] !=
-            "okx.research.spot-portfolio-anchor-transfer-computed/v1"
+        )
+        .is_err()
+        || root["computed"]["schema"] != "okx.research.spot-portfolio-anchor-transfer-computed/v1"
         || root["computed"]["selection"] != "frozen_last_anchor_train_winner"
         || root["computed"]["target_selection_performed"] != false
         || root["computed"]["target_period_capital"] != "independent_10000_quote_each"
         || !root["computed"]["compounded_nav"].is_null()
         || root["computed"]["pooled_statistical_significance"] != false
-        || root["computed"]["target_durations"] !=
-            "reported_individually_not_normalized"
+        || root["computed"]["target_durations"] != "reported_individually_not_normalized"
         || root["computed"]["historical_publication_verified"] != false
         || root["computed"]["trading_authority"] != false
         || root["computed"]["side_effects"] != "none"
@@ -127,13 +147,19 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         || items.len() != targets.len()
         || references.len() != items.len()
         || root["computed"]["target_count"].as_u64() != Some(items.len() as u64)
-        || root["computed"]["positive_target_periods"].as_u64().is_none_or(|count| count > items.len() as u64)
-        || root["computed"]["beat_buy_hold_target_periods"].as_u64().is_none_or(|count| count > items.len() as u64)
+        || root["computed"]["positive_target_periods"]
+            .as_u64()
+            .is_none_or(|count| count > items.len() as u64)
+        || root["computed"]["beat_buy_hold_target_periods"]
+            .as_u64()
+            .is_none_or(|count| count > items.len() as u64)
     {
         return Err(BAD_ROOT.into());
     }
     let quote = checked_text(&root["computed"], "quote_currency", 32)?;
-    let mut previous_end = root["anchor"]["anchor_dataset_end_ms"].as_u64().ok_or(BAD_ROOT)?;
+    let mut previous_end = root["anchor"]["anchor_dataset_end_ms"]
+        .as_u64()
+        .ok_or(BAD_ROOT)?;
     for (index, (item, target)) in items.iter().zip(targets).enumerate() {
         let artifact = references[index].as_str().ok_or(BAD_ROOT)?;
         sha256(artifact)?;
@@ -142,7 +168,9 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
             || item["selected_id"].as_str() != Some(selected_id)
             || item["start_ms"].as_u64() != Some(target.primary.start_ms)
             || item["end_ms"].as_u64() != Some(target.primary.end_ms)
-            || item["start_ms"].as_u64().is_none_or(|start| start < previous_end)
+            || item["start_ms"]
+                .as_u64()
+                .is_none_or(|start| start < previous_end)
             || item["local_selection_performed"] != false
             || item["initial_capital_quote"] != "10000"
             || checked_number(item, "cash_return_fraction")? != 0.0
@@ -157,12 +185,18 @@ fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
         let end = item["score_end_index"].as_u64().ok_or(BAD_ROOT)?;
         let raw = item["raw_bars"].as_u64().ok_or(BAD_ROOT)?;
         let scored = item["scored_bars"].as_u64().ok_or(BAD_ROOT)?;
-        if start == 0 || end != raw || raw > MAX_BARS as u64
-            || end.checked_sub(start) != Some(scored) || scored < 30
+        if start == 0
+            || end != raw
+            || raw > MAX_BARS as u64
+            || end.checked_sub(start) != Some(scored)
+            || scored < 30
         {
             return Err(BAD_ROOT.into());
         }
-        if item["stress"].as_array().is_none_or(|stress| stress.len() != 3) {
+        if item["stress"]
+            .as_array()
+            .is_none_or(|stress| stress.len() != 3)
+        {
             return Err(BAD_ROOT.into());
         }
         previous_end = target.primary.end_ms;
@@ -264,10 +298,17 @@ fn bounded(response: Value) -> Result<Value, String> {
 }
 
 fn replay_shape(value: &Value, scored_bars: usize) -> bool {
-    let Some(trades) = value["trades"].as_array() else { return false };
-    let Some(equity) = value["equity"].as_array() else { return false };
+    let Some(trades) = value["trades"].as_array() else {
+        return false;
+    };
+    let Some(equity) = value["equity"].as_array() else {
+        return false;
+    };
     value["code_version"].as_str().is_some()
-        && value["hash"].as_str().and_then(|hash| sha256(hash).ok()).is_some()
+        && value["hash"]
+            .as_str()
+            .and_then(|hash| sha256(hash).ok())
+            .is_some()
         && value["summary"]["trades"].as_u64() == Some(trades.len() as u64)
         && value["score_end"].as_u64().is_some()
         && value["score_start"].as_u64().is_some()
@@ -352,7 +393,8 @@ fn page_rows(
         if count > 4 * MAX_BARS || (view == ResearchResultView::Equity && count == 0) {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_RESULT_ROWS_LIMIT".into());
         }
-        total = total.checked_add(count)
+        total = total
+            .checked_add(count)
             .ok_or("PORTFOLIO_ANCHOR_TRANSFER_RESULT_ROWS_LIMIT")?;
         lengths.push(count);
     }
@@ -424,13 +466,13 @@ pub(super) fn project(
                 return Err("INVALID_CURSOR".into());
             }
             let periods = root["computed"]["targets"].as_array().ok_or(BAD_ROOT)?;
-            let mut verified_sources = Vec::with_capacity(periods.len());
-            for (index, period) in periods.iter().enumerate() {
-                verified_sources.push(json!({
-                    "target_index":index,
-                    "primary":result_integrity::checked_port(&service.artifacts, &period["primary"])?,
-                    "secondary":result_integrity::checked_port(&service.artifacts, &period["secondary"])?,
-                }));
+            for period in periods {
+                // The SHA-pinned source IDs and dataset hashes already appear
+                // in transfer.targets. Verify the underlying bytes without
+                // duplicating eight full source manifests in this bounded
+                // response; every pair is covered by the aggregate proof.
+                result_integrity::checked_port(&service.artifacts, &period["primary"])?;
+                result_integrity::checked_port(&service.artifacts, &period["secondary"])?;
             }
             // This reruns the entire referenced P1-C1 anchor (all candidate
             // folds, no future selection), and then every later selected,
@@ -456,7 +498,7 @@ pub(super) fn project(
                     "quality":"partial",
                     "anchor_result_artifact":root["anchor"]["result_id"],
                     "target_result_artifacts":root["target_artifacts"],
-                    "target_sources":verified_sources,
+                    "target_source_pairs_verified":periods.len(),
                     "source_checksums_verified":true,
                     "anchor_semantic_reexecution_verified":true,
                     "semantic_reexecution_verified":true,
@@ -475,14 +517,21 @@ pub(super) fn project(
         ResearchResultView::Trades | ResearchResultView::Equity => {
             let offset = signed.map(|token| token.offset).unwrap_or(0);
             let (rows, total) = page_rows(
-                &service.artifacts, root, view, offset, (limit as usize).min(MAX_PAGE),
+                &service.artifacts,
+                root,
+                view,
+                offset,
+                (limit as usize).min(MAX_PAGE),
             )?;
             let end = offset.saturating_add(rows.len());
             let next_cursor = if end < total {
-                Some(cursor::Cursor::new(
-                    job_id, root_id, root_id, view, end, None,
-                ).encode(signing_key)?)
-            } else { None };
+                Some(
+                    cursor::Cursor::new(job_id, root_id, root_id, view, end, None)
+                        .encode(signing_key)?,
+                )
+            } else {
+                None
+            };
             bounded(json!({
                 "view":view,"metadata":metadata,
                 "rows":rows,"returned_rows":end-offset,"total_rows":total,
@@ -490,8 +539,9 @@ pub(super) fn project(
                 "semantic_reexecution_verified":false,
             }))
         }
-        ResearchResultView::Variants =>
-            Err("PORTFOLIO_ANCHOR_TRANSFER_RESULT_VIEW_UNSUPPORTED".into()),
+        ResearchResultView::Variants => {
+            Err("PORTFOLIO_ANCHOR_TRANSFER_RESULT_VIEW_UNSUPPORTED".into())
+        }
     }
 }
 
@@ -530,7 +580,9 @@ mod tests {
         let store = ResearchArtifactStore::at(temp.path());
         let sample = replay();
         let stress = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
-            .iter().map(|id| json!({"id":id,"result":sample})).collect::<Vec<_>>();
+            .iter()
+            .map(|id| json!({"id":id,"result":sample}))
+            .collect::<Vec<_>>();
         let summary = &sample["summary"];
         let sha = sample["hash"].clone();
         let mut ids = Vec::new();
@@ -541,17 +593,21 @@ mod tests {
             });
             ids.push(store.publish_evidence(&evidence).unwrap().0);
         }
-        let reports = (0..2).map(|index| json!({
-            "index":index,"score_start_index":1,"score_end_index":31,
-            "scored_bars":30,"selected_id":"base",
-            "selected_hash":sha,"selected_summary":summary,
-            "buy_hold_hash":sha,"buy_hold_summary":summary,
-            "stress":[
-                {"id":"fee_plus_5","oos_hash":sha,"oos_summary":summary},
-                {"id":"slip_plus_5","oos_hash":sha,"oos_summary":summary},
-                {"id":"joint_plus_10","oos_hash":sha,"oos_summary":summary},
-            ],
-        })).collect::<Vec<_>>();
+        let reports = (0..2)
+            .map(|index| {
+                json!({
+                    "index":index,"score_start_index":1,"score_end_index":31,
+                    "scored_bars":30,"selected_id":"base",
+                    "selected_hash":sha,"selected_summary":summary,
+                    "buy_hold_hash":sha,"buy_hold_summary":summary,
+                    "stress":[
+                        {"id":"fee_plus_5","oos_hash":sha,"oos_summary":summary},
+                        {"id":"slip_plus_5","oos_hash":sha,"oos_summary":summary},
+                        {"id":"joint_plus_10","oos_hash":sha,"oos_summary":summary},
+                    ],
+                })
+            })
+            .collect::<Vec<_>>();
         let root = json!({
             "anchor":{"selected_id":"base"},
             "computed":{"targets":reports},"target_artifacts":ids,
@@ -571,99 +627,126 @@ mod tests {
         assert_eq!(rows[2]["index"], 1);
         let (trades, total) = page_rows(&store, &root, ResearchResultView::Trades, 0, 2).unwrap();
         assert_eq!((trades.len(), total), (2, 2));
-        let token = cursor::Cursor::new(
-            "job","root","root",ResearchResultView::Equity,30,None,
-        ).encode(&[51u8; 32]).unwrap();
+        let token =
+            cursor::Cursor::new("job", "root", "root", ResearchResultView::Equity, 30, None)
+                .encode(&[51u8; 32])
+                .unwrap();
         let parsed = cursor::Cursor::decode(&token, &[51u8; 32]).unwrap();
         assert_eq!(parsed.offset, 30);
-        assert_eq!(parsed.matches("job","root","root",ResearchResultView::Trades).unwrap_err(),
-            "CURSOR_MISMATCH");
+        assert_eq!(
+            parsed
+                .matches("job", "root", "root", ResearchResultView::Trades)
+                .unwrap_err(),
+            "CURSOR_MISMATCH"
+        );
         let mut wrong = token.into_bytes();
         let signature_start = wrong.iter().rposition(|byte| *byte == b'.').unwrap() + 1;
-        wrong[signature_start] = if wrong[signature_start] == b'A' { b'B' } else { b'A' };
-        assert_eq!(cursor::Cursor::decode(std::str::from_utf8(&wrong).unwrap(), &[51u8;32])
-            .unwrap_err(), "INVALID_CURSOR");
+        wrong[signature_start] = if wrong[signature_start] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
+        assert_eq!(
+            cursor::Cursor::decode(std::str::from_utf8(&wrong).unwrap(), &[51u8; 32]).unwrap_err(),
+            "INVALID_CURSOR"
+        );
 
         let original = root["target_artifacts"][1].clone();
         root["target_artifacts"][1] = json!("sha256:deadbeef");
-        assert_eq!(page_rows(&store, &root, ResearchResultView::Equity, 0, 1).unwrap().0.len(), 1);
+        assert_eq!(
+            page_rows(&store, &root, ResearchResultView::Equity, 0, 1)
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
         assert!(page_rows(&store, &root, ResearchResultView::Equity, 30, 1).is_err());
         root["target_artifacts"][1] = original;
         root["computed"]["targets"][0]["selected_hash"] = json!("sha256:tampered");
-        assert_eq!(page_rows(&store, &root, ResearchResultView::Equity, 0, 1).unwrap_err(),
-            BAD_ECONOMICS);
+        assert_eq!(
+            page_rows(&store, &root, ResearchResultView::Equity, 0, 1).unwrap_err(),
+            BAD_ECONOMICS
+        );
     }
 
     #[test]
     fn summary_projection_is_bounded_and_never_compounds_independent_targets() {
         let (_temp, _store, mut root) = fixture_store();
+        // Four admitted windows, 32-byte base and quote symbols, maximal
+        // exact strings, SHA-pinned identifiers, and nontrivial large-bar
+        // economics are a deliberately adversarial *output-size* fixture.
+        // Without a compact Export proof, this valid shape crossed 11 KiB.
+        let long_exact = "9".repeat(48);
+        let long_quote = "Q".repeat(32);
         let source = json!({
-            "instrument":"BTC-USDT",
+            "instrument":format!("{}-{long_quote}", "B".repeat(32)),
             "dataset_artifact":format!("sha256:{}", "c".repeat(64)),
             "dataset_hash":format!("sha256:{}", "d".repeat(64)),
-            "economic_basis":{"quote_currency":"USDT"},
+            "economic_basis":{"quote_currency":long_quote},
         });
         for report in root["computed"]["targets"].as_array_mut().unwrap() {
             report["primary"] = source.clone();
             report["secondary"] = source.clone();
-            report["start_ms"] = json!(1_000_000_u64);
-            report["end_ms"] = json!(2_000_000_u64);
+            report["start_ms"] = json!(9_000_000_000_000_000_000_u64);
+            report["end_ms"] = json!(9_000_000_000_000_001_000_u64);
+            report["scored_bars"] = json!(8_192);
+            report["selected_id"] = json!("S".repeat(32));
             report["cash_return_fraction"] = json!(0.0);
+            for label in ["selected_summary", "buy_hold_summary"] {
+                for field in ["final_nav_exact", "net_pnl_exact", "fees_exact", "turnover_exact"] {
+                    report[label][field] = json!(long_exact);
+                }
+                report[label]["trades"] = json!(32_768);
+            }
             for scenario in report["stress"].as_array_mut().unwrap() {
-                scenario["taker_fee_bps"] = json!(15.0);
-                scenario["slippage_bps"] = json!(2.0);
+                scenario["taker_fee_bps"] = json!(10_000.0);
+                scenario["slippage_bps"] = json!(10_000.0);
+                scenario["oos_summary"]["net_pnl_exact"] = json!(long_exact);
             }
         }
         // Preserve the strongest admitted target count even for this pure
         // formatting test; no published artifact or old root is rewritten.
         let originals = root["computed"]["targets"].as_array().unwrap().clone();
-        root["computed"]["targets"] = json!([
-            originals[0], originals[1], originals[0], originals[1],
-        ]);
-        root["computed"]["quote_currency"] = json!("USDT");
+        root["computed"]["targets"] =
+            json!([originals[0], originals[1], originals[0], originals[1],]);
+        root["computed"]["quote_currency"] = json!(long_quote);
         root["computed"]["target_count"] = json!(4);
         root["computed"]["positive_target_periods"] = json!(0);
         root["computed"]["beat_buy_hold_target_periods"] = json!(0);
         root["computed"]["selection"] = json!("frozen_last_anchor_train_winner");
         root["computed"]["target_period_capital"] = json!("independent_10000_quote_each");
         root["computed"]["target_durations"] = json!("reported_individually_not_normalized");
+        root["anchor"] = json!({
+            "job_id":"a".repeat(64),"result_id":format!("sha256:{}", "b".repeat(64)),
+            "last_fold_index":3,"selected_id":"S".repeat(32),
+            "primary_weights":{"on_true_bps":10_000,"on_false_bps":10_000},
+            "secondary_weights":{"on_true_bps":10_000,"on_false_bps":10_000},
+            "anchor_dataset_end_ms":9_000_000_000_000_000_000_u64,
+            "selection_basis":"last_fold_train_only",
+        });
         let display = compact_transfer(&root).unwrap();
         assert_eq!(display["targets"].as_array().unwrap().len(), 4);
         assert!(display["compounded_nav"].is_null());
         let projected = bounded(json!({
             "view":"summary",
-            "metadata":metadata("j".repeat(64).as_str(),"r".repeat(71).as_str(),None,&root),
-            "anchor":{"job_id":"j".repeat(64),"result_id":"r".repeat(71),
-                "selected_id":"base"},
+            "metadata":metadata("j".repeat(64).as_str(),"r".repeat(71).as_str(),Some(u64::MAX),&root),
+            "anchor":root["anchor"],
             "transfer":display,"side_effects":"none", "trading_authority":false,
             "next_cursor":null,
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(serde_json::to_vec(&projected).unwrap().len() <= MAX_RESPONSE_BYTES);
-        let verified = (0..4).map(|index| json!({
-            "target_index":index,
-            "primary":{
-                "artifact":source["dataset_artifact"],"dataset_hash":source["dataset_hash"],
-                "bar_count":8_192,"checksum_verified":true,
-                "publication_time_verified":false,
-            },
-            "secondary":{
-                "artifact":source["dataset_artifact"],"dataset_hash":source["dataset_hash"],
-                "bar_count":8_192,"checksum_verified":true,
-                "publication_time_verified":false,
-            },
-        })).collect::<Vec<_>>();
         let export = bounded(json!({
             "view":"export",
-            "metadata":metadata("j".repeat(64).as_str(),"r".repeat(71).as_str(),None,&root),
-            "anchor":{"job_id":"j".repeat(64),"result_id":"r".repeat(71),
-                "selected_id":"base"},
+            "metadata":metadata("j".repeat(64).as_str(),"r".repeat(71).as_str(),Some(u64::MAX),&root),
+            "anchor":root["anchor"],
             "transfer":compact_transfer(&root).unwrap(),
             "integrity":{
                 "quality":"partial",
                 "anchor_result_artifact":"r".repeat(71),
                 "target_result_artifacts":(0..4).map(|index| format!("sha256:{index:064x}"))
                     .collect::<Vec<_>>(),
-                "target_sources":verified,
+                "target_source_pairs_verified":4,
                 "source_checksums_verified":true,
                 "anchor_semantic_reexecution_verified":true,
                 "semantic_reexecution_verified":true,
@@ -676,23 +759,26 @@ mod tests {
                 "compounded_nav":null,"reason_code":null,
             },
             "side_effects":"none","trading_authority":false,
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(serde_json::to_vec(&export).unwrap().len() <= MAX_RESPONSE_BYTES);
     }
 
     #[test]
     fn unknown_schema_and_forged_replay_shape_are_fail_closed() {
-        for root in [json!({}),json!({"kind":"portfolio_backtest"}),
-            json!({"kind":"portfolio_anchor_transfer","schema":"v2"})]
-        {
+        for root in [
+            json!({}),
+            json!({"kind":"portfolio_backtest"}),
+            json!({"kind":"portfolio_anchor_transfer","schema":"v2"}),
+        ] {
             assert_eq!(checked_root(&root).unwrap_err(), BAD_ROOT);
         }
-        let mut replay = replay();
-        assert!(replay_shape(&replay, 30));
-        replay["summary"]["trades"] = json!(3);
-        assert!(!replay_shape(&replay, 30));
-        let mut replay = replay();
-        replay["equity"] = json!([]);
-        assert!(!replay_shape(&replay, 30));
+        let mut invalid_trades = replay();
+        assert!(replay_shape(&invalid_trades, 30));
+        invalid_trades["summary"]["trades"] = json!(3);
+        assert!(!replay_shape(&invalid_trades, 30));
+        let mut invalid_equity = replay();
+        invalid_equity["equity"] = json!([]);
+        assert!(!replay_shape(&invalid_equity, 30));
     }
 }

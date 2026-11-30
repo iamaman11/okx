@@ -283,14 +283,16 @@ fn bounded_response(response: Value) -> Result<Value, String> {
 fn checked_sha256(value: &str) -> Result<&str, String> {
     let hex = value.strip_prefix("sha256:").ok_or(BAD_ECONOMICS)?;
     if hex.len() != 64
-        || !hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(BAD_ECONOMICS.into());
     }
     Ok(value)
 }
 
-fn checked_replay_hash(value: &Value, field: &str) -> Result<&str, String> {
+fn checked_replay_hash<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
     checked_sha256(checked_text(value, field, 71)?)
 }
 
@@ -443,8 +445,7 @@ fn economic_variants_page(
         }
         ordinal += 1;
         for (scenario_index, stress) in stresses.iter().enumerate() {
-            let expected_id = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
-                [scenario_index];
+            let expected_id = ["fee_plus_5", "slip_plus_5", "joint_plus_10"][scenario_index];
             if stress["id"] != expected_id {
                 return Err(BAD_ECONOMICS.into());
             }
@@ -785,21 +786,29 @@ mod tests {
             "train_summary":summary,
         })).collect::<Vec<_>>();
         let stresses = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
-            .iter().map(|id| json!({
-                "id":id,"taker_fee_bps":15.0,"slippage_bps":15.0,
-                "oos_hash":hash,"oos_summary":summary,
-            })).collect::<Vec<_>>();
-        let folds = (0..4).map(|index| json!({
-            "fold_index":index,
-            "train_start_index":12,"train_end_index":8_000,
-            "oos_start_index":8_000,"oos_end_index":8_192,
-            "selected_id":"base","selection_uses_holdout":false,
-            "candidates":candidates,
-            "selected_train_hash":hash,"selected_train_summary":summary,
-            "selected_oos_hash":hash,"selected_oos_summary":summary,
-            "buy_hold_oos_hash":hash,"buy_hold_oos_summary":summary,
-            "cash_oos_return_fraction":0.0,"stress":stresses,
-        })).collect::<Vec<_>>();
+            .iter()
+            .map(|id| {
+                json!({
+                    "id":id,"taker_fee_bps":15.0,"slippage_bps":15.0,
+                    "oos_hash":hash,"oos_summary":summary,
+                })
+            })
+            .collect::<Vec<_>>();
+        let folds = (0..4)
+            .map(|index| {
+                json!({
+                    "fold_index":index,
+                    "train_start_index":12,"train_end_index":8_000,
+                    "oos_start_index":8_000,"oos_end_index":8_192,
+                    "selected_id":"base","selection_uses_holdout":false,
+                    "candidates":candidates,
+                    "selected_train_hash":hash,"selected_train_summary":summary,
+                    "selected_oos_hash":hash,"selected_oos_summary":summary,
+                    "buy_hold_oos_hash":hash,"buy_hold_oos_summary":summary,
+                    "cash_oos_return_fraction":0.0,"stress":stresses,
+                })
+            })
+            .collect::<Vec<_>>();
         json!({
             "primary":{"dataset_hash":hash,"dataset_artifact":hash,
                 "economic_basis":{"quote_currency":"USDT"}},
@@ -843,8 +852,18 @@ mod tests {
             }
             let next = offset + rows.len();
             let token = if next < total {
-                Some(cursor::Cursor::new("job", "root", "root", ResearchResultView::Variants, next, None)
-                    .encode(&signing_key).unwrap())
+                Some(
+                    cursor::Cursor::new(
+                        "job",
+                        "root",
+                        "root",
+                        ResearchResultView::Variants,
+                        next,
+                        None,
+                    )
+                    .encode(&signing_key)
+                    .unwrap(),
+                )
             } else {
                 None
             };
@@ -862,7 +881,8 @@ mod tests {
                 "semantic_reexecution_verified":false,
                 "rows":rows,"returned_rows":next-offset,"total_rows":total,
                 "next_cursor":token.clone(),"trading_authority":false,
-            })).unwrap();
+            }))
+            .unwrap();
             assert!(serde_json::to_vec(&output).unwrap().len() <= 11_000);
             pages += 1;
             let Some(token) = token else {
@@ -870,9 +890,13 @@ mod tests {
                 break;
             };
             let parsed = cursor::Cursor::decode(&token, &signing_key).unwrap();
-            parsed.matches("job", "root", "root", ResearchResultView::Variants).unwrap();
+            parsed
+                .matches("job", "root", "root", ResearchResultView::Variants)
+                .unwrap();
             assert_eq!(
-                parsed.matches("job", "root", "root", ResearchResultView::Trades).unwrap_err(),
+                parsed
+                    .matches("job", "root", "root", ResearchResultView::Trades)
+                    .unwrap_err(),
                 "CURSOR_MISMATCH",
             );
             offset = parsed.offset;
@@ -888,17 +912,29 @@ mod tests {
             "RESULT_CURSOR_OUT_OF_RANGE",
         );
         root["computed"]["folds"][0]["candidates"][1]["id"] = json!("base");
-        assert_eq!(economic_variants_page(&root, 0, 8).unwrap_err(), BAD_ECONOMICS);
+        assert_eq!(
+            economic_variants_page(&root, 0, 8).unwrap_err(),
+            BAD_ECONOMICS
+        );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["selected_train_hash"] = json!("sha256:forged");
-        assert_eq!(economic_variants_page(&root, 0, 8).unwrap_err(), BAD_ECONOMICS);
+        assert_eq!(
+            economic_variants_page(&root, 0, 8).unwrap_err(),
+            BAD_ECONOMICS
+        );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["candidates"][0]["train_summary"]["fees_exact"] =
             json!("not_a_decimal");
-        assert_eq!(economic_variants_page(&root, 0, 8).unwrap_err(), BAD_ECONOMICS);
+        assert_eq!(
+            economic_variants_page(&root, 0, 8).unwrap_err(),
+            BAD_ECONOMICS
+        );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["stress"][1]["id"] = json!("unknown_costs");
-        assert_eq!(economic_variants_page(&root, 0, 8).unwrap_err(), BAD_ECONOMICS);
+        assert_eq!(
+            economic_variants_page(&root, 0, 8).unwrap_err(),
+            BAD_ECONOMICS
+        );
     }
 
     #[test]

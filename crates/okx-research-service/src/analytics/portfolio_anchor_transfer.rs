@@ -4,8 +4,8 @@
 //! Source verification, jobs and bounded CPU/RAM remain in Research only.
 
 use super::{
-    AnalyticsService, cpu_executor, jobs, pair_sources, pinned_dataset,
-    portfolio_backtest, portfolio_validation, result::read_verified_result,
+    AnalyticsService, cpu_executor, jobs, pair_sources, pinned_dataset, portfolio_backtest,
+    portfolio_validation, result::read_verified_result,
 };
 use okx_research::portfolio_replay;
 use okx_research_protocol::analytics::{
@@ -18,7 +18,10 @@ use okx_strategy_core::{
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use std::{str::FromStr, sync::{Arc, atomic::Ordering}};
+use std::{
+    str::FromStr,
+    sync::{Arc, atomic::Ordering},
+};
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.spot-portfolio-anchor-transfer/v1";
 const MAX_GRAPH_CELLS: u64 = 8_000_000;
@@ -84,13 +87,20 @@ fn typed_anchor(
     {
         return Err(bad_anchor());
     }
-    let request: ResearchRequest = serde_json::from_value(root["request"].clone())
+    let request: ResearchRequest =
+        serde_json::from_value(root["request"].clone()).map_err(|_| bad_anchor())?;
+    request
+        .validate_portfolio_backtest()
         .map_err(|_| bad_anchor())?;
-    request.validate_portfolio_backtest().map_err(|_| bad_anchor())?;
     let ResearchRequest::PortfolioBacktest {
-        primary, secondary, primary_weights, secondary_weights,
-        validation: Some(PortfolioValidationSpec::ExpandingWalkForward { candidates, .. }), ..
-    } = &request else {
+        primary,
+        secondary,
+        primary_weights,
+        secondary_weights,
+        validation: Some(PortfolioValidationSpec::ExpandingWalkForward { candidates, .. }),
+        ..
+    } = &request
+    else {
         return Err(bad_anchor());
     };
     if root["primary"]["dataset_artifact"] != primary.artifact_id
@@ -100,7 +110,9 @@ fn typed_anchor(
     {
         return Err(bad_anchor());
     }
-    let folds = root["computed"]["folds"].as_array().ok_or_else(bad_anchor)?;
+    let folds = root["computed"]["folds"]
+        .as_array()
+        .ok_or_else(bad_anchor)?;
     let leaves = root["fold_artifacts"].as_array().ok_or_else(bad_anchor)?;
     if !(2..=4).contains(&folds.len()) || leaves.len() != folds.len() {
         return Err(bad_anchor());
@@ -112,12 +124,19 @@ fn typed_anchor(
     if scores.len() != candidates.len() + 1 {
         return Err(bad_anchor());
     }
-    let ranking = scores.iter().map(|score| Ok(PortfolioCandidateScore {
-        id: score["id"].as_str().ok_or_else(bad_anchor)?,
-        train_pnl_exact: exact(&score["train_net_pnl_exact"])?,
-        train_max_drawdown_fraction: score["train_max_drawdown_fraction"]
-            .as_f64().filter(|v| v.is_finite()).ok_or_else(bad_anchor)?,
-    })).collect::<Result<Vec<_>, String>>()?;
+    let ranking = scores
+        .iter()
+        .map(|score| {
+            Ok(PortfolioCandidateScore {
+                id: score["id"].as_str().ok_or_else(bad_anchor)?,
+                train_pnl_exact: exact(&score["train_net_pnl_exact"])?,
+                train_max_drawdown_fraction: score["train_max_drawdown_fraction"]
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(bad_anchor)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let ranked = selected_portfolio_index(&ranking).map_err(|_| bad_anchor())?;
     if ranking[ranked].id != selected_id {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_TRAIN_SELECTION_MISMATCH".into());
@@ -125,7 +144,9 @@ fn typed_anchor(
     let weights = if selected_id == "base" {
         [*primary_weights, *secondary_weights]
     } else {
-        let candidate = candidates.iter().find(|item| item.id == selected_id)
+        let candidate = candidates
+            .iter()
+            .find(|item| item.id == selected_id)
             .ok_or_else(bad_anchor)?;
         [candidate.primary_weights, candidate.secondary_weights]
     };
@@ -134,15 +155,22 @@ fn typed_anchor(
     // materialize them before the heavy/RAM resource admission.
     for (index, leaf) in leaves.iter().enumerate() {
         let id = leaf.as_str().ok_or_else(bad_anchor)?;
-        if id.len() != 71 || !id.starts_with("sha256:")
-            || !id[7..].bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        if id.len() != 71
+            || !id.starts_with("sha256:")
+            || !id[7..]
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             || folds[index]["fold_index"] != index as u64
         {
             return Err(bad_anchor());
         }
     }
     Ok(AnchorBinding {
-        request, selected_id: selected_id.to_owned(), last_fold_index, weights, root,
+        request,
+        selected_id: selected_id.to_owned(),
+        last_fold_index,
+        weights,
+        root,
     })
 }
 
@@ -155,11 +183,17 @@ fn check_periods(
     targets: &[PortfolioTransferTarget],
 ) -> Result<Vec<usize>, String> {
     let ResearchRequest::PortfolioBacktest {
-        primary, secondary, primary_graph, secondary_graph,
-        validation: Some(PortfolioValidationSpec::ExpandingWalkForward {
-            folds, candidates, ..
-        }), ..
-    } = &binding.request else {
+        primary,
+        secondary,
+        primary_graph,
+        secondary_graph,
+        validation:
+            Some(PortfolioValidationSpec::ExpandingWalkForward {
+                folds, candidates, ..
+            }),
+        ..
+    } = &binding.request
+    else {
         return Err(bad_anchor());
     };
     if !(2..=4).contains(&targets.len()) {
@@ -184,25 +218,36 @@ fn check_periods(
             return Err("PORTFOLIO_ANCHOR_TRANSFER_CHRONOLOGY_OR_BASIS_MISMATCH".into());
         }
         let range = okx_analysis::time_series::ClosedRange::strict(
-            first.start_ms, first.end_ms, first.timeframe_ms,
-        ).map_err(|_| bad_target())?;
+            first.start_ms,
+            first.end_ms,
+            first.timeframe_ms,
+        )
+        .map_err(|_| bad_target())?;
         let count = usize::try_from(range.expected_bars).map_err(|_| bad_target())?;
-        total_target_bars = total_target_bars.checked_add(range.expected_bars)
+        total_target_bars = total_target_bars
+            .checked_add(range.expected_bars)
             .ok_or("PORTFOLIO_ANCHOR_TRANSFER_WORK_LIMIT")?;
         if count > MAX_TARGET_BARS || count < MIN_SCORED_BARS {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_LIMIT".into());
         }
         let mut warmup = 0usize;
-        for (index, (port, graph)) in [
-            (first, primary_graph), (second, secondary_graph),
-        ].into_iter().enumerate() {
-            let (needed, sources) =
-                okx_research::graph_signal::preflight_graph_sources_closed(graph, range.expected_bars)?;
+        for (index, (port, graph)) in [(first, primary_graph), (second, secondary_graph)]
+            .into_iter()
+            .enumerate()
+        {
+            let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+                graph,
+                range.expected_bars,
+            )?;
             warmup = warmup.max(needed);
-            total_cells = total_cells.checked_add(
-                range.expected_bars.checked_mul(graph.graph.steps.len() as u64)
-                    .ok_or("PORTFOLIO_ANCHOR_TRANSFER_GRAPH_CELLS_LIMIT")?,
-            ).ok_or("PORTFOLIO_ANCHOR_TRANSFER_GRAPH_CELLS_LIMIT")?;
+            total_cells = total_cells
+                .checked_add(
+                    range
+                        .expected_bars
+                        .checked_mul(graph.graph.steps.len() as u64)
+                        .ok_or("PORTFOLIO_ANCHOR_TRANSFER_GRAPH_CELLS_LIMIT")?,
+                )
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_GRAPH_CELLS_LIMIT")?;
             for source in sources {
                 source.bind(&port.instrument, range, index)?;
             }
@@ -224,7 +269,11 @@ fn check_periods(
         .checked_mul(u64::from(*folds))
         .and_then(|n| n.checked_mul((candidates.len() + 1) as u64))
         .and_then(|n| n.checked_mul(4))
-        .and_then(|n| total_target_bars.checked_mul(10).and_then(|target| n.checked_add(target)))
+        .and_then(|n| {
+            total_target_bars
+                .checked_mul(10)
+                .and_then(|target| n.checked_add(target))
+        })
         .ok_or("PORTFOLIO_ANCHOR_TRANSFER_WORK_LIMIT")?;
     if work > 1_000_000 {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_WORK_LIMIT".into());
@@ -234,8 +283,10 @@ fn check_periods(
 
 fn expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
     pinned_dataset::PinnedExpected {
-        instrument: &port.instrument, timeframe_ms: port.timeframe_ms,
-        start_ms: port.start_ms, end_ms: port.end_ms,
+        instrument: &port.instrument,
+        timeframe_ms: port.timeframe_ms,
+        start_ms: port.start_ms,
+        end_ms: port.end_ms,
     }
 }
 
@@ -244,16 +295,23 @@ impl AnalyticsService {
     /// source SHA pages, compile the inherited native graphs and prove every
     /// target follows the complete anchor period without overlap.
     pub(super) fn preflight_portfolio_anchor_transfer(
-        &self, anchor: &CompareResultRef, targets: &[PortfolioTransferTarget],
+        &self,
+        anchor: &CompareResultRef,
+        targets: &[PortfolioTransferTarget],
     ) -> Result<(), String> {
         let binding = typed_anchor(self, anchor)?;
         check_periods(&binding, targets)?;
-        let ResearchRequest::PortfolioBacktest { primary, secondary, .. } = &binding.request else {
+        let ResearchRequest::PortfolioBacktest {
+            primary, secondary, ..
+        } = &binding.request
+        else {
             return Err(bad_anchor());
         };
         for (side, port) in [("primary", primary), ("secondary", secondary)] {
             let metadata = pinned_dataset::verify_pinned_dataset(
-                &self.artifacts, &port.artifact_id, &expected(port),
+                &self.artifacts,
+                &port.artifact_id,
+                &expected(port),
             )?;
             if metadata.economic_basis != *source_basis(&binding.root, side)
                 || metadata.dataset_hash != binding.root[side]["dataset_hash"]
@@ -263,10 +321,13 @@ impl AnalyticsService {
         }
         for target in targets {
             for (side, port) in [
-                ("primary", &target.primary), ("secondary", &target.secondary),
+                ("primary", &target.primary),
+                ("secondary", &target.secondary),
             ] {
                 let metadata = pinned_dataset::verify_pinned_dataset(
-                    &self.artifacts, &port.artifact_id, &expected(port),
+                    &self.artifacts,
+                    &port.artifact_id,
+                    &expected(port),
                 )?;
                 if metadata.economic_basis != *source_basis(&binding.root, side) {
                     return Err("PORTFOLIO_ANCHOR_TRANSFER_ECONOMIC_BASIS_MISMATCH".into());
@@ -289,13 +350,14 @@ fn fully_verified_anchor(
     // Immutable SHA identity alone cannot prove the train-only winner:
     // rerun every anchor candidate, fold, selected OOS and inherited stress
     // against both original sources, exactly as full P1-C1 Export does.
-    let recomputed = portfolio_validation::recompute(
-        &service.artifacts, &binding.request, cancelled,
-    )?;
+    let recomputed =
+        portfolio_validation::recompute(&service.artifacts, &binding.request, cancelled)?;
     if recomputed.summary != binding.root["computed"] {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
     }
-    let artifacts = binding.root["fold_artifacts"].as_array().ok_or_else(bad_anchor)?;
+    let artifacts = binding.root["fold_artifacts"]
+        .as_array()
+        .ok_or_else(bad_anchor)?;
     if artifacts.len() != recomputed.fold_evidence.len() {
         return Err(bad_anchor());
     }
@@ -303,9 +365,8 @@ fn fully_verified_anchor(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let saved: Value = read_verified_result(
-            &service.artifacts, id.as_str().ok_or_else(bad_anchor)?,
-        )?;
+        let saved: Value =
+            read_verified_result(&service.artifacts, id.as_str().ok_or_else(bad_anchor)?)?;
         if &saved != expected {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
         }
@@ -322,15 +383,24 @@ pub(super) fn recompute_transfer(
     request: &ResearchRequest,
     cancelled: impl Fn() -> bool,
 ) -> Result<TransferComputed, String> {
-    let ResearchRequest::PortfolioAnchorTransfer { anchor, targets, .. } = request else {
+    let ResearchRequest::PortfolioAnchorTransfer {
+        anchor, targets, ..
+    } = request
+    else {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_REQUEST_KIND_MISMATCH".into());
     };
     request.validate_portfolio_anchor_transfer()?;
     let binding = fully_verified_anchor(service, anchor, &cancelled)?;
     let warmups = check_periods(&binding, targets)?;
     let ResearchRequest::PortfolioBacktest {
-        primary_graph, secondary_graph, rules, costs, primary, ..
-    } = &binding.request else {
+        primary_graph,
+        secondary_graph,
+        rules,
+        costs,
+        primary,
+        ..
+    } = &binding.request
+    else {
         return Err(bad_anchor());
     };
     let replay_rules = portfolio_replay::PortfolioReplayRules {
@@ -347,8 +417,11 @@ pub(super) fn recompute_transfer(
             return Err("CANCELLED".into());
         }
         let pair = pair_sources::load_pinned_spot_pair(
-            &service.artifacts, &target.primary, &target.secondary,
-            &cancelled, pair_sources::PairStudyKind::JointGraph,
+            &service.artifacts,
+            &target.primary,
+            &target.secondary,
+            &cancelled,
+            pair_sources::PairStudyKind::JointGraph,
         )?;
         if pair.primary_range != pair.secondary_range
             || pair.primary.bars.len() != pair.secondary.bars.len()
@@ -359,9 +432,7 @@ pub(super) fn recompute_transfer(
         if count > MAX_TARGET_BARS || count.saturating_sub(warmup) < MIN_SCORED_BARS {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_MISMATCH".into());
         }
-        for (side, source) in [
-            ("primary", &pair.primary), ("secondary", &pair.secondary),
-        ] {
+        for (side, source) in [("primary", &pair.primary), ("secondary", &pair.secondary)] {
             if source.metadata.economic_basis != *source_basis(&binding.root, side) {
                 return Err("PORTFOLIO_ANCHOR_TRANSFER_ECONOMIC_BASIS_MISMATCH".into());
             }
@@ -381,29 +452,54 @@ pub(super) fn recompute_transfer(
         if native.rows.len() != count {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_GRAPH_COUNT_MISMATCH".into());
         }
-        let signals = native.rows.into_iter().map(|row| Ok((
-            row.primary_signal.map(portfolio_backtest::checked_signal).transpose()?,
-            row.secondary_signal.map(portfolio_backtest::checked_signal).transpose()?,
-        ))).collect::<Result<Vec<_>, String>>()?;
-        let frozen_targets = portfolio_validation::generated_targets(
-            &signals, binding.weights, warmup, &cancelled,
-        )?;
+        let signals = native
+            .rows
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    row.primary_signal
+                        .map(portfolio_backtest::checked_signal)
+                        .transpose()?,
+                    row.secondary_signal
+                        .map(portfolio_backtest::checked_signal)
+                        .transpose()?,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let frozen_targets =
+            portfolio_validation::generated_targets(&signals, binding.weights, warmup, &cancelled)?;
         let selected = portfolio_validation::replay_window(
-            first, second, &frozen_targets, &replay_rules,
-            primary.timeframe_ms, warmup, count,
-            costs.taker_fee_bps, costs.slippage_bps, &cancelled,
+            first,
+            second,
+            &frozen_targets,
+            &replay_rules,
+            primary.timeframe_ms,
+            warmup,
+            count,
+            costs.taker_fee_bps,
+            costs.slippage_bps,
+            &cancelled,
         )?;
         let mut hold = vec![portfolio_replay::PortfolioTargetExposure::NoTrade; count];
         hold[warmup - 1] = portfolio_replay::PortfolioTargetExposure::SetWeights {
-            primary_bps: 5000, secondary_bps: 5000,
+            primary_bps: 5000,
+            secondary_bps: 5000,
         };
         let buy_hold = portfolio_validation::replay_window(
-            first, second, &hold, &replay_rules,
-            primary.timeframe_ms, warmup, count,
-            costs.taker_fee_bps, costs.slippage_bps, &cancelled,
+            first,
+            second,
+            &hold,
+            &replay_rules,
+            primary.timeframe_ms,
+            warmup,
+            count,
+            costs.taker_fee_bps,
+            costs.slippage_bps,
+            &cancelled,
         )?;
         if Decimal::from_str(&selected.summary.net_pnl_exact)
-            .map_err(|_| "PORTFOLIO_ANCHOR_TRANSFER_EXACT_PNL_INVALID")? > Decimal::ZERO
+            .map_err(|_| "PORTFOLIO_ANCHOR_TRANSFER_EXACT_PNL_INVALID")?
+            > Decimal::ZERO
         {
             positive_periods += 1;
         }
@@ -417,15 +513,26 @@ pub(super) fn recompute_transfer(
         let scenarios = [
             ("fee_plus_5", costs.taker_fee_bps + 5.0, costs.slippage_bps),
             ("slip_plus_5", costs.taker_fee_bps, costs.slippage_bps + 5.0),
-            ("joint_plus_10", costs.taker_fee_bps + 10.0, costs.slippage_bps + 10.0),
+            (
+                "joint_plus_10",
+                costs.taker_fee_bps + 10.0,
+                costs.slippage_bps + 10.0,
+            ),
         ];
         let mut scenario_evidence = Vec::with_capacity(3);
         let mut scenario_summaries = Vec::with_capacity(3);
         for (id, taker_fee_bps, slippage_bps) in scenarios {
             let stress = portfolio_validation::replay_window(
-                first, second, &frozen_targets, &replay_rules,
-                primary.timeframe_ms, warmup, count,
-                taker_fee_bps, slippage_bps, &cancelled,
+                first,
+                second,
+                &frozen_targets,
+                &replay_rules,
+                primary.timeframe_ms,
+                warmup,
+                count,
+                taker_fee_bps,
+                slippage_bps,
+                &cancelled,
             )?;
             scenario_summaries.push(json!({
                 "id":id,"taker_fee_bps":taker_fee_bps,
@@ -465,8 +572,8 @@ pub(super) fn recompute_transfer(
         "selection_basis":"last_fold_train_only",
     });
     Ok(TransferComputed {
-        anchor:anchor_data,
-        summary:json!({
+        anchor: anchor_data,
+        summary: json!({
             "schema":"okx.research.spot-portfolio-anchor-transfer-computed/v1",
             "quote_currency":primary.instrument.rsplit_once('-')
                 .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?.1,
@@ -483,7 +590,7 @@ pub(super) fn recompute_transfer(
             "historical_publication_verified":false,
             "trading_authority":false,"side_effects":"none",
         }),
-        target_evidence:evidence,
+        target_evidence: evidence,
     })
 }
 
@@ -494,35 +601,44 @@ impl AnalyticsService {
         cancel: Arc<cpu_executor::Cancel>,
     ) -> Result<String, String> {
         let service = self.clone();
-        self.cpu.run(cancel, move |token| {
-            let cancelled = || token.load(Ordering::Acquire);
-            let result = recompute_transfer(&service, &request, cancelled)?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            let mut target_artifacts = Vec::with_capacity(result.target_evidence.len());
-            for leaf in &result.target_evidence {
+        self.cpu
+            .run(cancel, move |token| {
+                let cancelled = || token.load(Ordering::Acquire);
+                let result = recompute_transfer(&service, &request, cancelled)?;
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                target_artifacts.push(
-                    service.artifacts.publish_evidence(leaf)
-                        .map_err(|error| error.to_string())?.0,
-                );
-            }
-            service.artifacts.publish_evidence(&json!({
-                "kind":"portfolio_anchor_transfer",
-                "schema":ROOT_SCHEMA,
-                "producer":service.producer,
-                "request":request,
-                "anchor":result.anchor,
-                "computed":result.summary,
-                "target_artifacts":target_artifacts,
-                "data_mode":"counterfactual",
-                "historical_publication_verified":false,
-                "semantic_reexecution_supported":true,
-                "trading_authority":false,"side_effects":"none",
-            })).map_err(|error| error.to_string()).map(|(id, _)| id)
-        }).await
+                let mut target_artifacts = Vec::with_capacity(result.target_evidence.len());
+                for leaf in &result.target_evidence {
+                    if cancelled() {
+                        return Err("CANCELLED".into());
+                    }
+                    target_artifacts.push(
+                        service
+                            .artifacts
+                            .publish_evidence(leaf)
+                            .map_err(|error| error.to_string())?
+                            .0,
+                    );
+                }
+                service
+                    .artifacts
+                    .publish_evidence(&json!({
+                        "kind":"portfolio_anchor_transfer",
+                        "schema":ROOT_SCHEMA,
+                        "producer":service.producer,
+                        "request":request,
+                        "anchor":result.anchor,
+                        "computed":result.summary,
+                        "target_artifacts":target_artifacts,
+                        "data_mode":"counterfactual",
+                        "historical_publication_verified":false,
+                        "semantic_reexecution_supported":true,
+                        "trading_authority":false,"side_effects":"none",
+                    }))
+                    .map_err(|error| error.to_string())
+                    .map(|(id, _)| id)
+            })
+            .await
     }
 }
