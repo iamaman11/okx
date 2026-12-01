@@ -141,9 +141,10 @@ async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until
         .await
         .expect("original captured campaign readiness, not storage recovery");
     let now = jiff::Timestamp::now().as_millisecond().to_string();
-    restored
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":now}])));
+    // The post-snapshot execution path can outlast the live clock TTL; sample
+    // public time at HTTP delivery, separately from the finite raw fee/quote
+    // evidence scripted below.
+    restored.feed.expect_current_public_clock();
     record_fee(&restored.feed, &now);
     record_leverage(&restored.feed);
     record_leverage(&restored.feed);
