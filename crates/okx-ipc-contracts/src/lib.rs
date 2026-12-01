@@ -5,6 +5,7 @@ pub mod crypto;
 pub mod host_state_proto;
 pub use okx_engine_domain::numeric;
 pub mod risk_authority;
+pub mod storage_receipts;
 pub mod trading;
 
 use serde::{Deserialize, Serialize};

@@ -148,6 +148,11 @@ fn reply(installation: &str, operation: &str, key: Option<&AccountKey>, extra: V
     }
     v
 }
+// Completed backup/restore operations carry their own closed receipt DTO.
+// Convert it to JSON once, at the existing native process response boundary.
+fn typed_receipt<T: serde::Serialize>(receipt: T) -> AgentResult<Value> {
+    Ok(serde_json::to_value(receipt)?)
+}
 /// Explicit initialization shares the SAME writer used by Native runtime.
 /// Exact retry reads the original receipt; it never imports/reset old state.
 async fn initialize_finance(
