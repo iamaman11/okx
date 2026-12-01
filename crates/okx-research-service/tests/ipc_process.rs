@@ -1,6 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
+use okx_analysis::query_plan::ClosedBar;
 use okx_research::{
     ResearchArtifactStore,
+    graph_signal::{ClosedGraphReplayState, ClosedGraphReplayStream},
     strategy_registry::{Bar, ChunkedDataHash},
 };
 use okx_research_protocol::{analytics::MarketRequest, research_ipc::*};
@@ -512,6 +514,122 @@ async fn child_round_trip_source_and_eof_restart() {
         ),
         other => panic!("last historical graph action mismatch: {other:?}"),
     }
+
+    // The real child proves its typed reply against a separate caller-owned
+    // stepwise kernel and a fresh kernel restored from an immutable prefix.
+    // Timestamps below are source candle OPEN times, never publication times.
+    let closed = pinned_bars
+        .iter()
+        .map(|bar| ClosedBar {
+            timestamp_ms: i64::try_from(bar.time).unwrap(),
+            open: Some(bar.open),
+            high: Some(bar.high),
+            low: Some(bar.low),
+            close: Some(bar.close),
+            volume: Some(bar.volume),
+        })
+        .collect::<Vec<_>>();
+    let mut stepwise = ClosedGraphReplayStream::new(&replay.spec, closed.len()).unwrap();
+    let observed = closed
+        .iter()
+        .map(|&bar| stepwise.on_closed_bar(bar).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(observed.len(), evidence.rows.len());
+    for (row, projection) in evidence.rows.iter().zip(&observed) {
+        assert_eq!(
+            row.bar_open_ms,
+            u64::try_from(projection.bar_time_ms).unwrap()
+        );
+        assert_eq!(
+            row.bar_end_exclusive_ms,
+            row.bar_open_ms + replay.timeframe_ms
+        );
+        let expected = match projection.state {
+            ClosedGraphReplayState::Warmup => {
+                HistoricalGraphBarOutcome::Unknown(HistoricalGraphBarDiagnostic {
+                    reason: HistoricalGraphBarReason::InsufficientWarmup,
+                })
+            }
+            ClosedGraphReplayState::Decision {
+                action,
+                signal_known,
+            } => HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision {
+                action,
+                signal_known,
+            }),
+        };
+        assert_eq!(row.outcome, expected);
+    }
+    let split = 2;
+    let mut restored =
+        ClosedGraphReplayStream::restore_from_history(&replay.spec, closed.len(), &closed[..split])
+            .unwrap();
+    let resumed = closed[split..]
+        .iter()
+        .map(|&bar| restored.on_closed_bar(bar).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(resumed.as_slice(), &observed[split..]);
+
+    // Independent wire-level causality: changing only a future candle cannot
+    // rewrite any earlier historical decision. This sibling remains unpinned
+    // and must be reclaimed on the next legitimate startup orphan sweep.
+    let mut changed_bars = pinned_bars.clone();
+    let changed_close = changed_bars[changed_bars.len() - 2].close / 2.0;
+    assert!(changed_close.is_finite() && changed_close > 0.0);
+    let altered_last = changed_bars.last_mut().unwrap();
+    assert_ne!(altered_last.close, changed_close);
+    altered_last.close = changed_close;
+    altered_last.high = altered_last.high.max(altered_last.open).max(changed_close);
+    altered_last.low = altered_last.low.min(altered_last.open).min(changed_close);
+    let mut changed_hash = ChunkedDataHash::new(changed_bars.len());
+    changed_hash.update(&changed_bars).unwrap();
+    let changed_hash = changed_hash.finish().unwrap();
+    let (sibling_page_sha, sibling_page_path) = store.publish_evidence(&changed_bars).unwrap();
+    assert_ne!(sibling_page_sha, page_sha);
+    let mut sibling_manifest = manifest.clone();
+    sibling_manifest["dataset_hash"] = serde_json::json!(changed_hash);
+    sibling_manifest["chunks"] = serde_json::json!([sibling_page_sha.clone()]);
+    let (sibling_manifest_sha, sibling_manifest_path) =
+        store.publish_evidence(&sibling_manifest).unwrap();
+    assert_ne!(sibling_manifest_sha, manifest_sha);
+    let sibling_request = HistoricalGraphSignalRequest {
+        dataset_artifact_id: ResearchSha256Ref::new(sibling_manifest_sha.clone()).unwrap(),
+        ..replay.clone()
+    };
+    let sibling_id = RequestId::new("h10".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: sibling_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::ReplayPinnedGraphSignal {
+                request: sibling_request,
+            }),
+        },
+    )
+    .await;
+    let sibling_evidence = match receive(&mut output).await {
+        WorkerFrame::Response {
+            id,
+            result:
+                Ok(WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(sibling))),
+            ..
+        } if id == sibling_id => sibling,
+        other => panic!("real Research changed-future replay mismatch: {other:?}"),
+    };
+    assert_eq!(&evidence.rows[..3], &sibling_evidence.rows[..3]);
+    assert_ne!(
+        evidence.rows.last().unwrap().outcome,
+        sibling_evidence.rows.last().unwrap().outcome
+    );
+    assert_eq!(evidence.graph_sha256, sibling_evidence.graph_sha256);
+    assert_ne!(evidence.source_sha256, sibling_evidence.source_sha256);
+    assert_ne!(evidence.dataset_hash, sibling_evidence.dataset_hash);
+    assert_eq!(
+        sibling_evidence.source_availability,
+        HistoricalSourceAvailability::PublicationTimeUnverified
+    );
     drop(input);
     assert!(
         tokio::time::timeout(Duration::from_secs(10), child.wait())
@@ -549,6 +667,10 @@ async fn child_round_trip_source_and_eof_restart() {
     let (mut child, mut input, mut output) = start(&root, &session, &scope).await;
     assert!(store.read_evidence(&manifest_sha).is_ok());
     assert!(store.read_evidence(&page_sha).is_ok());
+    assert!(
+        !sibling_manifest_path.exists() && !sibling_page_path.exists(),
+        "startup orphan sweep must delete only the unpinned sibling, not the retained source"
+    );
     let restart_id = RequestId::new("h8".into()).unwrap();
     send(
         &mut input,
