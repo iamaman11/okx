@@ -909,7 +909,7 @@
     },
     {
       "name": "research",
-      "description": "Research reads: list/status/result/capabilities/decision; writes: jobs/retention",
+      "description": "Research reads: list/status/result/capabilities/decision/evaluate_graph_signal (max 256 closed OHLCV bars); writes: jobs/retention",
       "inputSchema": {
         "properties": {
           "job_id": {
@@ -928,9 +928,6 @@
             "maxLength": 128,
             "pattern": "^[-\\w]+$"
           },
-          "timeframe_ms": {
-            "$ref": "#/$defs/f"
-          },
           "start_ms": {
             "$ref": "#/$defs/i"
           },
@@ -945,13 +942,6 @@
             "maxItems": 8,
             "uniqueItems": true,
             "minItems": 1
-          },
-          "strategy_id": {
-            "enum": [
-              "ema_cross_v1",
-              "ema_momentum_confirm_v1",
-              "close_breakout_v1"
-            ]
           },
           "seed": {
             "$ref": "#/$defs/i"
@@ -1164,7 +1154,9 @@
                 "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
                 "maxLength": 65
               },
-              "timeframe_ms": {},
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
               "start_ms": {},
               "end_ms": {}
             },
@@ -1271,10 +1263,14 @@
               },
               "idempotency_key": {},
               "instruments": {},
-              "timeframe_ms": {},
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
               "start_ms": {},
               "end_ms": {},
-              "strategy_id": {},
+              "strategy_id": {
+                "$ref": "#/$defs/r"
+              },
               "costs": {
                 "$ref": "#/$defs/c"
               },
@@ -1355,7 +1351,9 @@
               },
               "idempotency_key": {},
               "instruments": {},
-              "timeframe_ms": {},
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
               "start_ms": {},
               "end_ms": {},
               "costs": {
@@ -1420,7 +1418,9 @@
               },
               "idempotency_key": {},
               "instruments": {},
-              "timeframe_ms": {},
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
               "start_ms": {},
               "end_ms": {},
               "costs": {
@@ -2143,6 +2143,121 @@
           {
             "properties": {
               "action": {
+                "const": "evaluate_graph_signal"
+              },
+              "schema": {
+                "enum": [
+                  "okx.research.graph-signal-input/v1"
+                ]
+              },
+              "strategy_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:-]+$"
+              },
+              "strategy_version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:-]+$"
+              },
+              "instrument": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:-]+$"
+              },
+              "timeframe_ms": {
+                "type": "integer",
+                "minimum": 1000,
+                "maximum": 2678400000
+              },
+              "available_at_ms": {
+                "$ref": "#/$defs/i"
+              },
+              "spec": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "enum": [
+                      "okx.graph-signal/v1"
+                    ]
+                  },
+                  "graph": {
+                    "type": "object"
+                  },
+                  "signal_step": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "target_if_true": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 1
+                  },
+                  "target_if_false": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 1
+                  },
+                  "missing": {
+                    "enum": [
+                      "hold",
+                      "flat"
+                    ]
+                  }
+                },
+                "required": [
+                  "version",
+                  "graph",
+                  "signal_step",
+                  "target_if_true",
+                  "target_if_false",
+                  "missing"
+                ]
+              },
+              "bars": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "time_ms": {
+                      "$ref": "#/$defs/n"
+                    },
+                    "open": {},
+                    "high": {},
+                    "low": {},
+                    "close": {},
+                    "volume": {}
+                  },
+                  "required": [
+                    "time_ms",
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "volume"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "schema",
+              "strategy_id",
+              "strategy_version",
+              "instrument",
+              "timeframe_ms",
+              "available_at_ms",
+              "spec",
+              "bars"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "benchmark"
               },
               "idempotency_key": {}
@@ -2338,7 +2453,9 @@
                 "const": "validate"
               },
               "instruments": {},
-              "timeframe_ms": {},
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
               "start_ms": {},
               "end_ms": {},
               "range_mode": {
@@ -2347,7 +2464,9 @@
                   "normalize"
                 ]
               },
-              "strategy_id": {},
+              "strategy_id": {
+                "$ref": "#/$defs/r"
+              },
               "parameters": {},
               "costs": {
                 "$ref": "#/$defs/c"
@@ -2393,6 +2512,30 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "f": {
+            "enum": [
+              60000,
+              180000,
+              300000,
+              900000,
+              1800000,
+              3600000,
+              14400000,
+              86400000
+            ]
+          },
+          "r": {
+            "enum": [
+              "ema_cross_v1",
+              "ema_momentum_confirm_v1",
+              "close_breakout_v1"
+            ]
+          },
           "q": {
             "oneOf": [
               {
@@ -2430,6 +2573,10 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "x": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,32}$"
           },
           "c": {
             "type": "object",
@@ -2651,27 +2798,6 @@
             "type": "integer",
             "minimum": 5000,
             "maximum": 9000
-          },
-          "x": {
-            "type": "string",
-            "pattern": "^[a-z0-9_]{1,32}$"
-          },
-          "f": {
-            "enum": [
-              60000,
-              180000,
-              300000,
-              900000,
-              1800000,
-              3600000,
-              14400000,
-              86400000
-            ]
-          },
-          "n": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
           },
           "s": {
             "type": "string",

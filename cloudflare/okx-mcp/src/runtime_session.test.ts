@@ -211,7 +211,9 @@ for(const event of ["close","error"] as const){
     owner.resolvePending(`ack:${id}`,researchGeneration,{});
     owner.resolvePending(`response:${id}`,researchGeneration,{
      schema:"okx.agent.response/v1",request_id:id,status:"completed",quality:"FRESH",warnings:[],
-     result:{source:"independent-public-fixture",operation:frame.request.operation.type},
+     result:frame.request.operation.type==='evaluate_graph_signal'
+      ?{kind:'unknown',data:{reason:'insufficient_warmup'}}
+      :{source:"independent-public-fixture",operation:frame.request.operation.type},
     });
    });
   }
@@ -238,15 +240,34 @@ for(const event of ["close","error"] as const){
   check(result.status==="completed"&&result.data.source==="independent-public-fixture"&&
     result.data.operation===type,`market.${action} delivered through Research-only WSS`);
  }
- check(sent.length===4&&sent.every(f=>f.type==="request"&&
+ const graphSignalArgs={action:'evaluate_graph_signal',schema:'okx.research.graph-signal-input/v1',
+  strategy_id:'causal-rising',strategy_version:'v1',instrument:'BTC-USDT-SWAP',
+  timeframe_ms:60000,available_at_ms:120000,
+  spec:{version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',
+   steps:[{id:'above',op:'greater_than',input:'close',threshold:100}],result_steps:['above']},
+   signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'},
+  bars:[{time_ms:60000,open:100,high:101,low:99,close:100,volume:2}]};
+ const signalResult:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+  body:JSON.stringify({jsonrpc:'2.0',id:89,method:'tools/call',
+   params:{name:'research',arguments:graphSignalArgs}})}),env,
+  {auth:{scope:['mcp:use']}})).json();
+ check(!signalResult.error&&signalResult.result?.structuredContent?.status==='partial'&&
+  signalResult.result.structuredContent.data?.kind==='unknown'&&
+  signalResult.result.structuredContent.quality?.state==='partial',
+  'Research graph read crosses MCP -> DO -> Research-only WSS without Engine');
+ check(sent[4]?.request?.operation?.type==='evaluate_graph_signal'&&
+  !('action'in sent[4].request.operation.request)&&
+  JSON.stringify(sent[4].request.operation.request)===JSON.stringify((({action,...rest})=>rest)(graphSignalArgs)),
+  'Research graph DTO remains exact and has no action selector on native Edge');
+ check(sent.length===5&&sent.every(f=>f.type==="request"&&
    !('operator_governance' in f)&&!('target_owner' in f.request)&&
    !('account' in f.request)&&Object.keys(f.request).sort().join(",")==="operation,request_id,schema"),
-  "all four native frames omit Engine credentials, account and owner metadata");
- check(sent.map(f=>f.request.operation.type).join(",")===cases.map(c=>c[2]).join(","),
+  "all five native frames omit Engine credentials, account and owner metadata");
+ check(sent.slice(0,4).map(f=>f.request.operation.type).join(",")===cases.map(c=>c[2]).join(","),
   "four market operations have exact public Research route order");
  // Defend the DO even when a caller bypasses the public MCP schema. No
  // financial account selector or forged owner hint may reach Research WSS.
- for(const [, ,type] of cases){
+ for(const type of [...cases.map(c=>c[2]),'evaluate_graph_signal']){
   const operation={type};
   for(const invalid of [
    {target_owner:"engine"},
@@ -260,7 +281,12 @@ for(const event of ["close","error"] as const){
     `${type}: account and forged Engine owner are forbidden at DO boundary`);
   }
  }
- check(sent.length===4,"forged owner/account selection cannot reach WSS");
+ const nestedFinance:any=await owner.dispatch({schema:'okx.agent.request/v1',
+  request_id:'forbidden_graph_nested_account',target_owner:'research',
+  operation:{type:'evaluate_graph_signal',request:{...graphSignalArgs,account:'finance_account'}}});
+ check(nestedFinance.status==='FAILED'&&nestedFinance.reason==='RESEARCH_OPERATION_FORBIDDEN',
+  'nested account in graph signal cannot reach Research native socket');
+ check(sent.length===5,"forged owner/account selection cannot reach WSS");
  const researchStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1&owner=research"))).json();
  const engineStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1"))).json();
  check(researchStatus.status==="PASS"&&researchStatus.owner==="research"&&
@@ -272,7 +298,7 @@ for(const event of ["close","error"] as const){
   check(result.status==="failed"&&result.reason_code==="RESEARCH_RUNTIME_OFFLINE"&&
    result.retryable===true,`market.${action} offline must fail closed without Engine fallback`);
  }
- check(sent.length===4,"offline public calls must not dispatch to a stale Research socket");
+ check(sent.length===5,"offline public calls must not dispatch to a stale Research socket");
 }
 
 // Windows CONTROL is the sole owner of native binary installation evidence.

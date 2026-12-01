@@ -1317,6 +1317,89 @@ if(new Set(graphResults.map(r=>r.data.job_id)).size!==3||
  !body.result.tools.find((tool:any)=>tool.name==='market')?.description.includes('composition'))
  throw Error('MCP graph projection or public invocation guidance lost');
 console.log('P0_mcp_three_graphs_forwarded_and_distinct PASS');
+// Research-only graph evaluation goes through the existing authenticated
+// Research session. The sample response is a typed diagnostic, not trade
+// admission, nor a fabricated Engine preview.
+const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
+const {action:_signalAction,...graphSignalRequest}=graphSignalRead;
+const signalDispatches:any[]=[];
+let signalNativeProduct:any={kind:'unknown',data:{reason:'insufficient_warmup'}};
+let signalNativeQuality='FRESH';
+const signalEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+ const sent=JSON.parse(String(init.body));signalDispatches.push(sent);
+ return Response.json({schema:'okx.agent.response/v1',request_id:sent.request_id,
+   status:'completed',quality:signalNativeQuality,warnings:[],result:signalNativeProduct});
+}})}};
+const evalSignal=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:165,method:'tools/call',
+  params:{name:'research',arguments:args}})}),signalEnv,ctx)).json() as any;
+const signalResult=await evalSignal(graphSignalRead);
+if(signalResult.error||signalResult.result?.structuredContent?.status!=='partial'||
+ JSON.stringify(signalResult.result.structuredContent.quality)!==JSON.stringify({state:'partial'})||
+ signalResult.result.structuredContent.data?.kind!=='unknown'||
+ signalResult.result.structuredContent.data?.data?.reason!=='insufficient_warmup'||
+ signalDispatches.length!==1)
+ throw Error('Research graph signal typed unknown must degrade despite owner FRESH');
+const signalWire=signalDispatches[0];
+if(signalWire.schema!=='okx.agent.request/v1'||signalWire.target_owner!=='research'||
+ typeof signalWire.request_id!=='string'||signalWire.request_id.length<16||
+ signalWire.operation?.type!=='evaluate_graph_signal'||
+ JSON.stringify(signalWire.operation.request)!==JSON.stringify(graphSignalRequest)||
+ 'account'in signalWire||'operator_governance'in signalWire||
+ 'account'in signalWire.operation.request)
+ throw Error('Research graph evaluation leaked or altered owner/request/account identity');
+for(const bad of [
+ {...graphSignalRead,account:'finance-unauthorized'},
+ {...graphSignalRead,bars:[{...graphSignalRead.bars[0],close:'not-a-price'}]},
+ {...graphSignalRead,bars:[{...graphSignalRead.bars[0],extra:'unexpected'}]},
+ {...graphSignalRead,bars:[...graphSignalRead.bars,...graphSignalRead.bars]},
+ {...graphSignalRead,spec:{...graphSignalRead.spec,signal_step:'not-a-result'}},
+]){
+ const before:number=signalDispatches.length;
+ const rejected=await evalSignal(bad);
+ if(rejected.error?.code!==-32602||signalDispatches.length!==before)
+  throw Error('Malformed graph signal crossed MCP public admission');
+}
+const matchedSignalProposal={kind:'proposal',data:{
+ schema:'okx.research.graph-proposal/v1',strategy_id:graphSignalRead.strategy_id,
+ strategy_version:graphSignalRead.strategy_version,instrument:graphSignalRead.instrument,
+ timeframe_ms:graphSignalRead.timeframe_ms,graph_sha256:'a'.repeat(64),
+ source_sha256:'b'.repeat(64),last_closed_ms:graphSignalRead.bars.at(-1).time_ms,
+ available_at_ms:graphSignalRead.available_at_ms,produced_at_ms:graphSignalRead.available_at_ms+1,
+ observed_bars:graphSignalRead.bars.length,signal_known:true,
+ action:{action:'set_target',position:'long'}}};
+signalNativeProduct=matchedSignalProposal;
+const proposalReply=await evalSignal(graphSignalRead);
+if(proposalReply.error||proposalReply.result?.structuredContent?.status!=='completed'||
+ proposalReply.result.structuredContent.data?.data?.action?.position!=='long')
+ throw Error('Matched typed Research graph proposal failed independent Edge check');
+for(const bad of [
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,instrument:'ETH-USDT-SWAP'}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,observed_bars:999}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,source_sha256:'SHA256_NOT_VALID'}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,action:{action:'set_target',position:'short'}}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,action:{action:'set_target',position:['long']}}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,action:{action:'hold',position:'long'}}},
+ {...matchedSignalProposal,data:{...matchedSignalProposal.data,unknown_authority:true}},
+ {kind:'unknown',data:{reason:'VENUE_APPROVED'}},
+ {kind:'unknown',data:{reason:['insufficient_warmup']}},
+ {kind:'unknown',data:{reason:'insufficient_warmup',financial_authority:true}},
+]){
+ signalNativeProduct=bad;signalNativeQuality='DEGRADED';
+ const invalidReply=await evalSignal(graphSignalRead);
+ if(invalidReply.error||invalidReply.result?.structuredContent?.status!=='failed'||
+    invalidReply.result.structuredContent.data!==null||
+    invalidReply.result.structuredContent.reason_code!=='RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID')
+  throw Error('Malformed native graph decision must fail closed even if quality is degraded');
+}
+signalNativeQuality='FRESH';
+signalNativeProduct={...matchedSignalProposal,data:{...matchedSignalProposal.data,
+ signal_known:false,action:{action:'hold'}}};
+const fallbackReply=await evalSignal(graphSignalRead);
+if(fallbackReply.error||fallbackReply.result?.structuredContent?.status!=='partial'||
+ fallbackReply.result.structuredContent.reason_code!=='RESEARCH_GRAPH_SIGNAL_POLICY_FALLBACK')
+ throw Error('Unknown Boolean graph evidence cannot inherit FRESH from owner');
+console.log('research_graph_signal_mcp_auth_owner_typed_unknown_and_negative PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.
 let inFlightRead=0,maxInFlightRead=0,nativeReadCount=0;

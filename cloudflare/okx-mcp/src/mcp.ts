@@ -605,6 +605,77 @@ function toolResult(value:Json,resultBudgetBytes=NORMAL_RESULT_BYTES,
  const status=projected.status==='unknown'?'unknown':'failed';
  return baseToolResult({request_id:projected.request_id,status,as_of_ms:Date.now(),data:{response_bytes:bytes(projected),response_budget_bytes:resultBudgetBytes},quality:{state:'partial'},warnings:['RESPONSE_BUDGET_EXCEEDED'],reason_code:'RESPONSE_TOO_LARGE',scope:'response',retryable:false,next_action:status==='unknown'?'inspect_exact_intent':'inspect_diagnostics'});
 }
+function exactKeys(value:Record<string,unknown>,keys:string[]):boolean{
+ return Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+}
+const GRAPH_SIGNAL_REASONS=new Set(['insufficient_warmup','source_unavailable','resource_busy',
+ 'invalid_input','invalid_graph','evaluation_failed']);
+function validGraphSignalOutcome(outcome:Record<string,unknown>,input:Record<string,unknown>):boolean{
+ if(!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return false;
+ const data=outcome.data;
+ if(outcome.kind==='unknown'||outcome.kind==='error')
+   return exactKeys(data,['reason'])&&typeof data.reason==='string'&&
+    GRAPH_SIGNAL_REASONS.has(data.reason);
+ if(outcome.kind!=='proposal'||!exactKeys(data,[
+   'schema','strategy_id','strategy_version','instrument','timeframe_ms',
+   'graph_sha256','source_sha256','last_closed_ms','available_at_ms',
+   'produced_at_ms','observed_bars','signal_known','action']))return false;
+ const bars=Array.isArray(input.bars)?input.bars:[];
+ const last=bars.at(-1);
+ const digest=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+ const action=data.action;
+ if(data.schema!=='okx.research.graph-proposal/v1'||
+   data.strategy_id!==input.strategy_id||data.strategy_version!==input.strategy_version||
+   data.instrument!==input.instrument||data.timeframe_ms!==input.timeframe_ms||
+   data.available_at_ms!==input.available_at_ms||
+   !isObject(last)||data.last_closed_ms!==last.time_ms||
+   data.observed_bars!==bars.length||!digest(data.graph_sha256)||!digest(data.source_sha256)||
+   typeof data.signal_known!=='boolean'||
+   typeof data.produced_at_ms!=='number'||!Number.isSafeInteger(data.produced_at_ms)||
+   data.produced_at_ms<(data.available_at_ms as number)||
+   !isObject(action))return false;
+ const held=exactKeys(action,['action'])&&action.action==='hold';
+ const targeted=exactKeys(action,['action','position'])&&action.action==='set_target'&&
+   typeof action.position==='string'&&['flat','long','short'].includes(action.position);
+ if(!held&&!targeted)return false;
+ const spec=isObject(input.spec)?input.spec:null;
+ if(data.signal_known){
+   const position=action.position==='long'?1:action.position==='short'?-1:0;
+   return targeted&&!!spec&&
+     (position===spec.target_if_true||position===spec.target_if_false);
+ }
+ const missing=spec?.missing;
+ return missing==='hold'?held:missing==='flat'&&targeted&&action.position==='flat';
+}
+/** Validate a Research-native graph product independently of owner freshness.
+ * Transport authentication binds a session; it does not certify decision
+ * identity, typed outcomes or risk. This is diagnostic projection only.
+ */
+function graphSignalToolResult(value:Json,input:Record<string,unknown>):Json{
+ const projected=projectNativeResponse(value);
+ const fail=():Json=>baseToolResult({request_id:projected.request_id,status:'failed',
+   as_of_ms:Date.now(),data:null,quality:'NOT_READY',warnings:[],
+   reason_code:'RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID',scope:'research',retryable:false,
+   next_action:'inspect_diagnostics'});
+ // Native partial/degraded is not a waiver of DTO validation. Only a genuine
+ // transport or native terminal failure may use the generic failure projector.
+ if(['failed','unknown','rejected'].includes(String(projected.status)))return toolResult(value);
+ if(projected.status!=='completed'&&projected.status!=='partial')return fail();
+ if(!isObject(projected.data)||!validGraphSignalOutcome(projected.data,input))return fail();
+ if(projected.data.kind==='unknown'||projected.data.kind==='error'||
+   (projected.data.kind==='proposal'&&isObject(projected.data.data)&&
+    projected.data.data.signal_known===false)){
+   projected.status='partial';
+   projected.quality={state:'partial'};
+   projected.warnings=[];
+   projected.reason_code=projected.data.kind==='unknown'?'RESEARCH_GRAPH_SIGNAL_UNKNOWN':
+     projected.data.kind==='error'?'RESEARCH_GRAPH_SIGNAL_EVALUATION_ERROR':
+     'RESEARCH_GRAPH_SIGNAL_POLICY_FALLBACK';
+   projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
+ }
+ if(bytes(projected)>NORMAL_RESULT_BYTES)return fail();
+ return baseToolResult(projected);
+}
 // Read at most one MCP request budget before materializing or parsing JSON.
 // Content-Length is not trusted; chunked streams are subject to the same limit.
 async function boundedRequestText(request:Request):Promise<string|null>{
@@ -932,6 +1003,14 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
    return jsonRpc(id,toolResult(await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:edgeRequestId,
       ...RESEARCH_OWNER,
       operation:{type:'portfolio_scenario',request:scenario}})));
+ }
+ if(name==='research'&&args.action==='evaluate_graph_signal'){
+   // Read-only, bounded Research evidence. Keep the existing Research owner,
+   // credentials and session generation; no Engine, account or order route.
+   const {action:scopedAction,...request}=args;
+   return jsonRpc(id,graphSignalToolResult(await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:edgeRequestId,
+     ...RESEARCH_OWNER,
+     operation:{type:'evaluate_graph_signal',request}}),request));
  }
  const {account,...body}=nativeArgs;
  const payload=nativeName==='portfolio'?nativeArgs:nativeName==='diagnostics'?{reference:nativeArgs.reference??null,account:nativeArgs.account??null,view:nativeArgs.view??null,cycle_id:nativeArgs.cycle_id??null,limit:nativeArgs.limit??null}:body;
