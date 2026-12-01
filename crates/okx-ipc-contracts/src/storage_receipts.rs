@@ -388,9 +388,8 @@ mod tests {
         ] {
             let mut mutated = backup.clone();
             mutated[field] = replacement;
-            match serde_json::from_value::<AccountBackupReceipt>(mutated) {
-                Ok(receipt) => assert!(!receipt.valid_for(INSTALL, RELEASE, ACCOUNT), "{field}"),
-                Err(_) => {}
+            if let Ok(receipt) = serde_json::from_value::<AccountBackupReceipt>(mutated) {
+                assert!(!receipt.valid_for(INSTALL, RELEASE, ACCOUNT), "{field}");
             }
         }
         for field in ["installation_id", "snapshot_id", "operation_id"] {
