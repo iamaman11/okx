@@ -1,0 +1,41 @@
+{
+  "schema": "okx.research.graph-proposal-golden/v1",
+  "input": {
+    "schema": "okx.research.graph-signal-input/v1",
+    "strategy_id": "counterfactual_graph",
+    "strategy_version": "1",
+    "instrument": "BTC-USDT-SWAP",
+    "timeframe_ms": 60000,
+    "available_at_ms": 241000,
+    "spec": {
+      "version": "okx.graph-signal/v1",
+      "graph": {
+        "version": "okx.market.composition/v1",
+        "steps": [
+          {"id": "return", "op": "returns_series", "input": "close"},
+          {"id": "buy", "op": "greater_than", "input": "return", "threshold": 0.0}
+        ],
+        "result_steps": ["buy"]
+      },
+      "signal_step": "buy",
+      "target_if_true": 1,
+      "target_if_false": 0,
+      "missing": "hold"
+    },
+    "bars": [
+      {"time_ms": 60000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+      {"time_ms": 120000, "open": 100.0, "high": 106.0, "low": 99.0, "close": 105.0, "volume": 10.0},
+      {"time_ms": 180000, "open": 105.0, "high": 106.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+      {"time_ms": 240000, "open": 100.0, "high": 105.0, "low": 99.0, "close": 104.0, "volume": 10.0}
+    ]
+  },
+  "expected": {
+    "action": {"action": "set_target", "position": "long"},
+    "signal_known": true,
+    "last_closed_ms": 240000,
+    "observed_bars": 4,
+    "warmup_bars": 2,
+    "graph_sha256": "269fc9b23a7b5099a0b743d5a531aa77b90278675bd47e8d8bae931085ee4b3d",
+    "source_sha256": "5e1f8efb091ec318e85b965677885cd38e871282ea7c9efb0e9f6ea13bdd066f"
+  }
+}

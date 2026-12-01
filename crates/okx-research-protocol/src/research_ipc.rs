@@ -1,5 +1,6 @@
 //! Local research IPC data only; no financial commands or credentials.
 use crate::analytics::{MarketRequest, ResearchRequest};
+use crate::strategy_contract::{GraphAction, GraphSignalSpec};
 pub use okx_research_domain::observation_model::{FundingHistoryEvent, HistoryCandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +115,10 @@ pub enum ResearchCommand {
     },
     ProposeStrategySignal {
         request: StrategySignalInput,
+    },
+    /// Descriptive Research graph projection; never a trade-execution command.
+    EvaluateGraphSignal {
+        request: GraphSignalInput,
     },
     PortfolioScenario {
         request: crate::analytics::PortfolioScenarioRequest,
@@ -278,6 +283,7 @@ pub enum WorkerReply {
     Product(Value),
     Signal(SignalDecision),
     StrategyProposal(Option<StrategySignalProposal>),
+    GraphSignal(GraphSignalOutcome),
     Draining(DrainStatus),
     Shutdown,
 }
@@ -295,6 +301,198 @@ pub struct SignalRequest {
 pub struct ClosedPrice {
     pub time_ms: u64,
     pub close: f64,
+}
+
+/// A bounded, immutable, closed-candle observation for Research-only graph
+/// projection. Optional values are intentional: missing data is not zero, nor
+/// permission to fabricate a trading target.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphClosedBar {
+    pub time_ms: u64,
+    pub open: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub close: Option<f64>,
+    pub volume: Option<f64>,
+}
+
+impl GraphClosedBar {
+    fn valid(self) -> bool {
+        self.time_ms > 0
+            && self.time_ms <= i64::MAX as u64
+            && [self.open, self.high, self.low, self.close]
+                .into_iter()
+                .flatten()
+                .all(|value| value.is_finite() && value > 0.0)
+            && self.high.is_none_or(|high| {
+                self.low.is_none_or(|low| high >= low)
+                    && self.open.is_none_or(|open| high >= open)
+                    && self.close.is_none_or(|close| high >= close)
+            })
+            && self.low.is_none_or(|low| {
+                self.open.is_none_or(|open| low <= open)
+                    && self.close.is_none_or(|close| low <= close)
+            })
+            && self
+                .volume
+                .is_none_or(|value| value.is_finite() && value >= 0.0)
+    }
+}
+
+/// The request and its projections remain entirely owned by Research. This
+/// type deliberately has no account, portfolio, risk or order identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSignalInput {
+    pub schema: String,
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    /// Time at which the last candle was known to be finalized.
+    pub available_at_ms: u64,
+    pub spec: GraphSignalSpec,
+    pub bars: Vec<GraphClosedBar>,
+}
+
+impl GraphSignalInput {
+    pub const SCHEMA: &'static str = "okx.research.graph-signal-input/v1";
+    pub const MAX_CLOSED_BARS: usize = 10_000;
+    pub const MAX_TIMEFRAME_MS: u64 = 31 * 24 * 60 * 60 * 1_000;
+
+    /// Checks the causal public data envelope; semantic graph compilation is
+    /// independently owned by Research and never delegated to Engine.
+    pub fn valid_at(&self, now_ms: u64) -> bool {
+        self.schema == Self::SCHEMA
+            && (1_000..=Self::MAX_TIMEFRAME_MS).contains(&self.timeframe_ms)
+            && (1..=Self::MAX_CLOSED_BARS).contains(&self.bars.len())
+            && self.available_at_ms <= now_ms
+            && self.bars.iter().copied().all(GraphClosedBar::valid)
+            && self
+                .bars
+                .windows(2)
+                .all(|pair| pair[0].time_ms < pair[1].time_ms)
+            // This is historical Research, not the Engine trade-admission
+            // boundary: an old immutable data snapshot is legitimate replay.
+            && self
+                .bars
+                .last()
+                .is_some_and(|last| last.time_ms < self.available_at_ms)
+            && self.spec.valid_structure()
+    }
+
+    /// A versioned, byte-exact Research source fingerprint preimage. This
+    /// avoids JSON float formatting differences: each present f64 is hashed as
+    /// its IEEE-754 bit pattern in little-endian order. `None` is tagged and
+    /// never conflated with 0.0. SHA-256 is applied by the Research producer.
+    pub fn source_preimage(&self) -> Result<Vec<u8>, &'static str> {
+        if self.schema != Self::SCHEMA
+            || !(1_000..=Self::MAX_TIMEFRAME_MS).contains(&self.timeframe_ms)
+            || !(1..=Self::MAX_CLOSED_BARS).contains(&self.bars.len())
+            || !self.bars.iter().copied().all(GraphClosedBar::valid)
+            || !self
+                .bars
+                .windows(2)
+                .all(|pair| pair[0].time_ms < pair[1].time_ms)
+        {
+            return Err("INVALID_GRAPH_SOURCE");
+        }
+        let mut bytes = Vec::with_capacity(96 * self.bars.len() + 128);
+        bytes.extend_from_slice(b"okx.research.graph-source/v1\0");
+        let instrument = self.instrument.as_str().as_bytes();
+        bytes.extend_from_slice(&(instrument.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(instrument);
+        bytes.extend_from_slice(&self.timeframe_ms.to_le_bytes());
+        bytes.extend_from_slice(&(self.bars.len() as u32).to_le_bytes());
+        for bar in &self.bars {
+            bytes.extend_from_slice(&bar.time_ms.to_le_bytes());
+            for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
+                match value {
+                    Some(number) => {
+                        bytes.push(1);
+                        bytes.extend_from_slice(&number.to_bits().to_le_bytes());
+                    }
+                    None => bytes.push(0),
+                }
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+/// Research-generated descriptive evidence, never authority to trade. SHA
+/// values bind the immutable graph recipe and exact source preimage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSignalProposal {
+    pub schema: String,
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    pub graph_sha256: SignalSourceDigest,
+    pub source_sha256: SignalSourceDigest,
+    pub last_closed_ms: u64,
+    pub available_at_ms: u64,
+    pub produced_at_ms: u64,
+    pub observed_bars: u32,
+    /// False when the declared missing-signal policy supplied Hold or Flat;
+    /// that policy action must never impersonate a known Boolean observation.
+    pub signal_known: bool,
+    pub action: GraphAction,
+}
+
+impl GraphSignalProposal {
+    pub const SCHEMA: &'static str = "okx.research.graph-proposal/v1";
+
+    /// Bind the typed descriptive result to its request; the actual graph and
+    /// byte SHA-256 comparison is performed in the independent Research tests.
+    pub fn matches_input(&self, input: &GraphSignalInput) -> bool {
+        self.schema == Self::SCHEMA
+            && input.schema == GraphSignalInput::SCHEMA
+            && self.strategy_id == input.strategy_id
+            && self.strategy_version == input.strategy_version
+            && self.instrument == input.instrument
+            && self.timeframe_ms == input.timeframe_ms
+            && self.last_closed_ms == input.bars.last().map_or(0, |bar| bar.time_ms)
+            && self.available_at_ms == input.available_at_ms
+            && self.produced_at_ms >= self.available_at_ms
+            && self.observed_bars as usize == input.bars.len()
+    }
+}
+
+/// Stable bounded reason codes are diagnostic, never financial approvals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphSignalReason {
+    InsufficientWarmup,
+    SourceUnavailable,
+    ResourceBusy,
+    InvalidInput,
+    InvalidGraph,
+    EvaluationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphSignalDiagnostic {
+    pub reason: GraphSignalReason,
+}
+
+/// A missing/unknown projection cannot be mistaken for Flat or success.
+/// Engine is intentionally absent from this Research-only result contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum GraphSignalOutcome {
+    Proposal(GraphSignalProposal),
+    Unknown(GraphSignalDiagnostic),
+    Error(GraphSignalDiagnostic),
 }
 
 impl SignalRequest {
@@ -436,6 +634,12 @@ impl WorkerReply {
             _ => Err("WORKER_REPLY_KIND_MISMATCH".into()),
         }
     }
+    pub fn graph_signal(self) -> Result<GraphSignalOutcome, String> {
+        match self {
+            Self::GraphSignal(value) => Ok(value),
+            _ => Err("WORKER_REPLY_KIND_MISMATCH".into()),
+        }
+    }
     pub fn drain(self) -> Result<DrainStatus, String> {
         match self {
             Self::Draining(value) => Ok(value),
@@ -572,6 +776,161 @@ mod reply_contract_tests {
         ] {
             assert!(serde_json::from_str::<WorkerReply>(malformed).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod graph_signal_contract_tests {
+    use super::*;
+    use crate::strategy_contract::{GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition};
+
+    fn request() -> GraphSignalInput {
+        GraphSignalInput {
+            schema: GraphSignalInput::SCHEMA.into(),
+            strategy_id: SignalDefinitionId::new("causal-rising".into()).unwrap(),
+            strategy_version: SignalDefinitionVersion::new("1".into()).unwrap(),
+            instrument: SignalInstrumentId::new("BTC-USDT-SWAP".into()).unwrap(),
+            timeframe_ms: 60_000,
+            available_at_ms: 181_000,
+            spec: serde_json::from_value(serde_json::json!({
+                "version": GRAPH_SIGNAL_VERSION,
+                "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                        {"id":"return", "op":"returns_series", "input":"close"},
+                        {"id":"buy", "op":"greater_than", "input":"return", "threshold":0.0}
+                    ],
+                    "result_steps":["buy"]
+                },
+                "signal_step":"buy",
+                "target_if_true":1,
+                "target_if_false":0,
+                "missing":"hold"
+            }))
+            .unwrap(),
+            bars: [100.0, 110.0, 90.0]
+                .into_iter()
+                .enumerate()
+                .map(|(index, close)| GraphClosedBar {
+                    time_ms: (index as u64 + 1) * 60_000,
+                    open: Some(close),
+                    high: Some(close),
+                    low: Some(close),
+                    close: Some(close),
+                    volume: Some(0.0),
+                })
+                .collect(),
+        }
+    }
+
+    fn proposal(input: &GraphSignalInput, action: GraphAction) -> GraphSignalProposal {
+        GraphSignalProposal {
+            schema: GraphSignalProposal::SCHEMA.into(),
+            strategy_id: input.strategy_id.clone(),
+            strategy_version: input.strategy_version.clone(),
+            instrument: input.instrument.clone(),
+            timeframe_ms: input.timeframe_ms,
+            graph_sha256: SignalSourceDigest::new("a".repeat(64)).unwrap(),
+            source_sha256: SignalSourceDigest::new("b".repeat(64)).unwrap(),
+            last_closed_ms: 180_000,
+            available_at_ms: input.available_at_ms,
+            produced_at_ms: 181_500,
+            observed_bars: 3,
+            signal_known: true,
+            action,
+        }
+    }
+
+    #[test]
+    fn graph_signal_wire_has_closed_actions_distinct_diagnostic_outcomes() {
+        let input = request();
+        assert!(input.valid_at(181_500));
+        // Historical Research must remain replayable long after its candles.
+        assert!(input.valid_at(1_000_000_000_000));
+        let hold = proposal(&input, GraphAction::Hold);
+        let flat = proposal(&input, GraphAction::SetTarget(GraphPosition::Flat));
+        assert_ne!(
+            serde_json::to_value(&hold).unwrap()["action"],
+            serde_json::to_value(&flat).unwrap()["action"]
+        );
+        assert!(hold.matches_input(&input));
+        for outcome in [
+            GraphSignalOutcome::Proposal(hold),
+            GraphSignalOutcome::Proposal(flat),
+            GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+                reason: GraphSignalReason::InsufficientWarmup,
+            }),
+            GraphSignalOutcome::Error(GraphSignalDiagnostic {
+                reason: GraphSignalReason::InvalidGraph,
+            }),
+        ] {
+            let reply = WorkerReply::GraphSignal(outcome.clone());
+            let decoded =
+                serde_json::from_slice::<WorkerReply>(&serde_json::to_vec(&reply).unwrap())
+                    .unwrap()
+                    .graph_signal()
+                    .unwrap();
+            assert_eq!(decoded, outcome);
+        }
+        assert!(
+            WorkerReply::Product(serde_json::json!({"kind":"proposal"}))
+                .graph_signal()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn graph_signal_rejects_noncausal_source_and_unauthorized_fields() {
+        let input = request();
+        let original = input.source_preimage().unwrap();
+        assert_eq!(
+            &original[.."okx.research.graph-source/v1\0".len()],
+            b"okx.research.graph-source/v1\0"
+        );
+        assert_eq!(input.source_preimage().unwrap(), original);
+        let mut changed = input.clone();
+        changed.bars[1].volume = Some(1.0);
+        assert_ne!(changed.source_preimage().unwrap(), original);
+        changed = input.clone();
+        changed.bars[1].time_ms = changed.bars[0].time_ms;
+        assert!(!changed.valid_at(181_500));
+        assert!(changed.source_preimage().is_err());
+        changed = input.clone();
+        changed.bars[1].close = Some(f64::INFINITY);
+        assert!(!changed.valid_at(181_500));
+        assert!(changed.source_preimage().is_err());
+        changed = input.clone();
+        changed.bars[1].low = Some(150.0);
+        assert!(!changed.valid_at(181_500));
+        changed = input.clone();
+        changed.available_at_ms = input.bars.last().unwrap().time_ms;
+        assert!(!changed.valid_at(181_500));
+        changed = input.clone();
+        changed.bars[2].time_ms = i64::MAX as u64 + 1;
+        assert!(!changed.valid_at(181_500));
+        changed = input.clone();
+        changed.schema = "okx.research.graph-signal-input/v2".into();
+        assert!(!changed.valid_at(181_500));
+
+        for forbidden in ["account", "order", "risk", "execution", "private_key"] {
+            let mut wire = serde_json::to_value(&input).unwrap();
+            wire[forbidden] = serde_json::json!("not allowed");
+            assert!(serde_json::from_value::<GraphSignalInput>(wire).is_err());
+            let mut wire = serde_json::to_value(proposal(
+                &input,
+                GraphAction::SetTarget(GraphPosition::Long),
+            ))
+            .unwrap();
+            wire[forbidden] = serde_json::json!("not allowed");
+            assert!(serde_json::from_value::<GraphSignalProposal>(wire).is_err());
+        }
+        let mut malformed =
+            serde_json::to_value(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+                reason: GraphSignalReason::SourceUnavailable,
+            }))
+            .unwrap();
+        malformed["data"]["extra"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<GraphSignalOutcome>(malformed).is_err());
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]

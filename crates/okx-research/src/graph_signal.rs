@@ -1,7 +1,8 @@
 //! Research-only, typed bridge from a causal composition to position intent.
 //! A projection is evidence, never financial authority or an exchange order.
 use okx_analysis::query_plan::{
-    CausalGraphStream, CheckedComposition, CompositionValues, SeriesOp, SeriesSource, Unit,
+    CausalGraphStream, CheckedComposition, ClosedBar, CompositionValues, SeriesOp, SeriesSource,
+    Unit,
 };
 pub use okx_analysis::query_plan::{
     GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy,
@@ -14,6 +15,68 @@ pub struct CheckedGraphSignal {
     targets: [GraphPosition; 2],
     missing: MissingSignalPolicy,
     warmup_bars: usize,
+}
+
+/// A read-only Research observation at the last closed candle, not an order
+/// or permission to place one. `signal_known` is false when a causal source
+/// was missing: a configured `Hold` and an explicit `Flat` remain distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedGraphProjection {
+    pub action: GraphAction,
+    pub signal_known: bool,
+    pub last_closed_ms: i64,
+    pub observed_bars: usize,
+    pub warmup_bars: usize,
+}
+
+/// Pure deterministic Research projection of a bounded, ordered closed-bar
+/// snapshot. The same compiler and streaming evaluator drive full graph
+/// replay; no financial engine, stateful job, exchange send or SQL is involved.
+/// Missing physical values remain missing rather than being silently filled.
+pub fn project_graph_closed(
+    spec: &GraphSignalSpec,
+    bars: &[ClosedBar],
+) -> Result<ClosedGraphProjection, String> {
+    if bars.is_empty() || bars.len() > 10_000 {
+        return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
+    }
+    let mut previous_ms = 0;
+    for bar in bars {
+        if bar.timestamp_ms <= 0 {
+            return Err("graph_signal:INVALID_CLOSED_TIMESTAMP".into());
+        }
+        if bar.timestamp_ms <= previous_ms {
+            return Err("graph_signal:CLOSED_BAR_NOT_MONOTONIC".into());
+        }
+        previous_ms = bar.timestamp_ms;
+        if [bar.open, bar.high, bar.low, bar.close]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_finite() || value <= 0.0)
+            || bar
+                .volume
+                .is_some_and(|volume| !volume.is_finite() || volume < 0.0)
+        {
+            return Err("graph_signal:INVALID_CLOSED_OHLCV".into());
+        }
+    }
+    let (checked, mut stream) = compiled_graph_closed(spec, bars.len() as u64)?;
+    let mut latest = None;
+    for bar in bars {
+        latest = Some(stream.on_closed_bar(*bar)?);
+    }
+    let latest = latest.expect("nonempty closed-bar snapshot");
+    let signal_known = latest
+        .get(&checked.signal_step)
+        .and_then(|(signal, _)| *signal)
+        .is_some();
+    Ok(ClosedGraphProjection {
+        action: checked.target(&latest)?,
+        signal_known,
+        last_closed_ms: previous_ms,
+        observed_bars: bars.len(),
+        warmup_bars: checked.warmup_bars(),
+    })
 }
 
 impl CheckedGraphSignal {
@@ -241,6 +304,17 @@ mod tests {
     use super::*;
     use okx_analysis::query_plan::COMPOSITION_VERSION;
 
+    fn closed(time: i64, close: Option<f64>) -> ClosedBar {
+        ClosedBar {
+            timestamp_ms: time,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: Some(1.0),
+        }
+    }
+
     fn spec() -> GraphSignalSpec {
         GraphSignalSpec {
             version: GRAPH_SIGNAL_VERSION.into(),
@@ -258,6 +332,83 @@ mod tests {
             target_if_false: 0,
             missing: MissingSignalPolicy::Hold,
         }
+    }
+
+    #[test]
+    fn closed_projection_reuses_causal_stream_without_next_open_or_finance() {
+        let bars = [
+            closed(1_000, Some(100.0)),
+            closed(2_000, Some(110.0)),
+            closed(3_000, Some(90.0)),
+        ];
+        let first = project_graph_closed(&spec(), &bars[..2]).unwrap();
+        assert_eq!(first.action, GraphAction::SetTarget(GraphPosition::Long));
+        assert!(first.signal_known);
+        assert_eq!(first.last_closed_ms, 2_000);
+        assert_eq!(first.observed_bars, 2);
+        assert_eq!(first.warmup_bars, 2);
+
+        let all = project_graph_closed(&spec(), &bars).unwrap();
+        assert_eq!(all.action, GraphAction::SetTarget(GraphPosition::Flat));
+        assert!(all.signal_known);
+        assert_eq!(all.last_closed_ms, 3_000);
+        assert_eq!(first, project_graph_closed(&spec(), &bars[..2]).unwrap());
+    }
+
+    #[test]
+    fn closed_projection_exposes_unknown_without_faking_an_observation() {
+        let bars = [closed(1_000, Some(100.0)), closed(2_000, None)];
+        let unknown = project_graph_closed(&spec(), &bars).unwrap();
+        assert_eq!(unknown.action, GraphAction::Hold);
+        assert!(!unknown.signal_known);
+
+        let mut explicit_flat = spec();
+        explicit_flat.missing = MissingSignalPolicy::Flat;
+        let projected = project_graph_closed(&explicit_flat, &bars).unwrap();
+        assert_eq!(
+            projected.action,
+            GraphAction::SetTarget(GraphPosition::Flat)
+        );
+        // The policy is explicit, but the last Boolean observation is still
+        // missing. Diagnostic consumers may classify it as unknown.
+        assert!(!projected.signal_known);
+    }
+
+    #[test]
+    fn closed_projection_rejects_bad_snapshots_and_warmup() {
+        let valid = [closed(1_000, Some(100.0)), closed(2_000, Some(110.0))];
+        assert_eq!(
+            project_graph_closed(&spec(), &[]).unwrap_err(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        assert_eq!(
+            project_graph_closed(&spec(), &valid[..1]).unwrap_err(),
+            "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
+        );
+        let mut duplicate = valid;
+        duplicate[1].timestamp_ms = duplicate[0].timestamp_ms;
+        assert_eq!(
+            project_graph_closed(&spec(), &duplicate).unwrap_err(),
+            "graph_signal:CLOSED_BAR_NOT_MONOTONIC"
+        );
+        let mut invalid = valid;
+        invalid[0].timestamp_ms = 0;
+        assert_eq!(
+            project_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_TIMESTAMP"
+        );
+        invalid = valid;
+        invalid[1].close = Some(f64::NAN);
+        assert_eq!(
+            project_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_OHLCV"
+        );
+        invalid = valid;
+        invalid[1].volume = Some(-1.0);
+        assert_eq!(
+            project_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_OHLCV"
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ mod graph_grid_oos_diagnostics;
 mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
+mod graph_signal;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;

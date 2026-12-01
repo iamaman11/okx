@@ -492,6 +492,16 @@ def self_test() -> int:
     if "forbidden test dependency: okx-trading-engine -> okx-research-protocol" not in validate(accepted, temporary_test_wire):
         print("self-test failed: Engine test-only Research dependency was accepted", file=sys.stderr)
         return 1
+    # CONTROL is the process/lifecycle owner, never a financial test runner.
+    # Test-only imports can compile and expose financial capabilities just as
+    # shipping imports can; reject both in the accepted local Cargo DAG.
+    for owner in ("okx-host-controller", "okx-host-launcher", "okx-host-protocol"):
+        for forbidden_dep in ("okx-trading-engine", "okx-trade-execution", "okx-api"):
+            test_wire = {name: set() for name in ALLOWED}
+            test_wire[owner].add(forbidden_dep)
+            if f"forbidden test dependency: {owner} -> {forbidden_dep}" not in validate(accepted, test_wire):
+                print(f"self-test failed: CONTROL test-only {forbidden_dep} dependency accepted", file=sys.stderr)
+                return 1
     clean_tree = "0okx-trading-engine v0.1.0\n1okx-ipc-contracts v0.1.0\n2okx-engine-domain v0.1.0 (*)\n"
     if cargo_tree_scope_violations(clean_tree, "okx-trading-engine", BOUNDARY_FORBIDDEN["okx-trading-engine"]):
         print("self-test failed: clean production Engine Cargo tree rejected", file=sys.stderr)
@@ -607,7 +617,7 @@ def main() -> int:
     parser.add_argument("--k10-purity", action="store_true", help="check the complete resolved production graph for pure crates")
     parser.add_argument(
         "--strict-component-test-boundary", action="store_true",
-        help="require Engine and Research build/test closures to be independent including dev (final S1)",
+        help="legacy alias: Engine and Research dev/test isolation is now always enforced",
     )
     args = parser.parse_args()
 
@@ -636,21 +646,18 @@ def main() -> int:
     # Root-scoped cargo tree normal/build is the authoritative release graph.
     production_scope_errors = cargo_component_tree_violations()
     errors.extend(production_scope_errors)
-    complete_scope_errors = component_scope_dependency_violations(metadata, include_dev=True)
-    test_debt = sorted(set(complete_scope_errors))
-    if args.strict_component_test_boundary:
-        errors.extend(test_debt)
+    # Owner-only CI is only sound if the *test* graph stays disjoint. A dev
+    # import still compiles the foreign owner even when the binary does not.
+    # The former warning-only S1 debt mode could turn an invalid route green.
+    # Keep accepting the old flag for existing docs/callers, but enforce the
+    # invariant for every invocation (CI, P0 and local development).
+    errors.extend(sorted(set(component_scope_dependency_violations(metadata, include_dev=True))))
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
         return 1
 
-    if test_debt:
-        print("ARCHITECTURE_TEST_BOUNDARY=DEBT_UNRESOLVED", file=sys.stderr)
-        for debt in test_debt:
-            print(f"S1_DEV_DEBT: {debt}", file=sys.stderr)
-    else:
-        print("ARCHITECTURE_TEST_BOUNDARY=PASS")
+    print("ARCHITECTURE_TEST_BOUNDARY=PASS")
     print("ARCHITECTURE_DEPENDENCY_GUARD=PASS")
     return 0
 
