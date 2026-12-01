@@ -299,9 +299,10 @@ async fn child_round_trip_source_and_eof_restart() {
     // One real, isolated Research Worker IPC graph witness on the existing
     // binary and handshake. This shares the process instead of adding another
     // CI integration-test binary or involving the trading Engine.
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("../../../contracts/graph-proposal-golden.json"))
-            .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../contracts/graph-proposal-golden.json"
+    ))
+    .unwrap();
     let mut graph: GraphSignalInput = serde_json::from_value(fixture["input"].clone()).unwrap();
     let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
     let last_closed = now - 1_000;

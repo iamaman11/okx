@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 fn golden() -> (Value, GraphSignalInput) {
-    let fixture: Value =
-        serde_json::from_str(include_str!("../../../contracts/graph-proposal-golden.json"))
-            .expect("committed golden fixture");
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../contracts/graph-proposal-golden.json"
+    ))
+    .expect("committed golden fixture");
     assert_eq!(fixture["schema"], "okx.research.graph-proposal-golden/v1");
     let input = serde_json::from_value(fixture["input"].clone())
         .expect("exact, typed Research graph request wire");
@@ -46,17 +47,35 @@ fn immutable_v1_wire_projects_a_causal_typed_target_without_engine() {
     assert!(input.valid_at(1_800_000_000_000));
     let projection = project_graph_closed(&input.spec, &closed_bars(&input))
         .expect("independent Research graph replay");
-    assert_eq!(serde_json::to_value(projection.action).unwrap(), golden["expected"]["action"]);
-    assert_eq!(projection.last_closed_ms, golden["expected"]["last_closed_ms"].as_i64().unwrap());
-    assert_eq!(projection.observed_bars, golden["expected"]["observed_bars"].as_u64().unwrap() as usize);
-    assert_eq!(projection.warmup_bars, golden["expected"]["warmup_bars"].as_u64().unwrap() as usize);
-    assert_eq!(projection.signal_known, golden["expected"]["signal_known"].as_bool().unwrap());
+    assert_eq!(
+        serde_json::to_value(projection.action).unwrap(),
+        golden["expected"]["action"]
+    );
+    assert_eq!(
+        projection.last_closed_ms,
+        golden["expected"]["last_closed_ms"].as_i64().unwrap()
+    );
+    assert_eq!(
+        projection.observed_bars,
+        golden["expected"]["observed_bars"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        projection.warmup_bars,
+        golden["expected"]["warmup_bars"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        projection.signal_known,
+        golden["expected"]["signal_known"].as_bool().unwrap()
+    );
 
     // Unknown JSON fields cannot sneak financial authority into Research.
     for name in ["account", "order", "risk", "exchange_api_key", "post"] {
         let mut smuggled = golden["input"].clone();
         smuggled[name] = json!({"unauthorized": true});
-        assert!(serde_json::from_value::<GraphSignalInput>(smuggled).is_err(), "{name}");
+        assert!(
+            serde_json::from_value::<GraphSignalInput>(smuggled).is_err(),
+            "{name}"
+        );
     }
 }
 
@@ -78,7 +97,9 @@ fn unknown_observation_is_hold_not_flat_and_policy_must_be_explicit() {
 #[test]
 fn source_preimage_detects_changes_to_closed_bar_bytes_and_order() {
     let (golden, input) = golden();
-    let raw = input.source_preimage().expect("bounded, canonical binary source preimage");
+    let raw = input
+        .source_preimage()
+        .expect("bounded, canonical binary source preimage");
     assert!(!raw.is_empty());
     let initial_hash = Sha256::digest(&raw);
     assert_eq!(
@@ -88,17 +109,26 @@ fn source_preimage_detects_changes_to_closed_bar_bytes_and_order() {
 
     let mut changed_high = input.clone();
     changed_high.bars[2].high = Some(107.0);
-    assert_ne!(Sha256::digest(changed_high.source_preimage().unwrap()), initial_hash);
+    assert_ne!(
+        Sha256::digest(changed_high.source_preimage().unwrap()),
+        initial_hash
+    );
 
     let mut changed_close = input.clone();
     changed_close.bars[3].close = Some(104.000_000_000_001);
-    assert_ne!(Sha256::digest(changed_close.source_preimage().unwrap()), initial_hash);
+    assert_ne!(
+        Sha256::digest(changed_close.source_preimage().unwrap()),
+        initial_hash
+    );
 
     let mut changed_identity = input.clone();
     changed_identity.instrument =
         okx_research_protocol::research_ipc::SignalInstrumentId::new("ETH-USDT-SWAP".into())
             .unwrap();
-    assert_ne!(Sha256::digest(changed_identity.source_preimage().unwrap()), initial_hash);
+    assert_ne!(
+        Sha256::digest(changed_identity.source_preimage().unwrap()),
+        initial_hash
+    );
 }
 
 fn independent_research_witness(proposal: &GraphSignalProposal, input: &GraphSignalInput) -> bool {

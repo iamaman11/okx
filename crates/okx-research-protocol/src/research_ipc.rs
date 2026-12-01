@@ -334,7 +334,9 @@ impl GraphClosedBar {
                 self.open.is_none_or(|open| low <= open)
                     && self.close.is_none_or(|close| low <= close)
             })
-            && self.volume.is_none_or(|value| value.is_finite() && value >= 0.0)
+            && self
+                .volume
+                .is_none_or(|value| value.is_finite() && value >= 0.0)
     }
 }
 
@@ -481,7 +483,12 @@ pub struct GraphSignalDiagnostic {
 /// A missing/unknown projection cannot be mistaken for Flat or success.
 /// Engine is intentionally absent from this Research-only result contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum GraphSignalOutcome {
     Proposal(GraphSignalProposal),
     Unknown(GraphSignalDiagnostic),
@@ -775,7 +782,7 @@ mod reply_contract_tests {
 #[cfg(test)]
 mod graph_signal_contract_tests {
     use super::*;
-    use crate::strategy_contract::{GraphAction, GraphPosition, GRAPH_SIGNAL_VERSION};
+    use crate::strategy_contract::{GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition};
 
     fn request() -> GraphSignalInput {
         GraphSignalInput {
@@ -865,9 +872,11 @@ mod graph_signal_contract_tests {
                     .unwrap();
             assert_eq!(decoded, outcome);
         }
-        assert!(WorkerReply::Product(serde_json::json!({"kind":"proposal"}))
-            .graph_signal()
-            .is_err());
+        assert!(
+            WorkerReply::Product(serde_json::json!({"kind":"proposal"}))
+                .graph_signal()
+                .is_err()
+        );
     }
 
     #[test]
@@ -915,12 +924,11 @@ mod graph_signal_contract_tests {
             wire[forbidden] = serde_json::json!("not allowed");
             assert!(serde_json::from_value::<GraphSignalProposal>(wire).is_err());
         }
-        let mut malformed = serde_json::to_value(GraphSignalOutcome::Unknown(
-            GraphSignalDiagnostic {
+        let mut malformed =
+            serde_json::to_value(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::SourceUnavailable,
-            },
-        ))
-        .unwrap();
+            }))
+            .unwrap();
         malformed["data"]["extra"] = serde_json::json!(true);
         assert!(serde_json::from_value::<GraphSignalOutcome>(malformed).is_err());
     }

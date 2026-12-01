@@ -55,7 +55,7 @@ fn evaluate_graph_at(request: &GraphSignalInput, produced_at_ms: u64) -> GraphSi
         None => return error(GraphSignalReason::InvalidGraph),
     };
 
-    let bars: Result<Vec<ClosedBar>, _> = request
+    let bars: Result<Vec<ClosedBar>, std::num::TryFromIntError> = request
         .bars
         .iter()
         .map(|bar| {
@@ -79,17 +79,14 @@ fn evaluate_graph_at(request: &GraphSignalInput, produced_at_ms: u64) -> GraphSi
             return unknown(GraphSignalReason::InsufficientWarmup);
         }
         Err(reason)
-            if reason.contains("SOURCE_NOT_SUPPORTED")
-                || reason.contains("SOURCE_UNAVAILABLE") =>
+            if reason.contains("SOURCE_NOT_SUPPORTED") || reason.contains("SOURCE_UNAVAILABLE") =>
         {
             // This endpoint consumes supplied OHLCV only. An external source
             // declaration cannot be fulfilled here, so the graph is not
             // admissible; it is not a transient market-data observation.
             return error(GraphSignalReason::SourceUnavailable);
         }
-        Err(reason)
-            if reason.contains("composition.") || reason.contains("graph_signal:") =>
-        {
+        Err(reason) if reason.contains("composition.") || reason.contains("graph_signal:") => {
             return error(GraphSignalReason::InvalidGraph);
         }
         Err(_) => return error(GraphSignalReason::EvaluationFailed),
@@ -137,9 +134,7 @@ impl AnalyticsService {
             .await;
         Ok(match result {
             Ok(outcome) => outcome,
-            Err(reason) if reason == "CPU_QUEUE_FULL" => {
-                unknown(GraphSignalReason::ResourceBusy)
-            }
+            Err(reason) if reason == "CPU_QUEUE_FULL" => unknown(GraphSignalReason::ResourceBusy),
             Err(_) => error(GraphSignalReason::EvaluationFailed),
         })
     }
@@ -215,10 +210,7 @@ mod tests {
         let GraphSignalOutcome::Proposal(proposal) = first else {
             panic!("expected typed proposal");
         };
-        assert_eq!(
-            proposal.action,
-            GraphAction::SetTarget(GraphPosition::Long)
-        );
+        assert_eq!(proposal.action, GraphAction::SetTarget(GraphPosition::Long));
         assert!(proposal.signal_known);
         assert_eq!(proposal.observed_bars, 4);
         let wire = serde_json::to_value(proposal).unwrap();
@@ -230,14 +222,8 @@ mod tests {
 
     #[test]
     fn missing_observation_preserves_explicit_hold_vs_flat_policy() {
-        let holds = input(
-            &[Some(100.0), Some(101.0), None],
-            MissingSignalPolicy::Hold,
-        );
-        let flats = input(
-            &[Some(100.0), Some(101.0), None],
-            MissingSignalPolicy::Flat,
-        );
+        let holds = input(&[Some(100.0), Some(101.0), None], MissingSignalPolicy::Hold);
+        let flats = input(&[Some(100.0), Some(101.0), None], MissingSignalPolicy::Flat);
         let GraphSignalOutcome::Proposal(hold) =
             evaluate_graph_at(&holds, holds.available_at_ms + 1_000)
         else {
@@ -249,10 +235,7 @@ mod tests {
             panic!("expected Flat");
         };
         assert_eq!(hold.action, GraphAction::Hold);
-        assert_eq!(
-            flat.action,
-            GraphAction::SetTarget(GraphPosition::Flat)
-        );
+        assert_eq!(flat.action, GraphAction::SetTarget(GraphPosition::Flat));
         assert!(!hold.signal_known);
         assert!(!flat.signal_known);
     }
