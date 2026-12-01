@@ -7,31 +7,32 @@ use okx_api::AmendAlgoOrderRequest;
 
 /// Internal operation result. Its JSON representation is the existing trade
 /// response boundary, not a document inspected by the amendment logic.
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum ProtectionShrinkReadback<'a> {
+pub(super) enum ProtectionShrinkReadback {
     Verified {
-        original_intent_id: &'a str,
-        reduce_intent_id: &'a str,
-        algo_id: &'a str,
+        original_intent_id: String,
+        reduce_intent_id: String,
+        algo_id: String,
         remaining_quantity: String,
         no_second_post: bool,
     },
     AckSourcePending {
-        original_intent_id: &'a str,
+        original_intent_id: String,
         // The persisted-ACK readback historically omits these fields. A fresh
         // ACK includes them; keep both public shapes without JSON mutation.
         #[serde(skip_serializing_if = "Option::is_none")]
-        reduce_intent_id: Option<&'a str>,
+        reduce_intent_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        algo_id: Option<&'a str>,
+        algo_id: Option<String>,
         remaining_quantity: String,
         retry_amend: bool,
     },
 }
 
-impl<'a> ProtectionShrinkReadback<'a> {
-    fn into_wire(self) -> Result<Value, String> {
+#[cfg(test)]
+impl ProtectionShrinkReadback {
+    pub(super) fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|error| error.to_string())
     }
 }
@@ -43,7 +44,7 @@ impl TradeService {
         reduction: &StoredIntent,
         venue: &okx_api::TradeOrderDetails,
         position_qty: Decimal,
-    ) -> Result<Value, String> {
+    ) -> Result<ProtectionShrinkReadback, String> {
         if reduction.risk_increase
             || reduction.plan.operation != "reduce"
             || reduction.state != IntentState::Filled
@@ -111,14 +112,13 @@ impl TradeService {
                 return Err("PROTECTION_SHRINK_VERIFIED_RECEIPT_MISMATCH".into());
             }
             super::reconcile::verified_live_protection(&opening, position_qty, &live)?;
-            return ProtectionShrinkReadback::Verified {
-                original_intent_id: &opening.intent_id,
-                reduce_intent_id: &reduction.intent_id,
-                algo_id: &live.algo_order_id,
+            return Ok(ProtectionShrinkReadback::Verified {
+                original_intent_id: opening.intent_id.clone(),
+                reduce_intent_id: reduction.intent_id.clone(),
+                algo_id: live.algo_order_id.clone(),
                 remaining_quantity: exact(position_qty),
                 no_second_post: true,
-            }
-            .into_wire();
+            });
         }
         if let Some(saved) = prior {
             if saved.kind != "protection_shrink" || saved.request_hash != hash {
@@ -130,14 +130,13 @@ impl TradeService {
             // The authenticated exchange response to the first POST is
             // durable, but a second independently signed GET is necessary.
             if super::reconcile::verified_live_protection(&opening, position_qty, &live).is_err() {
-                return ProtectionShrinkReadback::AckSourcePending {
-                    original_intent_id: &opening.intent_id,
+                return Ok(ProtectionShrinkReadback::AckSourcePending {
+                    original_intent_id: opening.intent_id.clone(),
                     reduce_intent_id: None,
                     algo_id: None,
                     remaining_quantity: exact(position_qty),
                     retry_amend: false,
-                }
-                .into_wire();
+                });
             }
             let new_protection = okx_trade_execution::ProtectionReceipt {
                 intent_id: opening.intent_id.clone(),
@@ -167,14 +166,13 @@ impl TradeService {
                     .await
                     .map_err(err)?;
             }
-            return ProtectionShrinkReadback::Verified {
-                original_intent_id: &opening.intent_id,
-                reduce_intent_id: &reduction.intent_id,
-                algo_id: &live.algo_order_id,
+            return Ok(ProtectionShrinkReadback::Verified {
+                original_intent_id: opening.intent_id.clone(),
+                reduce_intent_id: reduction.intent_id.clone(),
+                algo_id: live.algo_order_id.clone(),
                 remaining_quantity: exact(position_qty),
                 no_second_post: true,
-            }
-            .into_wire();
+            });
         }
         if old_stop.quantity != position_qty + venue_filled {
             return Err("PROTECTION_SHRINK_ORIGINAL_VOLUME_MISMATCH".into());
@@ -245,14 +243,13 @@ impl TradeService {
             )
             .await
             .map_err(err)?;
-        ProtectionShrinkReadback::AckSourcePending {
-            original_intent_id: &opening.intent_id,
-            reduce_intent_id: Some(&reduction.intent_id),
-            algo_id: Some(&old_stop.algo_id),
+        Ok(ProtectionShrinkReadback::AckSourcePending {
+            original_intent_id: opening.intent_id.clone(),
+            reduce_intent_id: Some(reduction.intent_id.clone()),
+            algo_id: Some(old_stop.algo_id.clone()),
             remaining_quantity: exact(position_qty),
             retry_amend: false,
-        }
-        .into_wire()
+        })
     }
 }
 
@@ -263,9 +260,9 @@ mod result_tests {
     #[test]
     fn protection_shrink_operation_dtos_preserve_both_ack_shapes_and_verified_wire() {
         let verified = ProtectionShrinkReadback::Verified {
-            original_intent_id: "open-1",
-            reduce_intent_id: "reduce-2",
-            algo_id: "algo-3",
+            original_intent_id: "open-1".into(),
+            reduce_intent_id: "reduce-2".into(),
+            algo_id: "algo-3".into(),
             remaining_quantity: "0.25".into(),
             no_second_post: true,
         };
@@ -282,7 +279,7 @@ mod result_tests {
         );
 
         let persisted_ack = ProtectionShrinkReadback::AckSourcePending {
-            original_intent_id: "open-1",
+            original_intent_id: "open-1".into(),
             reduce_intent_id: None,
             algo_id: None,
             remaining_quantity: "0.25".into(),
@@ -299,9 +296,9 @@ mod result_tests {
         );
 
         let fresh_ack = ProtectionShrinkReadback::AckSourcePending {
-            original_intent_id: "open-1",
-            reduce_intent_id: Some("reduce-2"),
-            algo_id: Some("algo-3"),
+            original_intent_id: "open-1".into(),
+            reduce_intent_id: Some("reduce-2".into()),
+            algo_id: Some("algo-3".into()),
             remaining_quantity: "0.25".into(),
             retry_amend: false,
         };

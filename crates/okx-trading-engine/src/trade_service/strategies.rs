@@ -802,13 +802,16 @@ impl TradeService {
                                         return;
                                     }
 
-                                    let result = self.status_intent(r, &intent.intent_id, None).await;
+                                    // The status owner may reconcile durable SQL and venue
+                                    // facts here. Its typed recovery outcome, not the public
+                                    // JSON projection, decides whether the retry is settled.
+                                    let result = self
+                                        .status_intent_with_recovery(r, &intent.intent_id, None)
+                                        .await;
 
-                                    let settled = result.as_ref().is_ok_and(|value| {
-                                        value["data"]["central_release"]["state"] == "verified"
-                                            || value["data"]["central_release"]["state"]
-                                                == "not_required"
-                                    });
+                                    let settled = result
+                                        .as_ref()
+                                        .is_ok_and(|(_, recovery)| recovery.is_settled());
                                     let incident = {
                                         let mut schedule = self.recovery_schedule.lock().await;
                                         if settled {
@@ -825,13 +828,8 @@ impl TradeService {
                                     };
                                     if incident {
                                         let reason = match &result {
-                                            Ok(value) => value["reason_code"]
-                                                .as_str()
-                                                .or_else(|| {
-                                                    value["data"]["central_release"]
-                                                        ["reason_code"]
-                                                        .as_str()
-                                                })
+                                            Ok((_, recovery)) => recovery
+                                                .reason_code()
                                                 .unwrap_or("RECONCILIATION_NOT_TERMINAL"),
                                             Err(_) => "RECONCILIATION_READBACK_FAILED",
                                         };

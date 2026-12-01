@@ -3,7 +3,49 @@ use super::*;
 mod cancel;
 mod close;
 mod replace;
-mod status;
+// The recovery scheduler consumes a closed reconciliation outcome, never the
+// serialized trade.status response. Keep it private to the trade service.
+pub(in crate::trade_service) mod status;
+
+// Keep the protective branch typed until trade.status emits its public JSON.
+// A protected Close outcome is an opaque exchange-facing action, never
+// permission to repeat a previously attempted signed POST.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum ProtectionBeforeFinance {
+    Attempted {
+        phase: &'static str,
+        elapsed_ms: u64,
+        action: Value,
+        retry_create: bool,
+    },
+    Blocked {
+        phase: &'static str,
+        elapsed_ms: u64,
+        reason_code: String,
+        next_action: &'static str,
+        retry_create: bool,
+    },
+}
+
+impl ProtectionBeforeFinance {
+    fn is_blocked(&self) -> bool {
+        matches!(self, Self::Blocked { .. })
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        match self {
+            Self::Attempted { elapsed_ms, .. } | Self::Blocked { elapsed_ms, .. } => *elapsed_ms,
+        }
+    }
+
+    fn reason_code(&self) -> Option<&str> {
+        match self {
+            Self::Blocked { reason_code, .. } => Some(reason_code),
+            Self::Attempted { .. } => None,
+        }
+    }
+}
 
 // Source-backed protective policy has a hard wall-clock SLO independent of
 // fee/fill capture. A timeout can cancel the I/O future after a durable BEGIN:
@@ -12,7 +54,7 @@ async fn bounded_protection_before_finance<F>(
     observed_at: Instant,
     bound: Duration,
     action: F,
-) -> Value
+) -> ProtectionBeforeFinance
 where
     F: std::future::Future<Output = Result<Value, String>>,
 {
@@ -20,20 +62,26 @@ where
     let outcome = tokio::time::timeout_at(until.into(), action).await;
     let elapsed_ms = observed_at.elapsed().as_millis() as u64;
     match outcome {
-        Ok(Ok(action)) => json!({
-            "state":"attempted","phase":"before_financial_capture",
-            "elapsed_ms":elapsed_ms,"action":action,"retry_create":false
-        }),
-        Ok(Err(reason)) => json!({
-            "state":"blocked","phase":"before_financial_capture",
-            "elapsed_ms":elapsed_ms,"reason_code":reason,
-            "next_action":"trade.status","retry_create":false
-        }),
-        Err(_) => json!({
-            "state":"blocked","phase":"before_financial_capture",
-            "elapsed_ms":elapsed_ms,"reason_code":"EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN",
-            "next_action":"trade.status","retry_create":false
-        }),
+        Ok(Ok(action)) => ProtectionBeforeFinance::Attempted {
+            phase: "before_financial_capture",
+            elapsed_ms,
+            action,
+            retry_create: false,
+        },
+        Ok(Err(reason)) => ProtectionBeforeFinance::Blocked {
+            phase: "before_financial_capture",
+            elapsed_ms,
+            reason_code: reason,
+            next_action: "trade.status",
+            retry_create: false,
+        },
+        Err(_) => ProtectionBeforeFinance::Blocked {
+            phase: "before_financial_capture",
+            elapsed_ms,
+            reason_code: "EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN".into(),
+            next_action: "trade.status",
+            retry_create: false,
+        },
     }
 }
 
@@ -82,11 +130,9 @@ fn verified_emergency_owned_exposure<'a>(
 fn entry_fill_finance_pending(
     risk_increase: bool,
     verified_zero_cancel: bool,
-    evidence: &serde_json::Value,
+    evidence: &status::EntryFillEvidence,
 ) -> bool {
-    risk_increase
-        && !verified_zero_cancel
-        && evidence["state"] != "verified_native_fill_and_bill_fee_sources"
+    risk_increase && !verified_zero_cancel && !evidence.is_verified()
 }
 /// Bind the native immutable fill sum to an independent, exact venue
 /// readback. A cursor-covered subset is not necessarily the whole execution,
@@ -445,9 +491,9 @@ pub(super) fn verified_terminal_order_update_time(
 /// The native SQL owner independently verifies both records on readback.
 /// An observed price-only quote is NOT authority to submit. A fully sourced
 /// admission is still cost evidence, not an exchange POST authorization.
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum EntryCostStatus {
+pub(super) enum EntryCostStatus {
     NotProven {
         all_in_entry_cost_proven: bool,
         entry_budget_upper_reporting: Option<String>,
@@ -480,16 +526,16 @@ enum EntryCostStatus {
     },
 }
 
-#[derive(serde::Serialize)]
-struct HistoricalQuoteSource {
+#[derive(Debug, serde::Serialize)]
+pub(super) struct HistoricalQuoteSource {
     observed_at_ms: i64,
     fee_generation: String,
     reference_generation: String,
     conversion_source_digest: String,
 }
 
-#[derive(serde::Serialize)]
-struct AdmissionCostSource {
+#[derive(Debug, serde::Serialize)]
+pub(super) struct AdmissionCostSource {
     quote_digest: String,
     observed_at_ms: i64,
 }
@@ -497,7 +543,7 @@ struct AdmissionCostSource {
 fn entry_cost_status(
     stored: Option<okx_trade_execution::EntryQuoteEvidence>,
     admission: Option<okx_trade_execution::EntryAdmissionEvidence>,
-) -> Result<Value, String> {
+) -> Result<EntryCostStatus, String> {
     let status = match stored {
         None => EntryCostStatus::NotProven {
             all_in_entry_cost_proven: false,
@@ -567,9 +613,9 @@ fn entry_cost_status(
             }
         }
     };
-    // The trade.status wire boundary is the only JSON conversion; all
-    // financial validation and branch decisions above use Rust values.
-    serde_json::to_value(status).map_err(err)
+    // The caller retains the checked Rust variant. Serialization belongs to
+    // the outer trade.status boundary; this function never round-trips JSON.
+    Ok(status)
 }
 
 #[cfg(test)]

@@ -1,5 +1,322 @@
 use super::*;
 
+fn status_fill_fixture() -> okx_trade_execution::IntentFillCostEvidence {
+    okx_trade_execution::IntentFillCostEvidence {
+        intent_id: "intent-a".into(),
+        plan_hash: "a".repeat(64),
+        exchange_order_id: "venue-a".into(),
+        reservation_key: "reservation-a".into(),
+        fill_count: 1,
+        filled_quantity: Decimal::ONE,
+        covered_through: 123,
+        gross_notional_usdt: Decimal::from(100),
+        conservative_fee_usdt: Decimal::new(5, 2),
+        source_digest: "b".repeat(64),
+    }
+}
+
+fn status_fee_bill_fixture() -> okx_trade_execution::IntentFeeBillEvidence {
+    okx_trade_execution::IntentFeeBillEvidence {
+        fill: status_fill_fixture(),
+        linked_bill_count: 1,
+        bills_covered_through: 124,
+        conservative_verified_fee_usdt: Decimal::new(5, 2),
+        source_digest: "c".repeat(64),
+    }
+}
+
+// Every state used for a financial decision is an internal closed Rust
+// variant. These golden wires prohibit accidental renaming, implicit nulls
+// and changes to the status payload while callers move off Value indexing.
+#[test]
+fn status_typed_financial_states_preserve_exact_existing_wire() {
+    use super::status::{
+        CentralRelease, EntryFillEvidence, IncrementalEntrySettlement, ProtectionRemediation,
+    };
+
+    let pairs = [
+        (
+            serde_json::to_value(EntryFillEvidence::NotEvaluated {
+                all_in_entry_cost_proven: false,
+            })
+            .unwrap(),
+            json!({"state":"not_evaluated","all_in_entry_cost_proven":false}),
+        ),
+        (
+            serde_json::to_value(EntryFillEvidence::Incomplete {
+                all_in_entry_cost_proven: false,
+                reason_code: "ENTRY_FILL_VENUE_ORDER_UNAVAILABLE".into(),
+            })
+            .unwrap(),
+            json!({"state":"incomplete","all_in_entry_cost_proven":false,
+                "reason_code":"ENTRY_FILL_VENUE_ORDER_UNAVAILABLE"}),
+        ),
+        (
+            serde_json::to_value(IncrementalEntrySettlement::NotApplicableZeroFillTerminal)
+                .unwrap(),
+            json!({"state":"not_applicable_zero_fill_terminal"}),
+        ),
+        (
+            serde_json::to_value(IncrementalEntrySettlement::VerifiedOrNoChange).unwrap(),
+            json!({"state":"verified_or_no_change"}),
+        ),
+        (
+            serde_json::to_value(IncrementalEntrySettlement::NotEvaluated).unwrap(),
+            json!({"state":"not_evaluated"}),
+        ),
+        (
+            serde_json::to_value(CentralRelease::NotRequired {
+                proof: "RESERVE_DENIED",
+            })
+            .unwrap(),
+            json!({"state":"not_required","proof":"RESERVE_DENIED"}),
+        ),
+        (
+            serde_json::to_value(CentralRelease::Blocked {
+                reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
+            })
+            .unwrap(),
+            json!({"state":"blocked","reason_code":"PROTECTION_INCIDENT_UNRESOLVED"}),
+        ),
+        (
+            serde_json::to_value(CentralRelease::NotEvaluated).unwrap(),
+            json!({"state":"not_evaluated"}),
+        ),
+        (
+            serde_json::to_value(ProtectionRemediation::NotEvaluated).unwrap(),
+            json!({"state":"not_evaluated"}),
+        ),
+        (
+            serde_json::to_value(ProtectionRemediation::Pending {
+                reason_code: "FLAT_OR_ALGO_SOURCE_UNVERIFIED".into(),
+            })
+            .unwrap(),
+            json!({"state":"pending","reason_code":"FLAT_OR_ALGO_SOURCE_UNVERIFIED"}),
+        ),
+        (
+            serde_json::to_value(ProtectionRemediation::VerifiedFlatNoOrphans {
+                source_digest: "a".repeat(64),
+            })
+            .unwrap(),
+            json!({"state":"verified_flat_no_orphans","source_digest":"a".repeat(64)}),
+        ),
+    ];
+    for (wire, expected) in pairs {
+        assert_eq!(wire, expected, "typed finance status wire changed");
+    }
+}
+
+#[test]
+fn status_typed_fill_bill_and_settlement_preserve_nested_wire_and_proof_limits() {
+    use super::super::entry_settlement::{EntrySettlementStage, SettlementFailureKind};
+    use super::status::{CentralRelease, EntryFillEvidence, IncrementalEntrySettlement};
+
+    let fill = status_fill_fixture();
+    let bill = status_fee_bill_fixture();
+    let bill_pending = EntryFillEvidence::NativeFillsVerifiedBillPending {
+        scope: "USDT_fill_notional_and_fee_only",
+        all_in_entry_cost_proven: false,
+        reason_code: "ENTRY_FEE_BILL_UNVERIFIED".into(),
+        source: fill.clone(),
+    };
+    assert_eq!(
+        serde_json::to_value(&bill_pending).unwrap(),
+        json!({
+            "state":"native_fills_verified_bill_pending",
+            "scope":"USDT_fill_notional_and_fee_only",
+            "all_in_entry_cost_proven":false,
+            "reason_code":"ENTRY_FEE_BILL_UNVERIFIED",
+            "source":fill
+        }),
+    );
+    let verified = EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+        scope: "USDT_fee_bill_source_link_only",
+        final_bill_and_margin_debit_proven: false,
+        all_in_entry_cost_proven: false,
+        source: bill.clone(),
+    };
+    assert_eq!(
+        serde_json::to_value(&verified).unwrap(),
+        json!({
+            "state":"verified_native_fill_and_bill_fee_sources",
+            "scope":"USDT_fee_bill_source_link_only",
+            "final_bill_and_margin_debit_proven":false,
+            "all_in_entry_cost_proven":false,
+            "source":bill
+        }),
+        "verified fill+fee link must not fabricate final all-in margin debit",
+    );
+
+    let settlement_pending = IncrementalEntrySettlement::Pending {
+        reason_code: "RISK_TRANSPORT_LOST_DO_NOT_REPLAY".into(),
+        stage: EntrySettlementStage::RiskResponse,
+        kind: SettlementFailureKind::Unavailable,
+        intent_id: "intent-a".into(),
+        intent_revision: 3,
+    };
+    assert_eq!(
+        serde_json::to_value(settlement_pending).unwrap(),
+        json!({
+            "state":"pending",
+            "reason_code":"RISK_TRANSPORT_LOST_DO_NOT_REPLAY",
+            "stage":"RISK_RESPONSE",
+            "kind":"UNAVAILABLE",
+            "intent_id":"intent-a",
+            "intent_revision":3
+        }),
+    );
+
+    let released_unsent = CentralRelease::Verified {
+        proof: Some("SQL_NO_SEND"),
+        diagnostic_reference: None,
+    };
+    assert_eq!(
+        serde_json::to_value(released_unsent).unwrap(),
+        json!({"state":"verified","proof":"SQL_NO_SEND"}),
+        "early-release proof must have no fabricated diagnostic reference",
+    );
+    let pending_release = CentralRelease::Pending {
+        reason_code: "ENTRY_PARTIAL_SQL_ACK_PENDING".into(),
+        scope: "intent",
+        next_action: "trade.status",
+        failure: None,
+        diagnostic_reference: None,
+        diagnostic: None,
+    };
+    assert_eq!(
+        serde_json::to_value(pending_release).unwrap(),
+        json!({"state":"pending","reason_code":"ENTRY_PARTIAL_SQL_ACK_PENDING",
+            "scope":"intent","next_action":"trade.status"}),
+        "missing optional diagnostic fields must be omitted, not null",
+    );
+}
+
+#[test]
+fn status_typed_release_never_infers_financial_reconciliation_from_missing_proof() {
+    use super::status::CentralRelease;
+
+    let unresolved = [
+        CentralRelease::NotEvaluated,
+        CentralRelease::Blocked {
+            reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
+        },
+        CentralRelease::Pending {
+            reason_code: "ENTRY_PARTIAL_SQL_ACK_PENDING".into(),
+            scope: "intent",
+            next_action: "trade.status",
+            failure: None,
+            diagnostic_reference: None,
+            diagnostic: None,
+        },
+    ];
+    for release in unresolved {
+        assert!(!release.is_verified());
+        assert!(!release.is_settled());
+        let wire = serde_json::to_value(&release).unwrap();
+        assert_ne!(wire["state"], "verified");
+        assert_ne!(wire["state"], "not_required");
+        assert!(wire.get("proof").is_none());
+    }
+
+    let blocked = CentralRelease::Blocked {
+        reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
+    };
+    assert_eq!(
+        blocked.reason_code(),
+        Some("PROTECTION_INCIDENT_UNRESOLVED")
+    );
+    let missing = CentralRelease::NotEvaluated;
+    assert_eq!(missing.reason_code(), None);
+    assert!(!missing.is_pending());
+
+    let explicit_no_send = CentralRelease::NotRequired {
+        proof: "PRE_RESERVE_SQL",
+    };
+    assert!(!explicit_no_send.is_verified());
+    assert!(
+        explicit_no_send.is_settled(),
+        "only the native SQL no-send proof allows this path"
+    );
+    let explicit_release = CentralRelease::Verified {
+        proof: None,
+        diagnostic_reference: Some("terminal-trace".into()),
+    };
+    assert!(explicit_release.is_verified());
+    assert!(explicit_release.is_settled());
+}
+
+#[test]
+fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
+    use super::status::{StatusQuality, status_wire};
+
+    let data = json!({
+        "intent":{"intent_id":"intent-a"},
+        "entry_fill_evidence":{"state":"not_evaluated","all_in_entry_cost_proven":false},
+        "financial_complete":false,
+        "financial_error":null,
+        "compensation":null,
+    });
+    let partial = status_wire(
+        data.clone(),
+        StatusQuality {
+            execution: "authenticated_readback",
+            financial: "incomplete",
+            entry_settlement: "pending",
+            protection: "incident",
+        },
+        Some("PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED"),
+        true,
+    );
+    let as_of_ms = partial["as_of_ms"]
+        .as_i64()
+        .expect("status wall-clock field");
+    assert!(as_of_ms > 0);
+    assert_eq!(
+        partial,
+        json!({
+            "status":"partial",
+            "as_of_ms":as_of_ms,
+            "data":data,
+            "quality":{
+                "execution":"authenticated_readback",
+                "financial":"incomplete",
+                "entry_settlement":"pending",
+                "protection":"incident"
+            },
+            "warnings":["PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED"]
+        }),
+        "partial status cannot omit its blocker or turn explicit nulls into absent fields",
+    );
+    assert!(partial["data"].get("financial_error").is_some());
+    assert!(partial["data"].get("compensation").is_some());
+    assert!(partial["data"].get("unearned_permission").is_none());
+
+    let completed = status_wire(
+        json!({"intent":{"intent_id":"intent-a"},"financial_complete":true}),
+        StatusQuality {
+            execution: "authenticated_readback",
+            financial: "complete",
+            entry_settlement: "evaluated",
+            protection: "evaluated",
+        },
+        None,
+        false,
+    );
+    let completed_at = completed["as_of_ms"].as_i64().unwrap();
+    assert!(completed_at > 0);
+    assert_eq!(
+        completed,
+        json!({
+            "status":"completed",
+            "as_of_ms":completed_at,
+            "data":{"intent":{"intent_id":"intent-a"},"financial_complete":true},
+            "quality":{"execution":"authenticated_readback","financial":"complete",
+                "entry_settlement":"evaluated","protection":"evaluated"},
+            "warnings":[]
+        }),
+    );
+}
+
 #[test]
 fn t10_08_later_live_stop_get_cannot_clear_durable_protection_incident() {
     for reason in [
@@ -26,9 +343,11 @@ async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
             Ok(json!({"kind":"source_bound_close"}))
         })
         .await;
-    assert_eq!(first["state"], "attempted");
-    assert_eq!(first["action"]["kind"], "source_bound_close");
-    assert_eq!(first["phase"], "before_financial_capture");
+    assert!(!first.is_blocked());
+    let first_wire = serde_json::to_value(first).unwrap();
+    assert_eq!(first_wire["state"], "attempted");
+    assert_eq!(first_wire["action"]["kind"], "source_bound_close");
+    assert_eq!(first_wire["phase"], "before_financial_capture");
 
     // A deferred source/operation cannot consume the whole finance
     // deadline before we report a fail-closed protective blocker.
@@ -38,12 +357,14 @@ async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
         Ok(json!({"kind":"source_bound_close"}))
     })
     .await;
-    assert_eq!(blocked["state"], "blocked");
+    assert!(blocked.is_blocked());
+    let blocked_wire = serde_json::to_value(blocked).unwrap();
+    assert_eq!(blocked_wire["state"], "blocked");
     assert_eq!(
-        blocked["reason_code"],
+        blocked_wire["reason_code"],
         "EMERGENCY_ACTION_DEADLINE_OR_OUTCOME_UNKNOWN"
     );
-    assert_eq!(blocked["retry_create"], false);
+    assert_eq!(blocked_wire["retry_create"], false);
     assert!(began.elapsed() < Duration::from_millis(200));
 
     let local =
@@ -51,9 +372,11 @@ async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
             Err("ACCOUNT_MUTATION_BUSY".to_owned())
         })
         .await;
-    assert_eq!(local["state"], "blocked");
-    assert_eq!(local["reason_code"], "ACCOUNT_MUTATION_BUSY");
-    assert_eq!(local["retry_create"], false);
+    assert!(local.is_blocked());
+    let local_wire = serde_json::to_value(local).unwrap();
+    assert_eq!(local_wire["state"], "blocked");
+    assert_eq!(local_wire["reason_code"], "ACCOUNT_MUTATION_BUSY");
+    assert_eq!(local_wire["retry_create"], false);
 }
 
 #[test]
@@ -119,11 +442,29 @@ fn t10_08_emergency_close_requires_same_intent_signed_sql_lots() {
 
 #[test]
 fn t09_public_ack_without_fill_bill_evidence_cannot_complete_finance() {
-    let missing = json!({"state":"incomplete","reason_code":"ENTRY_FILL_EVIDENCE_EMPTY"});
-    let bill_pending = json!({"state":"native_fills_verified_bill_pending"});
-    let verified = json!({"state":"verified_native_fill_and_bill_fee_sources"});
+    use super::status::EntryFillEvidence;
+    let missing = EntryFillEvidence::Incomplete {
+        all_in_entry_cost_proven: false,
+        reason_code: "ENTRY_FILL_EVIDENCE_EMPTY".into(),
+    };
+    let not_evaluated = EntryFillEvidence::NotEvaluated {
+        all_in_entry_cost_proven: false,
+    };
+    let bill_pending = EntryFillEvidence::NativeFillsVerifiedBillPending {
+        scope: "USDT_fill_notional_and_fee_only",
+        all_in_entry_cost_proven: false,
+        reason_code: "ENTRY_FEE_BILL_UNVERIFIED".into(),
+        source: status_fill_fixture(),
+    };
+    let verified = EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+        scope: "USDT_fee_bill_source_link_only",
+        final_bill_and_margin_debit_proven: false,
+        all_in_entry_cost_proven: false,
+        source: status_fee_bill_fixture(),
+    };
     assert!(entry_fill_finance_pending(true, false, &missing));
     assert!(entry_fill_finance_pending(true, false, &bill_pending));
+    assert!(entry_fill_finance_pending(true, false, &not_evaluated));
     assert!(!entry_fill_finance_pending(true, false, &verified));
     // A venue-confirmed zero-fill cancellation is a distinct terminal
     // proof, and still needs the separate central_release pending gate.
@@ -747,7 +1088,7 @@ fn e2_close_lots_require_one_side_positive_amounts_and_exact_sum() {
 
 #[test]
 fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
-    let empty = entry_cost_status(None, None).unwrap();
+    let empty = serde_json::to_value(entry_cost_status(None, None).unwrap()).unwrap();
     assert_eq!(
         empty,
         json!({
@@ -787,7 +1128,7 @@ fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
         conversion_received_at: 1,
         observed_at: 1,
     };
-    let view = entry_cost_status(Some(quote.clone()), None).unwrap();
+    let view = serde_json::to_value(entry_cost_status(Some(quote.clone()), None).unwrap()).unwrap();
     assert_eq!(
         view,
         json!({
@@ -828,7 +1169,10 @@ fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
         entry_proof_digest: "d".repeat(64),
         observed_at: quote.observed_at,
     };
-    let shown = entry_cost_status(Some(quote.clone()), Some(admitted.clone())).unwrap();
+    let shown = serde_json::to_value(
+        entry_cost_status(Some(quote.clone()), Some(admitted.clone())).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
         shown,
         json!({
