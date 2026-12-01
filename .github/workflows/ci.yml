@@ -534,7 +534,7 @@ jobs:
         run: python3 scripts/check_architecture.py --self-test
 
       - name: Enforce accepted local-crate dependency graph
-        run: python3 scripts/check_architecture.py
+        run: python3 scripts/check_architecture.py --strict-component-test-boundary
 
       - name: Verify versioned SQLite account ledger schema
         run: python3 scripts/check_ledger_sql.py
@@ -816,7 +816,7 @@ jobs:
         shell: pwsh
         run: |
           "Host tests Cargo cache exact hit: ${{ steps.host-test-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
-          python3 scripts/check_architecture.py
+          python3 scripts/check_architecture.py --strict-component-test-boundary
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

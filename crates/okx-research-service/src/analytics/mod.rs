@@ -8,6 +8,7 @@ mod cursor;
 mod decision;
 mod economic_scenario;
 mod graph_compare;
+mod graph_signal;
 mod graph_grid;
 mod graph_grid_anchor_transfer;
 mod graph_grid_cost_stress;

@@ -295,6 +295,81 @@ async fn child_round_trip_source_and_eof_restart() {
         receive(&mut output).await,
         WorkerFrame::Response { result: Ok(_), .. }
     ));
+
+    // One real, isolated Research Worker IPC graph witness on the existing
+    // binary and handshake. This shares the process instead of adding another
+    // CI integration-test binary or involving the trading Engine.
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../contracts/graph-proposal-golden.json"))
+            .unwrap();
+    let mut graph: GraphSignalInput = serde_json::from_value(fixture["input"].clone()).unwrap();
+    let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    let last_closed = now - 1_000;
+    for (index, bar) in graph.bars.iter_mut().enumerate() {
+        bar.time_ms = last_closed - (3 - index as u64) * 60_000;
+    }
+    graph.available_at_ms = now;
+    assert!(graph.valid_at(now));
+    let request_id = RequestId::new("h5".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: request_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::EvaluateGraphSignal {
+                request: graph.clone(),
+            }),
+        },
+    )
+    .await;
+    let proposal = match receive(&mut output).await {
+        WorkerFrame::Response {
+            id,
+            result: Ok(WorkerReply::GraphSignal(GraphSignalOutcome::Proposal(proposal))),
+            ..
+        } if id == request_id => proposal,
+        other => panic!("real Research graph IPC response mismatch: {other:?}"),
+    };
+    assert!(proposal.matches_input(&graph));
+    assert!(proposal.signal_known);
+    assert_eq!(
+        serde_json::to_value(proposal.action).unwrap(),
+        fixture["expected"]["action"]
+    );
+    assert_eq!(proposal.last_closed_ms, last_closed);
+    assert_eq!(
+        proposal.source_sha256.as_str(),
+        format!("{:x}", Sha256::digest(graph.source_preimage().unwrap()))
+    );
+    assert_eq!(
+        format!("sha256:{}", proposal.graph_sha256.as_str()),
+        okx_research::canonical_sha256(&graph.spec).unwrap()
+    );
+
+    let mut malformed = graph;
+    malformed.schema = "okx.research.graph-signal-input/unknown".into();
+    let invalid_id = RequestId::new("h6".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: invalid_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::EvaluateGraphSignal { request: malformed }),
+        },
+    )
+    .await;
+    assert!(matches!(
+        receive(&mut output).await,
+        WorkerFrame::Response {
+            id,
+            result: Ok(WorkerReply::GraphSignal(GraphSignalOutcome::Error(
+                GraphSignalDiagnostic { reason: GraphSignalReason::InvalidInput }
+            ))),
+            ..
+        } if id == invalid_id
+    ));
     drop(input);
     assert!(
         tokio::time::timeout(Duration::from_secs(10), child.wait())
