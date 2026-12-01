@@ -1,7 +1,7 @@
 //! Edge wire shapes for the independently authenticated Research owner.
 
 use crate::analytics::{MarketRequest, PortfolioScenarioRequest, ResearchRequest};
-use crate::research_ipc::{GraphSignalInput, ResearchLane};
+use crate::research_ipc::{CapturedGraphSignalRequest, GraphSignalInput, ResearchLane};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -123,6 +123,9 @@ enum ResearchOperation {
     EvaluateGraphSignal {
         request: GraphSignalInput,
     },
+    EvaluateCapturedGraphSignal {
+        request: CapturedGraphSignalRequest,
+    },
     PortfolioScenario {
         request: PortfolioScenarioRequest,
     },
@@ -169,6 +172,7 @@ pub enum ResearchCommand {
     MarketCapabilities,
     Research(ResearchRequest),
     EvaluateGraphSignal(GraphSignalInput),
+    EvaluateCapturedGraphSignal(CapturedGraphSignalRequest),
     PortfolioScenario(PortfolioScenarioRequest),
     ExplainJob(Option<String>),
     MarketMicrostructure {
@@ -562,6 +566,10 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 }
                 Self::EvaluateGraphSignal(request)
             }
+            ResearchOperation::EvaluateCapturedGraphSignal { request } => {
+                request.validate_structure()?;
+                Self::EvaluateCapturedGraphSignal(request)
+            }
             ResearchOperation::Research {
                 request: request @ ResearchRequest::GraphBacktest { .. },
             } => {
@@ -726,6 +734,66 @@ mod public_graph_signal_tests {
             "operation": operation
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn captured_graph_route_accepts_only_bounded_source_requests() {
+        let mut input = graph_operation(1)["request"].clone();
+        let request = input.as_object_mut().unwrap();
+        request.remove("bars");
+        request.remove("available_at_ms");
+        request.insert("schema".into(), json!(CapturedGraphSignalRequest::SCHEMA));
+        request.insert("limit".into(), json!(1_000));
+        let operation = json!({"type": "evaluate_captured_graph_signal", "request": input});
+        let command = ResearchCommand::try_from(envelope(operation.clone())).unwrap();
+        assert_eq!(command.lane(), ResearchLane::Work);
+        assert!(matches!(
+            command,
+            ResearchCommand::EvaluateCapturedGraphSignal(_)
+        ));
+
+        let mut with_account = envelope(operation.clone());
+        with_account.account = Some("private-account".into());
+        assert_eq!(
+            ResearchCommand::try_from(with_account).err().as_deref(),
+            Some("RESEARCH_OPERATION_FORBIDDEN")
+        );
+        for (field, value) in [
+            ("limit", json!(0)),
+            ("limit", json!(1_001)),
+            ("timeframe_ms", json!(1_000)),
+            ("instrument", json!("BTC_USDT")),
+            ("schema", json!(GraphSignalInput::SCHEMA)),
+        ] {
+            let mut malformed = operation.clone();
+            malformed["request"][field] = value;
+            assert!(
+                ResearchCommand::try_from(envelope(malformed)).is_err(),
+                "{field}"
+            );
+        }
+        for (field, value) in [
+            ("bars", json!([])),
+            ("available_at_ms", json!(100)),
+            ("acquired_at_ms", json!(100)),
+            ("first_published_at_ms", json!(100)),
+            ("account", json!("private-account")),
+            ("order_id", json!("forbidden")),
+        ] {
+            let mut malformed = operation["request"].clone();
+            malformed[field] = value;
+            assert!(
+                serde_json::from_value::<CapturedGraphSignalRequest>(malformed).is_err(),
+                "{field}"
+            );
+        }
+        let mut malformed_graph = operation.clone();
+        malformed_graph["request"]["spec"]["target_if_true"] = json!(2);
+        assert!(ResearchCommand::try_from(envelope(malformed_graph)).is_err());
+
+        let mut unknown_operation_field = operation;
+        unknown_operation_field["mutation"] = json!(true);
+        assert!(serde_json::from_value::<ResearchOperation>(unknown_operation_field).is_err());
     }
 
     #[test]

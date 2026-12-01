@@ -11,7 +11,7 @@ export const MCP_SERVER_VERSION = "0.8.1";
 // Model-visible Research action guidance and bounded schema-error recovery
 // are versioned together with the public tool catalog. Keep this marker in
 // sync with PUBLIC_TOOLS and its generated contract snapshot.
-export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-12-01.409";
+export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-12-01.410";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_INFLIGHT = 8;
 // Bounded admission: read-only requests wait, while mutation/status stays free.
@@ -21,6 +21,12 @@ export const READ_QUEUE_WAIT_MS = 15_000;
 export const PONG_DEADLINE_MS = 2_000;
 export const ACK_DEADLINE_MS = 2_000;
 export const RESPONSE_DEADLINE_MS = 20_000;
+// Research's captured graph evaluation uses its existing 80 s Work deadline.
+// The outer response window includes the native 10 s write bound and room
+// for request delivery under the existing ACK deadline.
+export const CAPTURED_GRAPH_NATIVE_WORK_MS = 80_000;
+export const CAPTURED_GRAPH_RESPONSE_DEADLINE_MS =
+  CAPTURED_GRAPH_NATIVE_WORK_MS + 10_000 + ACK_DEADLINE_MS;
 export const TOOL_TEXT_FALLBACK = "Structured result attached; use structuredContent for the typed payload.";
 export const TOOL_TEXT_FALLBACK_MAX_BYTES = 96;
 export const RUNTIME_NAME = "windows-primary";

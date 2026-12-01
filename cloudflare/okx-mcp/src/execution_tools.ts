@@ -71,6 +71,13 @@ const evaluateGraphSignal=action('evaluate_graph_signal',{
  timeframe_ms:integer(1000,2678400000),available_at_ms:integer(),
  spec:graphSignal,bars:{type:'array',items:graphBar,minItems:1,maxItems:256},
 });
+export const EVALUATE_CAPTURED_GRAPH_SIGNAL='evaluate_captured_graph_signal';
+const capturedGraphSignalRequest=object({
+ schema:choice('okx.research.captured-graph-signal-request/v1'),strategy_id:graphIdentity,
+ strategy_version:graphIdentity,instrument:{type:'string',pattern:'^[A-Z0-9-]{1,64}$'},
+ timeframe_ms:timeframe,limit:integer(1,1000),spec:graphSignal,
+});
+const evaluateCapturedGraphSignal=action(EVALUATE_CAPTURED_GRAPH_SIGNAL,capturedGraphSignalRequest.properties);
 // A native-grid predicate cannot silently turn an unavailable higher-timeframe
 // observation into false or into a target position. Its exact output is 0/1/null.
 const causalStep={...compositionStep,properties:{...compositionStep.properties,
@@ -271,7 +278,7 @@ export const ACTION_SCHEMAS:Record<string,Schema[]>={
   action('capital_assign',{account,...mutation,...instance,direction:choice('assign','release'),amount_usd:money,expected_authority_revision:integer(1)},['account','idempotency_key','instance_id','direction','amount_usd','expected_authority_revision']),
  ],
  market:[screenCompare,action('instruments',{asset:text(16),settle_currency:text(16)},['asset']),action('snapshot',{instrument:text(64)}),action('microstructure',{instrument:text(64),size_contracts:money},['instrument']),action('capabilities')],
- research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,selection_artifact:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),pinDataset,retention,researchRun,graphBacktest,graphGrid,graphGridCostStress,graphGridOosCostStress,graphGridOosTemporalAttribution,graphGridOosMultiPeriodRobustness,graphGridAnchorTransfer,portfolioAnchorTransfer,compareResults,jointAnalysis,jointGraphStudy,portfolioBacktest,jointGatePortfolioBacktest,pairResidualStudy,evaluateGraphSignal,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities',{section:researchCapabilitySections},[]),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
+ research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,selection_artifact:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),pinDataset,retention,researchRun,graphBacktest,graphGrid,graphGridCostStress,graphGridOosCostStress,graphGridOosTemporalAttribution,graphGridOosMultiPeriodRobustness,graphGridAnchorTransfer,portfolioAnchorTransfer,compareResults,jointAnalysis,jointGraphStudy,portfolioBacktest,jointGatePortfolioBacktest,pairResidualStudy,evaluateGraphSignal,evaluateCapturedGraphSignal,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities',{section:researchCapabilitySections},[]),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
  trade:[action('preview',{account,...trade},['account','operation','strategy_instance','instrument','side','sizing','order']),action('execute',{account,...mutation,...trade,expires_in_ms:integer(1,30000)},['account','idempotency_key','operation','strategy_instance','instrument','side','sizing','order','expires_in_ms']),action('status',{account,reference:text()}),action('cancel',{account,...mutation,reference:text()}),action('close',{account,...mutation,reference:text(),expires_in_ms:integer(1,30000)}),action('capabilities',{account}),action('preflight',{account})],
  portfolio:[portfolioHistory,action('scenario',{equity_usd:money,positions:array(object({instrument:text(64),side:choice('long','short'),notional_usd:money,margin_usd:money,price_shock_bps:integer(-10000,10000),volatility_bps:integer(0,10000),liquidity_cost_bps:integer(0,10000)}),8),correlations:array(object({left:integer(0,7),right:integer(0,7),rho:number(-1,1)}),28)},['equity_usd','positions','correlations'])],
  diagnostics:[action('explain',{reference:text(),account,view:choice('finance','operation','research','storage'),cycle_id:integer(1),limit:integer(1,4)},[]),action('runtime')],
@@ -288,7 +295,7 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
  // Mixed Research actions: job creation and retention mutation share the
  // descriptor with harmless catalog/result reads. Never mark all as read-only.
- research:{description:'Research reads: list/status/result/capabilities/decision/evaluate_graph_signal (max 256 closed OHLCV bars); writes: jobs/retention',readOnlyHint:false,destructiveHint:true},
+ research:{description:'Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (256 caller bars max); evaluate_captured_graph_signal (1000 max, verified Research capture); writes: jobs/retention',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
@@ -306,13 +313,13 @@ const annotation=(meta:{readOnlyHint:boolean;destructiveHint:boolean})=>({
 });
 // Every public tool states all three risk hints, including the multi-action
 // tools. Financial hosts must not infer a permissive open-world default.
-// Factor identical bounded scalar schemas only; internal validation keeps every
-// expanded constraint. Standard JSON Schema references preserve tools/list bounds.
+// Factor identical bounded schemas; internal validation keeps every expanded
+// constraint. Standard JSON Schema references preserve tools/list bounds.
 function publicSchema(schema:Schema):Schema {
 // g = signed finite filter bound; m = positive source budget/price;
-// o = nonnegative cost bps; P = pinned joint port.
+// o = nonnegative cost bps; P = pinned joint port; W/C = portfolio weights/costs.
 // Short local keys keep every strict schema page inside the 24 KiB bound.
-const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000),P:jointPort,G:jointPredicate,F:integer(5000,9000)};
+const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000),P:jointPort,G:jointPredicate,F:integer(5000,9000),W:portfolioSignalWeights,C:portfolioCosts};
  const counts:Record<string,number>={};
  const key=(node:any):string|undefined=>Object.keys(definitions).find(k=>JSON.stringify(node)===JSON.stringify(definitions[k]));
  const count=(node:any):void=>{
@@ -399,6 +406,10 @@ function publicResearchSchema():Schema {
  // are shared to avoid a second field declaration in the public schema.
  for(const field of Object.keys(common))
   if(field!=='job_id'&&((counts.get(field)??0)<2||differing.has(field)))delete common[field];
+ // The native validators check all nested graph members. Publish one shared
+ // graph envelope for both evaluation actions within the catalog page budget.
+ common.spec={type:'object',properties:{...graphSignal.properties,graph:{type:'object'}},
+   required:graphSignal.required};
  const branches=actions.map(schema=>{
    const properties=Object.fromEntries(Object.entries(schema.properties).map(([field,value])=>
      [field,field==='action'||(field==='job_id'&&['record_decision','decision'].includes(schema.properties.action.const))
@@ -407,13 +418,8 @@ function publicResearchSchema():Schema {
    // The local validator still verifies every nested member against Native.
    if(['graph_backtest','graph_grid'].includes(schema.properties.action.const))properties.graph_signal={type:'object'};
   if(schema.properties.action.const==='evaluate_graph_signal'){
-    // Keep page 2 below 24 KiB while publishing the typed envelope, graph
-    // discriminator and closed-bar names. The local schema checks all nested
-    // operator shapes, positive/null OHLCV, and exact member sets.
-    properties.spec={type:'object',properties:{version:choice('okx.graph-signal/v1'),
-      graph:{type:'object'},signal_step:stepId,target_if_true:integer(-1,1),
-      target_if_false:integer(-1,1),missing:choice('hold','flat')},
-      required:['version','graph','signal_step','target_if_true','target_if_false','missing']};
+    // Publish closed-bar names within the catalog page budget. Local admission
+    // checks positive/null OHLCV and exact member sets.
     properties.bars={type:'array',minItems:1,maxItems:256,items:{type:'object',
       properties:{time_ms:integer(1),open:{},high:{},low:{},close:{},volume:{}},
       required:['time_ms','open','high','low','close','volume']}};
@@ -668,6 +674,9 @@ function validCausalSignal(spec:unknown):boolean {
  // reference, unit and work-budget checks; this never dispatches a future label.
  return spec.graph.steps.every((step:unknown)=>isObject(step)&&
    step.op!=='forward_return_label'&&validCompositionStep(step));
+}
+export function validCapturedGraphSignalRequest(request:unknown):boolean{
+ return isObject(request)&&matches(capturedGraphSignalRequest,request)&&validCausalSignal(request.spec);
 }
 function validGraphSignalObservation(args:Record<string,unknown>):boolean {
  if(args.action!=='evaluate_graph_signal')return true;
@@ -980,6 +989,10 @@ export function validTool(name:string,args:unknown):boolean {
  // admission uses 256 bars and leaves 4 KiB of frame/owner binding headroom.
  if(name==='research'&&isObject(args)&&args.action==='evaluate_graph_signal'&&
     new TextEncoder().encode(JSON.stringify(args)).byteLength>60*1024)return false;
+ if(name==='research'&&isObject(args)&&args.action===EVALUATE_CAPTURED_GRAPH_SIGNAL){
+  const {action:_action,...request}=args;
+  return validCapturedGraphSignalRequest(request);
+ }
  if(name==='research'&&isObject(args)&&!validGraphSignalObservation(args))return false;
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
@@ -992,7 +1005,7 @@ export function isExecutionMutation(type:unknown,action?:unknown):boolean{return
 // route that its own execution profile then rejects (or vice versa).
 const RESEARCH_NATIVE_OPERATIONS=new Set([
   'market','market_capabilities','market_microstructure','research','find_instruments',
-  'market_overview','portfolio_scenario','diagnostics','evaluate_graph_signal',
+  'market_overview','portfolio_scenario','diagnostics','evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL,
 ]);
 export function isResearchNativeOperation(operation:unknown):boolean{
   if(!isObject(operation)||typeof operation.type!=='string'||!RESEARCH_NATIVE_OPERATIONS.has(operation.type))return false;

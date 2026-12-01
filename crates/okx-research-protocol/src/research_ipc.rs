@@ -1,6 +1,6 @@
 //! Local research IPC data only; no financial commands or credentials.
 use crate::analytics::{MarketRequest, ResearchRequest};
-use crate::strategy_contract::{GraphAction, GraphSignalSpec};
+use crate::strategy_contract::{GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy};
 pub use okx_research_domain::observation_model::{FundingHistoryEvent, HistoryCandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -541,6 +541,126 @@ pub enum GraphSignalOutcome {
     Error(GraphSignalDiagnostic),
 }
 
+/// Acquisition and observation clocks belong to the verified Research source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturedGraphSignalRequest {
+    pub schema: String,
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    pub limit: u16,
+    pub spec: GraphSignalSpec,
+}
+
+impl CapturedGraphSignalRequest {
+    pub const SCHEMA: &'static str = "okx.research.captured-graph-signal-request/v1";
+    pub const MAX_CLOSED_BARS: u16 = 1_000;
+    pub const SINGLE_PAGE_MAX_CLOSED_BARS: u16 = 100;
+    pub const TIMEFRAMES_MS: [u64; 8] = [
+        60_000, 180_000, 300_000, 900_000, 1_800_000, 3_600_000, 14_400_000, 86_400_000,
+    ];
+
+    pub fn validate_structure(&self) -> Result<(), String> {
+        if self.schema != Self::SCHEMA
+            || !(1..=Self::MAX_CLOSED_BARS).contains(&self.limit)
+            || !Self::TIMEFRAMES_MS.contains(&self.timeframe_ms)
+            || !valid_public_source_symbol(self.instrument.as_str())
+        {
+            return Err("INVALID_CAPTURED_GRAPH_SIGNAL_INPUT".into());
+        }
+        self.spec.validate_structure()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturedGraphSourceKind {
+    VerifiedResearchCapture,
+}
+
+/// Binds the projection to the normalized closed rows independently verified
+/// from Research's public GET capture. The availability clock measures that
+/// capture and carries no evidence of when the venue first published a row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturedGraphSignalEvidence {
+    pub schema: String,
+    pub source_kind: CapturedGraphSourceKind,
+    pub proposal: GraphSignalProposal,
+}
+
+impl CapturedGraphSignalEvidence {
+    pub const SCHEMA: &'static str = "okx.research.captured-graph-signal-evidence/v1";
+
+    /// The Research producer supplies the digest of the canonical typed graph
+    /// and the request interval measured by its observation clock.
+    pub fn matches_request(
+        &self,
+        request: &CapturedGraphSignalRequest,
+        graph_sha256: &SignalSourceDigest,
+        admitted_at_ms: u64,
+        now_ms: u64,
+    ) -> bool {
+        let proposal = &self.proposal;
+        let observed_bars = u64::from(proposal.observed_bars);
+        let limit = u64::from(request.limit);
+        self.schema == Self::SCHEMA
+            && self.source_kind == CapturedGraphSourceKind::VerifiedResearchCapture
+            && proposal.schema == GraphSignalProposal::SCHEMA
+            && request.validate_structure().is_ok()
+            && proposal.strategy_id == request.strategy_id
+            && proposal.strategy_version == request.strategy_version
+            && proposal.instrument == request.instrument
+            && proposal.timeframe_ms == request.timeframe_ms
+            && &proposal.graph_sha256 == graph_sha256
+            && (1..=limit).contains(&observed_bars)
+            // A single native page may have fewer confirmed rows. The
+            // multi-page path only admits a complete last-N closed window.
+            && (request.limit <= CapturedGraphSignalRequest::SINGLE_PAGE_MAX_CLOSED_BARS
+                || observed_bars == limit)
+            && (1..=i64::MAX as u64).contains(&proposal.last_closed_ms)
+            && (observed_bars - 1) * request.timeframe_ms < proposal.last_closed_ms
+            // The common projection's last_closed_ms is the open clock of
+            // its last confirmed candle. That candle had to finish first.
+            && proposal.last_closed_ms + request.timeframe_ms <= proposal.available_at_ms
+            && admitted_at_ms <= proposal.available_at_ms
+            && proposal.available_at_ms <= proposal.produced_at_ms
+            && proposal.produced_at_ms <= now_ms
+            && self.matches_action(&request.spec)
+    }
+
+    fn matches_action(&self, spec: &GraphSignalSpec) -> bool {
+        if self.proposal.signal_known {
+            return match self.proposal.action {
+                GraphAction::SetTarget(position) => {
+                    [spec.target_if_true, spec.target_if_false].contains(&i8::from(position))
+                }
+                GraphAction::Hold => false,
+            };
+        }
+        self.proposal.action
+            == match spec.missing {
+                MissingSignalPolicy::Hold => GraphAction::Hold,
+                MissingSignalPolicy::Flat => GraphAction::SetTarget(GraphPosition::Flat),
+            }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum CapturedGraphSignalOutcome {
+    Proposal(Box<CapturedGraphSignalEvidence>),
+    Unknown(GraphSignalDiagnostic),
+    Error(GraphSignalDiagnostic),
+}
+
 /// A bounded historical Research-only replay, not a live graph proposal. The
 /// exact artifact and range pin all input bars; no caller-provided cutoff can
 /// turn this into a look-ahead or live decision endpoint.
@@ -1053,6 +1173,96 @@ mod graph_signal_contract_tests {
     }
 
     #[test]
+    fn captured_evidence_wire_and_admitted_scope_are_bound() {
+        let input = request();
+        let mut captured_request = CapturedGraphSignalRequest {
+            schema: CapturedGraphSignalRequest::SCHEMA.into(),
+            strategy_id: input.strategy_id.clone(),
+            strategy_version: input.strategy_version.clone(),
+            instrument: input.instrument.clone(),
+            timeframe_ms: input.timeframe_ms,
+            limit: 3,
+            spec: input.spec.clone(),
+        };
+        let mut projection = proposal(&input, GraphAction::SetTarget(GraphPosition::Long));
+        projection.available_at_ms = 240_001;
+        projection.produced_at_ms = 240_002;
+        let digest = projection.graph_sha256.clone();
+        let evidence = CapturedGraphSignalEvidence {
+            schema: CapturedGraphSignalEvidence::SCHEMA.into(),
+            source_kind: CapturedGraphSourceKind::VerifiedResearchCapture,
+            proposal: projection,
+        };
+        let bound = |value: &CapturedGraphSignalEvidence| {
+            value.matches_request(&captured_request, &digest, 240_000, 240_003)
+        };
+        assert!(bound(&evidence));
+
+        let outcome = CapturedGraphSignalOutcome::Proposal(Box::new(evidence.clone()));
+        let wire = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(wire["kind"], "proposal");
+        assert_eq!(wire["data"]["source_kind"], "verified_research_capture");
+        assert_eq!(
+            serde_json::from_value::<CapturedGraphSignalOutcome>(wire.clone()).unwrap(),
+            outcome
+        );
+        for field in ["first_published_at_ms", "bars", "order_id"] {
+            let mut forged = wire.clone();
+            forged["data"][field] = serde_json::json!(1);
+            assert!(serde_json::from_value::<CapturedGraphSignalOutcome>(forged).is_err());
+        }
+        let mut forged = wire.clone();
+        forged["data"]["source_kind"] = serde_json::json!("caller_supplied");
+        assert!(serde_json::from_value::<CapturedGraphSignalOutcome>(forged).is_err());
+        let diagnostic = CapturedGraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+            reason: GraphSignalReason::SourceUnavailable,
+        });
+        let mut diagnostic_wire = serde_json::to_value(&diagnostic).unwrap();
+        assert_eq!(
+            serde_json::from_value::<CapturedGraphSignalOutcome>(diagnostic_wire.clone()).unwrap(),
+            diagnostic
+        );
+        diagnostic_wire["data"]["proposal"] = wire["data"]["proposal"].clone();
+        assert!(serde_json::from_value::<CapturedGraphSignalOutcome>(diagnostic_wire).is_err());
+        for (field, value) in [
+            ("schema", serde_json::json!("wrong/v1")),
+            ("strategy_id", serde_json::json!("other")),
+            ("strategy_version", serde_json::json!("2")),
+            ("instrument", serde_json::json!("ETH-USDT")),
+            ("timeframe_ms", serde_json::json!(180_000)),
+            ("graph_sha256", serde_json::json!("c".repeat(64))),
+            ("observed_bars", serde_json::json!(0)),
+            ("observed_bars", serde_json::json!(4)),
+            ("last_closed_ms", serde_json::json!(60_000)),
+            ("last_closed_ms", serde_json::json!(180_002)),
+            ("available_at_ms", serde_json::json!(239_999)),
+            ("available_at_ms", serde_json::json!(240_003)),
+            ("produced_at_ms", serde_json::json!(240_004)),
+            (
+                "action",
+                serde_json::json!({"action":"set_target","position":"short"}),
+            ),
+            ("action", serde_json::json!({"action":"hold"})),
+            ("signal_known", serde_json::json!(false)),
+        ] {
+            let mut forged = wire["data"].clone();
+            forged["proposal"][field] = value;
+            let forged = serde_json::from_value::<CapturedGraphSignalEvidence>(forged).unwrap();
+            assert!(!bound(&forged), "{field}");
+        }
+
+        let mut hold = evidence.clone();
+        hold.proposal.signal_known = false;
+        hold.proposal.action = GraphAction::Hold;
+        assert!(bound(&hold));
+
+        captured_request.limit = 100;
+        assert!(evidence.matches_request(&captured_request, &digest, 240_000, 240_003));
+        captured_request.limit = 101;
+        assert!(!evidence.matches_request(&captured_request, &digest, 240_000, 240_003));
+    }
+
+    #[test]
     fn graph_signal_wire_has_closed_actions_distinct_diagnostic_outcomes() {
         let input = request();
         assert!(input.valid_at(181_500));
@@ -1429,14 +1639,15 @@ pub enum PublicSourceRequest {
         period: String,
     },
 }
+fn valid_public_source_symbol(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+}
+
 impl PublicSourceRequest {
     pub fn valid(&self) -> bool {
-        let symbol = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
-        };
         let cursor = |s: &Option<String>| {
             s.as_ref()
                 .is_none_or(|s| s.len() <= 32 && s.bytes().all(|b| b.is_ascii_digit()))
@@ -1449,7 +1660,7 @@ impl PublicSourceRequest {
                 before,
                 limit,
             } => {
-                symbol(instrument)
+                valid_public_source_symbol(instrument)
                     && (1..=100).contains(limit)
                     && cursor(after)
                     && cursor(before)
@@ -1469,7 +1680,7 @@ impl PublicSourceRequest {
                 limit,
                 ..
             } => {
-                symbol(instrument)
+                valid_public_source_symbol(instrument)
                     && !bar.is_empty()
                     && bar.len() <= 16
                     && bar.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -1482,10 +1693,17 @@ impl PublicSourceRequest {
                 after,
                 before,
                 limit,
-            } => symbol(instrument) && cursor(after) && cursor(before) && (1..=100).contains(limit),
-            Self::Reference { instrument } | Self::Ticker { instrument } => symbol(instrument),
+            } => {
+                valid_public_source_symbol(instrument)
+                    && cursor(after)
+                    && cursor(before)
+                    && (1..=100).contains(limit)
+            }
+            Self::Reference { instrument } | Self::Ticker { instrument } => {
+                valid_public_source_symbol(instrument)
+            }
             Self::OpenInterest { instrument, period } => {
-                symbol(instrument)
+                valid_public_source_symbol(instrument)
                     && !period.is_empty()
                     && period.len() <= 16
                     && period.bytes().all(|b| b.is_ascii_alphanumeric())

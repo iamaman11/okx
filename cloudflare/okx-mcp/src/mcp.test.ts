@@ -1,5 +1,5 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
-import {PUBLIC_TOOLS} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
 import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
@@ -1400,6 +1400,110 @@ if(fallbackReply.error||fallbackReply.result?.structuredContent?.status!=='parti
  fallbackReply.result.structuredContent.reason_code!=='RESEARCH_GRAPH_SIGNAL_POLICY_FALLBACK')
  throw Error('Unknown Boolean graph evidence cannot inherit FRESH from owner');
 console.log('research_graph_signal_mcp_auth_owner_typed_unknown_and_negative PASS');
+
+const capturedFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_GRAPH_SIGNAL+'_strict')!;
+const capturedArgs=capturedFixture.positive;
+const {action:_captureAction,...captureRequest}=capturedArgs;
+const captureGeneratedAt='2026-01-01T00:00:00.001234567Z';
+const captureGeneratedMs=Date.parse(captureGeneratedAt);
+const captureProposal={...matchedSignalProposal.data,
+ strategy_id:capturedArgs.strategy_id,strategy_version:capturedArgs.strategy_version,
+ instrument:capturedArgs.instrument,timeframe_ms:capturedArgs.timeframe_ms,
+ last_closed_ms:captureGeneratedMs-120000,available_at_ms:captureGeneratedMs-1,
+ produced_at_ms:captureGeneratedMs,observed_bars:capturedArgs.limit};
+const captureEvidence={schema:'okx.research.captured-graph-signal-evidence/v1',
+ source_kind:'verified_research_capture',proposal:captureProposal};
+let captureReply:unknown={kind:'proposal',data:captureEvidence};
+let captureNativePatch:Record<string,unknown>={};
+const captureDispatches:any[]=[];
+const captureEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
+ const sent=JSON.parse(String(init.body));captureDispatches.push(sent);
+ return Response.json({schema:'okx.agent.response/v1',request_id:sent.request_id,
+   status:'completed',generated_at:captureGeneratedAt,quality:'FRESH',warnings:[],
+   result_schema:'okx.product/v1',failure:null,result:captureReply,...captureNativePatch});
+}})}};
+const rawCapture=(args:any,auth:any=ctx)=>mcpApi.fetch(new Request('https://fixture/mcp',{
+ method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:166,method:'tools/call',
+  params:{name:'research',arguments:args}})}),captureEnv,auth);
+const callCapture=async(args:any)=>await(await rawCapture(args)).json() as any;
+const validCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(validCapture?.status!=='completed'||validCapture.as_of_ms!==captureGeneratedMs||
+   validCapture.data?.data?.source_kind!=='verified_research_capture'||
+   validCapture.data.data.proposal.observed_bars!==1000||
+   captureDispatches[0]?.target_owner!=='research'||
+   captureDispatches[0]?.operation?.type!==EVALUATE_CAPTURED_GRAPH_SIGNAL||
+   JSON.stringify(captureDispatches[0].operation.request)!==JSON.stringify(captureRequest))
+ throw Error('Verified Research capture must be bound to the exact typed request and owner');
+const capturedPublished=body.result.tools.find((t:any)=>t.name==='research');
+const capturedBranch=capturedPublished?.inputSchema?.oneOf.find((branch:any)=>
+ branch.properties?.action?.const===EVALUATE_CAPTURED_GRAPH_SIGNAL);
+if(!capturedPublished?.description.includes('verified Research capture')||!capturedBranch||
+ 'bars' in capturedBranch.properties||'available_at_ms' in capturedBranch.properties)
+ throw Error('tools/list must distinguish captured graph evidence and caller bars');
+const captureCallsBefore=captureDispatches.length;
+const unauthenticated=await rawCapture(capturedArgs,{auth:{scope:['research:read']}});
+if(unauthenticated.status!==403)throw Error('captured graph requires authenticated MCP scope');
+for(const bad of capturedFixture.negative){
+ const result=await callCapture(bad);
+ if(result.error?.code!==-32602)throw Error('malformed captured graph call must fail public admission');
+}
+if(captureDispatches.length!==captureCallsBefore)throw Error('denied captured graph call reached Research');
+for(const malformed of [
+ matchedSignalProposal,
+ {kind:'proposal',data:{...captureEvidence,source_kind:'first_venue_publication'}},
+ {kind:'proposal',data:{...captureEvidence,source_kind:'caller_supplied'}},
+ {kind:'proposal',data:{...captureEvidence,claimed_first_publication_ms:captureGeneratedMs}},
+ ...[
+  {strategy_id:'wrong'}, {strategy_version:'wrong'}, {instrument:'ETH-USDT'},
+  {timeframe_ms:180000}, {graph_sha256:'NOT_SHA256'}, {source_sha256:'NOT_SHA256'},
+  {observed_bars:0}, {observed_bars:999}, {observed_bars:1001},
+  {last_closed_ms:1}, {last_closed_ms:captureGeneratedMs-59999},
+  {available_at_ms:captureGeneratedMs-81000}, {produced_at_ms:captureGeneratedMs+1},
+  {produced_at_ms:captureGeneratedMs-2},
+  {action:{action:'set_target',position:'short'}},
+  {signal_known:false,action:{action:'set_target',position:'long'}},
+ ].map(change=>({kind:'proposal',data:{...captureEvidence,proposal:{...captureProposal,...change}}})),
+ {kind:'unknown',data:{reason:'invalid_graph'}},
+ {kind:'error',data:{reason:'resource_busy'}},
+ {kind:'unknown',data:{reason:'source_unavailable',treat_as_success:true}},
+]){
+ captureReply=malformed;captureNativePatch={quality:'DEGRADED'};
+ const rejected=(await callCapture(capturedArgs)).result?.structuredContent;
+ if(rejected?.status!=='failed'||rejected.data!==null||
+    rejected.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID')
+  throw Error('Malformed captured graph product must fail even with degraded owner quality');
+}
+captureReply={kind:'proposal',data:captureEvidence};
+for(const shell of [
+ {generated_at:'not-an-owner-clock'}, {generated_at:'2026-02-31T00:00:00Z'},
+ {result_schema:'unknown'}, {quality:'NOT_READY'},
+ {status:'failed',failure:{code:'RESEARCH_REQUEST_TIMEOUT',message:'timeout',retryable:true}},
+ {extra_product:'unexpected'},
+]){
+ captureNativePatch=shell;
+ const rejected=(await callCapture(capturedArgs)).result?.structuredContent;
+ if(rejected?.status!=='failed'||rejected.data!==null||
+    rejected.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID')
+  throw Error('Malformed captured graph owner envelope must fail closed');
+}
+captureNativePatch={request_id:'different-native-request'};
+const mismatchedCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(mismatchedCapture?.status!=='unknown'||mismatchedCapture.data!==null||
+   mismatchedCapture.reason_code!=='RESPONSE_REQUEST_ID_MISMATCH')
+ throw Error('Captured product cannot bind to a different invocation');
+captureNativePatch={quality:'DEGRADED'};
+for(const [result,status,code] of [
+ [{kind:'unknown',data:{reason:'resource_busy'}},'partial','RESEARCH_CAPTURED_GRAPH_UNKNOWN'],
+ [{kind:'error',data:{reason:'source_unavailable'}},'failed','RESEARCH_CAPTURED_GRAPH_EVALUATION_ERROR'],
+ [{kind:'proposal',data:{...captureEvidence,proposal:{...captureProposal,
+  signal_known:false,action:{action:'hold'}}}},'partial','RESEARCH_CAPTURED_GRAPH_POLICY_FALLBACK'],
+] as const){
+ captureReply=result;
+ const projected=(await callCapture(capturedArgs)).result?.structuredContent;
+ if(projected?.status!==status||projected.reason_code!==code||projected.quality==='FRESH')
+  throw Error('Captured unknown, errors, and policy fallback must not become fresh proposals');
+}
+console.log('research_captured_graph_mcp_verified_identity_and_diagnostics PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.
 let inFlightRead=0,maxInFlightRead=0,nativeReadCount=0;
@@ -1432,6 +1536,15 @@ const derivedGraphCapabilitySections=[
  ['graph_grid_oos_multi_period_robustness','okx.research.graph-grid-oos-multi-period/v1'],
  ['graph_grid_anchor_transfer','okx.research.graph-grid-anchor-transfer/v1'],
 ] as const;
+const capturedGraphCapability={
+ request_schema:'okx.research.captured-graph-signal-request/v1',
+ evidence_schema:'okx.research.captured-graph-signal-evidence/v1',
+ source_kind:'verified_research_capture',available_at:'research_capture',
+ first_venue_publication_verified:false,limit:{min:1,max:1000},
+ timeframes_ms:[60000,180000,300000,900000,1800000,3600000,14400000,86400000],
+ window:{up_to_100:'bounded_recent_capture_closed_bars',above_100:'complete_contiguous_closed_window'},
+ trading_authority:false,
+};
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
@@ -1440,7 +1553,8 @@ for(const [section,result] of [
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:30,trading_authority:false}],
+   section_count:30,trading_authority:false,
+   synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1500,8 +1614,10 @@ for(const [section,result] of [
    throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
  if(section==='overview'&&
     (projected.data.section_count!==30||
-     derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))))
-   throw Error('Derived Research capability sections were not discoverable in the overview');
+     derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
+     JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
+       JSON.stringify(capturedGraphCapability)))
+   throw Error('Research capability sections and captured graph limits must survive overview projection');
  if(derivedGraphCapabilitySections.some(([name])=>name===section)){
    const descriptor=projected.data.descriptor;
    if(descriptor?.action!==section||
