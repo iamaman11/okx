@@ -63,9 +63,11 @@ DRAFT_CHECKS = frozenset({
     "kernel", "strategy", "analysis", "research", "worker", "worker-ipc",
     "wire", "ipc", "mcp", "host", "expanded",
 })
-# Research starts separately, but the Windows resource policy and process
-# entrypoint can still affect the measured Finance-vs-Research load boundary.
-_ENGINE_RESEARCH_RUNTIME_POLICY = {
+# These two Research-owned entrypoints can affect shared Windows resource
+# policy. Their scoped PRs MUST additionally run existing Host process/Job
+# witnesses; the owner classifier exposes a separate exact-file flag so the
+# required `ci` cannot mistake ordinary Research tests for that proof.
+_RESEARCH_RUNTIME_POLICY = {
     "crates/okx-research-service/src/process_memory.rs",
     "crates/okx-research-service/src/main.rs",
 }
@@ -97,7 +99,7 @@ def category(path):
         return "docs"
     if path.startswith(_CLOUDFLARE_DIR):
         return "cloudflare"
-    if path in _ENGINE_RESEARCH_RUNTIME_POLICY or path in _ENGINE_HOST_LIFECYCLE:
+    if path in _ENGINE_HOST_LIFECYCLE:
         return "full"
     # An explicit source allowlist protects the Engine lifecycle boundary.
     # Host test-only files cannot alter a shipping executable; however all
@@ -164,7 +166,15 @@ def classify(pages):
     files = verified_entries(pages)
     if files is None:
         return "full"
-    return _scope({category(item["filename"]) for item in files})
+    return _scope({_owner_category(item) for item in files})
+
+
+def _owner_category(entry):
+    # Deleting a Research entrypoint invalidates its policy/lifecycle owner
+    # proof; only an exact added/modified source may use the scoped Host gate.
+    if entry["filename"] in _RESEARCH_RUNTIME_POLICY and entry["status"] == "removed":
+        return "full"
+    return category(entry["filename"])
 
 
 def _scope(categories):
@@ -211,6 +221,10 @@ def draft_checks(path, kind):
     if kind in {"host-controller", "host-launcher"}:
         return {"host"}
     if kind == "research":
+        if path == "crates/okx-research-service/src/main.rs":
+            return {"ipc", "worker"}
+        if path == "crates/okx-research-service/src/process_memory.rs":
+            return {"worker"}
         if path.startswith("crates/okx-strategy-core/src/"):
             return {"strategy", "research", "worker", "analysis"}
         if path.startswith("crates/okx-analysis/src/"):
@@ -244,9 +258,14 @@ def select_draft(status, path):
 
 def github_plan(pages, *, allow_dependency_candidate):
     files = verified_entries(pages)
-    scope, candidate, edge, checks = "full", "none", False, {"expanded"}
+    scope, candidate, edge, checks, policy_sensitive = "full", "none", False, {"expanded"}, False
     if files is not None:
-        owners = [(entry, category(entry["filename"])) for entry in files]
+        owners = [(entry, _owner_category(entry)) for entry in files]
+        policy_sensitive = any(
+            entry["filename"] in _RESEARCH_RUNTIME_POLICY
+            and entry["status"] in {"added", "modified"}
+            for entry in files
+        )
         scope = _scope({kind for _, kind in owners})
         candidate = dependency_candidate(pages) if allow_dependency_candidate else "none"
         edge = any(_needs_edge_witness(entry["filename"]) for entry, _ in owners)
@@ -263,6 +282,7 @@ def github_plan(pages, *, allow_dependency_candidate):
         "draft_checks": ",".join(sorted(checks)),
         "draft_mcp": str(bool(checks & {"mcp", "expanded"})).lower(),
         "diff_verified": str(files is not None).lower(),
+        "research_policy_sensitive": str(policy_sensitive).lower(),
     }
 
 
@@ -285,6 +305,9 @@ def dependency_candidate(pages):
     """
     files = verified_entries(pages)
     if files is None:
+        return "none"
+    if any(entry["filename"] in _RESEARCH_RUNTIME_POLICY and entry["status"] == "removed"
+           for entry in files):
         return "none"
     manifests = [entry["filename"] for entry in files
                  if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS]
@@ -483,7 +506,7 @@ def _self_test() -> None:
     cases = {
         "docs": [files("docs/acceptance/518/t01-t15-evidence-matrix.md"), files("README.md", "docs/arch.md")],
         "cloudflare": [files("cloudflare/okx-mcp/src/runtime_session.ts"), files("cloudflare/okx-mcp/src/mcp.test.ts", "docs/okx.md")],
-        "research": [files("crates/okx-research/src/strategy_registry.rs"), files("crates/okx-analysis/src/lib.rs"), files("crates/okx-research-service/src/analytics/market.rs", "cloudflare/okx-mcp/src/mcp.ts", "docs/a.md"), files("crates/okx-strategy-core/src/operators.rs"), files("crates/okx-strategy-core/src/time_series.rs"), files("crates/okx-strategy-core/src/query_plan.rs", "docs/a.md"), files("crates/okx-research-service/src/edge_runtime.rs"), files("crates/okx-research-service/tests/edge_wss.rs")],
+        "research": [files("crates/okx-research/src/strategy_registry.rs"), files("crates/okx-analysis/src/lib.rs"), files("crates/okx-research-service/src/analytics/market.rs", "cloudflare/okx-mcp/src/mcp.ts", "docs/a.md"), files("crates/okx-strategy-core/src/operators.rs"), files("crates/okx-strategy-core/src/time_series.rs"), files("crates/okx-strategy-core/src/query_plan.rs", "docs/a.md"), files("crates/okx-research-service/src/edge_runtime.rs"), files("crates/okx-research-service/tests/edge_wss.rs"), files("crates/okx-research-service/src/main.rs"), files("crates/okx-research-service/src/process_memory.rs")],
         "engine": [files("crates/okx-trading-engine/src/query.rs"), files("crates/okx-trade-execution/src/risk/mod.rs", "README.md"), files("crates/okx-trading-engine/src/trade_service/strategies.rs", "cloudflare/okx-mcp/src/mcp.ts")],
         "host-controller": [files("crates/okx-host-controller/src/attestor.rs"), files("crates/okx-host-controller/tests/research_supervisor.rs"), files("crates/okx-host-protocol/tests/research_wire.rs"), files("crates/okx-host-controller/src/attestor.rs", "cloudflare/okx-mcp/src/mcp.ts"), files("crates/okx-host-controller/src/attestor.rs", "crates/okx-host-launcher/src/logging.rs", "docs/a.md")],
         "host-launcher": [files("crates/okx-host-launcher/src/logging.rs"), files("crates/okx-host-launcher/src/stdio_capture.rs"), files("crates/okx-host-launcher/tests/launcher_process.rs"), files("crates/okx-host-launcher/src/logging.rs", "README.md")],
@@ -491,6 +514,40 @@ def _self_test() -> None:
     }
     for wanted, selections in cases.items():
         assert all(classify(pages) == wanted for pages in selections)
+    # Exact Research runtime-policy files can use the Research component only
+    # when the existing Host Job/process witnesses are *also* required by CI.
+    # A missing/forged changed-file list or a removal must never gain scope.
+    for path, draft in (
+        ("crates/okx-research-service/src/main.rs", "ipc,worker"),
+        ("crates/okx-research-service/src/process_memory.rs", "worker"),
+    ):
+        for status in ("modified", "added"):
+            change = [[{"filename": path, "status": status}]]
+            plan = github_plan(change, allow_dependency_candidate=True)
+            assert classify(change) == "research"
+            assert plan["scope"] == "research"
+            assert plan["research_policy_sensitive"] == "true"
+            assert plan["draft_checks"] == draft
+            assert plan["manifest_candidate"] == "none"
+            assert plan["diff_verified"] == "true"
+        removed = [[{"filename": path, "status": "removed"}]]
+        assert classify(removed) == "full"
+        assert github_plan(removed, allow_dependency_candidate=True)["scope"] == "full"
+        assert github_plan(removed, allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
+        assert dependency_candidate(removed) == "none"
+        for unsafe_owner in ("crates/okx-trading-engine/src/query.rs",
+                             "crates/okx-host-controller/src/runtime.rs"):
+            mixed = files(path, unsafe_owner)
+            assert classify(mixed) == "full"
+            assert github_plan(mixed, allow_dependency_candidate=True)["scope"] == "full"
+            assert github_plan(mixed, allow_dependency_candidate=True)["research_policy_sensitive"] == "true"
+        forged = [[{"filename": path, "status": "modified",
+                    "previous_filename": "crates/okx-trading-engine/src/legacy.rs"}]]
+        assert classify(forged) == "full"
+        assert github_plan(forged, allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
+        assert github_plan(None, allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
+    assert github_plan(files("crates/okx-research-service/src/edge_runtime.rs"),
+                       allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
     host_and_edge = files("crates/okx-host-controller/src/attestor.rs", "cloudflare/okx-mcp/src/mcp.ts")
     assert classify(host_and_edge) == "host-controller"
     assert classify(files("crates/okx-host-protocol/tests/research_wire.rs", "cloudflare/okx-mcp/src/mcp.ts")) == "host-controller"
@@ -545,8 +602,6 @@ def _self_test() -> None:
         files("crates/okx-research-protocol/src/analytics.rs"),
         files("crates/okx-research-domain/src/numeric.rs"),
         files("crates/okx-trade-execution/src/risk/mod.rs", "crates/okx-host-controller/src/research_supervisor.rs"),
-        files("crates/okx-research-service/src/process_memory.rs"),
-        files("crates/okx-research-service/src/main.rs"),
         files("crates/okx-research-service/src/process_memory.rs", "crates/okx-host-controller/src/research_supervisor.rs"),
         files("crates/okx-host-controller/src/job.rs"),
         files("crates/okx-host-controller/src/lifecycle_executor.rs"),

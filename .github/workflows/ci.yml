@@ -134,6 +134,9 @@ jobs:
       # merged main tree. Unverified source changes keep the conservative scope.
       component_scope: ${{ steps.classify.outputs.component_scope || steps.proven_scope.outputs.scope }}
       research_only: ${{ steps.classify.outputs.research_only }}
+      # Strict two-state result from the immutable, complete changed-file
+      # classifier: selected Research supervisor policy needs Host consumers.
+      research_policy_sensitive: ${{ steps.file_scope.outputs.research_policy_sensitive }}
       edge_required: ${{ steps.classify.outputs.edge_required }}
       draft_checks: ${{ steps.file_scope.outputs.draft_checks }}
       draft_mcp: ${{ steps.file_scope.outputs.draft_mcp }}
@@ -262,6 +265,10 @@ jobs:
             scope='${{ steps.cargo_closure.outputs.scope }}'
           fi
           case "$scope" in docs|cloudflare|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1;; esac
+          case '${{ steps.file_scope.outputs.research_policy_sensitive }}' in true|false) ;; *)
+            echo '::error title=CI owner gate::Unverified Research supervisor policy impact' >&2
+            exit 1
+          ;; esac
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "COMPONENT_SCOPE=$scope"
       - name: Decide whether compilation is required
@@ -377,6 +384,18 @@ jobs:
                               "research-ipc-windows", "research-component-windows"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1)
                        ' <<<"$jobs" >/dev/null; then
+                      # Host has a separate verified consumer obligation only
+                      # for a Research-owned supervisor policy change. Keep
+                      # the original exact-PR Windows proof unchanged.
+                      if [[ '${{ steps.file_scope.outputs.research_policy_sensitive }}' == true ]] &&
+                         ! jq -e --argjson run "$run" --arg head "$head_sha" '
+                           [.[].jobs[]] as $jobs |
+                           all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
+                           ([$jobs[] | select(.name == "host-contracts-windows" and .conclusion == "success")] | length) == 1
+                         ' <<<"$jobs" >/dev/null; then
+                        echo "ACCEPTED_MAIN_RESEARCH_POLICY_HOST_UNPROVEN; retry=$lookup_attempt" >&2
+                        continue
+                      fi
                       if artifacts="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100")" &&
                          jq -e --arg name "okx-research-component-$head_sha" --arg head "$head_sha" --argjson run "$run" '
                            .total_count == (.artifacts | length) and .total_count < 100 and
@@ -440,6 +459,7 @@ jobs:
             echo 'Immutable comparison: ${{ steps.file_scope.outputs.comparison }}'
             echo 'Changed-file list accepted: ${{ steps.file_scope.outputs.diff_verified }}'
             echo 'Component scope: ${{ steps.proven_scope.outputs.scope }}'
+            echo 'Research supervisor policy sensitive: ${{ steps.file_scope.outputs.research_policy_sensitive }}'
             echo 'Cargo closure candidate: ${{ steps.file_scope.outputs.manifest_candidate }}'
             echo 'Reason: ${{ steps.classify.outputs.reason }}'
             echo 'Draft checks: ${{ steps.file_scope.outputs.draft_checks }}'
@@ -790,7 +810,9 @@ jobs:
     # bytes in the separate producer runner, and neither job can bypass `ci`.
     name: host-contracts-windows
     needs: component_impact
-    if: needs.component_impact.outputs.build_required == 'true' && (needs.component_impact.outputs.component_scope == 'host-controller' || needs.component_impact.outputs.component_scope == 'host-launcher' || needs.component_impact.outputs.component_scope == 'research-host')
+    # A Research supervisor/memory policy edit also needs independent Windows
+    # CONTROL consumer proofs, but never a Trading Engine build or matrix.
+    if: needs.component_impact.outputs.build_required == 'true' && (needs.component_impact.outputs.component_scope == 'host-controller' || needs.component_impact.outputs.component_scope == 'host-launcher' || needs.component_impact.outputs.component_scope == 'research-host' || (needs.component_impact.outputs.component_scope == 'research' && needs.component_impact.outputs.research_policy_sensitive == 'true'))
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -2216,8 +2238,10 @@ jobs:
           test "${{ needs.component_impact.result }}" = "success"
           scope='${{ needs.component_impact.outputs.component_scope }}'
           build='${{ needs.component_impact.outputs.build_required }}'
+          research_policy_sensitive='${{ needs.component_impact.outputs.research_policy_sensitive }}'
           case "$scope" in docs|cloudflare|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1 ;; esac
           case "$build" in true|false) ;; *) exit 1 ;; esac
+          case "$research_policy_sensitive" in true|false) ;; *) exit 1 ;; esac
           check_result() {
             local actual="$1" expected="$2" name="$3"
             if [[ "$actual" != "$expected" ]]; then
@@ -2293,7 +2317,11 @@ jobs:
                   check_result '${{ needs.research_service_tests_windows.result }}' success research-windows
                   check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows
                   check_result '${{ needs.host_component_release_windows.result }}' skipped host-windows
-                  check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
+                  if [[ "$research_policy_sensitive" == true ]]; then
+                    check_result '${{ needs.host_controller_launcher_checks.result }}' success research-policy-host-contracts-windows
+                  else
+                    check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
+                  fi
                   ;;
                 research-host)
                   test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_HOST_OWNER_CHECKS
