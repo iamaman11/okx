@@ -266,8 +266,7 @@ fn parse_native_storage_receipt(
             if !receipt.valid_for(installation, expected_release, account_key) {
                 return Err(HostControlError::NativeStorageOutcomeUnknown);
             }
-            serde_json::to_value(receipt)
-                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
         }
         ("restore-account", Some(operation_id)) => {
             let receipt: AccountRestoreReceipt = serde_json::from_slice(bytes)
@@ -278,8 +277,7 @@ fn parse_native_storage_receipt(
             // The original restore wire intentionally has no snapshot_id.
             // Its SQLite/manifest binding is proved by the Engine owner;
             // CONTROL must not infer that missing field from a success flag.
-            serde_json::to_value(receipt)
-                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
         }
         _ => Err(HostControlError::NativeStorageOutcomeUnknown),
     }
@@ -1409,10 +1407,7 @@ impl HostExecutor {
         if let Some(o) = operation {
             command.arg("--operation-id").arg(o);
         }
-        let bytes = bounded_native_output(
-            &mut command,
-            NATIVE_INITIALIZATION_TIMEOUT,
-        )?;
+        let bytes = bounded_native_output(&mut command, NATIVE_INITIALIZATION_TIMEOUT)?;
         parse_native_storage_receipt(
             &bytes,
             command_name,

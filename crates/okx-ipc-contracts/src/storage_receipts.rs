@@ -99,12 +99,7 @@ impl AccountBackupReceipt {
         }
     }
 
-    pub fn valid_for(
-        &self,
-        installation_id: &str,
-        release: &str,
-        account_key: &str,
-    ) -> bool {
+    pub fn valid_for(&self, installation_id: &str, release: &str, account_key: &str) -> bool {
         bound_identity(
             self.status,
             &self.installation_id,
@@ -298,19 +293,25 @@ mod tests {
     fn account_backup_and_restore_preserve_existing_wire_exactly() {
         let backup = AccountBackupReceipt::new(INSTALL, RELEASE, ACCOUNT, ACCOUNT_SNAPSHOT);
         let wire = serde_json::to_value(&backup).unwrap();
-        assert_eq!(wire, json!({
-            "status":"completed", "installation_id":INSTALL,
-            "operation_id":ACCOUNT_SNAPSHOT, "release":RELEASE,
-            "account_key":ACCOUNT, "snapshot_id":ACCOUNT_SNAPSHOT
-        }));
+        assert_eq!(
+            wire,
+            json!({
+                "status":"completed", "installation_id":INSTALL,
+                "operation_id":ACCOUNT_SNAPSHOT, "release":RELEASE,
+                "account_key":ACCOUNT, "snapshot_id":ACCOUNT_SNAPSHOT
+            })
+        );
         assert!(backup.valid_for(INSTALL, RELEASE, ACCOUNT));
 
         let restore = AccountRestoreReceipt::new(INSTALL, RELEASE, ACCOUNT, "restore-1234");
-        assert_eq!(serde_json::to_value(&restore).unwrap(), json!({
-            "status":"completed", "installation_id":INSTALL,
-            "operation_id":"restore-1234", "release":RELEASE,
-            "account_key":ACCOUNT, "reconcile_required":true
-        }));
+        assert_eq!(
+            serde_json::to_value(&restore).unwrap(),
+            json!({
+                "status":"completed", "installation_id":INSTALL,
+                "operation_id":"restore-1234", "release":RELEASE,
+                "account_key":ACCOUNT, "reconcile_required":true
+            })
+        );
         assert!(restore.valid_for(INSTALL, RELEASE, ACCOUNT, "restore-1234"));
         assert!(!restore.valid_for(INSTALL, RELEASE, ACCOUNT, "restore-other"));
     }
@@ -318,42 +319,65 @@ mod tests {
     #[test]
     fn finance_backup_and_restore_preserve_scope_roster_and_readiness_wire() {
         let backup = FinanceBackupReceipt::new(
-            INSTALL, RELEASE, FINANCE_SNAPSHOT,
-            vec![ACCOUNT.into()], vec!["campaign-1".into()], "a".repeat(64),
+            INSTALL,
+            RELEASE,
+            FINANCE_SNAPSHOT,
+            vec![ACCOUNT.into()],
+            vec!["campaign-1".into()],
+            "a".repeat(64),
         );
-        assert_eq!(serde_json::to_value(&backup).unwrap(), json!({
-            "status":"completed", "installation_id":INSTALL,
-            "operation_id":FINANCE_SNAPSHOT, "release":RELEASE,
-            "snapshot_id":FINANCE_SNAPSHOT, "scope":"whole_installation",
-            "accounts":[ACCOUNT], "campaigns":["campaign-1"], "sha256":"a".repeat(64)
-        }));
+        assert_eq!(
+            serde_json::to_value(&backup).unwrap(),
+            json!({
+                "status":"completed", "installation_id":INSTALL,
+                "operation_id":FINANCE_SNAPSHOT, "release":RELEASE,
+                "snapshot_id":FINANCE_SNAPSHOT, "scope":"whole_installation",
+                "accounts":[ACCOUNT], "campaigns":["campaign-1"], "sha256":"a".repeat(64)
+            })
+        );
         assert!(backup.valid_for(INSTALL, RELEASE));
         assert!(!backup.valid_for("other-install", RELEASE));
         assert!(!backup.valid_for(INSTALL, "other-release"));
 
         let restore = FinanceRestoreReceipt::new(
-            INSTALL, RELEASE, "restore-1234", FINANCE_SNAPSHOT,
-            vec![ACCOUNT.into()], Vec::new(),
+            INSTALL,
+            RELEASE,
+            "restore-1234",
+            FINANCE_SNAPSHOT,
+            vec![ACCOUNT.into()],
+            Vec::new(),
         );
-        assert_eq!(serde_json::to_value(&restore).unwrap(), json!({
-            "status":"completed", "installation_id":INSTALL,
-            "operation_id":"restore-1234", "release":RELEASE,
-            "snapshot_id":FINANCE_SNAPSHOT, "scope":"whole_installation",
-            "accounts":[ACCOUNT], "campaigns":[], "reconcile_required":true,
-            "source_readiness":"NOT_INFERRED"
-        }));
+        assert_eq!(
+            serde_json::to_value(&restore).unwrap(),
+            json!({
+                "status":"completed", "installation_id":INSTALL,
+                "operation_id":"restore-1234", "release":RELEASE,
+                "snapshot_id":FINANCE_SNAPSHOT, "scope":"whole_installation",
+                "accounts":[ACCOUNT], "campaigns":[], "reconcile_required":true,
+                "source_readiness":"NOT_INFERRED"
+            })
+        );
         assert!(restore.valid_for(INSTALL, RELEASE, "restore-1234", FINANCE_SNAPSHOT));
         assert!(!restore.valid_for("other-install", RELEASE, "restore-1234", FINANCE_SNAPSHOT));
         assert!(!restore.valid_for(INSTALL, "other-release", "restore-1234", FINANCE_SNAPSHOT));
         assert!(!restore.valid_for(INSTALL, RELEASE, "other-operation", FINANCE_SNAPSHOT));
-        assert!(!restore.valid_for(INSTALL, RELEASE, "restore-1234", "finance-ffffffffffffffffffffffffffffffff"));
+        assert!(!restore.valid_for(
+            INSTALL,
+            RELEASE,
+            "restore-1234",
+            "finance-ffffffffffffffffffffffffffffffff"
+        ));
     }
 
     #[test]
     fn account_receipts_reject_missing_extra_misbound_and_nonterminal_fields() {
         let backup = serde_json::to_value(AccountBackupReceipt::new(
-            INSTALL, RELEASE, ACCOUNT, ACCOUNT_SNAPSHOT,
-        )).unwrap();
+            INSTALL,
+            RELEASE,
+            ACCOUNT,
+            ACCOUNT_SNAPSHOT,
+        ))
+        .unwrap();
         for (field, replacement) in [
             ("status", json!("pending")),
             ("installation_id", json!("different-install")),
@@ -379,49 +403,78 @@ mod tests {
         assert!(serde_json::from_value::<AccountBackupReceipt>(extra).is_err());
 
         let restore = serde_json::to_value(AccountRestoreReceipt::new(
-            INSTALL, RELEASE, ACCOUNT, "restore-1234",
-        )).unwrap();
+            INSTALL,
+            RELEASE,
+            ACCOUNT,
+            "restore-1234",
+        ))
+        .unwrap();
         let mut incomplete = restore.clone();
         incomplete["reconcile_required"] = json!(false);
-        assert!(!serde_json::from_value::<AccountRestoreReceipt>(incomplete)
-            .unwrap().valid_for(INSTALL, RELEASE, ACCOUNT, "restore-1234"));
+        assert!(
+            !serde_json::from_value::<AccountRestoreReceipt>(incomplete)
+                .unwrap()
+                .valid_for(INSTALL, RELEASE, ACCOUNT, "restore-1234")
+        );
         let mut false_snapshot = restore.clone();
         false_snapshot["snapshot_id"] = json!(ACCOUNT_SNAPSHOT);
         assert!(serde_json::from_value::<AccountRestoreReceipt>(false_snapshot).is_err());
         let mut missing = restore;
-        missing.as_object_mut().unwrap().remove("reconcile_required");
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("reconcile_required");
         assert!(serde_json::from_value::<AccountRestoreReceipt>(missing).is_err());
     }
 
     #[test]
     fn finance_receipts_reject_unknown_state_invalid_digest_and_replay_claims() {
         let backup = serde_json::to_value(FinanceBackupReceipt::new(
-            INSTALL, RELEASE, FINANCE_SNAPSHOT,
-            Vec::new(), Vec::new(), "a".repeat(64),
-        )).unwrap();
+            INSTALL,
+            RELEASE,
+            FINANCE_SNAPSHOT,
+            Vec::new(),
+            Vec::new(),
+            "a".repeat(64),
+        ))
+        .unwrap();
         let mut tampered = backup.clone();
         tampered["sha256"] = json!("not-a-digest");
-        assert!(!serde_json::from_value::<FinanceBackupReceipt>(tampered)
-            .unwrap().valid_for(INSTALL, RELEASE));
+        assert!(
+            !serde_json::from_value::<FinanceBackupReceipt>(tampered)
+                .unwrap()
+                .valid_for(INSTALL, RELEASE)
+        );
         let mut tampered = backup.clone();
         tampered["scope"] = json!("account");
         assert!(serde_json::from_value::<FinanceBackupReceipt>(tampered).is_err());
         let mut tampered = backup;
         tampered["snapshot_id"] = json!("finance-invalid");
-        assert!(!serde_json::from_value::<FinanceBackupReceipt>(tampered)
-            .unwrap().valid_for(INSTALL, RELEASE));
+        assert!(
+            !serde_json::from_value::<FinanceBackupReceipt>(tampered)
+                .unwrap()
+                .valid_for(INSTALL, RELEASE)
+        );
 
         let restore = serde_json::to_value(FinanceRestoreReceipt::new(
-            INSTALL, RELEASE, "restore-1234", FINANCE_SNAPSHOT,
-            Vec::new(), Vec::new(),
-        )).unwrap();
+            INSTALL,
+            RELEASE,
+            "restore-1234",
+            FINANCE_SNAPSHOT,
+            Vec::new(),
+            Vec::new(),
+        ))
+        .unwrap();
         let mut tampered = restore.clone();
         tampered["source_readiness"] = json!("READY");
         assert!(serde_json::from_value::<FinanceRestoreReceipt>(tampered).is_err());
         let mut tampered = restore.clone();
         tampered["reconcile_required"] = json!(false);
-        assert!(!serde_json::from_value::<FinanceRestoreReceipt>(tampered)
-            .unwrap().valid_for(INSTALL, RELEASE, "restore-1234", FINANCE_SNAPSHOT));
+        assert!(
+            !serde_json::from_value::<FinanceRestoreReceipt>(tampered)
+                .unwrap()
+                .valid_for(INSTALL, RELEASE, "restore-1234", FINANCE_SNAPSHOT)
+        );
         let mut unexpected = restore;
         unexpected["live_trading_enabled"] = Value::Bool(true);
         assert!(serde_json::from_value::<FinanceRestoreReceipt>(unexpected).is_err());
