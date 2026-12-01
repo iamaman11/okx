@@ -148,19 +148,41 @@ impl PublicSourceClient {
         bar: &str,
         limit: u16,
     ) -> Result<VerifiedGraphCandlePage, String> {
+        self.verified_graph_candles_page_after(instrument, bar, None, limit)
+            .await
+    }
+
+    /// The optional OKX history cursor is the UTC-open millisecond timestamp
+    /// of the oldest candle on the previously verified page. Callers must
+    /// independently check that successive pages advance and agree in overlap.
+    pub(crate) async fn verified_graph_candles_page_after(
+        &self,
+        instrument: &str,
+        bar: &str,
+        after: Option<&str>,
+        limit: u16,
+    ) -> Result<VerifiedGraphCandlePage, String> {
         let admissible = PublicSourceRequest::Candles {
             instrument: instrument.into(),
             bar: bar.into(),
-            after: None,
+            after: after.map(str::to_owned),
             before: None,
             limit,
             queued: true,
         };
-        if !admissible.valid() {
+        if !admissible.valid()
+            || after.is_some_and(|cursor| {
+                cursor
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|value| *value > 0 && *value <= i64::MAX as u64)
+                    .is_none()
+            })
+        {
             return Err("INVALID_RESEARCH_SOURCE_REQUEST".into());
         }
         let capture = self
-            .analytics_candles_page(instrument, bar, None, None, limit)
+            .analytics_candles_page(instrument, bar, after, None, limit)
             .await?;
         let acquired_at_ms = capture
             .acquired_at_ms
@@ -391,6 +413,63 @@ mod verified_graph_capture_tests {
                 queued: true
             }] if instrument.as_str() == "BTC-USDT" && bar.as_str() == "1m"
         ));
+    }
+
+    #[tokio::test]
+    async fn graph_capture_paging_routes_bounded_numeric_cursor_through_queued_get() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Fixture {
+            capture: capture(),
+            requests: requests.clone(),
+        });
+        let client = PublicSourceClient::new(provider);
+        client
+            .verified_graph_candles_page_after("BTC-USDT", "1m", Some("1700000000000"), 100)
+            .await
+            .unwrap();
+        assert!(matches!(
+            requests.lock().unwrap().as_slice(),
+            [PublicSourceRequest::Candles {
+                instrument,
+                bar,
+                after: Some(after),
+                before: None,
+                limit: 100,
+                queued: true
+            }] if instrument.as_str() == "BTC-USDT"
+                && bar.as_str() == "1m"
+                && after.as_str() == "1700000000000"
+        ));
+    }
+
+    #[tokio::test]
+    async fn graph_capture_rejects_malformed_paging_cursors_without_host_get() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Fixture {
+            capture: capture(),
+            requests: requests.clone(),
+        });
+        let client = PublicSourceClient::new(provider);
+        for invalid in [
+            "",
+            "0",
+            "000",
+            "-1",
+            "+1",
+            "1x",
+            "18446744073709551616",
+            "9223372036854775808",
+        ] {
+            assert_eq!(
+                client
+                    .verified_graph_candles_page_after("BTC-USDT", "1m", Some(invalid), 100)
+                    .await
+                    .unwrap_err(),
+                "INVALID_RESEARCH_SOURCE_REQUEST",
+                "{invalid}"
+            );
+        }
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
