@@ -393,8 +393,7 @@ impl AnalyticsService {
             Err(reason)
                 if matches!(
                     reason.as_str(),
-                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID"
-                        | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH"
+                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID" | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH"
                 ) =>
             {
                 return Ok(error(GraphSignalReason::InvalidInput));

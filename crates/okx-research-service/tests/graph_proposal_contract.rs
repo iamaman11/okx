@@ -360,7 +360,10 @@ async fn evaluate_captured(
         &scope,
     )
     .unwrap();
-    let outcome = service.evaluate_captured_graph_signal(request).await.unwrap();
+    let outcome = service
+        .evaluate_captured_graph_signal(request)
+        .await
+        .unwrap();
     let calls = source.calls.lock().unwrap().clone();
     (outcome, calls)
 }
@@ -405,11 +408,7 @@ async fn captured_public_get_produces_the_same_typed_graph_without_trading_autho
     // Identical immutable source bytes, captured in a later Research GET,
     // must keep its source/graph identities and action. Observation time is
     // separate evidence; it never claims first venue publication time.
-    let (later, _) = evaluate_captured(
-        request,
-        capture_with_rows(captured_rows(), "360001"),
-    )
-    .await;
+    let (later, _) = evaluate_captured(request, capture_with_rows(captured_rows(), "360001")).await;
     let GraphSignalOutcome::Proposal(later) = later else {
         panic!("expected later captured proposal");
     };
@@ -493,10 +492,18 @@ async fn captured_graph_source_failures_never_produce_a_target() {
     bad_status.http_delivery.as_mut().unwrap().response_status = 500;
     invalid.push(("http-failure", bad_status));
     let mut bad_length = good.clone();
-    bad_length.http_delivery.as_mut().unwrap().response_body_bytes += 1;
+    bad_length
+        .http_delivery
+        .as_mut()
+        .unwrap()
+        .response_body_bytes += 1;
     invalid.push(("body-length", bad_length));
     let mut double_send = good.clone();
-    double_send.http_delivery.as_mut().unwrap().transport_send_invocations = 2;
+    double_send
+        .http_delivery
+        .as_mut()
+        .unwrap()
+        .transport_send_invocations = 2;
     invalid.push(("double-send", double_send));
 
     for (name, captured) in invalid {

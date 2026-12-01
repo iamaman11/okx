@@ -179,8 +179,9 @@ impl PublicSourceClient {
         {
             return Err("RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID".into());
         }
-        let parsed = crate::independent_source::parse_candles(&capture.raw_body, usize::from(limit))
-            .map_err(|_| "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH")?;
+        let parsed =
+            crate::independent_source::parse_candles(&capture.raw_body, usize::from(limit))
+                .map_err(|_| "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH")?;
         if parsed != capture.rows {
             return Err("RESEARCH_GRAPH_CANDLE_BODY_MISMATCH".into());
         }
@@ -397,11 +398,19 @@ mod verified_graph_capture_tests {
         let mut missing = capture();
         missing.http_delivery = None;
         let mut wrong_count = capture();
-        wrong_count.http_delivery.as_mut().unwrap().transport_send_invocations = 2;
+        wrong_count
+            .http_delivery
+            .as_mut()
+            .unwrap()
+            .transport_send_invocations = 2;
         let mut wrong_status = capture();
         wrong_status.http_delivery.as_mut().unwrap().response_status = 500;
         let mut wrong_size = capture();
-        wrong_size.http_delivery.as_mut().unwrap().response_body_bytes += 1;
+        wrong_size
+            .http_delivery
+            .as_mut()
+            .unwrap()
+            .response_body_bytes += 1;
         let mut missing_clock = capture();
         missing_clock.acquired_at_ms = "0".into();
         let mut oversized = capture();
