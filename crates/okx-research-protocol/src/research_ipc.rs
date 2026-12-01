@@ -1352,8 +1352,8 @@ mod historical_graph_replay_contract_tests {
             WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(Box::new(
                 sample,
             )))
-                .graph_signal()
-                .is_err()
+            .graph_signal()
+            .is_err()
         );
     }
 
