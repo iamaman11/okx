@@ -8,12 +8,13 @@ use super::{
 };
 use okx_analysis::query_plan::ClosedBar;
 use okx_research_protocol::research_ipc::{
-    GraphClosedBar, GraphSignalDiagnostic, GraphSignalInput, GraphSignalOutcome, GraphSignalProposal,
-    GraphSignalReason, HistoricalGraphBarDiagnostic, HistoricalGraphBarOutcome,
-    HistoricalGraphBarReason, HistoricalGraphDecision, HistoricalGraphDiagnostic,
-    HistoricalGraphMode, HistoricalGraphReason, HistoricalGraphSignalEvidence,
-    HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest, HistoricalGraphSignalRow,
-    HistoricalSourceAvailability, ResearchSha256Ref, SignalSourceDigest, graph_source_preimage,
+    GraphClosedBar, GraphSignalDiagnostic, GraphSignalInput, GraphSignalOutcome,
+    GraphSignalProposal, GraphSignalReason, HistoricalGraphBarDiagnostic,
+    HistoricalGraphBarOutcome, HistoricalGraphBarReason, HistoricalGraphDecision,
+    HistoricalGraphDiagnostic, HistoricalGraphMode, HistoricalGraphReason,
+    HistoricalGraphSignalEvidence, HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest,
+    HistoricalGraphSignalRow, HistoricalSourceAvailability, ResearchSha256Ref, SignalSourceDigest,
+    graph_source_preimage,
 };
 use sha2::{Digest, Sha256};
 
@@ -66,12 +67,16 @@ fn replay_pinned_graph_at(
         HistoricalGraphSignalRequest::MAX_BARS as usize,
     ) {
         Ok(dataset) => dataset,
-        Err(reason) => return match reason.as_str() {
-            "PINNED_DATASET_EXPIRED" => historical_unknown(HistoricalGraphReason::PinnedExpired),
-            "PINNED_DATASET_MISMATCH" => historical_error(HistoricalGraphReason::Mismatch),
-            "PINNED_GRAPH_BARS_LIMIT" => historical_error(HistoricalGraphReason::BarsLimit),
-            _ => historical_error(HistoricalGraphReason::Invalid),
-        },
+        Err(reason) => {
+            return match reason.as_str() {
+                "PINNED_DATASET_EXPIRED" => {
+                    historical_unknown(HistoricalGraphReason::PinnedExpired)
+                }
+                "PINNED_DATASET_MISMATCH" => historical_error(HistoricalGraphReason::Mismatch),
+                "PINNED_GRAPH_BARS_LIMIT" => historical_error(HistoricalGraphReason::BarsLimit),
+                _ => historical_error(HistoricalGraphReason::Invalid),
+            };
+        }
     };
     let mut bars = Vec::with_capacity(dataset.bars.len());
     let mut fingerprint_bars = Vec::with_capacity(dataset.bars.len());
@@ -99,14 +104,11 @@ fn replay_pinned_graph_at(
             volume: Some(bar.volume),
         });
     }
-    let preimage = match graph_source_preimage(
-        &request.instrument,
-        request.timeframe_ms,
-        &fingerprint_bars,
-    ) {
-        Ok(preimage) => preimage,
-        Err(_) => return historical_error(HistoricalGraphReason::Invalid),
-    };
+    let preimage =
+        match graph_source_preimage(&request.instrument, request.timeframe_ms, &fingerprint_bars) {
+            Ok(preimage) => preimage,
+            Err(_) => return historical_error(HistoricalGraphReason::Invalid),
+        };
     let source_sha256 = match SignalSourceDigest::new(format!("{:x}", Sha256::digest(preimage))) {
         Ok(digest) => digest,
         Err(_) => return historical_error(HistoricalGraphReason::EvaluationFailed),
@@ -145,9 +147,13 @@ fn replay_pinned_graph_at(
                     reason: HistoricalGraphBarReason::InsufficientWarmup,
                 })
             }
-            okx_research::graph_signal::ClosedGraphReplayState::Decision { action, signal_known } => {
-                HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision { action, signal_known })
-            }
+            okx_research::graph_signal::ClosedGraphReplayState::Decision {
+                action,
+                signal_known,
+            } => HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision {
+                action,
+                signal_known,
+            }),
         };
         rows.push(HistoricalGraphSignalRow {
             bar_open_ms: open_ms,

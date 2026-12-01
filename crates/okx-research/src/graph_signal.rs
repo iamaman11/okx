@@ -540,7 +540,10 @@ mod tests {
         let bounded = (1..=10_000)
             .map(|index| closed(i64::from(index) * 1_000, Some(100.0)))
             .collect::<Vec<_>>();
-        assert_eq!(replay_graph_closed(&spec(), &bounded).unwrap().len(), 10_000);
+        assert_eq!(
+            replay_graph_closed(&spec(), &bounded).unwrap().len(),
+            10_000
+        );
         let mut too_many = bounded;
         too_many.push(closed(10_001_000, Some(100.0)));
         assert_eq!(

@@ -466,9 +466,8 @@ async fn child_round_trip_source_and_eof_restart() {
     let evidence = match receive(&mut output).await {
         WorkerFrame::Response {
             id,
-            result: Ok(WorkerReply::HistoricalGraphSignal(
-                HistoricalGraphSignalOutcome::Evidence(evidence),
-            )),
+            result:
+                Ok(WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(evidence))),
             ..
         } if id == replay_id => evidence,
         other => panic!("real Research pinned graph replay mismatch: {other:?}"),
@@ -538,9 +537,10 @@ async fn child_round_trip_source_and_eof_restart() {
             )
             .unwrap();
         assert!(admitted);
-        assert!(jobs
-            .update(&job.id, State::Completed, Some(manifest_sha.clone()), None)
-            .unwrap());
+        assert!(
+            jobs.update(&job.id, State::Completed, Some(manifest_sha.clone()), None)
+                .unwrap()
+        );
         jobs.pin(&job.id, true).unwrap();
         let retained = jobs.get(&job.id).unwrap();
         assert!(retained.pinned);
@@ -565,9 +565,8 @@ async fn child_round_trip_source_and_eof_restart() {
     match receive(&mut output).await {
         WorkerFrame::Response {
             id,
-            result: Ok(WorkerReply::HistoricalGraphSignal(
-                HistoricalGraphSignalOutcome::Evidence(replayed),
-            )),
+            result:
+                Ok(WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(replayed))),
             ..
         } if id == restart_id => assert_eq!(
             serde_json::to_vec(&replayed).unwrap(),

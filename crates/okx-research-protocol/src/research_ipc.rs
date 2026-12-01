@@ -1233,8 +1233,9 @@ mod historical_graph_replay_contract_tests {
             format!("sha256:{}", "g".repeat(64)),
         ] {
             assert!(ResearchSha256Ref::new(invalid.clone()).is_err());
-            assert!(serde_json::from_value::<ResearchSha256Ref>(serde_json::json!(invalid))
-                .is_err());
+            assert!(
+                serde_json::from_value::<ResearchSha256Ref>(serde_json::json!(invalid)).is_err()
+            );
         }
         let initial = request();
         assert!(initial.valid());
@@ -1272,10 +1273,9 @@ mod historical_graph_replay_contract_tests {
         invalid = initial.clone();
         invalid.end_ms = i64::MAX as u64 + 1;
         assert!(!invalid.valid());
-        let wire = serde_json::to_value(ResearchCommand::ReplayPinnedGraphSignal {
-            request: initial,
-        })
-        .unwrap();
+        let wire =
+            serde_json::to_value(ResearchCommand::ReplayPinnedGraphSignal { request: initial })
+                .unwrap();
         assert_eq!(wire["type"], "replay_pinned_graph_signal");
         assert_eq!(
             serde_json::from_value::<ResearchCommand>(wire)
@@ -1341,16 +1341,18 @@ mod historical_graph_replay_contract_tests {
         let mut invalid = wire;
         invalid["rows"][0]["outcome"]["data"]["extra"] = serde_json::json!(1);
         assert!(serde_json::from_value::<HistoricalGraphSignalEvidence>(invalid).is_err());
-        assert!(WorkerReply::GraphSignal(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
-            reason: GraphSignalReason::InsufficientWarmup,
-        }))
-        .historical_graph_signal()
-        .is_err());
-        assert!(WorkerReply::HistoricalGraphSignal(
-            HistoricalGraphSignalOutcome::Evidence(sample)
-        )
-        .graph_signal()
-        .is_err());
+        assert!(
+            WorkerReply::GraphSignal(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+                reason: GraphSignalReason::InsufficientWarmup,
+            }))
+            .historical_graph_signal()
+            .is_err()
+        );
+        assert!(
+            WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(sample))
+                .graph_signal()
+                .is_err()
+        );
     }
 
     #[test]
@@ -1382,8 +1384,9 @@ mod historical_graph_replay_contract_tests {
         );
         let mut invalid = bars;
         invalid[1].time_ms = invalid[0].time_ms;
-        assert!(graph_source_preimage(&initial.instrument, initial.timeframe_ms, &invalid)
-            .is_err());
+        assert!(
+            graph_source_preimage(&initial.instrument, initial.timeframe_ms, &invalid).is_err()
+        );
     }
 }
 
