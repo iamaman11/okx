@@ -145,7 +145,7 @@ async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until
     let account = registry.resolve(&config.alias).await.unwrap();
     let trade = Arc::new(TradeService::new(
         registry.clone(),
-        public,
+        public.clone(),
         NativeRiskClient::local(NativeFinanceRisk::from_owner(owner.clone())),
     ));
     trade.update_governance(&authority).await.unwrap();
