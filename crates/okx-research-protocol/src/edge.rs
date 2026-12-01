@@ -1,12 +1,15 @@
 //! Edge wire shapes for the independently authenticated Research owner.
 
 use crate::analytics::{MarketRequest, PortfolioScenarioRequest, ResearchRequest};
-use crate::research_ipc::ResearchLane;
+use crate::research_ipc::{GraphSignalInput, ResearchLane};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "okx.direct-transport.frame/v2";
 pub const FRAME_LIMIT: usize = 64 * 1024;
+/// A public Edge frame is 64 KiB, unlike the 4 MiB private worker IPC frame.
+/// Keep caller-supplied graph observations small even for unusually terse JSON.
+pub const MAX_EDGE_GRAPH_CLOSED_BARS: usize = 256;
 pub const PRODUCT_CONTRACT: &str = "okx.product/v1";
 pub const AGENT_RESPONSE_SCHEMA_V1: &str = "okx.agent.response/v1";
 const REQUEST_SCHEMA: &str = "okx.agent.request/v1";
@@ -117,6 +120,9 @@ enum ResearchOperation {
     Research {
         request: ResearchRequest,
     },
+    EvaluateGraphSignal {
+        request: GraphSignalInput,
+    },
     PortfolioScenario {
         request: PortfolioScenarioRequest,
     },
@@ -162,6 +168,7 @@ pub enum ResearchCommand {
     Market(MarketRequest),
     MarketCapabilities,
     Research(ResearchRequest),
+    EvaluateGraphSignal(GraphSignalInput),
     PortfolioScenario(PortfolioScenarioRequest),
     ExplainJob(Option<String>),
     MarketMicrostructure {
@@ -541,6 +548,20 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
         let command = match envelope.operation {
             ResearchOperation::Market { request } if request.valid() => Self::Market(request),
             ResearchOperation::MarketCapabilities => Self::MarketCapabilities,
+            ResearchOperation::EvaluateGraphSignal { request } => {
+                if request.bars.len() > MAX_EDGE_GRAPH_CLOSED_BARS {
+                    return Err("GRAPH_SIGNAL_EDGE_BARS_LIMIT".into());
+                }
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+                    .unwrap_or(0);
+                if !request.valid_at(now_ms) {
+                    return Err("INVALID_GRAPH_SIGNAL_INPUT".into());
+                }
+                Self::EvaluateGraphSignal(request)
+            }
             ResearchOperation::Research {
                 request: request @ ResearchRequest::GraphBacktest { .. },
             } => {
@@ -650,6 +671,139 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
             _ => return Err("INVALID_RESEARCH_REQUEST".into()),
         };
         Ok(command)
+    }
+}
+
+#[cfg(test)]
+mod public_graph_signal_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn graph_operation(bar_count: usize) -> Value {
+        let bars = (0..bar_count)
+            .map(|index| {
+                json!({
+                    "time_ms": (index as u64 + 1) * 60_000,
+                    "open": 100.0, "high": 100.0, "low": 100.0,
+                    "close": 100.0, "volume": 0.0
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "type": "evaluate_graph_signal",
+            "request": {
+                "schema": GraphSignalInput::SCHEMA,
+                "strategy_id": "causal-rising",
+                "strategy_version": "1",
+                "instrument": "BTC-USDT-SWAP",
+                "timeframe_ms": 60_000,
+                "available_at_ms": (bar_count as u64 + 2) * 60_000,
+                "spec": {
+                    "version": crate::strategy_contract::GRAPH_SIGNAL_VERSION,
+                    "graph": {
+                        "version": "okx.market.composition/v1",
+                        "steps": [
+                            {"id":"return", "op":"returns_series", "input":"close"},
+                            {"id":"buy", "op":"greater_than", "input":"return", "threshold":0.0}
+                        ],
+                        "result_steps": ["buy"]
+                    },
+                    "signal_step":"buy",
+                    "target_if_true":1,
+                    "target_if_false":0,
+                    "missing":"hold"
+                },
+                "bars": bars
+            }
+        })
+    }
+
+    fn envelope(operation: Value) -> ResearchRequestEnvelope {
+        serde_json::from_value(json!({
+            "schema": REQUEST_SCHEMA,
+            "request_id": "research_graph_edge_request_01",
+            "account": null,
+            "operation": operation
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn direct_graph_projection_stays_research_work_and_within_edge_budget() {
+        for count in [1, 3, MAX_EDGE_GRAPH_CLOSED_BARS] {
+            let operation = graph_operation(count);
+            let frame = json!({
+                "type": "request", "schema": SCHEMA,
+                "session_id":"research_session_0123456789", "connection_generation":1,
+                "request": {
+                    "schema":REQUEST_SCHEMA, "request_id":"research_graph_edge_request_01",
+                    "account":null, "operation":operation
+                },
+                "operator_governance":null
+            });
+            assert!(serde_json::to_vec(&frame).unwrap().len() <= FRAME_LIMIT);
+            let command = ResearchCommand::try_from(envelope(operation)).unwrap();
+            assert!(matches!(command, ResearchCommand::EvaluateGraphSignal(_)));
+            assert_eq!(command.lane(), ResearchLane::Work);
+        }
+        assert_eq!(
+            ResearchCommand::try_from(envelope(graph_operation(MAX_EDGE_GRAPH_CLOSED_BARS + 1)))
+                .err()
+                .as_deref(),
+            Some("GRAPH_SIGNAL_EDGE_BARS_LIMIT")
+        );
+    }
+
+    #[test]
+    fn direct_graph_projection_rejects_finance_fields_and_invalid_causal_data() {
+        let operation = graph_operation(3);
+        let mut with_account = envelope(operation.clone());
+        with_account.account = Some("private-account".into());
+        assert_eq!(
+            ResearchCommand::try_from(with_account).err().as_deref(),
+            Some("RESEARCH_OPERATION_FORBIDDEN")
+        );
+
+        for (path, value) in [
+            ("account", json!("private-account")),
+            ("order_id", json!("order-forbidden")),
+        ] {
+            let mut forbidden = operation.clone();
+            forbidden["request"][path] = value;
+            assert!(serde_json::from_value::<ResearchRequestEnvelope>(json!({
+                "schema": REQUEST_SCHEMA,
+                "request_id": "research_graph_edge_request_01",
+                "operation": forbidden
+            }))
+            .is_err());
+        }
+
+        let mut future = operation.clone();
+        future["request"]["available_at_ms"] = json!(u64::MAX);
+        assert_eq!(
+            ResearchCommand::try_from(envelope(future)).err().as_deref(),
+            Some("INVALID_GRAPH_SIGNAL_INPUT")
+        );
+        let mut lookahead = operation.clone();
+        lookahead["request"]["bars"][2]["time_ms"] = json!(300_000);
+        assert_eq!(
+            ResearchCommand::try_from(envelope(lookahead)).err().as_deref(),
+            Some("INVALID_GRAPH_SIGNAL_INPUT")
+        );
+        let mut malformed_price = operation;
+        malformed_price["request"]["bars"][0]["high"] = json!(50.0);
+        assert_eq!(
+            ResearchCommand::try_from(envelope(malformed_price))
+                .err()
+                .as_deref(),
+            Some("INVALID_GRAPH_SIGNAL_INPUT")
+        );
+        assert_eq!(
+            ResearchCommand::try_from(envelope(graph_operation(0)))
+                .err()
+                .as_deref(),
+            Some("INVALID_GRAPH_SIGNAL_INPUT")
+        );
     }
 }
 

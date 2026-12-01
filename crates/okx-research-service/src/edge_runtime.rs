@@ -12,7 +12,9 @@ use okx_research_protocol::{
         AGENT_RESPONSE_SCHEMA_V1, AgentFailure, AgentResponse, AgentResponseStatus, DataQuality,
         FRAME_LIMIT, IncomingFrame, OutgoingFrame, PRODUCT_CONTRACT, ResearchCommand, SCHEMA,
     },
-    research_ipc::{InvocationId, ResearchLane, ResearchScope},
+    research_ipc::{
+        GraphSignalOutcome, GraphSignalReason, InvocationId, ResearchLane, ResearchScope,
+    },
 };
 use std::{
     collections::HashMap,
@@ -45,6 +47,8 @@ const MAX_RESEARCH_WORK_IN_FLIGHT: usize = 4;
 const MAX_RESEARCH_OBSERVATION_IN_FLIGHT: usize = 1;
 const MAX_RESEARCH_CRITICAL_IN_FLIGHT: usize = 1;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(80);
+/// Direct graph projection is bounded independently of long-running Research jobs.
+const GRAPH_SIGNAL_EDGE_DEADLINE: Duration = Duration::from_secs(10);
 const EDGE_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 const STABLE_EDGE_SESSION: Duration = Duration::from_secs(60);
 const RECONNECT_DELAYS_SECONDS: [u64; 5] = [1, 3, 10, 30, 60];
@@ -519,12 +523,19 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                         } else {
                             let executor = service.clone();
                             let public_data = public_data.clone();
+                            let graph_signal =
+                                matches!(&command, ResearchCommand::EvaluateGraphSignal(_));
                             requests.push(Box::pin(async move {
                                 let result = tokio::time::timeout(
                                     REQUEST_DEADLINE,
                                     dispatch_with_invocation(&executor, &public_data, &id, command)
                                 ).await.unwrap_or_else(|_| Err("RESEARCH_REQUEST_TIMEOUT".into()));
-                                (id.clone(), response_for(&id, result))
+                                let response = if graph_signal {
+                                    response_for_graph_signal(&id, result)
+                                } else {
+                                    response_for(&id, result)
+                                };
+                                (id.clone(), response)
                             }));
                         }
                     },
@@ -557,6 +568,67 @@ async fn dispatch(
         ResearchCommand::Market(request) => service.market_standalone(request, public_data).await,
         ResearchCommand::MarketCapabilities => Ok(service.market_capabilities()),
         ResearchCommand::Research(request) => service.research(request).await,
+        ResearchCommand::EvaluateGraphSignal(request) => {
+            let origin = crate::invocation::current();
+            let request_id = origin
+                .as_ref()
+                .map(InvocationId::as_str)
+                .unwrap_or("unscoped");
+            let outcome = match tokio::time::timeout(
+                GRAPH_SIGNAL_EDGE_DEADLINE,
+                // Preserve the bounded (<=256 bars) immutable request for an
+                // independent identity/timing check of the Research receipt.
+                service.evaluate_graph_signal(request.clone()),
+            )
+            .await
+            {
+                Ok(result) => result?,
+                Err(_) => {
+                    tracing::warn!(
+                        request_id,
+                        reason_code = "GRAPH_SIGNAL_EDGE_TIMEOUT",
+                        "Research graph projection timed out"
+                    );
+                    return Err("GRAPH_SIGNAL_EDGE_TIMEOUT".into());
+                }
+            };
+            if let Err(code) = validate_graph_signal_binding(&request, &outcome) {
+                tracing::warn!(
+                    request_id,
+                    reason_code = code,
+                    "Research graph proposal identity mismatch"
+                );
+                return Err(code.into());
+            }
+            match &outcome {
+                GraphSignalOutcome::Proposal(_) => {
+                    tracing::info!(
+                        request_id,
+                        outcome = "proposal",
+                        "Research graph projection completed"
+                    );
+                }
+                GraphSignalOutcome::Unknown(diagnostic) => {
+                    tracing::info!(
+                        request_id,
+                        outcome = "unknown",
+                        reason_code = graph_signal_reason_code(diagnostic.reason),
+                        "Research graph projection unknown"
+                    );
+                }
+                GraphSignalOutcome::Error(diagnostic) => {
+                    tracing::warn!(
+                        request_id,
+                        outcome = "error",
+                        reason_code = graph_signal_reason_code(diagnostic.reason),
+                        "Research graph projection failed"
+                    );
+                }
+            }
+            // JSON appears only at the public Edge serialization boundary.
+            serde_json::to_value(outcome)
+                .map_err(|_| "RESEARCH_GRAPH_RESULT_SERIALIZE_FAILED".into())
+        }
         ResearchCommand::PortfolioScenario(request) => portfolio_scenario_wire(&request),
         ResearchCommand::ExplainJob(reference) => {
             let id = reference
@@ -789,6 +861,52 @@ fn graph_field_failure(reason: &str) -> Option<(&str, &str)> {
     Some((path, code))
 }
 
+fn validate_graph_signal_binding(
+    input: &okx_research_protocol::research_ipc::GraphSignalInput,
+    outcome: &GraphSignalOutcome,
+) -> Result<(), &'static str> {
+    if matches!(outcome, GraphSignalOutcome::Proposal(proposal) if !proposal.matches_input(input)) {
+        return Err("GRAPH_SIGNAL_PROPOSAL_BINDING_MISMATCH");
+    }
+    Ok(())
+}
+
+fn graph_signal_reason_code(reason: GraphSignalReason) -> &'static str {
+    match reason {
+        GraphSignalReason::InsufficientWarmup => "GRAPH_SIGNAL_INSUFFICIENT_WARMUP",
+        GraphSignalReason::SourceUnavailable => "GRAPH_SIGNAL_SOURCE_UNAVAILABLE",
+        GraphSignalReason::ResourceBusy => "GRAPH_SIGNAL_RESOURCE_BUSY",
+        GraphSignalReason::InvalidInput => "GRAPH_SIGNAL_INVALID_INPUT",
+        GraphSignalReason::InvalidGraph => "GRAPH_SIGNAL_INVALID_GRAPH",
+        GraphSignalReason::EvaluationFailed => "GRAPH_SIGNAL_EVALUATION_FAILED",
+    }
+}
+
+/// A completed request can still return `unknown` or `error` as its typed
+/// Research result. Never present those as fresh, known graph observations.
+fn response_for_graph_signal(id: &str, result: Result<serde_json::Value, String>) -> AgentResponse {
+    let unresolved = result.as_ref().ok().is_some_and(|value| {
+        match value.get("kind").and_then(serde_json::Value::as_str) {
+            Some("unknown" | "error") => true,
+            // Policy-supplied Hold or Flat is still a Proposal, but no Boolean
+            // graph observation is known. Its quality must never be Fresh.
+            Some("proposal") => {
+                value
+                    .get("data")
+                    .and_then(|data| data.get("signal_known"))
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true)
+            }
+            _ => false,
+        }
+    });
+    let mut response = response_for(id, result);
+    if unresolved {
+        response.quality = DataQuality::Degraded;
+    }
+    response
+}
+
 fn response_for(id: &str, result: Result<serde_json::Value, String>) -> AgentResponse {
     let quality = match &result {
         Ok(value)
@@ -811,6 +929,7 @@ fn response_for(id: &str, result: Result<serde_json::Value, String>) -> AgentRes
                 okx_research_protocol::research_ipc::is_retryable_source_defer(&code);
             let retryable = source_deferred
                 || code == "RESEARCH_QUEUE_FULL"
+                || code == "GRAPH_SIGNAL_EDGE_TIMEOUT"
                 || code == "RESEARCH_REQUEST_TIMEOUT";
             let safe_code = if source_deferred {
                 "MARKET_SOURCE_RETRYABLE".into()
@@ -1054,6 +1173,149 @@ mod tests {
             ResearchCommand::try_from(malformed),
             Err(code) if code == "INVALID_RESEARCH_REQUEST"
         ));
+    }
+
+    #[test]
+    fn graph_signal_unknown_and_error_cannot_be_fresh_edge_evidence() {
+        use okx_research_protocol::research_ipc::GraphSignalDiagnostic;
+        let id = "research_graph_edge_request_01";
+        for outcome in [
+            GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+                reason: GraphSignalReason::InsufficientWarmup,
+            }),
+            GraphSignalOutcome::Error(GraphSignalDiagnostic {
+                reason: GraphSignalReason::InvalidGraph,
+            }),
+        ] {
+            let typed_wire = serde_json::to_value(outcome).unwrap();
+            let response = response_for_graph_signal(id, Ok(typed_wire.clone()));
+            assert_eq!(response.quality, DataQuality::Degraded);
+            assert_eq!(response.status, AgentResponseStatus::Completed);
+            assert_eq!(response.result, Some(typed_wire));
+            assert_eq!(response.request_id, id);
+        }
+        assert_eq!(
+            graph_signal_reason_code(GraphSignalReason::ResourceBusy),
+            "GRAPH_SIGNAL_RESOURCE_BUSY"
+        );
+        let timed_out = response_for_graph_signal(id, Err("GRAPH_SIGNAL_EDGE_TIMEOUT".into()));
+        assert_eq!(timed_out.status, AgentResponseStatus::Failed);
+        assert_eq!(timed_out.quality, DataQuality::NotReady);
+        assert!(timed_out.failure.unwrap().retryable);
+    }
+
+    #[test]
+    fn public_graph_proposals_are_bound_to_the_exact_research_observation() {
+        use okx_research_protocol::{
+            research_ipc::{
+                GraphClosedBar, GraphSignalInput, GraphSignalProposal, SignalDefinitionId,
+                SignalDefinitionVersion, SignalInstrumentId, SignalSourceDigest,
+            },
+            strategy_contract::{GraphAction, GraphPosition},
+        };
+        let input = GraphSignalInput {
+            schema: GraphSignalInput::SCHEMA.into(),
+            strategy_id: SignalDefinitionId::new("causal-rising".into()).unwrap(),
+            strategy_version: SignalDefinitionVersion::new("1".into()).unwrap(),
+            instrument: SignalInstrumentId::new("BTC-USDT-SWAP".into()).unwrap(),
+            timeframe_ms: 60_000,
+            available_at_ms: 181_000,
+            spec: serde_json::from_value(json!({
+                "version": "okx.graph-signal/v1",
+                "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                        {"id":"return", "op":"returns_series", "input":"close"},
+                        {"id":"buy", "op":"greater_than", "input":"return", "threshold":0.0}
+                    ],
+                    "result_steps": ["buy"]
+                },
+                "signal_step":"buy", "target_if_true":1,
+                "target_if_false":0, "missing":"hold"
+            }))
+            .unwrap(),
+            bars: vec![GraphClosedBar {
+                time_ms: 180_000,
+                open: Some(100.0),
+                high: Some(100.0),
+                low: Some(100.0),
+                close: Some(100.0),
+                volume: Some(0.0),
+            }],
+        };
+        let valid = GraphSignalProposal {
+            schema: GraphSignalProposal::SCHEMA.into(),
+            strategy_id: input.strategy_id.clone(),
+            strategy_version: input.strategy_version.clone(),
+            instrument: input.instrument.clone(),
+            timeframe_ms: input.timeframe_ms,
+            graph_sha256: SignalSourceDigest::new("a".repeat(64)).unwrap(),
+            source_sha256: SignalSourceDigest::new("b".repeat(64)).unwrap(),
+            last_closed_ms: 180_000,
+            available_at_ms: input.available_at_ms,
+            produced_at_ms: 181_500,
+            observed_bars: 1,
+            signal_known: true,
+            action: GraphAction::SetTarget(GraphPosition::Long),
+        };
+        assert!(
+            validate_graph_signal_binding(&input, &GraphSignalOutcome::Proposal(valid.clone()))
+                .is_ok()
+        );
+        let known_wire =
+            serde_json::to_value(GraphSignalOutcome::Proposal(valid.clone())).unwrap();
+        assert_eq!(
+            response_for_graph_signal("research_graph_edge_request_01", Ok(known_wire)).quality,
+            DataQuality::Fresh
+        );
+        for action in [GraphAction::Hold, GraphAction::SetTarget(GraphPosition::Flat)] {
+            let mut missing = valid.clone();
+            missing.signal_known = false;
+            missing.action = action;
+            let typed_wire = serde_json::to_value(GraphSignalOutcome::Proposal(missing)).unwrap();
+            let response = response_for_graph_signal(
+                "research_graph_edge_request_01",
+                Ok(typed_wire.clone()),
+            );
+            assert_eq!(response.quality, DataQuality::Degraded);
+            assert_eq!(response.status, AgentResponseStatus::Completed);
+            assert_eq!(response.result, Some(typed_wire));
+        }
+        let mut wrong_candle_count = valid.clone();
+        wrong_candle_count.observed_bars = 2;
+        assert_eq!(
+            validate_graph_signal_binding(
+                &input,
+                &GraphSignalOutcome::Proposal(wrong_candle_count)
+            ),
+            Err("GRAPH_SIGNAL_PROPOSAL_BINDING_MISMATCH")
+        );
+        let mut wrong_available = valid;
+        wrong_available.available_at_ms += 1;
+        assert_eq!(
+            validate_graph_signal_binding(&input, &GraphSignalOutcome::Proposal(wrong_available)),
+            Err("GRAPH_SIGNAL_PROPOSAL_BINDING_MISMATCH")
+        );
+        assert!(
+            validate_graph_signal_binding(
+                &input,
+                &GraphSignalOutcome::Unknown(
+                    okx_research_protocol::research_ipc::GraphSignalDiagnostic {
+                        reason: GraphSignalReason::InsufficientWarmup,
+                    }
+                )
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn public_edge_frame_limit_remains_below_private_worker_ipc_limit() {
+        assert!(FRAME_LIMIT < okx_research_protocol::research_ipc::MAX_FRAME_BYTES);
+        assert_eq!(
+            parse_frame(Message::Text("x".repeat(FRAME_LIMIT + 1).into())).unwrap_err(),
+            "RESEARCH_EDGE_FRAME_OVERSIZED"
+        );
     }
 
     #[test]

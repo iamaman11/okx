@@ -2,7 +2,7 @@ import {ACTION_SCHEMAS,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
-for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario']){
+for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario','evaluate_graph_signal']){
  const op={type,request:{action:'capabilities'}};
  fail(isResearchNativeOperation(op)&&executionProfilePermitsOperation('research',op),`Research owner admits ${type}`);
 }
@@ -43,6 +43,13 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  if(tool==='research'&&good.action==='pin_dataset'){
   good.instrument='BTC-USDT';good.timeframe_ms=60000;
   good.start_ms=0;good.end_ms=30*60000;
+ }
+ if(tool==='research'&&good.action==='evaluate_graph_signal'){
+  good.available_at_ms=120000;
+  good.bars=[{time_ms:60000,open:100,high:101,low:99,close:100,volume:2}];
+  good.spec={version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',
+   steps:[{id:'above',op:'greater_than',input:'close',threshold:100}],result_steps:['above']},
+   signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
  }
  if(tool==='research'&&good.action==='graph_grid'){
   good.instruments=['ETH-USDT'];good.timeframe_ms=60000;good.start_ms=0;good.end_ms=6000000;
@@ -1640,7 +1647,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-11-30.408',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-01.409',
  'P1 discovery extension requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
@@ -1697,6 +1704,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
   })):tool.name==='research'?expanded.oneOf.map((branch:any)=>({
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
       [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
+       (['spec','bars'].includes(field)&&branch.properties.action.const==='evaluate_graph_signal')||
        (field==='results'&&branch.properties.action.const==='compare_results')||
        (field==='sources'&&branch.properties.action.const==='graph_grid_oos_multi_period_robustness')||
        (['anchor','targets'].includes(field)&&branch.properties.action.const==='graph_grid_anchor_transfer')?
@@ -1915,3 +1923,37 @@ for(const action of ['backtest','grid','validate']){
  for(const bad of negative)fail(!validTool('research',bad),'research EMA periods match Native bounds');
  payloadFixtures.push({tool:'research',action:action+'_period_bounds',positive,negative});
 }
+
+const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
+fail(validTool('research',graphSignalRead),'bounded Research graph signal is a published strict action');
+fail(!isExecutionMutation('research','evaluate_graph_signal')&&
+ !isExecutionMutation('evaluate_graph_signal'),'graph signal evaluation is observation, not a financial or Research mutation');
+const {action:_graphAction,...graphWireRequest}=graphSignalRead;
+const graphWireOperation={type:'evaluate_graph_signal',request:graphWireRequest};
+fail(isResearchNativeOperation(graphWireOperation)&&
+ executionProfilePermitsOperation('research',graphWireOperation),
+ 'evaluate graph signal routes only to independent Research profile');
+const graphBarPositive={...graphSignalRead.bars[0]};
+const invalidGraphSignalReads=[
+ {...graphSignalRead,account:'account_forbidden'},
+ {...graphSignalRead,schema:'okx.research.graph-signal-input/v2'},
+ {...graphSignalRead,unknown:'surprise'},
+ {...graphSignalRead,bars:[]},
+ {...graphSignalRead,bars:Array.from({length:257},(_,i)=>({...graphBarPositive,time_ms:(i+1)*60000}))},
+ {...graphSignalRead,bars:[graphBarPositive,graphBarPositive]},
+ {...graphSignalRead,bars:[{...graphBarPositive,high:98}]},
+ {...graphSignalRead,bars:[{...graphBarPositive,low:102}]},
+ {...graphSignalRead,bars:[{...graphBarPositive,close:'100'}]},
+ {...graphSignalRead,bars:[{...graphBarPositive,open:undefined}]},
+ {...graphSignalRead,bars:[{...graphBarPositive,hidden:1}]},
+ {...graphSignalRead,available_at_ms:60000},
+ {...graphSignalRead,available_at_ms:Date.now()+60000},
+ {...graphSignalRead,spec:{...graphSignalRead.spec,signal_step:'missing'}},
+ {...graphSignalRead,spec:{...graphSignalRead.spec,graph:{...graphSignalRead.spec.graph,
+   steps:[{id:'future',op:'forward_return_label',input:'close',period:2,when:'close'}],result_steps:['future']},signal_step:'future'}},
+];
+for(const bad of invalidGraphSignalReads)
+ fail(!validTool('research',bad),'strict Research evaluate_graph_signal rejects malformed fields, bars or noncausal graph');
+payloadFixtures.push({tool:'research',action:'evaluate_graph_signal_strict',positive:graphSignalRead,
+ negative:invalidGraphSignalReads});
+console.log('research_evaluate_graph_signal_strict_read_only PASS');
