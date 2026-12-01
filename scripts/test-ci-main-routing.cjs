@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..', '.github', 'workflows');
@@ -35,6 +36,77 @@ const regressionSuites = ['engine', 'host', 'execution', 'research'];
 const releaseGates = ['engine-windows',
   ...regressionSuites.map(suite => `trading-engine-regressions-windows (${suite})`),
   'trading-engine-build-windows'];
+// Invoke the real Python GitHub diff planner. A Research resource-policy edit
+// needs the existing Host *contract tests*, never the financial Engine jobs;
+// incomplete provenance, shared wire and manifest changes still fail closed.
+function checkResearchRuntimePolicyPlan() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'okx-research-policy-'));
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  try {
+    function plan(entries) {
+      const output = path.join(tmp, 'github-output');
+      fs.writeFileSync(output, '');
+      execFileSync(python, ['-B', 'scripts/check_ci_native_scope.py', '--github-plan'], {
+        cwd: path.join(__dirname, '..'),
+        env: {...process.env, GITHUB_OUTPUT: output},
+        input: JSON.stringify(entries),
+        encoding: 'utf8',
+      });
+      return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => {
+        const index = line.indexOf('=');
+        assert.ok(index > 0, 'INVALID_GITHUB_POLICY_PLAN_OUTPUT');
+        return [line.slice(0, index), line.slice(index + 1)];
+      }));
+    }
+    const change = (filename, status = 'modified') => ({filename, status});
+    const researchMain = 'crates/okx-research-service/src/main.rs';
+    const researchMemory = 'crates/okx-research-service/src/process_memory.rs';
+    const researchOther = 'crates/okx-research/src/graph_signal.rs';
+    const host = 'crates/okx-host-controller/src/attestor.rs';
+    for (const filename of [researchMain, researchMemory]) {
+      for (const status of ['added', 'modified']) {
+        const result = plan([[change(filename, status)]]);
+        assert.equal(result.scope, 'research', 'RESEARCH_RUNTIME_POLICY_MUST_STAY_OWNER_SCOPED');
+        assert.equal(result.research_policy_sensitive, 'true', 'RESEARCH_RUNTIME_POLICY_REQUIRES_HOST_CONTRACTS');
+        assert.equal(result.diff_verified, 'true');
+      }
+      const removed = plan([[change(filename, 'removed')]]);
+      assert.equal(removed.scope, 'full', 'RESEARCH_RUNTIME_REMOVAL_MUST_FAIL_CLOSED');
+      assert.equal(removed.research_policy_sensitive, 'false');
+      const forged = plan([[{...change(filename), previous_filename: researchOther}]]);
+      assert.equal(forged.scope, 'full', 'RESEARCH_RUNTIME_RENAME_MUST_FAIL_CLOSED');
+      assert.equal(forged.research_policy_sensitive, 'false');
+    }
+    for (const filename of [researchOther, host, 'docs/acceptance/537/historical-graph-replay.md']) {
+      const result = plan([[change(filename)]]);
+      assert.equal(result.research_policy_sensitive, 'false', 'ORDINARY_OWNER_CANNOT_FORCE_HOST_POLICY');
+    }
+    const mixedHost = plan([[change(researchMain), change(host)]]);
+    assert.equal(mixedHost.scope, 'research-host', 'MIXED_RESEARCH_HOST_MUST_USE_BOTH_OWNERS');
+    assert.equal(mixedHost.research_policy_sensitive, 'true');
+    const mixedEngine = plan([[change(researchMain),
+      change('crates/okx-trading-engine/src/main.rs')]]);
+    assert.equal(mixedEngine.scope, 'full', 'MIXED_ENGINE_RESEARCH_MUST_RUN_FINANCIAL_FULL');
+    for (const filename of [
+      'crates/okx-research-protocol/src/strategy_contract.rs',
+      'crates/okx-research-service/Cargo.toml',
+      'scripts/check_ci_native_scope.py',
+    ]) {
+      const result = plan([[change(filename)]]);
+      assert.equal(result.scope, 'full', 'SHARED_WIRE_MANIFEST_OR_ROUTER_REQUIRES_FULL_PROOF');
+      assert.equal(result.research_policy_sensitive, 'false');
+    }
+    const unverified = plan([[{filename: researchMain, status: 'renamed', previous_filename: researchOther}]]);
+    assert.equal(unverified.scope, 'full');
+    assert.equal(unverified.research_policy_sensitive, 'false');
+    const empty = plan([]);
+    assert.equal(empty.scope, 'full');
+    assert.equal(empty.research_policy_sensitive, 'false');
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+}
+checkResearchRuntimePolicyPlan();
 // GitHub REST currently returns the bare workflow path; some GitHub response
 // forms append @ref. Both are canonical, but another workflow is never one.
 const acceptedWorkflowPath = String.raw`test("^\\.github/workflows/ci\\.yml(@[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)?$")`;
@@ -50,8 +122,9 @@ function checkAcceptedMainJqFixtures(yaml) {
   const jobPredicates = [...block.matchAll(/jq -e --argjson run "\$run" --arg head "\$head_sha" '([\s\S]*?)' <<<"\$jobs"/g)];
   const jobs = jobPredicates[0];
   const researchJobs = jobPredicates[1];
+  const researchPolicyHostJobs = jobPredicates[2];
   const researchArtifact = block.match(/jq -e --arg name "okx-research-component-\$head_sha" --arg head "\$head_sha" --argjson run "\$run" '([\s\S]*?)' <<<"\$artifacts"/);
-  assert.ok(merged && runs && jobs && researchJobs && researchArtifact,
+  assert.ok(merged && runs && jobs && researchJobs && researchPolicyHostJobs && researchArtifact,
     'MAIN_REUSE_AND_COMPONENT_WITNESS_JQ_SOURCE_MISSING');
   const head = '9a0c5ba8d5d1207d3f647f7f744109ecdb015a2b';
   const main = 'eaeea8dcfdfe7d3d2c140a06191adffd51a87656';
@@ -132,6 +205,26 @@ function checkAcceptedMainJqFixtures(yaml) {
     [...researchReady, {...researchReady.at(-1)}],
     researchReady.map(x => ({...x,run_attempt:2})),
   ]) assert.equal(checkResearchJobs(invalid),'false','INCOMPLETE_RESEARCH_PROOF_REJECTED');
+
+  // An accepted main Research-only reuse after a supervisor-policy edit
+  // additionally needs the exact successful Host consumer job from that same
+  // first-attempt PR run. A normal Research edit must not acquire this job.
+  function checkResearchPolicyHostJobs(list) {
+    return jq(researchPolicyHostJobs[1], [{total_count:list.length,jobs:list}],
+      '--argjson','run',String(runId),'--arg','head',head);
+  }
+  const hostProof = {name:'host-contracts-windows',run_id:runId,head_sha:head,
+    run_attempt:1,conclusion:'success'};
+  assert.equal(checkResearchPolicyHostJobs([...researchReady,hostProof]),'true',
+    'RESEARCH_POLICY_EXACT_PR_HOST_CONSUMER_ACCEPTED');
+  for (const invalid of [
+    researchReady,
+    [...researchReady,{...hostProof,conclusion:'skipped'}],
+    [...researchReady,{...hostProof,run_id:runId+1}],
+    [...researchReady,{...hostProof,head_sha:'0'.repeat(40)}],
+    [...researchReady,hostProof,{...hostProof}],
+  ]) assert.equal(checkResearchPolicyHostJobs(invalid),'false',
+    'RESEARCH_POLICY_MISSING_DUPLICATE_OR_STALE_HOST_CONSUMER_REJECTED');
 
   const acceptedArtifact = {id:15239933703,name:`okx-research-component-${head}`,expired:false,
     size_in_bytes:1200,digest:`sha256:${'a'.repeat(64)}`,
@@ -466,6 +559,20 @@ function validate(yaml, fileNames) {
   assert.match(classify, /python3 -B scripts\/test_verify_host_component_release\.py/,
     'HOST_COMPONENT_STRICT_BYTE_NEGATIVE_TESTS_MUST_RUN_ON_FULL_BOOTSTRAP');
   assert.match(classify, /component_scope: \$\{\{ steps.classify.outputs.component_scope \|\| steps.proven_scope.outputs.scope \}\}/);
+  assert.match(classify,
+    /research_policy_sensitive: \$\{\{ steps\.file_scope\.outputs\.research_policy_sensitive \}\}/,
+    'VERIFIED_DIFF_POLICY_FLAG_MUST_REACH_ALL_CONSUMERS');
+  assert.match(classify,
+    /case '\$\{\{ steps\.file_scope\.outputs\.research_policy_sensitive \}\}' in true\|false\) ;; \*\)/,
+    'MISSING_OR_UNVERIFIED_RESEARCH_POLICY_FLAG_MUST_FAIL_CLOSED');
+  assert.match(classify,
+    /if \[\[ '\$\{\{ steps\.file_scope\.outputs\.research_policy_sensitive \}\}' == true \]\] &&\s+! jq -e --argjson run "\$run" --arg head "\$head_sha"/,
+    'ACCEPTED_MAIN_RESEARCH_POLICY_REQUIRES_PR_HOST_WITNESS');
+  assert.match(classify, /ACCEPTED_MAIN_RESEARCH_POLICY_HOST_UNPROVEN/,
+    'ACCEPTED_MAIN_CANNOT_REUSE_RESEARCH_POLICY_WITHOUT_HOST_WITNESS');
+  assert.match(classify,
+    /select\(\.name == "host-contracts-windows" and \.conclusion == "success"\)\] \| length\) == 1/,
+    'RESEARCH_MAIN_REUSE_HOST_WITNESS_MUST_BE_UNIQUE_AND_SUCCESSFUL');
   assert.match(classify, /python3 -B scripts\/check_ci_native_scope\.py --github-plan/);
   assert.match(classify, /plan_args\+=\(--allow-dependency-candidate\)/);
   assert.match(classify,
@@ -838,11 +945,11 @@ function validate(yaml, fileNames) {
   assert.doesNotMatch(hostContracts, /actions\/upload-artifact/,
     'HOST_CONTRACTS_MUST_NOT_UPLOAD_UNVERIFIED_RELEASE_BYTES');
   const hostOwnerIf = "if: needs.component_impact.outputs.build_required == 'true' && (needs.component_impact.outputs.component_scope == 'host-controller' || needs.component_impact.outputs.component_scope == 'host-launcher' || needs.component_impact.outputs.component_scope == 'research-host')";
+  const researchSensitiveHostConsumerIf = hostOwnerIf.slice(0, -1) +
+    " || (needs.component_impact.outputs.component_scope == 'research' && needs.component_impact.outputs.research_policy_sensitive == 'true'))";
   for (const block of [hostRelease, hostContracts]) {
     assert.match(block, /^    needs: component_impact$/m,
       'HOST_RELEASE_AND_CONTRACTS_MUST_RUN_IN_PARALLEL');
-    assert.ok(block.includes('    ' + hostOwnerIf + '\n'),
-      'HOST_RELEASE_AND_CONTRACTS_MUST_HAVE_EXACT_SAME_SCOPES');
     assert.match(block, /^          persist-credentials: false$/m,
       'HOST_PR_CHECKOUT_MUST_NOT_KEEP_WRITE_CREDENTIALS');
     assert.match(block, /^          toolchain: 1\.100\.0$/m,
@@ -851,6 +958,14 @@ function validate(yaml, fileNames) {
     assert.doesNotMatch(block, /gh release (create|upload)|gh api .*\/releases/,
       'HOST_CHECKS_MUST_NOT_PUBLISH_ACCEPTED_RELEASES');
   }
+  assert.ok(hostRelease.includes('    ' + hostOwnerIf + '\n'),
+    'RESEARCH_RUNTIME_POLICY_MUST_NOT_COMPILE_HOST_RELEASE');
+  assert.doesNotMatch(hostRelease, /research_policy_sensitive/,
+    'RESEARCH_RUNTIME_POLICY_MUST_NOT_TRIGGER_HOST_RELEASE');
+  assert.ok(hostContracts.includes('    ' + researchSensitiveHostConsumerIf + '\n'),
+    'ONLY_EXACT_RESEARCH_POLICY_EDITS_REQUIRE_HOST_CONTRACTS');
+  assert.doesNotMatch(hostContracts, /cargo build --locked --release -p okx-trading-engine|trading-engine-regressions-windows/,
+    'RESEARCH_POLICY_CONSUMER_WITNESS_CANNOT_RUN_ENGINE');
   assert.match(hostRelease, /cargo build --locked --release -p okx-host-launcher -p okx-host-controller/);
   assert.match(hostRelease, /schema = 'okx\.windows\.host-component\/v1'/);
   assert.match(hostRelease, /ci_status_policy = 'okx\.github\.actions\.host-ready\/v1'/);
@@ -1221,6 +1336,13 @@ function validate(yaml, fileNames) {
   assert.ok(requiredCi.includes("if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true)"));
   assert.ok(requiredCi.includes('test "${{ needs.component_impact.result }}" = "success"'),
     'CI_MUST_FAIL_CLOSED_WITHOUT_CLASSIFIER');
+  assert.ok(requiredCi.includes("research_policy_sensitive='${{ needs.component_impact.outputs.research_policy_sensitive }}'"),
+    'RESEARCH_RUNTIME_POLICY_MUST_BE_CONSUMED_FROM_VERIFIED_SELECTOR');
+  assert.ok(requiredCi.includes('case "$research_policy_sensitive" in true|false) ;; *) exit 1 ;; esac'),
+    'RESEARCH_RUNTIME_POLICY_MISSING_OR_UNKNOWN_MUST_FAIL_CLOSED');
+  assert.match(requiredCi,
+    /research\)\n[\s\S]*?if \[\[ "\$research_policy_sensitive" == true \]\]; then\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' success research-policy-host-contracts-windows\n\s+else\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' skipped host-contracts-windows\n\s+fi\n\s+;;/,
+    'RESEARCH_POLICY_CONSUMER_RESULT_MUST_BE_CONDITIONAL_AND_EXACT');
   for (const owner of directOwners.filter(id => id !== 'component_impact' && id !== 'dependency-audit')) {
     assert.ok(requiredCi.includes('needs.' + owner + '.result'),
       'CI_MUST_EXPLICITLY_CHECK_OWNER_RESULT:' + owner);
@@ -1267,7 +1389,7 @@ function validate(yaml, fileNames) {
     ['research_component_release_windows', 'skipped', 4],
     ['host_component_release_windows', 'success', 2],
     ['host_component_release_windows', 'skipped', 3],
-    ['host_controller_launcher_checks', 'success', 2],
+    ['host_controller_launcher_checks', 'success', 3],
     ['host_controller_launcher_checks', 'skipped', 3],
   ]) {
     const check = `check_result '${'${{ needs.' + owner + '.result }}'}' ${result} `;
@@ -1496,9 +1618,10 @@ for (const [name, block] of [['main successful_pr_ci', mainBlock],
   // All three selectors also have mandatory first-attempt gates, independently
   // enforced by validate() and the mutation controls below.
 }
-// Research's OS resource policy can change the measured Native Finance latency
-// without touching Engine source.
-// Route that rare change through the real Windows financial acceptance gate.
+// Research OS resource policy/entrypoint is a Research-owned edit with an
+// independent Host consumer witness. The classifier must never turn that
+// change into the Engine financial matrix or a Host release build. Shared
+// protocol and Engine-owning lifecycle still remain Full.
 function scopeFor(filename) {
   const python = process.platform === 'win32' ? 'python' : 'python3';
   return execFileSync(python, ['-B', 'scripts/check_ci_native_scope.py'], {
@@ -1506,8 +1629,8 @@ function scopeFor(filename) {
     input: JSON.stringify([[{filename, status: 'modified'}]]),
   }).trim();
 }
-assert.equal(scopeFor('crates/okx-research-service/src/process_memory.rs'), 'full');
-assert.equal(scopeFor('crates/okx-research-service/src/main.rs'), 'full');
+assert.equal(scopeFor('crates/okx-research-service/src/process_memory.rs'), 'research');
+assert.equal(scopeFor('crates/okx-research-service/src/main.rs'), 'research');
 assert.equal(scopeFor('crates/okx-research-service/src/analytics/jobs.rs'), 'research');
 // Research protocol/domain may be test/dev dependencies of Engine. The
 // category itself must remain FULL until pinned Windows Cargo closure proof
@@ -1603,6 +1726,37 @@ assert.throws(() => validate(source.replace("if [[ \"${{ github.ref }}\" == 'ref
   'MAIN_PUSH_CANDIDATE_GUARD_CANNOT_BE_REMOVED');
 assert.throws(() => validate(source.replace('component_scope: ${{ steps.classify.outputs.component_scope || steps.proven_scope.outputs.scope }}',
   'component_scope: ${{ steps.file_scope.outputs.scope }}'), workflows));
+// Research-only supervisor/resource-policy edits require one independently
+// successful Host consumer witness. No unknown/removed provenance can bypass
+// this requirement, and the witness must not start any Host/Engine release.
+assert.throws(() => validate(source.replace(
+  'research_policy_sensitive: ${{ steps.file_scope.outputs.research_policy_sensitive }}',
+  'research_policy_sensitive: true'), workflows),
+'RESEARCH_POLICY_CONSUMER_CANNOT_TRUST_HARDCODED_SELECTOR_OUTPUT');
+assert.throws(() => validate(source.replace(
+  "case '${{ steps.file_scope.outputs.research_policy_sensitive }}' in true|false) ;; *)",
+  "case '${{ steps.file_scope.outputs.research_policy_sensitive }}' in *) ;; *)"), workflows),
+'RESEARCH_POLICY_UNKNOWN_VALUE_CANNOT_BE_TREATED_AS_UNSENSITIVE');
+assert.throws(() => validate(changeJobInput(source, 'host_controller_launcher_checks',
+  "needs.component_impact.outputs.research_policy_sensitive == 'true'",
+  "needs.component_impact.outputs.research_policy_sensitive == 'false'"), workflows),
+'RESEARCH_POLICY_HOST_CONSUMER_MUST_NOT_RUN_FOR_ORDINARY_RESEARCH');
+assert.throws(() => validate(changeJobInput(source, 'host_component_release_windows',
+  "needs.component_impact.outputs.component_scope == 'research-host')",
+  "needs.component_impact.outputs.component_scope == 'research-host' || needs.component_impact.outputs.research_policy_sensitive == 'true')"), workflows),
+'RESEARCH_POLICY_MUST_NOT_START_HOST_RELEASE');
+assert.throws(() => validate(changeJobInput(source, 'required_ci',
+  'case "$research_policy_sensitive" in true|false) ;; *) exit 1 ;; esac',
+  'case "$research_policy_sensitive" in *) ;; *) exit 1 ;; esac'), workflows),
+'REQUIRED_CI_MUST_REJECT_MISSING_RESEARCH_POLICY_FLAG');
+assert.throws(() => validate(changeJobInput(source, 'required_ci',
+  "if [[ \"$research_policy_sensitive\" == true ]]; then",
+  "if [[ \"$research_policy_sensitive\" == false ]]; then"), workflows),
+'REQUIRED_CI_MUST_TREAT_SENSITIVE_RESEARCH_AS_HOST_CONSUMER_REQUIRED');
+assert.throws(() => validate(changeJobInput(source, 'component_impact',
+  'select(.name == "host-contracts-windows" and .conclusion == "success")',
+  'select(.name == "host-contracts-windows" and .conclusion == "skipped")'), workflows),
+'ACCEPTED_MAIN_RESEARCH_POLICY_CANNOT_SKIP_HOST_CONSUMER');
 assert.throws(() => validate(source.replace('if [[ -n \'${{ steps.cargo_closure.outputs.scope }}\' ]]; then',
   'if [[ -n \'${{ steps.file_scope.outputs.scope }}\' ]]; then'), workflows));
 assert.throws(() => validate(source.replace('git fetch --no-tags --depth=1 origin "$BASE_SHA"',
