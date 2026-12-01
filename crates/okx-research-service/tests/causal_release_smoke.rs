@@ -6,6 +6,12 @@ use okx_research_protocol::analytics::MarketRequest;
 use okx_strategy_core::query_plan::{CheckedComposition, Unit};
 use serde_json::{Value, json};
 
+// Research-only Ready explicitly executes this integration target. Include the
+// captured-GET graph contracts here so their positive and fail-closed paths
+// are executed by CI, not merely compiled by `clippy --all-targets`.
+#[path = "graph_proposal_contract.rs"]
+mod graph_proposal_contract;
+
 fn causal_market_wire() -> Value {
     json!({
         "action": "screen",
