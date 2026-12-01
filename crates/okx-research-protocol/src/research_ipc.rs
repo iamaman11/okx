@@ -695,7 +695,7 @@ pub struct HistoricalGraphDiagnostic {
     deny_unknown_fields
 )]
 pub enum HistoricalGraphSignalOutcome {
-    Evidence(HistoricalGraphSignalEvidence),
+    Evidence(Box<HistoricalGraphSignalEvidence>),
     Unknown(HistoricalGraphDiagnostic),
     Error(HistoricalGraphDiagnostic),
 }
@@ -1290,7 +1290,7 @@ mod historical_graph_replay_contract_tests {
         let req = request();
         let sample = evidence(&req);
         let outcomes = [
-            HistoricalGraphSignalOutcome::Evidence(sample.clone()),
+            HistoricalGraphSignalOutcome::Evidence(Box::new(sample.clone())),
             HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::PinnedExpired,
             }),
@@ -1349,7 +1349,9 @@ mod historical_graph_replay_contract_tests {
             .is_err()
         );
         assert!(
-            WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(sample))
+            WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(Box::new(
+                sample,
+            )))
                 .graph_signal()
                 .is_err()
         );

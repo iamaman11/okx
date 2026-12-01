@@ -165,7 +165,7 @@ fn replay_pinned_graph_at(
         Ok(value) => value,
         Err(_) => return historical_error(HistoricalGraphReason::Invalid),
     };
-    HistoricalGraphSignalOutcome::Evidence(HistoricalGraphSignalEvidence {
+    HistoricalGraphSignalOutcome::Evidence(Box::new(HistoricalGraphSignalEvidence {
         schema: HistoricalGraphSignalEvidence::SCHEMA.into(),
         mode: HistoricalGraphMode::HistoricalCounterfactual,
         source_availability: HistoricalSourceAvailability::PublicationTimeUnverified,
@@ -180,7 +180,7 @@ fn replay_pinned_graph_at(
         graph_sha256,
         source_sha256,
         rows,
-    })
+    }))
 }
 
 /// A separate deterministic clock makes the Research result reproducible in
