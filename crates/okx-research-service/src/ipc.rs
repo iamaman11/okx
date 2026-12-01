@@ -364,6 +364,7 @@ where
                                 ResearchCommand::Market { request, universe_page, resolved_instruments } => service.market(request, universe_page, resolved_instruments).await.map(WorkerReply::Product),
                                 ResearchCommand::EvaluateSignal { request } => service.evaluate_signal(request).await.map(WorkerReply::Signal),
                                 ResearchCommand::EvaluateGraphSignal { request } => service.evaluate_graph_signal(request).await.map(WorkerReply::GraphSignal),
+                                ResearchCommand::ReplayPinnedGraphSignal { request } => service.replay_pinned_graph_signal(request).await.map(WorkerReply::HistoricalGraphSignal),
                                 ResearchCommand::ProposeStrategySignal { request } => service.stage_strategy_signal(request).await.map(WorkerReply::StrategyProposal),
                                 ResearchCommand::PortfolioScenario { request } => portfolio_scenario_wire(&request).map(WorkerReply::Product),
                                 ResearchCommand::Capabilities => Ok(WorkerReply::Product(service.market_capabilities())),

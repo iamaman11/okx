@@ -1,5 +1,10 @@
 use futures_util::{SinkExt, StreamExt};
+use okx_research::{
+    ResearchArtifactStore,
+    strategy_registry::{Bar, ChunkedDataHash},
+};
 use okx_research_protocol::{analytics::MarketRequest, research_ipc::*};
+use okx_research_service::analytics::jobs::{Jobs, State};
 use sha2::{Digest, Sha256};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -348,7 +353,7 @@ async fn child_round_trip_source_and_eof_restart() {
         okx_research::canonical_sha256(&graph.spec).unwrap()
     );
 
-    let mut malformed = graph;
+    let mut malformed = graph.clone();
     malformed.schema = "okx.research.graph-signal-input/unknown".into();
     let invalid_id = RequestId::new("h6".into()).unwrap();
     send(
@@ -371,6 +376,142 @@ async fn child_round_trip_source_and_eof_restart() {
             ..
         } if id == invalid_id
     ));
+
+    // Historical replay deliberately uses the same Research process, verified
+    // local artifact store and graph kernel. No exchange source, Engine, Edge,
+    // new child process, integration-test target or CI job is involved.
+    let mut pinned_graph = graph;
+    pinned_graph.instrument = SignalInstrumentId::new("BTC-USDT".into()).unwrap();
+    for (index, bar) in pinned_graph.bars.iter_mut().enumerate() {
+        // A fixed historical epoch makes this witness deterministic regardless
+        // of the current UTC clock and never pretends that a live bar closed.
+        bar.time_ms = (index as u64 + 1) * 60_000;
+    }
+    let pinned_bars: Vec<Bar> = pinned_graph
+        .bars
+        .iter()
+        .map(|bar| Bar {
+            time: bar.time_ms,
+            open: bar.open.unwrap(),
+            high: bar.high.unwrap(),
+            low: bar.low.unwrap(),
+            close: bar.close.unwrap(),
+            volume: bar.volume.unwrap(),
+            funding_rate: None,
+        })
+        .collect();
+    let pinned_start = pinned_bars.first().unwrap().time;
+    let pinned_end = pinned_bars.last().unwrap().time + 60_000;
+    let mut dataset_hash = ChunkedDataHash::new(pinned_bars.len());
+    dataset_hash.update(&pinned_bars).unwrap();
+    let dataset_hash = dataset_hash.finish().unwrap();
+    let store = ResearchArtifactStore::at(&root);
+    let (page_sha, page_path) = store.publish_evidence(&pinned_bars).unwrap();
+    let manifest = serde_json::json!({
+        "schema":"okx.research.dataset/398.2",
+        "instrument":"BTC-USDT",
+        "timeframe_ms":60_000,
+        "start_ms":pinned_start,
+        "end_ms":pinned_end,
+        "bar_count":pinned_bars.len(),
+        "dataset_hash":dataset_hash,
+        "chunks":[page_sha.clone()],
+        "bar_time_basis":"utc_open_ms",
+        "volume_unit":"base_asset",
+        "source":{
+            "venue":"okx",
+            "kind":"confirmed_closed_candles",
+            "version":"okx.public.candles/v1",
+            "availability":"closed_bar_confirmed_publication_time_unverified"
+        },
+        "economic_basis":{
+            "product":"spot",
+            "instrument":"BTC-USDT",
+            "base_asset":"BTC",
+            "quote_currency":"USDT",
+            "quantity_unit":"base_asset",
+            "price_unit":"quote_currency_per_base_asset",
+            "reference_time_basis":"pair_name_only_no_reference_capture",
+            "replay_arithmetic":"f64_approximation",
+            "historical_rules_verified":false,
+            "historical_fees_verified":false
+        }
+    });
+    let (manifest_sha, _) = store.publish_evidence(&manifest).unwrap();
+    let replay = HistoricalGraphSignalRequest {
+        schema: HistoricalGraphSignalRequest::SCHEMA.into(),
+        strategy_id: pinned_graph.strategy_id.clone(),
+        strategy_version: pinned_graph.strategy_version.clone(),
+        instrument: pinned_graph.instrument.clone(),
+        timeframe_ms: pinned_graph.timeframe_ms,
+        start_ms: pinned_start,
+        end_ms: pinned_end,
+        dataset_artifact_id: ResearchSha256Ref::new(manifest_sha.clone()).unwrap(),
+        spec: pinned_graph.spec.clone(),
+    };
+    assert!(replay.valid());
+    let replay_id = RequestId::new("h7".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: replay_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::ReplayPinnedGraphSignal {
+                request: replay.clone(),
+            }),
+        },
+    )
+    .await;
+    let evidence = match receive(&mut output).await {
+        WorkerFrame::Response {
+            id,
+            result:
+                Ok(WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(evidence))),
+            ..
+        } if id == replay_id => evidence,
+        other => panic!("real Research pinned graph replay mismatch: {other:?}"),
+    };
+    assert_eq!(evidence.schema, HistoricalGraphSignalEvidence::SCHEMA);
+    assert_eq!(evidence.mode, HistoricalGraphMode::HistoricalCounterfactual);
+    assert_eq!(
+        evidence.source_availability,
+        HistoricalSourceAvailability::PublicationTimeUnverified
+    );
+    assert_eq!(evidence.dataset_artifact_id.as_str(), manifest_sha);
+    assert_eq!(evidence.dataset_hash.as_str(), dataset_hash);
+    assert_eq!(
+        format!("sha256:{}", evidence.graph_sha256.as_str()),
+        okx_research::canonical_sha256(&replay.spec).unwrap()
+    );
+    assert_eq!(
+        evidence.source_sha256.as_str(),
+        format!(
+            "{:x}",
+            Sha256::digest(pinned_graph.source_preimage().unwrap())
+        )
+    );
+    assert_eq!(evidence.rows.len(), pinned_bars.len());
+    assert!(matches!(
+        evidence.rows[0].outcome,
+        HistoricalGraphBarOutcome::Unknown(HistoricalGraphBarDiagnostic {
+            reason: HistoricalGraphBarReason::InsufficientWarmup
+        })
+    ));
+    assert_eq!(
+        evidence.rows.last().unwrap().bar_open_ms,
+        pinned_bars.last().unwrap().time
+    );
+    match evidence.rows.last().unwrap().outcome {
+        HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision {
+            signal_known: true,
+            action,
+        }) => assert_eq!(
+            serde_json::to_value(action).unwrap(),
+            fixture["expected"]["action"]
+        ),
+        other => panic!("last historical graph action mismatch: {other:?}"),
+    }
     drop(input);
     assert!(
         tokio::time::timeout(Duration::from_secs(10), child.wait())
@@ -379,7 +520,88 @@ async fn child_round_trip_source_and_eof_restart() {
             .unwrap()
             .success()
     );
-    let (mut child, input, _) = start(&root, &session, &scope).await;
+
+    // Test-only durable accepted catalog root: retain the exact dataset
+    // manifest through the *normal* Research catalog transitions after the
+    // first worker has exited and released its exclusive root lease. Startup
+    // orphan sweep must still run legitimately on the next worker; ad-hoc
+    // unreferenced evidence would otherwise be reclaimed as designed.
+    {
+        let jobs =
+            Jobs::open_existing_scoped(root.join("research-catalog.sqlite"), &scope).unwrap();
+        let (job, admitted, _) = jobs
+            .enqueue_semantic(
+                IdempotencyKey::new("ipc-pinned-graph-replay-fixture".into()).unwrap(),
+                manifest_sha.clone(),
+                manifest_sha.clone(),
+            )
+            .unwrap();
+        assert!(admitted);
+        assert!(
+            jobs.update(&job.id, State::Completed, Some(manifest_sha.clone()), None)
+                .unwrap()
+        );
+        jobs.pin(&job.id, true).unwrap();
+        let retained = jobs.get(&job.id).unwrap();
+        assert!(retained.pinned);
+        assert_eq!(retained.artifact.as_deref(), Some(manifest_sha.as_str()));
+    }
+    let (mut child, mut input, mut output) = start(&root, &session, &scope).await;
+    assert!(store.read_evidence(&manifest_sha).is_ok());
+    assert!(store.read_evidence(&page_sha).is_ok());
+    let restart_id = RequestId::new("h8".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: restart_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::ReplayPinnedGraphSignal {
+                request: replay.clone(),
+            }),
+        },
+    )
+    .await;
+    match receive(&mut output).await {
+        WorkerFrame::Response {
+            id,
+            result:
+                Ok(WorkerReply::HistoricalGraphSignal(HistoricalGraphSignalOutcome::Evidence(replayed))),
+            ..
+        } if id == restart_id => assert_eq!(
+            serde_json::to_vec(&replayed).unwrap(),
+            serde_json::to_vec(&evidence).unwrap(),
+            "same immutable manifest and graph must replay byte-identically after EOF restart"
+        ),
+        other => panic!("pinned replay after Research restart mismatch: {other:?}"),
+    }
+
+    // Content-addressed source must fail closed even when the manifest ID is
+    // unchanged. The native worker must not silently reuse the earlier result.
+    std::fs::write(page_path, b"tampered-immutable-source").unwrap();
+    let tampered_id = RequestId::new("h9".into()).unwrap();
+    send(
+        &mut input,
+        HostFrame::Request {
+            invocation: None,
+            id: tampered_id.clone(),
+            session: session.clone(),
+            command: Box::new(ResearchCommand::ReplayPinnedGraphSignal { request: replay }),
+        },
+    )
+    .await;
+    assert!(matches!(
+        receive(&mut output).await,
+        WorkerFrame::Response {
+            id,
+            result: Ok(WorkerReply::HistoricalGraphSignal(
+                HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                    reason: HistoricalGraphReason::Invalid
+                })
+            )),
+            ..
+        } if id == tampered_id
+    ));
     drop(input);
     assert!(
         tokio::time::timeout(Duration::from_secs(10), child.wait())
