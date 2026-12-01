@@ -1311,7 +1311,9 @@ mod tests {
 
     #[test]
     fn public_edge_frame_limit_remains_below_private_worker_ipc_limit() {
-        const { assert!(FRAME_LIMIT < okx_research_protocol::research_ipc::MAX_FRAME_BYTES); }
+        const {
+            assert!(FRAME_LIMIT < okx_research_protocol::research_ipc::MAX_FRAME_BYTES);
+        }
         assert_eq!(
             parse_frame(Message::Text("x".repeat(FRAME_LIMIT + 1).into())).unwrap_err(),
             "RESEARCH_EDGE_FRAME_OVERSIZED"
