@@ -595,9 +595,7 @@ mod tests {
             "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
         );
         assert_eq!(
-            ClosedGraphReplayStream::new(&recipe, 10_001)
-                .err()
-                .unwrap(),
+            ClosedGraphReplayStream::new(&recipe, 10_001).err().unwrap(),
             "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
         );
         let first = closed(1_000, Some(100.0));
@@ -613,9 +611,7 @@ mod tests {
             "graph_signal:CLOSED_BAR_NOT_MONOTONIC"
         );
         assert_eq!(
-            stream
-                .on_closed_bar(closed(0, Some(100.0)))
-                .unwrap_err(),
+            stream.on_closed_bar(closed(0, Some(100.0))).unwrap_err(),
             "graph_signal:INVALID_CLOSED_TIMESTAMP"
         );
         assert_eq!(
