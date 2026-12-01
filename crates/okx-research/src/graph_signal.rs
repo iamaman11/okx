@@ -29,6 +29,27 @@ pub struct ClosedGraphProjection {
     pub warmup_bars: usize,
 }
 
+/// A historical closed-bar prefix is either still warming up or has one
+/// descriptive Research decision. `Warmup` must not be interpreted as an
+/// observed Hold, a Flat target or permission to trade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedGraphReplayState {
+    Warmup,
+    Decision {
+        action: GraphAction,
+        signal_known: bool,
+    },
+}
+
+/// Native timestamp from the immutable source bar. For pinned datasets this
+/// denotes UTC candle *open*, not proven venue-publication or decision time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedGraphReplayRow {
+    pub bar_time_ms: i64,
+    pub observed_bars: usize,
+    pub state: ClosedGraphReplayState,
+}
+
 /// Pure deterministic Research projection of a bounded, ordered closed-bar
 /// snapshot. The same compiler and streaming evaluator drive full graph
 /// replay; no financial engine, stateful job, exchange send or SQL is involved.
@@ -37,6 +58,65 @@ pub fn project_graph_closed(
     spec: &GraphSignalSpec,
     bars: &[ClosedBar],
 ) -> Result<ClosedGraphProjection, String> {
+    validate_closed_bars(bars)?;
+    let (checked, mut stream) = compiled_graph_closed(spec, bars.len() as u64)?;
+    let mut latest = None;
+    for bar in bars {
+        latest = Some(stream.on_closed_bar(*bar)?);
+    }
+    let latest = latest.expect("nonempty closed-bar snapshot");
+    let signal_known = latest
+        .get(&checked.signal_step)
+        .and_then(|(signal, _)| *signal)
+        .is_some();
+    Ok(ClosedGraphProjection {
+        action: checked.target(&latest)?,
+        signal_known,
+        last_closed_ms: bars.last().expect("validated nonempty bars").timestamp_ms,
+        observed_bars: bars.len(),
+        warmup_bars: checked.warmup_bars(),
+    })
+}
+
+/// Evaluate every historical prefix with one compilation and one streaming
+/// pass. A prefix before the graph's causal warmup is typed Unknown/Warmup;
+/// once eligible, an absent signal still preserves the declared Hold/Flat
+/// policy with `signal_known=false`. No future bar is read for an earlier row.
+pub fn replay_graph_closed(
+    spec: &GraphSignalSpec,
+    bars: &[ClosedBar],
+) -> Result<Vec<ClosedGraphReplayRow>, String> {
+    validate_closed_bars(bars)?;
+    // Unlike a last-only projection, a historical replay may consist entirely
+    // of warmup rows. Compile the exact existing graph without demanding an
+    // eligible final decision; the stream still rejects unavailable sources.
+    let checked = CheckedGraphSignal::compile(spec.clone(), bars.len() as u64)?;
+    let mut stream = CausalGraphStream::new(checked.graph())?;
+    let mut rows = Vec::with_capacity(bars.len());
+    for (index, bar) in bars.iter().enumerate() {
+        let values = stream.on_closed_bar(*bar)?;
+        let state = if index + 1 < checked.warmup_bars() {
+            ClosedGraphReplayState::Warmup
+        } else {
+            let signal_known = values
+                .get(&checked.signal_step)
+                .and_then(|(signal, _)| *signal)
+                .is_some();
+            ClosedGraphReplayState::Decision {
+                action: checked.target(&values)?,
+                signal_known,
+            }
+        };
+        rows.push(ClosedGraphReplayRow {
+            bar_time_ms: bar.timestamp_ms,
+            observed_bars: index + 1,
+            state,
+        });
+    }
+    Ok(rows)
+}
+
+fn validate_closed_bars(bars: &[ClosedBar]) -> Result<(), String> {
     if bars.is_empty() || bars.len() > 10_000 {
         return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
     }
@@ -60,23 +140,7 @@ pub fn project_graph_closed(
             return Err("graph_signal:INVALID_CLOSED_OHLCV".into());
         }
     }
-    let (checked, mut stream) = compiled_graph_closed(spec, bars.len() as u64)?;
-    let mut latest = None;
-    for bar in bars {
-        latest = Some(stream.on_closed_bar(*bar)?);
-    }
-    let latest = latest.expect("nonempty closed-bar snapshot");
-    let signal_known = latest
-        .get(&checked.signal_step)
-        .and_then(|(signal, _)| *signal)
-        .is_some();
-    Ok(ClosedGraphProjection {
-        action: checked.target(&latest)?,
-        signal_known,
-        last_closed_ms: previous_ms,
-        observed_bars: bars.len(),
-        warmup_bars: checked.warmup_bars(),
-    })
+    Ok(())
 }
 
 impl CheckedGraphSignal {
@@ -353,6 +417,174 @@ mod tests {
         assert!(all.signal_known);
         assert_eq!(all.last_closed_ms, 3_000);
         assert_eq!(first, project_graph_closed(&spec(), &bars[..2]).unwrap());
+    }
+
+    #[test]
+    fn closed_replay_matches_each_eligible_prefix_projection() {
+        let bars = [
+            closed(1_000, Some(100.0)),
+            closed(2_000, Some(110.0)),
+            closed(3_000, Some(90.0)),
+            closed(4_000, Some(120.0)),
+            closed(5_000, Some(121.0)),
+        ];
+        let rows = replay_graph_closed(&spec(), &bars).unwrap();
+        assert_eq!(rows.len(), bars.len());
+        assert_eq!(rows[0].state, ClosedGraphReplayState::Warmup);
+        assert_eq!(rows[0].bar_time_ms, 1_000);
+        assert_eq!(rows[0].observed_bars, 1);
+        assert_eq!(
+            rows[1].state,
+            ClosedGraphReplayState::Decision {
+                action: GraphAction::SetTarget(GraphPosition::Long),
+                signal_known: true,
+            }
+        );
+        assert_eq!(
+            rows[2].state,
+            ClosedGraphReplayState::Decision {
+                action: GraphAction::SetTarget(GraphPosition::Flat),
+                signal_known: true,
+            }
+        );
+        for observed in 2..=bars.len() {
+            let prefix = project_graph_closed(&spec(), &bars[..observed]).unwrap();
+            let row = rows[observed - 1];
+            assert_eq!(row.bar_time_ms, prefix.last_closed_ms);
+            assert_eq!(row.observed_bars, prefix.observed_bars);
+            assert_eq!(
+                row.state,
+                ClosedGraphReplayState::Decision {
+                    action: prefix.action,
+                    signal_known: prefix.signal_known,
+                },
+                "prefix {observed}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_replay_is_causal_when_future_suffix_is_replaced() {
+        let bars = [
+            closed(1_000, Some(100.0)),
+            closed(2_000, Some(120.0)),
+            closed(3_000, Some(110.0)),
+            closed(4_000, Some(105.0)),
+            closed(5_000, Some(130.0)),
+            closed(6_000, Some(90.0)),
+        ];
+        let first = replay_graph_closed(&spec(), &bars).unwrap();
+        let mut changed_future = bars;
+        changed_future[4] = closed(5_000, Some(1.0));
+        changed_future[5] = closed(6_000, Some(1_000_000.0));
+        let second = replay_graph_closed(&spec(), &changed_future).unwrap();
+        assert_eq!(&first[..4], &second[..4]);
+        // A replay of exactly that prefix must also agree, independently of
+        // the longer invocation's total_bars compiler budget.
+        assert_eq!(
+            &first[..4],
+            replay_graph_closed(&spec(), &bars[..4]).unwrap().as_slice()
+        );
+        assert_ne!(first[4].state, second[4].state);
+    }
+
+    #[test]
+    fn closed_replay_distinguishes_warmup_and_missing_hold_from_explicit_flat() {
+        let bars = [
+            closed(1_000, Some(100.0)),
+            closed(2_000, None),
+            closed(3_000, Some(120.0)),
+            closed(4_000, None),
+        ];
+        let held = replay_graph_closed(&spec(), &bars).unwrap();
+        assert_eq!(held[0].state, ClosedGraphReplayState::Warmup);
+        for row in &held[1..] {
+            assert_eq!(
+                row.state,
+                ClosedGraphReplayState::Decision {
+                    action: GraphAction::Hold,
+                    signal_known: false,
+                }
+            );
+        }
+        let mut explicit_flat = spec();
+        explicit_flat.missing = MissingSignalPolicy::Flat;
+        let flattened = replay_graph_closed(&explicit_flat, &bars).unwrap();
+        assert_eq!(flattened[0].state, ClosedGraphReplayState::Warmup);
+        for row in &flattened[1..] {
+            assert_eq!(
+                row.state,
+                ClosedGraphReplayState::Decision {
+                    action: GraphAction::SetTarget(GraphPosition::Flat),
+                    signal_known: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn closed_replay_accepts_only_bounded_valid_snapshots_and_valid_graphs() {
+        assert_eq!(
+            replay_graph_closed(&spec(), &[]).unwrap_err(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        let single = [closed(1_000, Some(100.0))];
+        assert_eq!(
+            replay_graph_closed(&spec(), &single).unwrap(),
+            vec![ClosedGraphReplayRow {
+                bar_time_ms: 1_000,
+                observed_bars: 1,
+                state: ClosedGraphReplayState::Warmup,
+            }]
+        );
+        let bounded = (1..=10_000)
+            .map(|index| closed(i64::from(index) * 1_000, Some(100.0)))
+            .collect::<Vec<_>>();
+        assert_eq!(replay_graph_closed(&spec(), &bounded).unwrap().len(), 10_000);
+        let mut too_many = bounded;
+        too_many.push(closed(10_001_000, Some(100.0)));
+        assert_eq!(
+            replay_graph_closed(&spec(), &too_many).unwrap_err(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+
+        let valid = [closed(1_000, Some(100.0)), closed(2_000, Some(110.0))];
+        let mut duplicate = valid;
+        duplicate[1].timestamp_ms = 1_000;
+        assert_eq!(
+            replay_graph_closed(&spec(), &duplicate).unwrap_err(),
+            "graph_signal:CLOSED_BAR_NOT_MONOTONIC"
+        );
+        let mut invalid = valid;
+        invalid[0].timestamp_ms = 0;
+        assert_eq!(
+            replay_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_TIMESTAMP"
+        );
+        invalid = valid;
+        invalid[1].close = Some(f64::NAN);
+        assert_eq!(
+            replay_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_OHLCV"
+        );
+        invalid = valid;
+        invalid[1].volume = Some(-1.0);
+        assert_eq!(
+            replay_graph_closed(&spec(), &invalid).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_OHLCV"
+        );
+        let mut future_label = spec();
+        future_label.graph.steps.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"leak", "op":"forward_return_label", "input":"close",
+                "when":"buy", "period":2
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            replay_graph_closed(&future_label, &valid).unwrap_err(),
+            "graph_signal:FORWARD_LABEL_FORBIDDEN"
+        );
     }
 
     #[test]

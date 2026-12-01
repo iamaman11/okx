@@ -77,6 +77,34 @@ impl<'de> Deserialize<'de> for SignalSourceDigest {
         Self::new(String::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
+/// Content-addressed Research artifact identifier or canonical dataset hash.
+/// The `sha256:` prefix is part of the installed artifact-store identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ResearchSha256Ref(String);
+impl ResearchSha256Ref {
+    pub fn new(value: String) -> Result<Self, &'static str> {
+        let Some(hex) = value.strip_prefix("sha256:") else {
+            return Err("INVALID_RESEARCH_SHA256_REF");
+        };
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("INVALID_RESEARCH_SHA256_REF");
+        }
+        Ok(Self(value))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl<'de> Deserialize<'de> for ResearchSha256Ref {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::new(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
 /// Public research keys accept any nonempty UTF-8 string up to 128 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
@@ -119,6 +147,11 @@ pub enum ResearchCommand {
     /// Descriptive Research graph projection; never a trade-execution command.
     EvaluateGraphSignal {
         request: GraphSignalInput,
+    },
+    /// Full causal historical replay over one immutable pinned Research dataset.
+    /// Counterfactual diagnostics have no authority over Engine or trading.
+    ReplayPinnedGraphSignal {
+        request: HistoricalGraphSignalRequest,
     },
     PortfolioScenario {
         request: crate::analytics::PortfolioScenarioRequest,
@@ -284,6 +317,7 @@ pub enum WorkerReply {
     Signal(SignalDecision),
     StrategyProposal(Option<StrategySignalProposal>),
     GraphSignal(GraphSignalOutcome),
+    HistoricalGraphSignal(HistoricalGraphSignalOutcome),
     Draining(DrainStatus),
     Shutdown,
 }
@@ -387,38 +421,50 @@ impl GraphSignalInput {
     /// its IEEE-754 bit pattern in little-endian order. `None` is tagged and
     /// never conflated with 0.0. SHA-256 is applied by the Research producer.
     pub fn source_preimage(&self) -> Result<Vec<u8>, &'static str> {
-        if self.schema != Self::SCHEMA
-            || !(1_000..=Self::MAX_TIMEFRAME_MS).contains(&self.timeframe_ms)
-            || !(1..=Self::MAX_CLOSED_BARS).contains(&self.bars.len())
-            || !self.bars.iter().copied().all(GraphClosedBar::valid)
-            || !self
-                .bars
-                .windows(2)
-                .all(|pair| pair[0].time_ms < pair[1].time_ms)
-        {
+        if self.schema != Self::SCHEMA {
             return Err("INVALID_GRAPH_SOURCE");
         }
-        let mut bytes = Vec::with_capacity(96 * self.bars.len() + 128);
-        bytes.extend_from_slice(b"okx.research.graph-source/v1\0");
-        let instrument = self.instrument.as_str().as_bytes();
-        bytes.extend_from_slice(&(instrument.len() as u16).to_le_bytes());
-        bytes.extend_from_slice(instrument);
-        bytes.extend_from_slice(&self.timeframe_ms.to_le_bytes());
-        bytes.extend_from_slice(&(self.bars.len() as u32).to_le_bytes());
-        for bar in &self.bars {
-            bytes.extend_from_slice(&bar.time_ms.to_le_bytes());
-            for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
-                match value {
-                    Some(number) => {
-                        bytes.push(1);
-                        bytes.extend_from_slice(&number.to_bits().to_le_bytes());
-                    }
-                    None => bytes.push(0),
+        graph_source_preimage(&self.instrument, self.timeframe_ms, &self.bars)
+    }
+}
+
+/// Byte-for-byte identical graph-source fingerprint input without requiring
+/// a fabricated live availability timestamp for historical pinned candles.
+/// Research owns the SHA-256 hashing of this canonical byte sequence.
+pub fn graph_source_preimage(
+    instrument: &SignalInstrumentId,
+    timeframe_ms: u64,
+    bars: &[GraphClosedBar],
+) -> Result<Vec<u8>, &'static str> {
+    if !(1_000..=GraphSignalInput::MAX_TIMEFRAME_MS).contains(&timeframe_ms)
+        || !(1..=GraphSignalInput::MAX_CLOSED_BARS).contains(&bars.len())
+        || !bars.iter().copied().all(GraphClosedBar::valid)
+        || !bars
+            .windows(2)
+            .all(|pair| pair[0].time_ms < pair[1].time_ms)
+    {
+        return Err("INVALID_GRAPH_SOURCE");
+    }
+    let mut bytes = Vec::with_capacity(96 * bars.len() + 128);
+    bytes.extend_from_slice(b"okx.research.graph-source/v1\0");
+    let instrument = instrument.as_str().as_bytes();
+    bytes.extend_from_slice(&(instrument.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(instrument);
+    bytes.extend_from_slice(&timeframe_ms.to_le_bytes());
+    bytes.extend_from_slice(&(bars.len() as u32).to_le_bytes());
+    for bar in bars {
+        bytes.extend_from_slice(&bar.time_ms.to_le_bytes());
+        for value in [bar.open, bar.high, bar.low, bar.close, bar.volume] {
+            match value {
+                Some(number) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&number.to_bits().to_le_bytes());
                 }
+                None => bytes.push(0),
             }
         }
-        Ok(bytes)
     }
+    Ok(bytes)
 }
 
 /// Research-generated descriptive evidence, never authority to trade. SHA
@@ -493,6 +539,165 @@ pub enum GraphSignalOutcome {
     Proposal(GraphSignalProposal),
     Unknown(GraphSignalDiagnostic),
     Error(GraphSignalDiagnostic),
+}
+
+/// A bounded historical Research-only replay, not a live graph proposal. The
+/// exact artifact and range pin all input bars; no caller-provided cutoff can
+/// turn this into a look-ahead or live decision endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphSignalRequest {
+    pub schema: String,
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub dataset_artifact_id: ResearchSha256Ref,
+    pub spec: GraphSignalSpec,
+}
+impl HistoricalGraphSignalRequest {
+    pub const SCHEMA: &'static str = "okx.research.historical-graph-replay-input/v1";
+    pub const MAX_BARS: u64 = 10_000;
+
+    /// Verifies the bounded immutable input envelope; Research separately
+    /// validates the artifact manifest, source geometry and graph semantics.
+    pub fn valid(&self) -> bool {
+        self.schema == Self::SCHEMA
+            && matches!(
+                self.timeframe_ms,
+                60_000
+                    | 180_000
+                    | 300_000
+                    | 900_000
+                    | 1_800_000
+                    | 3_600_000
+                    | 14_400_000
+                    | 86_400_000
+            )
+            && self.start_ms < self.end_ms
+            && self.end_ms <= i64::MAX as u64
+            // The pinned manifest's typed bar_count gate reports BarsLimit
+            // BEFORE collecting pages; reject neither sparse nor >10k spans
+            // here, so its distinct diagnostic remains externally visible.
+            && self.spec.valid_structure()
+    }
+}
+
+/// This replay makes no claim that an historical candle was published by its
+/// nominal end; source publication latency has not been independently proven.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalSourceAvailability {
+    PublicationTimeUnverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalGraphMode {
+    HistoricalCounterfactual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalGraphBarReason {
+    InsufficientWarmup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphBarDiagnostic {
+    pub reason: HistoricalGraphBarReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphDecision {
+    /// False when a missing observation invokes the explicit Hold/Flat policy.
+    pub signal_known: bool,
+    pub action: GraphAction,
+}
+
+/// Warmup unknown is distinct from an actual, possibly policy-derived action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum HistoricalGraphBarOutcome {
+    Decision(HistoricalGraphDecision),
+    Unknown(HistoricalGraphBarDiagnostic),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphSignalRow {
+    /// Immutable candle OPEN (UTC). Not a claimed observation/arrival time.
+    pub bar_open_ms: u64,
+    /// Nominal exclusive candle end, without confirmed publication timestamp.
+    pub bar_end_exclusive_ms: u64,
+    pub outcome: HistoricalGraphBarOutcome,
+}
+
+/// Exact-content Research replay evidence: no wall clock, `produced_at_ms`,
+/// live availability assertion, financial identity or execution capability.
+/// Equal pinned source + graph version must yield equal serialized evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphSignalEvidence {
+    pub schema: String,
+    pub mode: HistoricalGraphMode,
+    pub source_availability: HistoricalSourceAvailability,
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub dataset_artifact_id: ResearchSha256Ref,
+    pub dataset_hash: ResearchSha256Ref,
+    pub graph_sha256: SignalSourceDigest,
+    pub source_sha256: SignalSourceDigest,
+    pub rows: Vec<HistoricalGraphSignalRow>,
+}
+impl HistoricalGraphSignalEvidence {
+    pub const SCHEMA: &'static str = "okx.research.historical-graph-replay/v1";
+}
+
+/// Stable diagnostic reasons, separate from row-level warmup and from any
+/// implication that a Research result can be admitted to Engine for trading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoricalGraphReason {
+    PinnedExpired,
+    Invalid,
+    Mismatch,
+    ResourceBusy,
+    BarsLimit,
+    InvalidGraph,
+    EvaluationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoricalGraphDiagnostic {
+    pub reason: HistoricalGraphReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum HistoricalGraphSignalOutcome {
+    Evidence(HistoricalGraphSignalEvidence),
+    Unknown(HistoricalGraphDiagnostic),
+    Error(HistoricalGraphDiagnostic),
 }
 
 impl SignalRequest {
@@ -637,6 +842,12 @@ impl WorkerReply {
     pub fn graph_signal(self) -> Result<GraphSignalOutcome, String> {
         match self {
             Self::GraphSignal(value) => Ok(value),
+            _ => Err("WORKER_REPLY_KIND_MISMATCH".into()),
+        }
+    }
+    pub fn historical_graph_signal(self) -> Result<HistoricalGraphSignalOutcome, String> {
+        match self {
+            Self::HistoricalGraphSignal(value) => Ok(value),
             _ => Err("WORKER_REPLY_KIND_MISMATCH".into()),
         }
     }
@@ -933,6 +1144,249 @@ mod graph_signal_contract_tests {
         assert!(serde_json::from_value::<GraphSignalOutcome>(malformed).is_err());
     }
 }
+
+#[cfg(test)]
+mod historical_graph_replay_contract_tests {
+    use super::*;
+    use crate::strategy_contract::{GRAPH_SIGNAL_VERSION, GraphPosition};
+
+    fn request() -> HistoricalGraphSignalRequest {
+        HistoricalGraphSignalRequest {
+            schema: HistoricalGraphSignalRequest::SCHEMA.into(),
+            strategy_id: SignalDefinitionId::new("research-historical-graph".into()).unwrap(),
+            strategy_version: SignalDefinitionVersion::new("1".into()).unwrap(),
+            instrument: SignalInstrumentId::new("BTC-USDT".into()).unwrap(),
+            timeframe_ms: 60_000,
+            start_ms: 0,
+            end_ms: 180_000,
+            dataset_artifact_id: ResearchSha256Ref::new(format!("sha256:{}", "a".repeat(64)))
+                .unwrap(),
+            spec: serde_json::from_value(serde_json::json!({
+                "version": GRAPH_SIGNAL_VERSION,
+                "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                        {"id":"return", "op":"returns_series", "input":"close"},
+                        {"id":"buy", "op":"greater_than", "input":"return", "threshold":0.0}
+                    ],
+                    "result_steps":["buy"]
+                },
+                "signal_step":"buy",
+                "target_if_true":1,
+                "target_if_false":0,
+                "missing":"hold"
+            }))
+            .unwrap(),
+        }
+    }
+
+    fn evidence(request: &HistoricalGraphSignalRequest) -> HistoricalGraphSignalEvidence {
+        HistoricalGraphSignalEvidence {
+            schema: HistoricalGraphSignalEvidence::SCHEMA.into(),
+            mode: HistoricalGraphMode::HistoricalCounterfactual,
+            source_availability: HistoricalSourceAvailability::PublicationTimeUnverified,
+            strategy_id: request.strategy_id.clone(),
+            strategy_version: request.strategy_version.clone(),
+            instrument: request.instrument.clone(),
+            timeframe_ms: request.timeframe_ms,
+            start_ms: request.start_ms,
+            end_ms: request.end_ms,
+            dataset_artifact_id: request.dataset_artifact_id.clone(),
+            dataset_hash: ResearchSha256Ref::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
+            graph_sha256: SignalSourceDigest::new("c".repeat(64)).unwrap(),
+            source_sha256: SignalSourceDigest::new("d".repeat(64)).unwrap(),
+            rows: vec![
+                HistoricalGraphSignalRow {
+                    bar_open_ms: 0,
+                    bar_end_exclusive_ms: 60_000,
+                    outcome: HistoricalGraphBarOutcome::Unknown(HistoricalGraphBarDiagnostic {
+                        reason: HistoricalGraphBarReason::InsufficientWarmup,
+                    }),
+                },
+                HistoricalGraphSignalRow {
+                    bar_open_ms: 60_000,
+                    bar_end_exclusive_ms: 120_000,
+                    outcome: HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision {
+                        signal_known: false,
+                        action: GraphAction::Hold,
+                    }),
+                },
+                HistoricalGraphSignalRow {
+                    bar_open_ms: 120_000,
+                    bar_end_exclusive_ms: 180_000,
+                    outcome: HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision {
+                        signal_known: true,
+                        action: GraphAction::SetTarget(GraphPosition::Flat),
+                    }),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn immutable_pinned_reference_and_request_are_strict_bounded_data_only() {
+        for invalid in [
+            "a".repeat(64),
+            format!("sha256:{}", "a".repeat(63)),
+            format!("SHA256:{}", "a".repeat(64)),
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+        ] {
+            assert!(ResearchSha256Ref::new(invalid.clone()).is_err());
+            assert!(serde_json::from_value::<ResearchSha256Ref>(serde_json::json!(invalid))
+                .is_err());
+        }
+        let initial = request();
+        assert!(initial.valid());
+        assert_eq!(
+            serde_json::from_slice::<HistoricalGraphSignalRequest>(
+                &serde_json::to_vec(&initial).unwrap()
+            )
+            .unwrap(),
+            initial
+        );
+        for forbidden in [
+            "available_at_ms",
+            "produced_at_ms",
+            "account",
+            "order",
+            "execution",
+            "observed_bars",
+        ] {
+            let mut wire = serde_json::to_value(&initial).unwrap();
+            wire[forbidden] = serde_json::json!(120_000);
+            assert!(serde_json::from_value::<HistoricalGraphSignalRequest>(wire).is_err());
+        }
+        let mut invalid = initial.clone();
+        invalid.schema = "okx.research.historical-graph-replay-input/v2".into();
+        assert!(!invalid.valid());
+        invalid = initial.clone();
+        invalid.end_ms = invalid.start_ms;
+        assert!(!invalid.valid());
+        invalid = initial.clone();
+        invalid.timeframe_ms = 61_000;
+        assert!(!invalid.valid());
+        invalid = initial.clone();
+        invalid.end_ms = 600_060_000;
+        assert!(invalid.valid()); // Loader must diagnose BarsLimit before materializing.
+        invalid = initial.clone();
+        invalid.end_ms = i64::MAX as u64 + 1;
+        assert!(!invalid.valid());
+        let wire = serde_json::to_value(ResearchCommand::ReplayPinnedGraphSignal {
+            request: initial,
+        })
+        .unwrap();
+        assert_eq!(wire["type"], "replay_pinned_graph_signal");
+        assert_eq!(
+            serde_json::from_value::<ResearchCommand>(wire)
+                .unwrap()
+                .lane(),
+            ResearchLane::Work
+        );
+    }
+
+    #[test]
+    fn historical_replay_outcomes_keep_warmup_hold_flat_and_faults_distinct() {
+        let req = request();
+        let sample = evidence(&req);
+        let outcomes = [
+            HistoricalGraphSignalOutcome::Evidence(sample.clone()),
+            HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::PinnedExpired,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::Invalid,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::Mismatch,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::ResourceBusy,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::BarsLimit,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::InvalidGraph,
+            }),
+            HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                reason: HistoricalGraphReason::EvaluationFailed,
+            }),
+        ];
+        for outcome in outcomes {
+            let reply = WorkerReply::HistoricalGraphSignal(outcome.clone());
+            let bytes = serde_json::to_vec(&reply).unwrap();
+            let decoded = serde_json::from_slice::<WorkerReply>(&bytes)
+                .unwrap()
+                .historical_graph_signal()
+                .unwrap();
+            assert_eq!(decoded, outcome);
+        }
+        let wire = serde_json::to_value(&sample).unwrap();
+        assert_eq!(wire["mode"], "historical_counterfactual");
+        assert_eq!(wire["source_availability"], "publication_time_unverified");
+        assert_eq!(wire["rows"][0]["outcome"]["kind"], "unknown");
+        assert_eq!(wire["rows"][1]["outcome"]["kind"], "decision");
+        assert_eq!(wire["rows"][1]["outcome"]["data"]["signal_known"], false);
+        assert_ne!(
+            wire["rows"][1]["outcome"]["data"]["action"],
+            wire["rows"][2]["outcome"]["data"]["action"]
+        );
+        for forbidden in ["available_at_ms", "produced_at_ms", "account", "order"] {
+            assert!(!wire.to_string().contains(forbidden));
+            let mut invalid = wire.clone();
+            invalid[forbidden] = serde_json::json!(120_000);
+            assert!(serde_json::from_value::<HistoricalGraphSignalEvidence>(invalid).is_err());
+        }
+        let mut invalid = wire;
+        invalid["rows"][0]["outcome"]["data"]["extra"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<HistoricalGraphSignalEvidence>(invalid).is_err());
+        assert!(WorkerReply::GraphSignal(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+            reason: GraphSignalReason::InsufficientWarmup,
+        }))
+        .historical_graph_signal()
+        .is_err());
+        assert!(WorkerReply::HistoricalGraphSignal(
+            HistoricalGraphSignalOutcome::Evidence(sample)
+        )
+        .graph_signal()
+        .is_err());
+    }
+
+    #[test]
+    fn canonical_graph_source_preimage_preserves_prior_live_contract() {
+        let initial = request();
+        let bars = (0..3)
+            .map(|index| GraphClosedBar {
+                time_ms: index * 60_000 + 60_000,
+                open: Some(100.0),
+                high: Some(120.0),
+                low: Some(90.0),
+                close: Some(110.0),
+                volume: Some(1.0),
+            })
+            .collect::<Vec<_>>();
+        let live = GraphSignalInput {
+            schema: GraphSignalInput::SCHEMA.into(),
+            strategy_id: initial.strategy_id.clone(),
+            strategy_version: initial.strategy_version.clone(),
+            instrument: initial.instrument.clone(),
+            timeframe_ms: initial.timeframe_ms,
+            available_at_ms: 240_000,
+            spec: initial.spec,
+            bars: bars.clone(),
+        };
+        assert_eq!(
+            live.source_preimage().unwrap(),
+            graph_source_preimage(&initial.instrument, initial.timeframe_ms, &bars).unwrap()
+        );
+        let mut invalid = bars;
+        invalid[1].time_ms = invalid[0].time_ms;
+        assert!(graph_source_preimage(&initial.instrument, initial.timeframe_ms, &invalid)
+            .is_err());
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PublicSourceRequest {

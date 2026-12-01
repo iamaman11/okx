@@ -207,11 +207,41 @@ pub(super) fn load_pinned_dataset(
     })
 }
 
+/// Historical graph replay accepts only a bounded, cryptographically verified
+/// SPOT snapshot. Reject the manifest bar count before loading any bar pages.
+/// The legacy pinned loader keeps its original limits and error contract.
+pub(super) fn load_pinned_graph_dataset(
+    store: &ResearchArtifactStore,
+    artifact_id: &str,
+    expected: &PinnedExpected<'_>,
+    max_bars: usize,
+) -> Result<PinnedDataset, String> {
+    if !(1..=10_000).contains(&max_bars) {
+        return Err("PINNED_GRAPH_BARS_LIMIT".into());
+    }
+    let (metadata, bars) =
+        checked_dataset_with_limit(store, artifact_id, expected, true, Some(max_bars))?;
+    Ok(PinnedDataset {
+        bars: Arc::new(bars.ok_or("PINNED_DATASET_INVALID")?),
+        metadata,
+    })
+}
+
 fn checked_dataset(
     store: &ResearchArtifactStore,
     artifact_id: &str,
     expected: &PinnedExpected<'_>,
     collect: bool,
+) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
+    checked_dataset_with_limit(store, artifact_id, expected, collect, None)
+}
+
+fn checked_dataset_with_limit(
+    store: &ResearchArtifactStore,
+    artifact_id: &str,
+    expected: &PinnedExpected<'_>,
+    collect: bool,
+    max_bars: Option<usize>,
 ) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
     let manifest: Value = read_artifact(store, artifact_id).map_err(pinned_error)?;
     if manifest["schema"] != DATASET_SCHEMA {
@@ -254,6 +284,9 @@ fn checked_dataset(
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
     let count = typed.bar_count;
+    if max_bars.is_some_and(|max| count > max) {
+        return Err("PINNED_GRAPH_BARS_LIMIT".into());
+    }
     if typed.chunks.is_empty() {
         return Err("PINNED_DATASET_INVALID".into());
     }
@@ -458,5 +491,69 @@ mod tests {
             verify_pinned_dataset(&store, &id, &expected()).unwrap_err(),
             "PINNED_DATASET_INVALID"
         );
+    }
+
+    #[test]
+    fn graph_loader_rejects_oversized_manifest_before_materializing_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ResearchArtifactStore::at(temp.path());
+        let bars = closed_bars();
+        // The page is intentionally unavailable. A missing-page read would be
+        // PINNED_DATASET_EXPIRED; the typed manifest cap must fire first.
+        let missing_page = format!("sha256:{}", "a".repeat(64));
+        let mut manifest = manifest_for(&bars, missing_page);
+        manifest["bar_count"] = json!(10_001);
+        let (id, _) = store.publish_evidence(&manifest).unwrap();
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &id, &expected(), 10_000).unwrap_err(),
+            "PINNED_GRAPH_BARS_LIMIT"
+        );
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &id, &expected(), 0).unwrap_err(),
+            "PINNED_GRAPH_BARS_LIMIT"
+        );
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &id, &expected(), 10_001).unwrap_err(),
+            "PINNED_GRAPH_BARS_LIMIT"
+        );
+    }
+
+    #[test]
+    fn graph_loader_preserves_spot_immutable_evidence_and_sha_verification() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ResearchArtifactStore::at(temp.path());
+        let bars = closed_bars();
+        let (chunk_id, chunk_path) = store.publish_evidence(&bars).unwrap();
+        let manifest = manifest_for(&bars, chunk_id.clone());
+        let (id, _) = store.publish_evidence(&manifest).unwrap();
+
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &id, &expected(), 2).unwrap_err(),
+            "PINNED_GRAPH_BARS_LIMIT"
+        );
+        let graph = load_pinned_graph_dataset(&store, &id, &expected(), 3).unwrap();
+        let original = load_pinned_dataset(&store, &id, &expected()).unwrap();
+        assert_eq!(graph.metadata.dataset_id, original.metadata.dataset_id);
+        assert_eq!(graph.metadata.dataset_hash, original.metadata.dataset_hash);
+        assert_eq!(graph.bars.len(), original.bars.len());
+        assert!(matches!(graph.metadata.mechanics, Mechanics::Spot));
+        assert_eq!(graph.metadata.economic_basis["product"], "spot");
+        assert_eq!(graph.bars[0].close, original.bars[0].close);
+
+        let mut swap_manifest = manifest_for(&bars, chunk_id);
+        swap_manifest["economic_basis"]["product"] = json!("swap");
+        let (swap_id, _) = store.publish_evidence(&swap_manifest).unwrap();
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &swap_id, &expected(), 3).unwrap_err(),
+            "PINNED_DATASET_UNVERIFIED"
+        );
+
+        std::fs::write(&chunk_path, b"tampered").unwrap();
+        assert_eq!(
+            load_pinned_graph_dataset(&store, &id, &expected(), 3).unwrap_err(),
+            "PINNED_DATASET_INVALID"
+        );
+        // Already verified in-memory rows stay immutable despite disk tampering.
+        assert_eq!(graph.bars[0].close, original.bars[0].close);
     }
 }

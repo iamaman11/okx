@@ -2,11 +2,18 @@
 //! nor its typed IPC result can claim a financial decision or send an order.
 //! The worker uses its existing bounded CPU executor; there is no new job
 //! table, transport, outbox, runtime owner, or Engine dependency.
-use super::AnalyticsService;
+use super::{
+    AnalyticsService,
+    pinned_dataset::{PinnedExpected, load_pinned_graph_dataset},
+};
 use okx_analysis::query_plan::ClosedBar;
 use okx_research_protocol::research_ipc::{
-    GraphSignalDiagnostic, GraphSignalInput, GraphSignalOutcome, GraphSignalProposal,
-    GraphSignalReason, SignalSourceDigest,
+    GraphClosedBar, GraphSignalDiagnostic, GraphSignalInput, GraphSignalOutcome, GraphSignalProposal,
+    GraphSignalReason, HistoricalGraphBarDiagnostic, HistoricalGraphBarOutcome,
+    HistoricalGraphBarReason, HistoricalGraphDecision, HistoricalGraphDiagnostic,
+    HistoricalGraphMode, HistoricalGraphReason, HistoricalGraphSignalEvidence,
+    HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest, HistoricalGraphSignalRow,
+    HistoricalSourceAvailability, ResearchSha256Ref, SignalSourceDigest, graph_source_preimage,
 };
 use sha2::{Digest, Sha256};
 
@@ -20,6 +27,154 @@ fn unknown(reason: GraphSignalReason) -> GraphSignalOutcome {
 
 fn error(reason: GraphSignalReason) -> GraphSignalOutcome {
     GraphSignalOutcome::Error(GraphSignalDiagnostic { reason })
+}
+
+fn historical_error(reason: HistoricalGraphReason) -> HistoricalGraphSignalOutcome {
+    HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic { reason })
+}
+
+fn historical_unknown(reason: HistoricalGraphReason) -> HistoricalGraphSignalOutcome {
+    HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic { reason })
+}
+
+/// A pinned artifact's identity, graph recipe, and ordered OHLCV bytes are the
+/// sole inputs to this historical projection. There is deliberately no clock,
+/// live availability timestamp, financial decision or network source here.
+fn replay_pinned_graph_at(
+    store: &okx_research::ResearchArtifactStore,
+    request: HistoricalGraphSignalRequest,
+) -> HistoricalGraphSignalOutcome {
+    if !request.spec.valid_structure() {
+        return historical_error(HistoricalGraphReason::InvalidGraph);
+    }
+    if !request.valid() {
+        return historical_error(HistoricalGraphReason::Invalid);
+    }
+    let expected = PinnedExpected {
+        instrument: request.instrument.as_str(),
+        timeframe_ms: request.timeframe_ms,
+        start_ms: request.start_ms,
+        end_ms: request.end_ms,
+    };
+    // The pinned loader authenticates the manifest, every page digest, the
+    // complete dataset hash, SPOT economic basis and contiguous UTC-open grid.
+    // Its 10k-bar cap is checked before any page vector is collected.
+    let dataset = match load_pinned_graph_dataset(
+        store,
+        request.dataset_artifact_id.as_str(),
+        &expected,
+        HistoricalGraphSignalRequest::MAX_BARS as usize,
+    ) {
+        Ok(dataset) => dataset,
+        Err(reason) => return match reason.as_str() {
+            "PINNED_DATASET_EXPIRED" => historical_unknown(HistoricalGraphReason::PinnedExpired),
+            "PINNED_DATASET_MISMATCH" => historical_error(HistoricalGraphReason::Mismatch),
+            "PINNED_GRAPH_BARS_LIMIT" => historical_error(HistoricalGraphReason::BarsLimit),
+            _ => historical_error(HistoricalGraphReason::Invalid),
+        },
+    };
+    let mut bars = Vec::with_capacity(dataset.bars.len());
+    let mut fingerprint_bars = Vec::with_capacity(dataset.bars.len());
+    for bar in dataset.bars.iter() {
+        let Ok(timestamp_ms) = i64::try_from(bar.time) else {
+            return historical_error(HistoricalGraphReason::Invalid);
+        };
+        if timestamp_ms <= 0 || bar.time.checked_add(request.timeframe_ms).is_none() {
+            return historical_error(HistoricalGraphReason::Invalid);
+        }
+        bars.push(ClosedBar {
+            timestamp_ms,
+            open: Some(bar.open),
+            high: Some(bar.high),
+            low: Some(bar.low),
+            close: Some(bar.close),
+            volume: Some(bar.volume),
+        });
+        fingerprint_bars.push(GraphClosedBar {
+            time_ms: bar.time,
+            open: Some(bar.open),
+            high: Some(bar.high),
+            low: Some(bar.low),
+            close: Some(bar.close),
+            volume: Some(bar.volume),
+        });
+    }
+    let preimage = match graph_source_preimage(
+        &request.instrument,
+        request.timeframe_ms,
+        &fingerprint_bars,
+    ) {
+        Ok(preimage) => preimage,
+        Err(_) => return historical_error(HistoricalGraphReason::Invalid),
+    };
+    let source_sha256 = match SignalSourceDigest::new(format!("{:x}", Sha256::digest(preimage))) {
+        Ok(digest) => digest,
+        Err(_) => return historical_error(HistoricalGraphReason::EvaluationFailed),
+    };
+    let graph_hash = match okx_research::canonical_sha256(&request.spec) {
+        Ok(hash) => hash,
+        Err(_) => return historical_error(HistoricalGraphReason::InvalidGraph),
+    };
+    let graph_sha256 = match graph_hash.strip_prefix("sha256:") {
+        Some(hash) => match SignalSourceDigest::new(hash.into()) {
+            Ok(digest) => digest,
+            Err(_) => return historical_error(HistoricalGraphReason::InvalidGraph),
+        },
+        None => return historical_error(HistoricalGraphReason::InvalidGraph),
+    };
+    // The graph compiler and causal stream are Research/Strategy Core-owned.
+    // One pass over all bars is O(N), never one compilation per prefix.
+    let projections = match okx_research::graph_signal::replay_graph_closed(&request.spec, &bars) {
+        Ok(projections) => projections,
+        Err(reason) if reason.contains("graph_signal:") || reason.contains("composition.") => {
+            return historical_error(HistoricalGraphReason::InvalidGraph);
+        }
+        Err(_) => return historical_error(HistoricalGraphReason::EvaluationFailed),
+    };
+    let mut rows = Vec::with_capacity(projections.len());
+    for projection in projections {
+        let Ok(open_ms) = u64::try_from(projection.bar_time_ms) else {
+            return historical_error(HistoricalGraphReason::EvaluationFailed);
+        };
+        let Some(end_ms) = open_ms.checked_add(request.timeframe_ms) else {
+            return historical_error(HistoricalGraphReason::EvaluationFailed);
+        };
+        let outcome = match projection.state {
+            okx_research::graph_signal::ClosedGraphReplayState::Warmup => {
+                HistoricalGraphBarOutcome::Unknown(HistoricalGraphBarDiagnostic {
+                    reason: HistoricalGraphBarReason::InsufficientWarmup,
+                })
+            }
+            okx_research::graph_signal::ClosedGraphReplayState::Decision { action, signal_known } => {
+                HistoricalGraphBarOutcome::Decision(HistoricalGraphDecision { action, signal_known })
+            }
+        };
+        rows.push(HistoricalGraphSignalRow {
+            bar_open_ms: open_ms,
+            bar_end_exclusive_ms: end_ms,
+            outcome,
+        });
+    }
+    let dataset_hash = match ResearchSha256Ref::new(dataset.metadata.dataset_hash) {
+        Ok(value) => value,
+        Err(_) => return historical_error(HistoricalGraphReason::Invalid),
+    };
+    HistoricalGraphSignalOutcome::Evidence(HistoricalGraphSignalEvidence {
+        schema: HistoricalGraphSignalEvidence::SCHEMA.into(),
+        mode: HistoricalGraphMode::HistoricalCounterfactual,
+        source_availability: HistoricalSourceAvailability::PublicationTimeUnverified,
+        strategy_id: request.strategy_id,
+        strategy_version: request.strategy_version,
+        instrument: request.instrument,
+        timeframe_ms: request.timeframe_ms,
+        start_ms: request.start_ms,
+        end_ms: request.end_ms,
+        dataset_artifact_id: request.dataset_artifact_id,
+        dataset_hash,
+        graph_sha256,
+        source_sha256,
+        rows,
+    })
 }
 
 /// A separate deterministic clock makes the Research result reproducible in
@@ -118,6 +273,28 @@ fn evaluate_graph_at(request: &GraphSignalInput, produced_at_ms: u64) -> GraphSi
 }
 
 impl AnalyticsService {
+    /// Full historical evidence from a bounded, independently verified pinned
+    /// SPOT dataset. Never emits a live proposal or sends to trading Engine.
+    pub async fn replay_pinned_graph_signal(
+        &self,
+        request: HistoricalGraphSignalRequest,
+    ) -> Result<HistoricalGraphSignalOutcome, String> {
+        let store = self.artifacts.clone();
+        let result = self
+            .cpu
+            .run(Default::default(), move |_| {
+                Ok(replay_pinned_graph_at(&store, request))
+            })
+            .await;
+        Ok(match result {
+            Ok(outcome) => outcome,
+            Err(reason) if reason == "CPU_QUEUE_FULL" => {
+                historical_unknown(HistoricalGraphReason::ResourceBusy)
+            }
+            Err(_) => historical_error(HistoricalGraphReason::EvaluationFailed),
+        })
+    }
+
     /// Evaluate only finalised caller-supplied candles; no source acquisition,
     /// account state, order sender, financial database or Engine involvement.
     pub async fn evaluate_graph_signal(
