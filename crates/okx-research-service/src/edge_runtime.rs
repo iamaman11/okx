@@ -954,7 +954,7 @@ async fn evaluate_captured_graph(
                 outcome = "proposal",
                 "Research captured graph completed"
             );
-            CapturedGraphSignalOutcome::Proposal(evidence)
+            CapturedGraphSignalOutcome::Proposal(Box::new(evidence))
         }
         GraphSignalOutcome::Unknown(diagnostic) => {
             tracing::info!(

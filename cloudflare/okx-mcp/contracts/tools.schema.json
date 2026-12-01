@@ -909,7 +909,7 @@
     },
     {
       "name": "research",
-      "description": "Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (up to 256 caller bars); evaluate_captured_graph_signal (up to 1000 closed bars from verified Research capture); writes: jobs/retention",
+      "description": "Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (256 caller bars max); evaluate_captured_graph_signal (1000 verified closed bars max); writes: jobs/retention",
       "inputSchema": {
         "properties": {
           "job_id": {

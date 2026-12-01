@@ -656,7 +656,7 @@ impl CapturedGraphSignalEvidence {
     deny_unknown_fields
 )]
 pub enum CapturedGraphSignalOutcome {
-    Proposal(CapturedGraphSignalEvidence),
+    Proposal(Box<CapturedGraphSignalEvidence>),
     Unknown(GraphSignalDiagnostic),
     Error(GraphSignalDiagnostic),
 }
@@ -1198,7 +1198,7 @@ mod graph_signal_contract_tests {
         };
         assert!(bound(&evidence));
 
-        let outcome = CapturedGraphSignalOutcome::Proposal(evidence.clone());
+        let outcome = CapturedGraphSignalOutcome::Proposal(Box::new(evidence.clone()));
         let wire = serde_json::to_value(&outcome).unwrap();
         assert_eq!(wire["kind"], "proposal");
         assert_eq!(wire["data"]["source_kind"], "verified_research_capture");

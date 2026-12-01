@@ -295,7 +295,7 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
  // Mixed Research actions: job creation and retention mutation share the
  // descriptor with harmless catalog/result reads. Never mark all as read-only.
- research:{description:'Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (up to 256 caller bars); evaluate_captured_graph_signal (up to 1000 closed bars from verified Research capture); writes: jobs/retention',readOnlyHint:false,destructiveHint:true},
+ research:{description:'Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (256 caller bars max); evaluate_captured_graph_signal (1000 verified closed bars max); writes: jobs/retention',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
