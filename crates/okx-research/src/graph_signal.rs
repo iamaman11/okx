@@ -3,13 +3,15 @@
 use okx_analysis::query_plan::{
     CausalGraphStream, CheckedComposition, CompositionValues, SeriesOp, SeriesSource, Unit,
 };
-pub use okx_analysis::query_plan::{GRAPH_SIGNAL_VERSION, GraphSignalSpec, MissingSignalPolicy};
+pub use okx_analysis::query_plan::{
+    GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy,
+};
 use std::collections::BTreeMap;
 
 pub struct CheckedGraphSignal {
     graph: CheckedComposition,
     signal_step: String,
-    targets: [i8; 2],
+    targets: [GraphPosition; 2],
     missing: MissingSignalPolicy,
     warmup_bars: usize,
 }
@@ -19,9 +21,14 @@ impl CheckedGraphSignal {
         if spec.version != GRAPH_SIGNAL_VERSION {
             return Err("graph_signal.version:UNSUPPORTED".into());
         }
-        if !(-1..=1).contains(&spec.target_if_true) || !(-1..=1).contains(&spec.target_if_false) {
-            return Err("graph_signal:INVALID_TARGET_POSITION".into());
-        }
+        // Validate the legacy v1 numeric recipe once, then carry only closed
+        // target variants through the streaming decision and replay owners.
+        let targets = [
+            GraphPosition::try_from(spec.target_if_false)
+                .map_err(|_| "graph_signal:INVALID_TARGET_POSITION")?,
+            GraphPosition::try_from(spec.target_if_true)
+                .map_err(|_| "graph_signal:INVALID_TARGET_POSITION")?,
+        ];
         // A future-return label is an outcome, not a causal decision input.
         // Reject even an unused label so a strategy cannot hide leakage in
         // its declared fingerprint or later change result_steps to activate it.
@@ -49,7 +56,7 @@ impl CheckedGraphSignal {
         Ok(CheckedGraphSignal {
             graph: checked,
             signal_step: spec.signal_step,
-            targets: [spec.target_if_false, spec.target_if_true],
+            targets,
             missing: spec.missing,
             warmup_bars,
         })
@@ -207,9 +214,10 @@ impl CheckedGraphSignal {
     }
 
     /// Pure interpretation of a previously validated closed-bar projection.
-    /// None means hold: callers must not manufacture a trade from missing data.
+    /// Hold is an explicit no-order decision: missing data must not fabricate
+    /// an executable Flat target unless the recipe opts in to that policy.
     /// The replay executor still owns money, next-open fills, costs and risk.
-    pub fn target(&self, values: &CompositionValues) -> Result<Option<i8>, String> {
+    pub fn target(&self, values: &CompositionValues) -> Result<GraphAction, String> {
         let (signal, unit) = values
             .get(&self.signal_step)
             .ok_or("graph_signal:PROJECTION_MISSING")?;
@@ -217,11 +225,11 @@ impl CheckedGraphSignal {
             return Err("graph_signal:PROJECTION_UNIT_MISMATCH".into());
         }
         match signal {
-            Some(0.0) => Ok(Some(self.targets[0])),
-            Some(1.0) => Ok(Some(self.targets[1])),
+            Some(0.0) => Ok(GraphAction::SetTarget(self.targets[0])),
+            Some(1.0) => Ok(GraphAction::SetTarget(self.targets[1])),
             None => Ok(match self.missing {
-                MissingSignalPolicy::Hold => None,
-                MissingSignalPolicy::Flat => Some(0),
+                MissingSignalPolicy::Hold => GraphAction::Hold,
+                MissingSignalPolicy::Flat => GraphAction::SetTarget(GraphPosition::Flat),
             }),
             _ => Err("graph_signal:INVALID_BOOLEAN_OBSERVATION".into()),
         }
@@ -257,16 +265,22 @@ mod tests {
         let graph = CheckedGraphSignal::compile(spec(), 6).unwrap();
         let mut prices = vec![100.0, 110.0, 90.0, 100.0, 90.0, 120.0];
         let past = graph.graph().evaluate_at(&prices, 2);
-        assert_eq!(graph.target(&past).unwrap(), Some(0));
+        assert_eq!(
+            graph.target(&past).unwrap(),
+            GraphAction::SetTarget(GraphPosition::Flat)
+        );
         let latest = graph.graph().evaluate_at(&prices, 5);
-        assert_eq!(graph.target(&latest).unwrap(), Some(1));
+        assert_eq!(
+            graph.target(&latest).unwrap(),
+            GraphAction::SetTarget(GraphPosition::Long)
+        );
         prices[3..].fill(1_000_000.0);
         assert_eq!(past, graph.graph().evaluate_at(&prices, 2));
         assert_eq!(
             graph
                 .target(&graph.graph().evaluate_at(&prices, 0))
                 .unwrap(),
-            None
+            GraphAction::Hold
         );
     }
 
@@ -305,7 +319,7 @@ mod tests {
     fn missing_is_not_a_trade_unless_explicit_flat_policy_is_recorded() {
         let hold = CheckedGraphSignal::compile(spec(), 3).unwrap();
         let unknown = hold.graph().evaluate_at(&[100.0, 101.0, 102.0], 0);
-        assert_eq!(hold.target(&unknown).unwrap(), None);
+        assert_eq!(hold.target(&unknown).unwrap(), GraphAction::Hold);
         let mut flatten = spec();
         flatten.missing = MissingSignalPolicy::Flat;
         assert_eq!(
@@ -313,13 +327,40 @@ mod tests {
                 .unwrap()
                 .target(&unknown)
                 .unwrap(),
-            Some(0)
+            GraphAction::SetTarget(GraphPosition::Flat)
         );
         let mut wrong = unknown.clone();
         wrong.insert("buy".into(), (Some(0.5), Unit::Boolean));
         assert_eq!(
             hold.target(&wrong).unwrap_err(),
             "graph_signal:INVALID_BOOLEAN_OBSERVATION"
+        );
+
+        // An unknown observation is a typed Hold (not a zero target);
+        // unprojected and wrong-unit observations are errors, never Hold.
+        let mut missing_projection = unknown.clone();
+        missing_projection.remove("buy");
+        assert_eq!(
+            hold.target(&missing_projection).unwrap_err(),
+            "graph_signal:PROJECTION_MISSING"
+        );
+        let mut wrong_unit = unknown;
+        wrong_unit.insert("buy".into(), (Some(1.0), Unit::Price));
+        assert_eq!(
+            hold.target(&wrong_unit).unwrap_err(),
+            "graph_signal:PROJECTION_UNIT_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn graph_negative_target_is_closed_short_not_undocumented_number() {
+        let mut short = spec();
+        short.target_if_true = -1;
+        let graph = CheckedGraphSignal::compile(short, 4).unwrap();
+        let rising = graph.graph().evaluate_at(&[100.0, 110.0, 90.0, 100.0], 3);
+        assert_eq!(
+            graph.target(&rising).unwrap(),
+            GraphAction::SetTarget(GraphPosition::Short)
         );
     }
 

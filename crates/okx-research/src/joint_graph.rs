@@ -10,8 +10,8 @@
 use crate::graph_signal::{GraphSignalSpec, MissingSignalPolicy, compiled_graph_closed};
 use okx_analysis::{
     query_plan::{
-        ClosedBar, ClosedJoinCoverage, ClosedJoinGap, ClosedJoinPolicy, ClosedSeries, SeriesOp,
-        boolean_gate, join_closed_series,
+        ClosedBar, ClosedJoinCoverage, ClosedJoinGap, ClosedJoinPolicy, ClosedSeries, GraphAction,
+        SeriesOp, boolean_gate, join_closed_series,
     },
     time_series::ClosedRange,
 };
@@ -65,7 +65,10 @@ fn native_boolean_signals(
         let signal = if index + 1 < checked.warmup_bars() {
             None
         } else {
-            checked.target(&values)?.map(f64::from)
+            match checked.target(&values)? {
+                GraphAction::Hold => None,
+                GraphAction::SetTarget(target) => Some(f64::from(i8::from(target))),
+            }
         };
         signals.push(signal);
     }

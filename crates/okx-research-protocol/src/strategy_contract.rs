@@ -99,6 +99,49 @@ pub const GRAPH_FRAGMENT_VERSION: &str = "okx.graph-fragment/v1";
 pub const MAX_GRAPH_GRID_VARIANTS: usize = 100;
 pub const MAX_GRAPH_GRID_OVERRIDES: usize = 8;
 
+/// A graph decision is an instruction about a target position, not an order.
+/// Keep Hold distinct from an explicit Flat target: replay costs differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphPosition {
+    Flat,
+    Long,
+    Short,
+}
+
+impl TryFrom<i8> for GraphPosition {
+    type Error = &'static str;
+
+    fn try_from(value: i8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Flat),
+            1 => Ok(Self::Long),
+            -1 => Ok(Self::Short),
+            _ => Err("graph_signal:INVALID_TARGET_POSITION"),
+        }
+    }
+}
+
+impl From<GraphPosition> for i8 {
+    fn from(value: GraphPosition) -> Self {
+        match value {
+            GraphPosition::Flat => 0,
+            GraphPosition::Long => 1,
+            GraphPosition::Short => -1,
+        }
+    }
+}
+
+/// Research-owned causal action. Missing data can mean Hold, but Flat is an
+/// actual target that changes the position at the next eligible bar open.
+/// This new optional decision wire does not change GraphSignalSpec v1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", content = "position", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphAction {
+    Hold,
+    SetTarget(GraphPosition),
+}
+
 /// Research-only, versioned recipe for interpreting a causal graph as a
 /// desired position. The graph compiler and executor remain in their existing
 /// owners; the protocol contains data and bounded structural checks only.
@@ -468,6 +511,56 @@ impl SeriesOp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_actions_preserve_hold_vs_flat_as_closed_operation_owned_wire() {
+        for (action, wire) in [
+            (GraphAction::Hold, serde_json::json!({"action":"hold"})),
+            (
+                GraphAction::SetTarget(GraphPosition::Flat),
+                serde_json::json!({"action":"set_target","position":"flat"}),
+            ),
+            (
+                GraphAction::SetTarget(GraphPosition::Long),
+                serde_json::json!({"action":"set_target","position":"long"}),
+            ),
+            (
+                GraphAction::SetTarget(GraphPosition::Short),
+                serde_json::json!({"action":"set_target","position":"short"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(action).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<GraphAction>(wire).unwrap(), action);
+        }
+        assert_ne!(GraphAction::Hold, GraphAction::SetTarget(GraphPosition::Flat));
+    }
+
+    #[test]
+    fn graph_positions_reject_unknown_numeric_targets_and_action_variants() {
+        for (value, position) in [
+            (-1, GraphPosition::Short),
+            (0, GraphPosition::Flat),
+            (1, GraphPosition::Long),
+        ] {
+            assert_eq!(GraphPosition::try_from(value), Ok(position));
+            assert_eq!(i8::from(position), value);
+        }
+        for invalid in [i8::MIN, -2, 2, i8::MAX] {
+            assert_eq!(
+                GraphPosition::try_from(invalid),
+                Err("graph_signal:INVALID_TARGET_POSITION")
+            );
+        }
+        for invalid in [
+            serde_json::json!({"action":"unknown"}),
+            serde_json::json!({"action":"set_target","position":"unknown"}),
+            serde_json::json!({"action":"set_target"}),
+            serde_json::json!({"action":"set_target","position":2}),
+            serde_json::json!({"action":"hold","unexpected":true}),
+        ] {
+            assert!(serde_json::from_value::<GraphAction>(invalid).is_err());
+        }
+    }
 
     #[test]
     fn legacy_wire_remains_unchanged_without_linking_math() {
