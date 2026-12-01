@@ -3,11 +3,52 @@
 use super::*;
 use okx_trade_execution::finance_snapshot::{backup_stopped_finance, restore_stopped_finance};
 
+// A restored account can spend time reopening its original SQL owner while the
+// separately connected public reference becomes stale. Refresh that reference
+// only through a finite, real instruments-channel frame parsed by production
+// PublicWsCoordinator. Neither its contents nor its generation may change.
+async fn publish_original_instrument_reference(
+    socket: &RecordedWsConnector,
+    public: &okx_market_runtime::PublicWsHandle,
+) {
+    let before = public
+        .instrument_rules(super::filled_fixture::INSTRUMENT)
+        .await
+        .unwrap();
+    socket.send_public_frame(
+        json!({
+            "arg":{"channel":"instruments","instType":"SWAP"},
+            "data":[{"instType":"SWAP","instId":"BTC-USDT-SWAP",
+                "instFamily":"BTC-USDT","uly":"BTC-USDT","state":"live",
+                "ruleType":"normal","settleCcy":"USDT","tickSz":"0.1",
+                "lotSz":"0.01","minSz":"0.01","maxLmtSz":"1000",
+                "maxMktSz":"1000","ctType":"linear","ctVal":"0.01",
+                "ctValCcy":"BTC","groupId":"4","lever":"20"}]
+        })
+        .to_string(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let current = public
+                .instrument_rules(super::filled_fixture::INSTRUMENT)
+                .await
+                .unwrap();
+            if current.source_received_at != before.source_received_at {
+                assert_eq!(current.reference_generation, before.reference_generation);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("finite original instruments frame must be parsed");
+}
+
 #[tokio::test]
 async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until_storage_reconciled()
  {
     let mut original = fixture().await;
-    let (market_stop, market_task, _socket, public) =
+    let (market_stop, market_task, socket, public) =
         super::filled_fixture::opened_market(&mut original).await;
     let original_identity = original
         .owner
@@ -160,6 +201,7 @@ async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until
         .market_boundary
         .market_updates_expected
         .store(32, std::sync::atomic::Ordering::SeqCst);
+    publish_original_instrument_reference(&socket, &public).await;
     restored
         .market_boundary
         .publish_market_observation(Instant::now() + Duration::from_secs(3))
@@ -182,6 +224,7 @@ async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until
                 answer = &mut execution => break answer,
                 _ = venue_quotes.tick(), if extra_quotes < 24 => {
                     extra_quotes += 1;
+                    publish_original_instrument_reference(&socket, &public).await;
                     restored.market_boundary
                         .publish_market_observation(Instant::now() + Duration::from_secs(3))
                         .await;
