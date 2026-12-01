@@ -50,6 +50,91 @@ pub struct ClosedGraphReplayRow {
     pub state: ClosedGraphReplayState,
 }
 
+/// A single, bounded Research-only interpretation of an immutable sequence
+/// of finalised candles. One checked graph and one Strategy Core stream own
+/// every action, independently of whether bars are supplied at once, one at
+/// a time, or reconstructed from the same historical prefix after restart.
+/// This object has no clock, source acquisition, database or trading effects.
+pub struct ClosedGraphReplayStream {
+    checked: CheckedGraphSignal,
+    stream: CausalGraphStream,
+    declared_bars: usize,
+}
+
+impl ClosedGraphReplayStream {
+    pub fn new(spec: &GraphSignalSpec, declared_bars: usize) -> Result<Self, String> {
+        if !(1..=10_000).contains(&declared_bars) {
+            return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
+        }
+        // The same versioned graph, causal-source and future-label checks as
+        // batch replay are performed once, not for each incoming prefix.
+        let checked = CheckedGraphSignal::compile(spec.clone(), declared_bars as u64)?;
+        let stream = CausalGraphStream::new(checked.graph())?;
+        Ok(Self {
+            checked,
+            stream,
+            declared_bars,
+        })
+    }
+
+    /// Validate before invoking Strategy Core so an invalid, duplicate or
+    /// out-of-order input cannot consume a bar or advance any rolling window.
+    pub fn on_closed_bar(&mut self, bar: ClosedBar) -> Result<ClosedGraphReplayRow, String> {
+        let observed_bars = self.processed_bars();
+        if observed_bars >= self.declared_bars {
+            return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
+        }
+        validate_one_closed_bar(bar, self.stream.last_timestamp_ms())?;
+        let values = self.stream.on_closed_bar(bar)?;
+        let state = if observed_bars + 1 < self.checked.warmup_bars() {
+            ClosedGraphReplayState::Warmup
+        } else {
+            let signal_known = values
+                .get(&self.checked.signal_step)
+                .and_then(|(signal, _)| *signal)
+                .is_some();
+            ClosedGraphReplayState::Decision {
+                action: self.checked.target(&values)?,
+                signal_known,
+            }
+        };
+        Ok(ClosedGraphReplayRow {
+            bar_time_ms: bar.timestamp_ms,
+            observed_bars: observed_bars + 1,
+            state,
+        })
+    }
+
+    /// No serialized mutable graph state and no second durable owner: a
+    /// verified, immutable prefix reconstructs the same bounded kernel in
+    /// O(prefix length). Future bars then advance this instance normally.
+    pub fn restore_from_history(
+        spec: &GraphSignalSpec,
+        declared_bars: usize,
+        history: &[ClosedBar],
+    ) -> Result<Self, String> {
+        if history.len() > declared_bars {
+            return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
+        }
+        if !history.is_empty() {
+            validate_closed_bars(history)?;
+        }
+        let mut replay = Self::new(spec, declared_bars)?;
+        for &bar in history {
+            replay.on_closed_bar(bar)?;
+        }
+        Ok(replay)
+    }
+
+    pub fn processed_bars(&self) -> usize {
+        usize::try_from(self.stream.processed_bars()).expect("validated replay bar bound")
+    }
+
+    pub fn operation_count(&self) -> u64 {
+        self.stream.operation_count()
+    }
+}
+
 /// Pure deterministic Research projection of a bounded, ordered closed-bar
 /// snapshot. The same compiler and streaming evaluator drive full graph
 /// replay; no financial engine, stateful job, exchange send or SQL is involved.
@@ -87,31 +172,12 @@ pub fn replay_graph_closed(
     bars: &[ClosedBar],
 ) -> Result<Vec<ClosedGraphReplayRow>, String> {
     validate_closed_bars(bars)?;
-    // Unlike a last-only projection, a historical replay may consist entirely
-    // of warmup rows. Compile the exact existing graph without demanding an
-    // eligible final decision; the stream still rejects unavailable sources.
-    let checked = CheckedGraphSignal::compile(spec.clone(), bars.len() as u64)?;
-    let mut stream = CausalGraphStream::new(checked.graph())?;
+    // Both historical IPC batch replay and caller-owned incremental replay
+    // use exactly one per-bar action interpreter, with no business JSON hop.
+    let mut stream = ClosedGraphReplayStream::new(spec, bars.len())?;
     let mut rows = Vec::with_capacity(bars.len());
-    for (index, bar) in bars.iter().enumerate() {
-        let values = stream.on_closed_bar(*bar)?;
-        let state = if index + 1 < checked.warmup_bars() {
-            ClosedGraphReplayState::Warmup
-        } else {
-            let signal_known = values
-                .get(&checked.signal_step)
-                .and_then(|(signal, _)| *signal)
-                .is_some();
-            ClosedGraphReplayState::Decision {
-                action: checked.target(&values)?,
-                signal_known,
-            }
-        };
-        rows.push(ClosedGraphReplayRow {
-            bar_time_ms: bar.timestamp_ms,
-            observed_bars: index + 1,
-            state,
-        });
+    for &bar in bars {
+        rows.push(stream.on_closed_bar(bar)?);
     }
     Ok(rows)
 }
@@ -120,25 +186,30 @@ fn validate_closed_bars(bars: &[ClosedBar]) -> Result<(), String> {
     if bars.is_empty() || bars.len() > 10_000 {
         return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
     }
-    let mut previous_ms = 0;
+    let mut previous_ms = None;
     for bar in bars {
-        if bar.timestamp_ms <= 0 {
-            return Err("graph_signal:INVALID_CLOSED_TIMESTAMP".into());
-        }
-        if bar.timestamp_ms <= previous_ms {
-            return Err("graph_signal:CLOSED_BAR_NOT_MONOTONIC".into());
-        }
-        previous_ms = bar.timestamp_ms;
-        if [bar.open, bar.high, bar.low, bar.close]
-            .into_iter()
-            .flatten()
-            .any(|value| !value.is_finite() || value <= 0.0)
-            || bar
-                .volume
-                .is_some_and(|volume| !volume.is_finite() || volume < 0.0)
-        {
-            return Err("graph_signal:INVALID_CLOSED_OHLCV".into());
-        }
+        validate_one_closed_bar(*bar, previous_ms)?;
+        previous_ms = Some(bar.timestamp_ms);
+    }
+    Ok(())
+}
+
+fn validate_one_closed_bar(bar: ClosedBar, previous_ms: Option<i64>) -> Result<(), String> {
+    if bar.timestamp_ms <= 0 {
+        return Err("graph_signal:INVALID_CLOSED_TIMESTAMP".into());
+    }
+    if previous_ms.is_some_and(|previous| bar.timestamp_ms <= previous) {
+        return Err("graph_signal:CLOSED_BAR_NOT_MONOTONIC".into());
+    }
+    if [bar.open, bar.high, bar.low, bar.close]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_finite() || value <= 0.0)
+        || bar
+            .volume
+            .is_some_and(|volume| !volume.is_finite() || volume < 0.0)
+    {
+        return Err("graph_signal:INVALID_CLOSED_OHLCV".into());
     }
     Ok(())
 }
@@ -461,6 +532,138 @@ mod tests {
                 "prefix {observed}"
             );
         }
+    }
+
+    #[test]
+    fn closed_stream_batch_prefix_and_restored_suffix_are_identical() {
+        let bars = [
+            closed(1_000, Some(100.0)),
+            closed(2_000, Some(110.0)),
+            closed(3_000, None),
+            closed(4_000, Some(95.0)),
+            closed(5_000, Some(105.0)),
+            closed(6_000, None),
+        ];
+        for missing in [MissingSignalPolicy::Hold, MissingSignalPolicy::Flat] {
+            let mut recipe = spec();
+            recipe.missing = missing;
+            let batch = replay_graph_closed(&recipe, &bars).unwrap();
+            let mut stream = ClosedGraphReplayStream::new(&recipe, bars.len()).unwrap();
+            let stepwise = bars
+                .iter()
+                .map(|&bar| stream.on_closed_bar(bar).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(stepwise, batch);
+            assert_eq!(stream.processed_bars(), bars.len());
+            assert_eq!(
+                stream.operation_count(),
+                bars.len() as u64 * recipe.graph.steps.len() as u64
+            );
+
+            let split = 3;
+            let mut restarted =
+                ClosedGraphReplayStream::restore_from_history(&recipe, bars.len(), &bars[..split])
+                    .unwrap();
+            assert_eq!(restarted.processed_bars(), split);
+            let resumed = bars[split..]
+                .iter()
+                .map(|&bar| restarted.on_closed_bar(bar).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(resumed.as_slice(), &batch[split..]);
+            assert_eq!(restarted.operation_count(), stream.operation_count());
+            for index in 2..=bars.len() {
+                let expected = project_graph_closed(&recipe, &bars[..index]).unwrap();
+                let actual = batch[index - 1];
+                assert_eq!(actual.observed_bars, expected.observed_bars);
+                assert_eq!(actual.bar_time_ms, expected.last_closed_ms);
+                assert_eq!(
+                    actual.state,
+                    ClosedGraphReplayState::Decision {
+                        action: expected.action,
+                        signal_known: expected.signal_known,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closed_stream_rejected_bars_do_not_mutate_state_and_work_is_linear() {
+        let recipe = spec();
+        assert_eq!(
+            ClosedGraphReplayStream::new(&recipe, 0).err().unwrap(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        assert_eq!(
+            ClosedGraphReplayStream::new(&recipe, 10_001).err().unwrap(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        let first = closed(1_000, Some(100.0));
+        let second = closed(2_000, Some(110.0));
+        let mut stream = ClosedGraphReplayStream::new(&recipe, 2).unwrap();
+        assert_eq!(
+            stream.on_closed_bar(first).unwrap().state,
+            ClosedGraphReplayState::Warmup
+        );
+        let checkpoint = stream.operation_count();
+        assert_eq!(
+            stream.on_closed_bar(first).unwrap_err(),
+            "graph_signal:CLOSED_BAR_NOT_MONOTONIC"
+        );
+        assert_eq!(
+            stream.on_closed_bar(closed(0, Some(100.0))).unwrap_err(),
+            "graph_signal:INVALID_CLOSED_TIMESTAMP"
+        );
+        assert_eq!(
+            stream
+                .on_closed_bar(closed(2_000, Some(f64::NAN)))
+                .unwrap_err(),
+            "graph_signal:INVALID_CLOSED_OHLCV"
+        );
+        assert_eq!(stream.processed_bars(), 1);
+        assert_eq!(stream.operation_count(), checkpoint);
+        assert_eq!(
+            stream.on_closed_bar(second).unwrap().state,
+            ClosedGraphReplayState::Decision {
+                action: GraphAction::SetTarget(GraphPosition::Long),
+                signal_known: true,
+            }
+        );
+        assert_eq!(
+            stream
+                .on_closed_bar(closed(3_000, Some(120.0)))
+                .unwrap_err(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        assert_eq!(stream.processed_bars(), 2);
+        assert_eq!(
+            ClosedGraphReplayStream::restore_from_history(&recipe, 1, &[first, second])
+                .err()
+                .unwrap(),
+            "graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE"
+        );
+        assert_eq!(
+            ClosedGraphReplayStream::restore_from_history(&recipe, 2, &[])
+                .unwrap()
+                .processed_bars(),
+            0
+        );
+
+        let mut observed = Vec::new();
+        for length in [1_000, 2_000, 4_000, 10_000] {
+            let mut kernel = ClosedGraphReplayStream::new(&recipe, 10_000).unwrap();
+            for index in 1..=length {
+                kernel
+                    .on_closed_bar(closed(i64::from(index), Some(100.0)))
+                    .unwrap();
+            }
+            let operations = kernel.operation_count();
+            assert_eq!(operations, length as u64 * recipe.graph.steps.len() as u64);
+            observed.push(operations);
+        }
+        assert_eq!(observed[1], 2 * observed[0]);
+        assert_eq!(observed[2], 2 * observed[1]);
+        assert_eq!(observed[3], 10 * observed[0]);
     }
 
     #[test]
