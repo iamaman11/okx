@@ -2,18 +2,24 @@
 //! no account store, exchange credentials, execution trait or Engine client.
 //! Market views use bounded public WS and HTTP observations; analytic jobs use public GETs.
 use crate::{
-    analytics::AnalyticsService, independent_source::IndependentOkxPublicSource,
-    ipc::portfolio_scenario_wire, producer::Producer, public_catalog, public_microstructure,
-    public_overview, public_ws, source_api::PublicSourceClient,
+    analytics::{AnalyticsService, CapturedGraphRequest},
+    independent_source::IndependentOkxPublicSource,
+    ipc::portfolio_scenario_wire,
+    producer::Producer,
+    public_catalog, public_microstructure, public_overview, public_ws,
+    source_api::PublicSourceClient,
 };
 use futures_util::{SinkExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use okx_research_protocol::{
+    analytics::{ResearchCapabilitySection, ResearchRequest},
     edge::{
         AGENT_RESPONSE_SCHEMA_V1, AgentFailure, AgentResponse, AgentResponseStatus, DataQuality,
         FRAME_LIMIT, IncomingFrame, OutgoingFrame, PRODUCT_CONTRACT, ResearchCommand, SCHEMA,
     },
     research_ipc::{
-        GraphSignalOutcome, GraphSignalReason, InvocationId, ResearchLane, ResearchScope,
+        CapturedGraphSignalEvidence, CapturedGraphSignalOutcome, CapturedGraphSignalRequest,
+        CapturedGraphSourceKind, GraphSignalOutcome, GraphSignalReason, InvocationId, ResearchLane,
+        ResearchScope, SignalSourceDigest,
     },
 };
 use std::{
@@ -525,13 +531,19 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                             let public_data = public_data.clone();
                             let graph_signal =
                                 matches!(&command, ResearchCommand::EvaluateGraphSignal(_));
+                            let captured_graph_signal =
+                                matches!(&command, ResearchCommand::EvaluateCapturedGraphSignal(_));
                             requests.push(Box::pin(async move {
+                                // Multi-page verified capture shares the existing Research work
+                                // deadline, including public GET admission, HTTP, and CPU queue.
                                 let result = tokio::time::timeout(
                                     REQUEST_DEADLINE,
                                     dispatch_with_invocation(&executor, &public_data, &id, command)
                                 ).await.unwrap_or_else(|_| Err("RESEARCH_REQUEST_TIMEOUT".into()));
                                 let response = if graph_signal {
                                     response_for_graph_signal(&id, result)
+                                } else if captured_graph_signal {
+                                    response_for_captured_graph_signal(&id, result)
                                 } else {
                                     response_for(&id, result)
                                 };
@@ -567,7 +579,22 @@ async fn dispatch(
     match command {
         ResearchCommand::Market(request) => service.market_standalone(request, public_data).await,
         ResearchCommand::MarketCapabilities => Ok(service.market_capabilities()),
-        ResearchCommand::Research(request) => service.research(request).await,
+        ResearchCommand::Research(request) => {
+            let overview = matches!(
+                &request,
+                ResearchRequest::Capabilities {
+                    section: Some(ResearchCapabilitySection::Overview)
+                }
+            );
+            let mut result = service.research(request).await?;
+            if overview {
+                result["synchronous_reads"] = captured_graph_capability();
+            }
+            Ok(result)
+        }
+        ResearchCommand::EvaluateCapturedGraphSignal(request) => {
+            evaluate_captured_graph(service, request).await
+        }
         ResearchCommand::EvaluateGraphSignal(request) => {
             let origin = crate::invocation::current();
             let request_id = origin
@@ -871,6 +898,110 @@ fn validate_graph_signal_binding(
     Ok(())
 }
 
+fn captured_graph_capability() -> serde_json::Value {
+    serde_json::json!({
+        "evaluate_captured_graph_signal": {
+            "request_schema": CapturedGraphSignalRequest::SCHEMA,
+            "evidence_schema": CapturedGraphSignalEvidence::SCHEMA,
+            "source_kind": CapturedGraphSourceKind::VerifiedResearchCapture,
+            "available_at": "research_capture",
+            "first_venue_publication_verified": false,
+            "limit": {"min": 1, "max": CapturedGraphSignalRequest::MAX_CLOSED_BARS},
+            "timeframes_ms": CapturedGraphSignalRequest::TIMEFRAMES_MS,
+            "window": {"up_to_100": "bounded_recent_capture_closed_bars",
+                       "above_100": "complete_contiguous_closed_window"},
+            "trading_authority": false,
+        }
+    })
+}
+
+async fn evaluate_captured_graph(
+    service: &AnalyticsService,
+    request: CapturedGraphSignalRequest,
+) -> Result<serde_json::Value, String> {
+    let admitted_at_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    let input = CapturedGraphRequest {
+        strategy_id: request.strategy_id.clone(),
+        strategy_version: request.strategy_version.clone(),
+        instrument: request.instrument.clone(),
+        timeframe_ms: request.timeframe_ms,
+        limit: request.limit,
+        spec: request.spec.clone(),
+    };
+    let origin = crate::invocation::current();
+    let request_id = origin
+        .as_ref()
+        .map(InvocationId::as_str)
+        .unwrap_or("unscoped");
+    let outcome = match service.evaluate_captured_graph_signal(input).await? {
+        GraphSignalOutcome::Proposal(proposal) => {
+            let evidence = CapturedGraphSignalEvidence {
+                schema: CapturedGraphSignalEvidence::SCHEMA.into(),
+                source_kind: CapturedGraphSourceKind::VerifiedResearchCapture,
+                proposal,
+            };
+            if let Err(code) = validate_captured_graph_binding(&request, &evidence, admitted_at_ms)
+            {
+                tracing::warn!(
+                    request_id,
+                    reason_code = code,
+                    "Research captured graph evidence mismatch"
+                );
+                return Err(code.into());
+            }
+            tracing::info!(
+                request_id,
+                outcome = "proposal",
+                "Research captured graph completed"
+            );
+            CapturedGraphSignalOutcome::Proposal(evidence)
+        }
+        GraphSignalOutcome::Unknown(diagnostic) => {
+            tracing::info!(
+                request_id,
+                outcome = "unknown",
+                reason_code = graph_signal_reason_code(diagnostic.reason),
+                "Research captured graph unknown"
+            );
+            CapturedGraphSignalOutcome::Unknown(diagnostic)
+        }
+        GraphSignalOutcome::Error(diagnostic) => {
+            tracing::warn!(
+                request_id,
+                outcome = "error",
+                reason_code = graph_signal_reason_code(diagnostic.reason),
+                "Research captured graph failed"
+            );
+            CapturedGraphSignalOutcome::Error(diagnostic)
+        }
+    };
+    serde_json::to_value(outcome)
+        .map_err(|_| "RESEARCH_CAPTURED_GRAPH_RESULT_SERIALIZE_FAILED".into())
+}
+
+fn validate_captured_graph_binding(
+    request: &CapturedGraphSignalRequest,
+    evidence: &CapturedGraphSignalEvidence,
+    admitted_at_ms: u64,
+) -> Result<(), &'static str> {
+    const MISMATCH: &str = "RESEARCH_CAPTURED_GRAPH_BINDING_MISMATCH";
+    let graph_hash = okx_research::canonical_sha256(&request.spec).map_err(|_| MISMATCH)?;
+    let expected =
+        SignalSourceDigest::new(graph_hash.strip_prefix("sha256:").ok_or(MISMATCH)?.into())
+            .map_err(|_| MISMATCH)?;
+    let now_ms = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    if !evidence.matches_request(request, &expected, admitted_at_ms, now_ms)
+        || evidence
+            .proposal
+            .produced_at_ms
+            .saturating_sub(admitted_at_ms)
+            > REQUEST_DEADLINE.as_millis() as u64
+    {
+        return Err(MISMATCH);
+    }
+    Ok(())
+}
+
 fn graph_signal_reason_code(reason: GraphSignalReason) -> &'static str {
     match reason {
         GraphSignalReason::InsufficientWarmup => "GRAPH_SIGNAL_INSUFFICIENT_WARMUP",
@@ -899,6 +1030,24 @@ fn response_for_graph_signal(id: &str, result: Result<serde_json::Value, String>
             }
             _ => false,
         }
+    });
+    let mut response = response_for(id, result);
+    if unresolved {
+        response.quality = DataQuality::Degraded;
+    }
+    response
+}
+
+fn response_for_captured_graph_signal(
+    id: &str,
+    result: Result<serde_json::Value, String>,
+) -> AgentResponse {
+    let unresolved = result.as_ref().ok().is_some_and(|value| {
+        value.get("kind").and_then(serde_json::Value::as_str) != Some("proposal")
+            || value
+                .pointer("/data/proposal/signal_known")
+                .and_then(serde_json::Value::as_bool)
+                != Some(true)
     });
     let mut response = response_for(id, result);
     if unresolved {
@@ -1630,3 +1779,7 @@ mod transport_tests;
 #[cfg(test)]
 #[path = "edge_runtime/standalone_mcp_tests.rs"]
 mod standalone_mcp_tests;
+
+#[cfg(test)]
+#[path = "edge_runtime/captured_graph_tests.rs"]
+mod captured_graph_tests;

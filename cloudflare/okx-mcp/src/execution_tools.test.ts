@@ -1,8 +1,8 @@
-import {ACTION_SCHEMAS,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
-for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario','evaluate_graph_signal']){
+for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario','evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
  const op={type,request:{action:'capabilities'}};
  fail(isResearchNativeOperation(op)&&executionProfilePermitsOperation('research',op),`Research owner admits ${type}`);
 }
@@ -50,6 +50,11 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.spec={version:'okx.graph-signal/v1',graph:{version:'okx.market.composition/v1',
    steps:[{id:'above',op:'greater_than',input:'close',threshold:100}],result_steps:['above']},
    signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
+ }
+ if(tool==='research'&&good.action===EVALUATE_CAPTURED_GRAPH_SIGNAL){
+  good.instrument='BTC-USDT-SWAP';
+  good.limit=1000;
+  good.spec=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive.spec;
  }
  if(tool==='research'&&good.action==='graph_grid'){
   good.instruments=['ETH-USDT'];good.timeframe_ms=60000;good.start_ms=0;good.end_ms=6000000;
@@ -1647,7 +1652,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-01.409',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-01.410',
  'P1 discovery extension requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
@@ -1705,6 +1710,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
       [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
        (['spec','bars'].includes(field)&&branch.properties.action.const==='evaluate_graph_signal')||
+       (field==='spec'&&branch.properties.action.const===EVALUATE_CAPTURED_GRAPH_SIGNAL)||
        (field==='results'&&branch.properties.action.const==='compare_results')||
        (field==='sources'&&branch.properties.action.const==='graph_grid_oos_multi_period_robustness')||
        (['anchor','targets'].includes(field)&&branch.properties.action.const==='graph_grid_anchor_transfer')?
@@ -1958,3 +1964,31 @@ for(const bad of invalidGraphSignalReads)
 payloadFixtures.push({tool:'research',action:'evaluate_graph_signal_strict',positive:graphSignalRead,
  negative:invalidGraphSignalReads});
 console.log('research_evaluate_graph_signal_strict_read_only PASS');
+
+const capturedRead=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_GRAPH_SIGNAL)!.positive;
+const {action:_captureAction,...captureRequest}=capturedRead;
+fail(validCapturedGraphSignalRequest(captureRequest)&&!validCapturedGraphSignalRequest(capturedRead),
+ 'captured Research owner receives exactly the read DTO without MCP discriminator');
+fail(!isExecutionMutation('research',EVALUATE_CAPTURED_GRAPH_SIGNAL)&&!isExecutionMutation(EVALUATE_CAPTURED_GRAPH_SIGNAL),
+ 'captured graph is a read at both MCP and native admission');
+const invalidCapturedReads=[
+ {...capturedRead,schema:'okx.research.graph-signal-input/v1'},
+ {...capturedRead,strategy_version:''},
+ {...capturedRead,instrument:'btc-usdt'},
+ {...capturedRead,timeframe_ms:1000},
+ {...capturedRead,limit:0},
+ {...capturedRead,limit:1001},
+ {...capturedRead,limit:1.5},
+ {...capturedRead,bars:[graphBarPositive]},
+ {...capturedRead,available_at_ms:120000},
+ {...capturedRead,account:'account_forbidden'},
+ {...capturedRead,idempotency_key:'command_0001'},
+ {...capturedRead,spec:{...capturedRead.spec,hidden:true}},
+ {...capturedRead,spec:{...capturedRead.spec,signal_step:'missing'}},
+ {...capturedRead,spec:invalidGraphSignalReads.at(-1)!.spec},
+];
+for(const bad of invalidCapturedReads)
+ fail(!validTool('research',bad),'captured graph rejects unknown fields, caller evidence, malformed scope and noncausal graphs');
+payloadFixtures.push({tool:'research',action:EVALUATE_CAPTURED_GRAPH_SIGNAL+'_strict',positive:capturedRead,
+ negative:invalidCapturedReads});
+console.log('research_evaluate_captured_graph_signal_strict_read_only PASS');

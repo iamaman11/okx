@@ -1,5 +1,6 @@
 import {RuntimeSession} from "./runtime_session.js";
-import {FRAME_SCHEMA,MAX_BODY_BYTES} from "./shared.js";
+import {CAPTURED_GRAPH_RESPONSE_DEADLINE_MS,FRAME_SCHEMA,MAX_BODY_BYTES,RESPONSE_DEADLINE_MS} from "./shared.js";
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL} from "./execution_tools.js";
 import {mcpApi} from "./mcp.js";
 import {initial,account} from "./account_governance.test.js";
 function check(v:boolean,label:string){if(!v)throw Error(label);}
@@ -199,6 +200,7 @@ for(const event of ["close","error"] as const){
   runtimeProfile:"research" as const,credentialOwner:"research" as const,
   generation:researchGeneration,sessionId:"research_public_only_88"};
  const sent:any[]=[];
+ const responseDeadlines:number[]=[];
  let owner:any;
  let connected=true;
  const ws={deserializeAttachment:()=>({...researchAttachment}),close:()=>{},send:(text:string)=>{
@@ -210,8 +212,10 @@ for(const event of ["close","error"] as const){
     const id=frame.request.request_id;
     owner.resolvePending(`ack:${id}`,researchGeneration,{});
     owner.resolvePending(`response:${id}`,researchGeneration,{
-     schema:"okx.agent.response/v1",request_id:id,status:"completed",quality:"FRESH",warnings:[],
-     result:frame.request.operation.type==='evaluate_graph_signal'
+     schema:"okx.agent.response/v1",request_id:id,status:"completed",
+     quality:frame.request.operation.type===EVALUATE_CAPTURED_GRAPH_SIGNAL?'DEGRADED':'FRESH',warnings:[],
+     generated_at:new Date().toISOString(),result_schema:'okx.product/v1',failure:null,
+     result:['evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL].includes(frame.request.operation.type)
       ?{kind:'unknown',data:{reason:'insufficient_warmup'}}
       :{source:"independent-public-fixture",operation:frame.request.operation.type},
     });
@@ -220,6 +224,11 @@ for(const event of ["close","error"] as const){
  }};
  owner=new RuntimeSession({storage:{get:async()=>{throw Error("Research loaded financial governance");}},
   getWebSockets:()=>connected?[ws]:[]} as any,{} as any);
+ const originalWait=owner.waitFor.bind(owner);
+ owner.waitFor=(key:string,generation:number,timeout:number)=>{
+  if(key.startsWith('response:'))responseDeadlines.push(timeout);
+  return originalWait(key,generation,timeout);
+ };
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:(url:string,init?:RequestInit)=>owner.fetch(new Request(url,init))})}};
  const cases:[string,any,string][]=[
   ["instruments",{asset:"BTC",settle_currency:"USDT"},"find_instruments"],
@@ -259,15 +268,32 @@ for(const event of ["close","error"] as const){
   !('action'in sent[4].request.operation.request)&&
   JSON.stringify(sent[4].request.operation.request)===JSON.stringify((({action,...rest})=>rest)(graphSignalArgs)),
   'Research graph DTO remains exact and has no action selector on native Edge');
- check(sent.length===5&&sent.every(f=>f.type==="request"&&
+ const capturedGraphRequest={schema:'okx.research.captured-graph-signal-request/v1',
+  strategy_id:graphSignalArgs.strategy_id,strategy_version:graphSignalArgs.strategy_version,
+  instrument:graphSignalArgs.instrument,timeframe_ms:graphSignalArgs.timeframe_ms,
+  limit:1000,spec:graphSignalArgs.spec};
+ const callCaptured=async()=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+  body:JSON.stringify({jsonrpc:'2.0',id:90,method:'tools/call',
+   params:{name:'research',arguments:{action:EVALUATE_CAPTURED_GRAPH_SIGNAL,...capturedGraphRequest}}})}),env,
+  {auth:{scope:['mcp:use']}})).json() as any;
+ const capturedResult=await callCaptured();
+ check(!capturedResult.error&&capturedResult.result?.structuredContent?.status==='partial'&&
+  capturedResult.result.structuredContent.data?.kind==='unknown'&&
+  sent[5]?.request.operation.type===EVALUATE_CAPTURED_GRAPH_SIGNAL&&
+  JSON.stringify(sent[5].request.operation.request)===JSON.stringify(capturedGraphRequest),
+  'captured graph crosses MCP -> DO -> Research-only WSS with exact typed read request');
+ check(responseDeadlines.slice(0,5).every(ms=>ms===RESPONSE_DEADLINE_MS)&&
+  responseDeadlines[5]===CAPTURED_GRAPH_RESPONSE_DEADLINE_MS&&responseDeadlines.length===6,
+  'captured graph receives the bounded native Work response budget without changing existing reads');
+ check(sent.length===6&&sent.every(f=>f.type==="request"&&
    !('operator_governance' in f)&&!('target_owner' in f.request)&&
    !('account' in f.request)&&Object.keys(f.request).sort().join(",")==="operation,request_id,schema"),
-  "all five native frames omit Engine credentials, account and owner metadata");
+  "all six native frames omit Engine credentials, account and owner metadata");
  check(sent.slice(0,4).map(f=>f.request.operation.type).join(",")===cases.map(c=>c[2]).join(","),
   "four market operations have exact public Research route order");
  // Defend the DO even when a caller bypasses the public MCP schema. No
  // financial account selector or forged owner hint may reach Research WSS.
- for(const type of [...cases.map(c=>c[2]),'evaluate_graph_signal']){
+ for(const type of [...cases.map(c=>c[2]),'evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
   const operation={type};
   for(const invalid of [
    {target_owner:"engine"},
@@ -286,7 +312,15 @@ for(const event of ["close","error"] as const){
   operation:{type:'evaluate_graph_signal',request:{...graphSignalArgs,account:'finance_account'}}});
  check(nestedFinance.status==='FAILED'&&nestedFinance.reason==='RESEARCH_OPERATION_FORBIDDEN',
   'nested account in graph signal cannot reach Research native socket');
- check(sent.length===5,"forged owner/account selection cannot reach WSS");
+ for(const injected of [{available_at_ms:120000},{bars:graphSignalArgs.bars},
+  {action:'record_decision'},{account:'finance_account'},{operator_governance:{}}]){
+  const invalid:any=await owner.dispatch({schema:'okx.agent.request/v1',
+   request_id:'forbidden_captured_graph_injected_field',target_owner:'research',
+   operation:{type:EVALUATE_CAPTURED_GRAPH_SIGNAL,request:{...capturedGraphRequest,...injected}}});
+  check(invalid.status==='FAILED'&&['INVALID_REQUEST','RESEARCH_OPERATION_FORBIDDEN'].includes(invalid.reason),
+   'forged captured graph fields cannot pass typed DO admission');
+ }
+ check(sent.length===6,"forged owner/account selection cannot reach WSS");
  const researchStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1&owner=research"))).json();
  const engineStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1"))).json();
  check(researchStatus.status==="PASS"&&researchStatus.owner==="research"&&
@@ -298,7 +332,11 @@ for(const event of ["close","error"] as const){
   check(result.status==="failed"&&result.reason_code==="RESEARCH_RUNTIME_OFFLINE"&&
    result.retryable===true,`market.${action} offline must fail closed without Engine fallback`);
  }
- check(sent.length===5,"offline public calls must not dispatch to a stale Research socket");
+ const offlineCapture=(await callCaptured()).result?.structuredContent;
+ check(offlineCapture?.status==='failed'&&offlineCapture.reason_code==='RESEARCH_RUNTIME_OFFLINE'&&
+  offlineCapture.scope==='research'&&offlineCapture.data===null,
+  'captured graph fails closed when the Research socket is offline');
+ check(sent.length===6,"offline public calls must not dispatch to a stale Research socket");
 }
 
 // Windows CONTROL is the sole owner of native binary installation evidence.

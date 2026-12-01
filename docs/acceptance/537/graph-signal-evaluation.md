@@ -8,12 +8,15 @@ from an installed Windows Research binary and authenticated deployed Edge.
 | Action | Code | Strict schema | Installed | Live | Negative |
 | --- | --- | --- | --- | --- | --- |
 | `research.evaluate_graph_signal` | Y | S (local only) | — | — | S (local only) |
+| `research.evaluate_captured_graph_signal` | Y | — | — | — | — |
 
 `Y` means the typed source action and its dedicated native route are present.
 `S (local only)` means the strict-schema/negative fixture roster passed with
 Node.js 26.13.1 on 2026-12-01; it does **not** claim a successful GitHub Ready
 run, installed binary, deployed Worker or production call. The Ready CI and
 later physical evidence must update this record independently.
+The captured action row records the source contract. Test execution and
+physical acceptance for that action require their own evidence.
 
 ## Ownership and scope
 
@@ -55,3 +58,67 @@ later physical evidence must update this record independently.
 
 The contract does not establish historical venue availability, causal alpha,
 profitability, financial-admission safety or readiness to trade.
+
+## Verified Research capture
+
+The authenticated `research.evaluate_captured_graph_signal` action uses the
+existing typed Research owner route. Its
+`okx.research.captured-graph-signal-request/v1` request contains `schema`,
+`strategy_id`, `strategy_version`, `instrument`, `timeframe_ms`, `limit`
+and the typed graph `spec`. Edge maps the action to
+`operation.type = evaluate_captured_graph_signal`. Research obtains the
+candles and acquisition time. The legacy action evaluates caller-supplied
+candles and observation time under its existing contract.
+
+The limit is 1–1,000. Supported timeframes are 1m, 3m, 5m, 15m, 30m, 1h,
+4h and 1D UTC. Up to 100 requested candles use one native queued public
+GET, which can return a shorter closed window. Above 100, Research obtains
+the exact requested closed count or reports unavailability. The evaluator
+checks each page's HTTP delivery receipt and independently parses its captured
+body, verifies compatible overlapping rows and forward progress through the
+history, and requires a contiguous window of confirmed candles. A forming
+newest row can be excluded. Older unconfirmed rows and gaps fail the window.
+
+The existing Research Work lane gives capture and evaluation an 80-second
+processing budget. A window can require up to 12 pages. Each page uses the
+existing five-second native GET admission and five-second transfer bounds, so
+backpressure can exhaust the processing budget before a full window arrives.
+The Edge response deadline for this action also allows for the existing ACK
+and native write bounds.
+
+The `proposal` outcome carries
+`okx.research.captured-graph-signal-evidence/v1`,
+`source_kind = verified_research_capture`, and the typed graph proposal.
+The graph SHA-256 binds the canonical graph spec. The source SHA-256 binds
+the normalized graph input candles and their instrument/timeframe scope.
+`last_closed_ms` is the UTC open timestamp of the last confirmed candle
+in the window. Its nominal end must be at or before `available_at_ms`, the
+latest Research acquisition clock for the capture. `produced_at_ms` records
+the Research evaluation clock. The receipt checks substantiate Research's
+observation of the source. First venue publication and first external
+observer availability remain unproven. The result grants no trading authority.
+
+`unknown` and `error` carry bounded reason codes. A policy-derived Hold or
+Flat proposal uses `signal_known = false` where the graph's missing-signal
+policy allows that result.
+
+The Research capabilities overview exposes the action under
+`synchronous_reads.evaluate_captured_graph_signal` when served by a Research
+owner that implements it.
+
+### Captured-action acceptance checks
+
+1. Exercise authenticated dispatch to Research and refusal of wrong-owner or
+   unauthorized calls. Check the existing tools/list page sizes and public
+   action roster with the additional action.
+2. Refuse unsupported versions and timeframes, out-of-range limits, invalid
+   graphs, caller-supplied bars or acquisition time, and unknown fields including
+   financial and mutation fields.
+3. Exercise short single-page and exact multi-page windows, forming and gapped
+   candles, body/receipt mismatch, source unavailability and bounded admission.
+4. Refuse malformed replies and mismatches in origin, schema, graph digest,
+   strategy identity, instrument, timeframe, count or clocks. Check that
+   bounded diagnostics preserve the outcome kind and cannot carry proposal data.
+5. Establish source and CI evidence for the shared Research protocol and Edge
+   changes. Installed binaries, deployed Edge and authenticated production
+   observations require separate release evidence.

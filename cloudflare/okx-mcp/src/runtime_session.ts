@@ -1,10 +1,17 @@
-import { executionProfilePermitsOperation, isExecutionMutation, isResearchNativeOperation } from "./execution_tools.js";
+import {
+  EVALUATE_CAPTURED_GRAPH_SIGNAL,
+  executionProfilePermitsOperation,
+  isExecutionMutation,
+  isResearchNativeOperation,
+  validCapturedGraphSignalRequest,
+} from "./execution_tools.js";
 import { initializeGovernance, setAccountLimits, governanceRequest, lowerCampaignLimit, enrollObservedAccount, stopNewRealRisk, setAccountPause, GOVERNANCE_STORAGE_KEY } from "./account_governance_store.js";
 import {validGovernance,accessEnabled,validLimits} from "./account_governance.js";
 import {G} from "./account_governance_reasons.js";
 import { handleNativeRiskCommand } from "./risk_authority.js";
 import {
   ACK_DEADLINE_MS,
+  CAPTURED_GRAPH_RESPONSE_DEADLINE_MS,
   CONTROL_ATTEST_DEADLINE_MS,
   CONTROL_ATTEST_FRAME_SCHEMA,
   type ControlAttestorAttachment,
@@ -771,6 +778,12 @@ export class RuntimeSession {
       ? "research" : "engine";
     if (owner !== "engine" && !researchOnlyPermits(request))
       return transportFailure("RESEARCH_OPERATION_FORBIDDEN", false);
+    const capturedGraph = operation?.type === EVALUATE_CAPTURED_GRAPH_SIGNAL;
+    if (capturedGraph &&
+        (!exactFields(operation, ["request", "type"]) ||
+         !Object.keys(request).every(key => ["schema", "request_id", "target_owner", "operation"].includes(key)) ||
+         !validCapturedGraphSignalRequest(payload)))
+      return transportFailure("INVALID_REQUEST", false);
     const active = this.activeSocket(owner);
     if (!active) return transportFailure(ownerOfflineReason(owner));
     // OAuth/profile only authorizes delivery of a narrowly typed action.
@@ -857,7 +870,7 @@ export class RuntimeSession {
       const response = this.waitFor(
         `response:${requestId}`,
         active.attachment.generation,
-        RESPONSE_DEADLINE_MS,
+        capturedGraph ? CAPTURED_GRAPH_RESPONSE_DEADLINE_MS : RESPONSE_DEADLINE_MS,
       );
       const completion=Promise.all([ack,response]);
       // Install a rejection observer before send: synchronous WS failure and

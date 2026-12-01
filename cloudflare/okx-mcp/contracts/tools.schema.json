@@ -909,18 +909,13 @@
     },
     {
       "name": "research",
-      "description": "Research reads: list/status/result/capabilities/decision/evaluate_graph_signal (max 256 closed OHLCV bars); writes: jobs/retention",
+      "description": "Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (up to 256 caller bars); evaluate_captured_graph_signal (up to 1000 closed bars from verified Research capture); writes: jobs/retention",
       "inputSchema": {
         "properties": {
           "job_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 50
           },
           "idempotency_key": {
             "type": "string",
@@ -1052,6 +1047,52 @@
               "min_notional_quote"
             ],
             "additionalProperties": false
+          },
+          "strategy_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$"
+          },
+          "spec": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.graph-signal/v1"
+                ]
+              },
+              "graph": {
+                "type": "object"
+              },
+              "signal_step": {
+                "$ref": "#/$defs/x"
+              },
+              "target_if_true": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "target_if_false": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "missing": {
+                "enum": [
+                  "hold",
+                  "flat"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "graph",
+              "signal_step",
+              "target_if_true",
+              "target_if_false",
+              "missing"
+            ]
           }
         },
         "required": [
@@ -1133,7 +1174,9 @@
               "action": {
                 "const": "list"
               },
-              "limit": {},
+              "limit": {
+                "$ref": "#/$defs/p"
+              },
               "cursor": {
                 "$ref": "#/$defs/j"
               }
@@ -1702,73 +1745,14 @@
               "primary_graph": {},
               "secondary_graph": {},
               "primary_weights": {
-                "type": "object",
-                "properties": {
-                  "on_true_bps": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10000
-                  },
-                  "on_false_bps": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10000
-                  }
-                },
-                "required": [
-                  "on_true_bps",
-                  "on_false_bps"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/W"
               },
               "secondary_weights": {
-                "type": "object",
-                "properties": {
-                  "on_true_bps": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10000
-                  },
-                  "on_false_bps": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10000
-                  }
-                },
-                "required": [
-                  "on_true_bps",
-                  "on_false_bps"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/W"
               },
               "rules": {},
               "costs": {
-                "type": "object",
-                "properties": {
-                  "maker_fee_bps": {
-                    "const": 0
-                  },
-                  "taker_fee_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 10000
-                  },
-                  "slippage_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 9999
-                  },
-                  "funding_mode": {
-                    "const": "zero_assumption"
-                  }
-                },
-                "required": [
-                  "maker_fee_bps",
-                  "taker_fee_bps",
-                  "slippage_bps",
-                  "funding_mode"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/C"
               },
               "data_mode": {
                 "enum": [
@@ -1803,44 +1787,10 @@
                           "maxLength": 32
                         },
                         "primary_weights": {
-                          "type": "object",
-                          "properties": {
-                            "on_true_bps": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 10000
-                            },
-                            "on_false_bps": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 10000
-                            }
-                          },
-                          "required": [
-                            "on_true_bps",
-                            "on_false_bps"
-                          ],
-                          "additionalProperties": false
+                          "$ref": "#/$defs/W"
                         },
                         "secondary_weights": {
-                          "type": "object",
-                          "properties": {
-                            "on_true_bps": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 10000
-                            },
-                            "on_false_bps": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 10000
-                            }
-                          },
-                          "required": [
-                            "on_true_bps",
-                            "on_false_bps"
-                          ],
-                          "additionalProperties": false
+                          "$ref": "#/$defs/W"
                         }
                       },
                       "required": [
@@ -1938,32 +1888,7 @@
               },
               "rules": {},
               "costs": {
-                "type": "object",
-                "properties": {
-                  "maker_fee_bps": {
-                    "const": 0
-                  },
-                  "taker_fee_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 10000
-                  },
-                  "slippage_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 9999
-                  },
-                  "funding_mode": {
-                    "const": "zero_assumption"
-                  }
-                },
-                "required": [
-                  "maker_fee_bps",
-                  "taker_fee_bps",
-                  "slippage_bps",
-                  "funding_mode"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/C"
               },
               "data_mode": {
                 "enum": [
@@ -2156,12 +2081,7 @@
                 "maxLength": 128,
                 "pattern": "^[A-Za-z0-9_.:-]+$"
               },
-              "strategy_version": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^[A-Za-z0-9_.:-]+$"
-              },
+              "strategy_version": {},
               "instrument": {
                 "type": "string",
                 "minLength": 1,
@@ -2176,46 +2096,7 @@
               "available_at_ms": {
                 "$ref": "#/$defs/i"
               },
-              "spec": {
-                "type": "object",
-                "properties": {
-                  "version": {
-                    "enum": [
-                      "okx.graph-signal/v1"
-                    ]
-                  },
-                  "graph": {
-                    "type": "object"
-                  },
-                  "signal_step": {
-                    "$ref": "#/$defs/x"
-                  },
-                  "target_if_true": {
-                    "type": "integer",
-                    "minimum": -1,
-                    "maximum": 1
-                  },
-                  "target_if_false": {
-                    "type": "integer",
-                    "minimum": -1,
-                    "maximum": 1
-                  },
-                  "missing": {
-                    "enum": [
-                      "hold",
-                      "flat"
-                    ]
-                  }
-                },
-                "required": [
-                  "version",
-                  "graph",
-                  "signal_step",
-                  "target_if_true",
-                  "target_if_false",
-                  "missing"
-                ]
-              },
+              "spec": {},
               "bars": {
                 "type": "array",
                 "minItems": 1,
@@ -2252,6 +2133,48 @@
               "available_at_ms",
               "spec",
               "bars"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "evaluate_captured_graph_signal"
+              },
+              "schema": {
+                "enum": [
+                  "okx.research.captured-graph-signal-request/v1"
+                ]
+              },
+              "strategy_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9_.:-]+$"
+              },
+              "strategy_version": {},
+              "instrument": {
+                "type": "string",
+                "pattern": "^[A-Z0-9-]{1,64}$"
+              },
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "spec": {}
+            },
+            "required": [
+              "schema",
+              "strategy_id",
+              "strategy_version",
+              "instrument",
+              "timeframe_ms",
+              "limit",
+              "spec"
             ],
             "additionalProperties": false
           },
@@ -2304,7 +2227,9 @@
                 "minLength": 1,
                 "maxLength": 512
               },
-              "limit": {},
+              "limit": {
+                "$ref": "#/$defs/p"
+              },
               "view": {
                 "enum": [
                   "summary",
@@ -2528,6 +2453,11 @@
               14400000,
               86400000
             ]
+          },
+          "p": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
           },
           "r": {
             "enum": [
@@ -2798,6 +2728,54 @@
             "type": "integer",
             "minimum": 5000,
             "maximum": 9000
+          },
+          "W": {
+            "type": "object",
+            "properties": {
+              "on_true_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "on_false_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            },
+            "required": [
+              "on_true_bps",
+              "on_false_bps"
+            ],
+            "additionalProperties": false
+          },
+          "C": {
+            "type": "object",
+            "properties": {
+              "maker_fee_bps": {
+                "const": 0
+              },
+              "taker_fee_bps": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "slippage_bps": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 9999
+              },
+              "funding_mode": {
+                "const": "zero_assumption"
+              }
+            },
+            "required": [
+              "maker_fee_bps",
+              "taker_fee_bps",
+              "slippage_bps",
+              "funding_mode"
+            ],
+            "additionalProperties": false
           },
           "s": {
             "type": "string",

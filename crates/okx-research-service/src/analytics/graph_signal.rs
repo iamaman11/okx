@@ -8,8 +8,8 @@ use super::{
 };
 use okx_analysis::query_plan::ClosedBar;
 use okx_research_protocol::research_ipc::{
-    GraphClosedBar, GraphSignalDiagnostic, GraphSignalInput, GraphSignalOutcome,
-    GraphSignalProposal, GraphSignalReason, HistoricalGraphBarDiagnostic,
+    CapturedGraphSignalRequest, GraphClosedBar, GraphSignalDiagnostic, GraphSignalInput,
+    GraphSignalOutcome, GraphSignalProposal, GraphSignalReason, HistoricalGraphBarDiagnostic,
     HistoricalGraphBarOutcome, HistoricalGraphBarReason, HistoricalGraphDecision,
     HistoricalGraphDiagnostic, HistoricalGraphMode, HistoricalGraphReason,
     HistoricalGraphSignalEvidence, HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest,
@@ -24,7 +24,8 @@ use std::collections::{BTreeMap, btree_map::Entry};
 /// A Research-internal source-backed evaluation request. Only the strategy
 /// identity, operator recipe and finite closed-bar budget come from its caller;
 /// the candle bytes and their observation time MUST come from Research's
-/// verified public GET capture. This deliberately is not a new IPC action.
+/// verified public GET capture. The Edge Research owner adapts its versioned
+/// request to this evaluator input.
 #[derive(Debug, Clone)]
 pub struct CapturedGraphRequest {
     pub strategy_id: SignalDefinitionId,
@@ -35,8 +36,8 @@ pub struct CapturedGraphRequest {
     pub limit: u16,
 }
 
-const MAX_CAPTURED_CLOSED_BARS: u16 = 1_000;
-const CAPTURE_PAGE_ROWS: u16 = 100;
+const MAX_CAPTURED_CLOSED_BARS: u16 = CapturedGraphSignalRequest::MAX_CLOSED_BARS;
+const CAPTURE_PAGE_ROWS: u16 = CapturedGraphSignalRequest::SINGLE_PAGE_MAX_CLOSED_BARS;
 // 1,000 closed candles need at most 11 full pages when the newest candle is
 // forming and adjacent pages have one identical overlap. A finite additional
 // page allows a short final response without unbounded cursor exploration.
@@ -482,7 +483,7 @@ impl AnalyticsService {
     /// candle capture. The supplied request cannot forge candle values or the
     /// Research acquisition timestamp of this particular capture. The source
     /// does not prove first venue publication or first observer availability.
-    /// This is an internal capability, not a public live trading endpoint.
+    /// The Edge read wraps this internal result with capture provenance.
     pub async fn evaluate_captured_graph_signal(
         &self,
         request: CapturedGraphRequest,

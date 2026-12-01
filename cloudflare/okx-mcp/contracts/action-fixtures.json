@@ -4886,6 +4886,132 @@
   },
   {
     "tool": "research",
+    "action": "evaluate_captured_graph_signal",
+    "positive": {
+      "action": "evaluate_captured_graph_signal",
+      "schema": "okx.research.captured-graph-signal-request/v1",
+      "strategy_id": "fixture",
+      "strategy_version": "fixture",
+      "instrument": "BTC-USDT-SWAP",
+      "timeframe_ms": 60000,
+      "limit": 1000,
+      "spec": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "close",
+              "threshold": 100
+            }
+          ],
+          "result_steps": [
+            "above"
+          ]
+        },
+        "signal_step": "above",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      }
+    },
+    "negative": [
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "raw_rpc": "forbidden"
+      },
+      {
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": 12,
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "benchmark",
     "positive": {
       "action": "benchmark",
@@ -11389,6 +11515,477 @@
             "volume": 2
           }
         ]
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "evaluate_captured_graph_signal_strict",
+    "positive": {
+      "action": "evaluate_captured_graph_signal",
+      "schema": "okx.research.captured-graph-signal-request/v1",
+      "strategy_id": "fixture",
+      "strategy_version": "fixture",
+      "instrument": "BTC-USDT-SWAP",
+      "timeframe_ms": 60000,
+      "limit": 1000,
+      "spec": {
+        "version": "okx.graph-signal/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "close",
+              "threshold": 100
+            }
+          ],
+          "result_steps": [
+            "above"
+          ]
+        },
+        "signal_step": "above",
+        "target_if_true": 1,
+        "target_if_false": 0,
+        "missing": "hold"
+      }
+    },
+    "negative": [
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.graph-signal-input/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "btc-usdt",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 1000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 0,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1001,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1.5,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "bars": [
+          {
+            "time_ms": 60000,
+            "open": 100,
+            "high": 101,
+            "low": 99,
+            "close": 100,
+            "volume": 2
+          }
+        ]
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "available_at_ms": 120000
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "account": "account_forbidden"
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "idempotency_key": "command_0001"
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold",
+          "hidden": true
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "close",
+                "threshold": 100
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "missing",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
+      },
+      {
+        "action": "evaluate_captured_graph_signal",
+        "schema": "okx.research.captured-graph-signal-request/v1",
+        "strategy_id": "fixture",
+        "strategy_version": "fixture",
+        "instrument": "BTC-USDT-SWAP",
+        "timeframe_ms": 60000,
+        "limit": 1000,
+        "spec": {
+          "version": "okx.graph-signal/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "future",
+                "op": "forward_return_label",
+                "input": "close",
+                "period": 2,
+                "when": "close"
+              }
+            ],
+            "result_steps": [
+              "future"
+            ]
+          },
+          "signal_step": "future",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        }
       }
     ]
   }
