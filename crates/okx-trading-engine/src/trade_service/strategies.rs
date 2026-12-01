@@ -18,6 +18,139 @@ struct StrategyStatusResponse {
 }
 
 #[derive(serde::Serialize)]
+struct StrategyListResponse {
+    instances: Vec<StrategyInstance>,
+}
+
+/// A durable SQL mutation is already complete at this point. The Engine adds
+/// only the existing bound configuration receipts for public readback.
+#[derive(serde::Serialize)]
+struct StrategyMutationResponse {
+    account: String,
+    instance: StrategyInstance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration_digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activation_receipt: Option<StrategyActivationReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    configuration_restore_receipt: Option<StrategyConfigurationRestoreReceipt>,
+}
+
+#[derive(serde::Serialize)]
+struct StrategyActivationReceipt {
+    operation_id: String,
+    committed_at: i64,
+    confirmed_revision: i64,
+    configuration_digest: String,
+}
+
+#[derive(serde::Serialize)]
+struct StrategyConfigurationRestoreReceipt {
+    operation_id: String,
+    committed_at: i64,
+    source_revision: u64,
+}
+
+#[cfg(test)]
+mod strategy_response_wire_tests {
+    use super::*;
+
+    fn instance(instance_id: &str) -> StrategyInstance {
+        StrategyInstance {
+            instance_id: instance_id.into(),
+            definition_id: "no_trade".into(),
+            definition_version: "1".into(),
+            parameters: "{}".into(),
+            enabled: false,
+            policy_revision: 3,
+            budget: Decimal::ONE,
+            last_decision_key: None,
+        }
+    }
+
+    #[test]
+    fn list_reply_keeps_exact_instances_only_shape() {
+        let instances = vec![instance("instance-1")];
+        let wire = serde_json::to_value(StrategyListResponse {
+            instances: instances.clone(),
+        })
+        .unwrap();
+        assert_eq!(wire, serde_json::json!({"instances":instances}));
+    }
+
+    #[test]
+    fn mutation_reply_omits_non_applicable_receipts_instead_of_emitting_null() {
+        let manual = instance("manual");
+        let wire = serde_json::to_value(StrategyMutationResponse {
+            account: "acct".into(),
+            instance: manual.clone(),
+            configuration_digest: None,
+            activation_receipt: None,
+            configuration_restore_receipt: None,
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"account":"acct","instance":manual})
+        );
+    }
+
+    #[test]
+    fn mutation_reply_preserves_exact_start_and_restore_receipt_shapes() {
+        let started = instance("instance-1");
+        let start = serde_json::to_value(StrategyMutationResponse {
+            account: "acct".into(),
+            instance: started.clone(),
+            configuration_digest: Some("sha".into()),
+            activation_receipt: Some(StrategyActivationReceipt {
+                operation_id: "start-1".into(),
+                committed_at: 7,
+                confirmed_revision: 2,
+                configuration_digest: "sha".into(),
+            }),
+            configuration_restore_receipt: None,
+        })
+        .unwrap();
+        assert_eq!(
+            start,
+            serde_json::json!({
+                "account":"acct", "instance":started,
+                "configuration_digest":"sha",
+                "activation_receipt":{
+                    "operation_id":"start-1", "committed_at":7,
+                    "confirmed_revision":2, "configuration_digest":"sha"
+                }
+            })
+        );
+
+        let restored = instance("instance-1");
+        let restore = serde_json::to_value(StrategyMutationResponse {
+            account: "acct".into(),
+            instance: restored.clone(),
+            configuration_digest: Some("sha".into()),
+            activation_receipt: None,
+            configuration_restore_receipt: Some(StrategyConfigurationRestoreReceipt {
+                operation_id: "restore-1".into(),
+                committed_at: 8,
+                source_revision: 1,
+            }),
+        })
+        .unwrap();
+        assert_eq!(
+            restore,
+            serde_json::json!({
+                "account":"acct", "instance":restored,
+                "configuration_digest":"sha",
+                "configuration_restore_receipt":{
+                    "operation_id":"restore-1", "committed_at":8,
+                    "source_revision":1
+                }
+            })
+        );
+    }
+}
+
+#[derive(serde::Serialize)]
 #[serde(untagged)]
 enum StrategyRuntimeObservation {
     Missing(MissingRuntimeObservation),
@@ -175,9 +308,15 @@ impl TradeService {
                     })
                     .map_err(err)?
                 }
-                _ => {
-                    json!({"instances":r.execution.store.strategy_instances(deadline()).await.map_err(err)?})
-                }
+                _ => serde_json::to_value(StrategyListResponse {
+                    instances: r
+                        .execution
+                        .store
+                        .strategy_instances(deadline())
+                        .await
+                        .map_err(err)?,
+                })
+                .map_err(err)?,
             };
             return Ok(completed(result));
         }
@@ -527,29 +666,45 @@ impl TradeService {
         let receipt = result.map_err(err)?;
         let instance = serde_json::from_str::<StrategyInstance>(&receipt.result_ref)
             .map_err(|_| "STRATEGY_RECEIPT_CORRUPT")?;
-        let mut reply = json!({"account":account_key,"instance":instance});
-        if instance.instance_id != "manual" {
-            let digest = instance.configuration_digest(&account_key).map_err(err)?;
-            reply["configuration_digest"] = json!(digest);
-            if receipt.kind == "STRATEGY_start" {
-                reply["activation_receipt"] = json!({
-                    "operation_id": receipt.operation_id,
-                    "committed_at": receipt.committed_at,
-                    "confirmed_revision": instance.policy_revision - 1,
-                    "configuration_digest": digest,
-                });
-            } else if let StrategyRequest::RestoreConfiguration {
-                source_revision, ..
-            } = request
-            {
-                reply["configuration_restore_receipt"] = json!({
-                    "operation_id": receipt.operation_id,
-                    "committed_at": receipt.committed_at,
-                    "source_revision": source_revision,
-                });
-            }
-        }
-        Ok(completed(reply))
+        let configuration_digest = (instance.instance_id != "manual")
+            .then(|| instance.configuration_digest(&account_key))
+            .transpose()
+            .map_err(err)?;
+        let activation_receipt = if receipt.kind == "STRATEGY_start" {
+            configuration_digest
+                .as_ref()
+                .map(|digest| StrategyActivationReceipt {
+                    operation_id: receipt.operation_id.clone(),
+                    committed_at: receipt.committed_at,
+                    confirmed_revision: instance.policy_revision - 1,
+                    configuration_digest: digest.clone(),
+                })
+        } else {
+            None
+        };
+        let configuration_restore_receipt =
+            if configuration_digest.is_some() && activation_receipt.is_none() {
+                match request {
+                    StrategyRequest::RestoreConfiguration {
+                        source_revision, ..
+                    } => Some(StrategyConfigurationRestoreReceipt {
+                        operation_id: receipt.operation_id,
+                        committed_at: receipt.committed_at,
+                        source_revision: *source_revision,
+                    }),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        let reply = StrategyMutationResponse {
+            account: account_key,
+            instance,
+            configuration_digest,
+            activation_receipt,
+            configuration_restore_receipt,
+        };
+        Ok(completed(serde_json::to_value(reply).map_err(err)?))
     }
     pub async fn run(&self, shutdown: tokio::sync::watch::Receiver<bool>) {
         tokio::join!(

@@ -748,9 +748,17 @@ fn e2_close_lots_require_one_side_positive_amounts_and_exact_sum() {
 #[test]
 fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
     let empty = entry_cost_status(None, None).unwrap();
-    assert_eq!(empty["all_in_entry_cost_proven"], false);
-    assert!(empty["entry_budget_upper_reporting"].is_null());
-    assert_eq!(empty["reason_codes"][0], "ENTRY_QUOTE_NOT_RECORDED");
+    assert_eq!(
+        empty,
+        json!({
+            "state":"not_proven",
+            "all_in_entry_cost_proven":false,
+            "entry_budget_upper_reporting":null,
+            "reason_codes":["ENTRY_QUOTE_NOT_RECORDED"],
+            "next_action":"RECONCILE_ENTRY_COST_SOURCES"
+        }),
+        "no quote has no schema or fabricated admission source"
+    );
     let quote = okx_trade_execution::EntryQuoteEvidence {
         schema: "okx.entry-known-quote/v1".into(),
         account_key: "okx:real:test".into(),
@@ -780,11 +788,33 @@ fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
         observed_at: 1,
     };
     let view = entry_cost_status(Some(quote.clone()), None).unwrap();
-    assert_eq!(view["state"], "historical_known_cost_only");
-    assert_eq!(view["known_entry_total_usd"], "1.0005");
-    assert_eq!(view["all_in_entry_cost_proven"], false);
-    assert!(view["entry_budget_upper_reporting"].is_null());
-    assert_eq!(view["reason_codes"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        view,
+        json!({
+            "schema":"okx.entry-known-quote/v1",
+            "state":"historical_known_cost_only",
+            "known_notional_usdt":"1",
+            "known_fee_usdt":"0.0005",
+            "known_entry_total_usd":"1.0005",
+            "source":{
+                "observed_at_ms":1,
+                "fee_generation":format!("sha256:{}", "b".repeat(64)),
+                "reference_generation":"ref",
+                "conversion_source_digest":"c".repeat(64)
+            },
+            "all_in_entry_cost_proven":false,
+            "entry_budget_upper_reporting":null,
+            "reason_codes":[
+                "ADDITIONAL_ENTRY_FEES_AND_FEE_CURRENCY_UNPROVEN",
+                "BORROWING_APPLICABILITY_UNPROVEN",
+                "MARGIN_REQUIREMENT_UNPROVEN",
+                "AVAILABLE_COLLATERAL_LOWER_UNPROVEN",
+                "ADMISSION_FX_SNAPSHOT_UNPROVEN"
+            ],
+            "next_action":"RECONCILE_ENTRY_COST_SOURCES"
+        }),
+        "historical quote cannot silently grow authorization fields"
+    );
     let admitted = okx_trade_execution::EntryAdmissionEvidence {
         schema: "okx.entry-admission/v2".into(),
         account_key: quote.account_key.clone(),
@@ -799,9 +829,30 @@ fn e1_status_never_promotes_known_quote_into_all_in_entry_permission() {
         observed_at: quote.observed_at,
     };
     let shown = entry_cost_status(Some(quote.clone()), Some(admitted.clone())).unwrap();
-    assert_eq!(shown["all_in_entry_cost_proven"], true);
-    assert_eq!(shown["entry_budget_upper_reporting"], "2.0005");
-    assert_eq!(shown["authorization"], "COST_PROOF_ONLY_NOT_POST_AUTHORITY");
+    assert_eq!(
+        shown,
+        json!({
+            "schema":"okx.entry-admission/v2",
+            "state":"source_bound_entry_cost",
+            "known_notional_usdt":"1",
+            "known_fee_usdt":"0.0005",
+            "known_entry_total_usd":"1.0005",
+            "all_in_entry_cost_proven":true,
+            "entry_budget_upper_reporting":"2.0005",
+            "entry_budget_metric":"OpeningNotionalPlusEntryFees",
+            "valuation_mode":"AdmissionSnapshot",
+            "entry_proof_digest":"d".repeat(64),
+            "source":{"quote_digest":"c".repeat(64),"observed_at_ms":1},
+            "authorization":"COST_PROOF_ONLY_NOT_POST_AUTHORITY"
+        }),
+        "source-bound cost proof is never POST authority"
+    );
+    let mut inadmissible = admitted.clone();
+    inadmissible.entry_upper_usd = Decimal::ONE;
+    assert_eq!(
+        entry_cost_status(Some(quote.clone()), Some(inadmissible)).unwrap_err(),
+        "ENTRY_ADMISSION_READBACK_MISMATCH"
+    );
     let mut mismatched = admitted;
     mismatched.plan_hash = "different".into();
     assert_eq!(

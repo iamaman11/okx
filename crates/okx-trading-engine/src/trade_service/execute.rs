@@ -6,6 +6,76 @@ pub(super) struct StrategyDispatch {
     pub definition_version: String,
     pub opening_claim: Option<(String, String)>,
 }
+
+// These finite operation receipts stay typed until the public TradeService
+// response boundary. In particular, a local no-send rejection is never a
+// venue POST result and cannot be reinterpreted as permission to retry.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ExecuteRejectionOrigin {
+    Central,
+    Local,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ExecuteRiskReleaseState {
+    NotReserved,
+    Released,
+}
+
+#[derive(serde::Serialize)]
+struct ExecuteNoSendRejection<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intent_id: Option<&'a str>,
+    state: &'static str,
+    rejection_origin: ExecuteRejectionOrigin,
+    send_state: &'static str,
+    primary_reason: &'a str,
+    risk_release_state: ExecuteRiskReleaseState,
+}
+
+fn completed_no_send_rejection(
+    intent_id: Option<&str>,
+    rejection_origin: ExecuteRejectionOrigin,
+    primary_reason: &str,
+    risk_release_state: ExecuteRiskReleaseState,
+) -> Result<Value, String> {
+    let data = ExecuteNoSendRejection {
+        intent_id,
+        state: "REJECTED",
+        rejection_origin,
+        send_state: "NOT_STARTED",
+        primary_reason,
+        risk_release_state,
+    };
+    serde_json::to_value(data).map(completed).map_err(err)
+}
+
+#[derive(serde::Serialize)]
+struct ExecuteBoundExchangeRejection<'a> {
+    intent_id: &'a str,
+    state: &'static str,
+    exchange_code: &'a str,
+    // Unlike the omitted local intent_id above, absent central proof has
+    // always been an explicit JSON null in this public response.
+    central_reservation: Option<&'a RiskResult>,
+}
+
+fn completed_bound_exchange_rejection(
+    intent_id: &str,
+    exchange_code: &str,
+    central_reservation: Option<&RiskResult>,
+) -> Result<Value, String> {
+    let data = ExecuteBoundExchangeRejection {
+        intent_id,
+        state: "REJECTED",
+        exchange_code,
+        central_reservation,
+    };
+    serde_json::to_value(data).map(completed).map_err(err)
+}
+
 use okx_api::{
     ApiOrderSide, ApiOrderType, ApiPositionSide, ApiTradeMode, ApiTriggerPriceType,
     AttachedAlgoOrderRequest, PlaceOrderRequest,
@@ -858,13 +928,12 @@ impl TradeService {
             // cumulative campaign overrun. There is no SQL PREPARE,
             // central RESERVE or venue POST for this new intent.
             // A stale Native capture cannot make that overrun safe.
-            return Ok(completed(json!({
-                "state":"REJECTED",
-                "rejection_origin":"CENTRAL",
-                "send_state":"NOT_STARTED",
-                "primary_reason":"BUDGET_BOUND_BREACH",
-                "risk_release_state":"NOT_RESERVED",
-            })));
+            return completed_no_send_rejection(
+                None,
+                ExecuteRejectionOrigin::Central,
+                "BUDGET_BOUND_BREACH",
+                ExecuteRiskReleaseState::NotReserved,
+            );
         }
         let plan = self
             .plan_execute_until(
@@ -1008,14 +1077,12 @@ impl TradeService {
                             "PRE_RESERVE_LOCAL_REJECTION_UNCONFIRMED_NO_RESUBMIT",
                         ));
                     }
-                    return Ok(completed(json!({
-                        "intent_id":pre_reserve_id,
-                        "state":"REJECTED",
-                        "rejection_origin":"LOCAL",
-                        "send_state":"NOT_STARTED",
-                        "primary_reason":reason,
-                        "risk_release_state":"NOT_RESERVED",
-                    })));
+                    return completed_no_send_rejection(
+                        Some(&pre_reserve_id),
+                        ExecuteRejectionOrigin::Local,
+                        &reason,
+                        ExecuteRiskReleaseState::NotReserved,
+                    );
                 }
             };
             let snapshot = r.observer.snapshot_until(until).await.map_err(err)?;
@@ -1090,11 +1157,12 @@ impl TradeService {
                     }
                     tracing::warn!(owner="execution.unified_finance", stage="reserve",
                         outcome="rejected", code=%reason, "reserve rejected");
-                    return Ok(completed(json!({
-                        "intent_id":prepared.intent_id,"state":"REJECTED",
-                        "rejection_origin":"LOCAL","send_state":"NOT_STARTED",
-                        "primary_reason":reason,"risk_release_state":"NOT_RESERVED"
-                    })));
+                    return completed_no_send_rejection(
+                        Some(&prepared.intent_id),
+                        ExecuteRejectionOrigin::Local,
+                        &reason,
+                        ExecuteRiskReleaseState::NotReserved,
+                    );
                 }
                 Err(reason) => {
                     // An enqueued native transaction may have committed before
@@ -1152,19 +1220,19 @@ impl TradeService {
                                 )
                                 .await;
                             if resolution.is_ok() {
-                                return Ok(completed(json!({
-                                    "intent_id":prepared.intent_id,"state":"REJECTED",
-                                    "rejection_origin":"LOCAL","send_state":"NOT_STARTED",
-                                    "primary_reason":reason,"risk_release_state":"RELEASED"
-                                })));
+                                return completed_no_send_rejection(
+                                    Some(&prepared.intent_id),
+                                    ExecuteRejectionOrigin::Local,
+                                    &reason,
+                                    ExecuteRiskReleaseState::Released,
+                                );
                             }
-                            let mut result = uncertain(&prepared.intent_id, &reason);
-                            result["unsent_resolution"] = json!({
-                                "state":"NOT_PROVEN",
-                                "reason_code":err(resolution.unwrap_err()),
-                                "send_permission":"NOT_GRANTED"
-                            });
-                            return Ok(result);
+                            let resolution_reason_code = err(resolution.unwrap_err());
+                            return Ok(uncertain_with_unproved_unsent_resolution(
+                                &prepared.intent_id,
+                                &reason,
+                                &resolution_reason_code,
+                            ));
                         }
                     }
                 }
@@ -1661,11 +1729,13 @@ impl TradeService {
                         },
                     )
                     .await?;
-                    Ok(completed(
-                        // code=0 describes the envelope, not this rejected
-                        // order. Preserve its exact bound sCode for callers.
-                        json!({"intent_id":id,"state":"REJECTED","exchange_code":response.data[0].status_code,"central_reservation":central}),
-                    ))
+                    // code=0 describes the envelope, not this rejected
+                    // order. Preserve its exact bound sCode for callers.
+                    completed_bound_exchange_rejection(
+                        id,
+                        &response.data[0].status_code,
+                        central.as_ref(),
+                    )
                 }
                 PlaceAckVerdict::Unknown => {
                     self.record_execute_outcome(
@@ -2022,6 +2092,120 @@ fn validate_generation(expected: i64, observed: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn execute_typed_no_send_rejections_preserve_exact_public_wire() {
+        let central = completed_no_send_rejection(
+            None,
+            ExecuteRejectionOrigin::Central,
+            "BUDGET_BOUND_BREACH",
+            ExecuteRiskReleaseState::NotReserved,
+        )
+        .unwrap();
+        assert_eq!(central["status"], "completed");
+        assert_eq!(central["quality"], json!({"state":"not_evaluated"}));
+        assert_eq!(central["warnings"], json!([]));
+        assert!(central["as_of_ms"].as_i64().is_some());
+        assert_eq!(
+            central["data"],
+            json!({
+                "state":"REJECTED",
+                "rejection_origin":"CENTRAL",
+                "send_state":"NOT_STARTED",
+                "primary_reason":"BUDGET_BOUND_BREACH",
+                "risk_release_state":"NOT_RESERVED"
+            })
+        );
+        assert!(
+            !central["data"]
+                .as_object()
+                .unwrap()
+                .contains_key("intent_id")
+        );
+
+        let local = completed_no_send_rejection(
+            Some("intent_bound"),
+            ExecuteRejectionOrigin::Local,
+            "ENTRY_SPEND_UNPROVEN",
+            ExecuteRiskReleaseState::NotReserved,
+        )
+        .unwrap();
+        assert_eq!(
+            local["data"],
+            json!({
+                "intent_id":"intent_bound",
+                "state":"REJECTED",
+                "rejection_origin":"LOCAL",
+                "send_state":"NOT_STARTED",
+                "primary_reason":"ENTRY_SPEND_UNPROVEN",
+                "risk_release_state":"NOT_RESERVED"
+            })
+        );
+        let released = completed_no_send_rejection(
+            Some("intent_bound"),
+            ExecuteRejectionOrigin::Local,
+            "POST_FENCE_UNPROVEN",
+            ExecuteRiskReleaseState::Released,
+        )
+        .unwrap();
+        assert_eq!(released["data"]["risk_release_state"], "RELEASED");
+        assert_eq!(released["data"]["send_state"], "NOT_STARTED");
+    }
+
+    #[test]
+    fn execute_typed_exchange_rejection_preserves_null_and_bound_receipt() {
+        let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None).unwrap();
+        assert_eq!(
+            no_central["data"],
+            json!({
+                "intent_id":"intent_bound",
+                "state":"REJECTED",
+                "exchange_code":"51000",
+                "central_reservation":null
+            })
+        );
+        assert!(
+            no_central["data"]
+                .as_object()
+                .unwrap()
+                .contains_key("central_reservation")
+        );
+
+        let bound = central_binding_fixture(RiskDecisionStatus::Held);
+        let with_central =
+            completed_bound_exchange_rejection("intent_bound", "51000", Some(&bound)).unwrap();
+        assert_eq!(
+            with_central["data"]["central_reservation"],
+            serde_json::to_value(&bound).unwrap()
+        );
+    }
+
+    #[test]
+    fn execute_typed_unproved_unsent_resolution_preserves_unknown_wire() {
+        let typed = uncertain_with_unproved_unsent_resolution(
+            "intent_bound",
+            "POST_FENCE_OUTCOME_UNKNOWN_NO_POST",
+            "SQL_COMMIT_UNCONFIRMED",
+        );
+        let original_clock = typed["as_of_ms"].as_i64().unwrap();
+        assert_eq!(
+            typed,
+            json!({
+                "status":"unknown",
+                "intent_id":"intent_bound",
+                "reason_code":"POST_FENCE_OUTCOME_UNKNOWN_NO_POST",
+                "scope":"intent",
+                "retryable":false,
+                "next_action":"trade.status",
+                "as_of_ms":original_clock,
+                "unsent_resolution":{
+                    "state":"NOT_PROVEN",
+                    "reason_code":"SQL_COMMIT_UNCONFIRMED",
+                    "send_permission":"NOT_GRANTED"
+                }
+            })
+        );
+    }
 
     fn central_binding_fixture(status: RiskDecisionStatus) -> RiskResult {
         RiskResult {
