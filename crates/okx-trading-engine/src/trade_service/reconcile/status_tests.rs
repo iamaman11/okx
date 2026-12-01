@@ -66,14 +66,14 @@ fn status_typed_financial_states_preserve_exact_existing_wire() {
         ),
         (
             serde_json::to_value(CentralRelease::NotRequired {
-                proof: "RESERVE_DENIED".into(),
+                proof: "RESERVE_DENIED",
             })
             .unwrap(),
             json!({"state":"not_required","proof":"RESERVE_DENIED"}),
         ),
         (
             serde_json::to_value(CentralRelease::Blocked {
-                reason_code: "PROTECTION_INCIDENT_UNRESOLVED".into(),
+                reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
             })
             .unwrap(),
             json!({"state":"blocked","reason_code":"PROTECTION_INCIDENT_UNRESOLVED"}),
@@ -221,7 +221,10 @@ fn status_typed_release_never_infers_financial_reconciliation_from_missing_proof
     let blocked = CentralRelease::Blocked {
         reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
     };
-    assert_eq!(blocked.reason_code(), Some("PROTECTION_INCIDENT_UNRESOLVED"));
+    assert_eq!(
+        blocked.reason_code(),
+        Some("PROTECTION_INCIDENT_UNRESOLVED")
+    );
     let missing = CentralRelease::NotEvaluated;
     assert_eq!(missing.reason_code(), None);
     assert!(!missing.is_pending());
@@ -264,7 +267,9 @@ fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
         Some("PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED"),
         true,
     );
-    let as_of_ms = partial["as_of_ms"].as_i64().expect("status wall-clock field");
+    let as_of_ms = partial["as_of_ms"]
+        .as_i64()
+        .expect("status wall-clock field");
     assert!(as_of_ms > 0);
     assert_eq!(
         partial,

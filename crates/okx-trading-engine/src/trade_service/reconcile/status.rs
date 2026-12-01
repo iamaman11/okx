@@ -82,7 +82,7 @@ pub(super) enum CentralRelease {
         #[serde(skip_serializing_if = "Option::is_none")]
         diagnostic_reference: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        diagnostic: Option<super::super::terminal_release::TerminalReleaseError>,
+        diagnostic: Option<Box<super::super::terminal_release::TerminalReleaseError>>,
     },
     Blocked {
         reason_code: &'static str,
@@ -117,9 +117,7 @@ impl CentralRelease {
 pub(super) enum ProtectionRemediation {
     NotEvaluated,
     Pending { reason_code: String },
-    VerifiedFlatNoOrphans {
-        source_digest: String,
-    },
+    VerifiedFlatNoOrphans { source_digest: String },
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -142,7 +140,9 @@ impl ProtectionAdjustment {
         matches!(
             self,
             Self::Blocked { .. }
-                | Self::Shrink(super::super::protection_resize::ProtectionShrinkReadback::AckSourcePending { .. })
+                | Self::Shrink(
+                    super::super::protection_resize::ProtectionShrinkReadback::AckSourcePending { .. }
+                )
         )
     }
 }
@@ -337,7 +337,9 @@ impl TradeService {
                 i = self.find_intent(r, &i.intent_id).await?;
             } else {
                 return Ok((
-                    completed(json!({"intent":i,"remaining_exposure":"not_evaluated","entry_costs":entry_costs})),
+                    completed(
+                        json!({"intent":i,"remaining_exposure":"not_evaluated","entry_costs":entry_costs}),
+                    ),
                     RecoveryOutcome::Pending { reason_code: None },
                 ));
             }
@@ -722,9 +724,12 @@ impl TradeService {
                 Some("EMERGENCY_PROTECTION_UNRESOLVED"),
                 true,
             );
-            return Ok((result, RecoveryOutcome::Pending {
-                reason_code: Some("PROTECTION_INCIDENT_UNRESOLVED".to_owned()),
-            }));
+            return Ok((
+                result,
+                RecoveryOutcome::Pending {
+                    reason_code: Some("PROTECTION_INCIDENT_UNRESOLVED".to_owned()),
+                },
+            ));
         }
         // Even when a source-backed protective Close was attempted above,
         // settlement/central release remain subject to the ordinary signed
@@ -806,7 +811,9 @@ impl TradeService {
                 },
             }
         } else {
-            ProtectionAdjustment::NotApplicable { state: "not_applicable" }
+            ProtectionAdjustment::NotApplicable {
+                state: "not_applicable",
+            }
         };
         // Only a lost Worker settlement reply with a VERIFIED, still-unacked
         // immutable SQL revision may defer terminal RELEASE. A generic pending
@@ -827,8 +834,11 @@ impl TradeService {
         let central_release = if original_partial_unacked {
             CentralRelease::Pending {
                 reason_code: "ENTRY_PARTIAL_SQL_ACK_PENDING".into(),
-                scope: "intent", next_action: "trade.status",
-                failure: None, diagnostic_reference: None, diagnostic: None,
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference: None,
+                diagnostic: None,
             }
         } else if i.state.terminal() && financial {
             match self
@@ -837,14 +847,19 @@ impl TradeService {
             {
                 Ok(()) => CentralRelease::Verified {
                     proof: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(&i.intent_id)),
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &i.intent_id,
+                    )),
                 },
                 Err(failure) => CentralRelease::Pending {
                     reason_code: failure.reason_code.clone(),
-                    scope: "intent", next_action: "trade.status",
+                    scope: "intent",
+                    next_action: "trade.status",
                     failure: None,
-                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(&i.intent_id)),
-                    diagnostic: Some(failure),
+                    diagnostic_reference: Some(super::TerminalReleaseTrace::reference(
+                        &i.intent_id,
+                    )),
+                    diagnostic: Some(Box::new(failure)),
                 },
             }
         } else {
@@ -905,12 +920,14 @@ impl TradeService {
                                 .intent_fee_bill_evidence(deadline(), bill_id, through)
                                 .await
                             {
-                                Ok(billed) => EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
-                                    scope: "USDT_fee_bill_source_link_only",
-                                    final_bill_and_margin_debit_proven: false,
-                                    all_in_entry_cost_proven: false,
-                                    source: billed,
-                                },
+                                Ok(billed) => {
+                                    EntryFillEvidence::VerifiedNativeFillAndBillFeeSources {
+                                        scope: "USDT_fee_bill_source_link_only",
+                                        final_bill_and_margin_debit_proven: false,
+                                        all_in_entry_cost_proven: false,
+                                        source: billed,
+                                    }
+                                }
                                 Err(reason) => EntryFillEvidence::NativeFillsVerifiedBillPending {
                                     scope: "USDT_fill_notional_and_fee_only",
                                     all_in_entry_cost_proven: false,
@@ -920,7 +937,8 @@ impl TradeService {
                             }
                         }
                         Err(reason) => EntryFillEvidence::Incomplete {
-                            all_in_entry_cost_proven: false, reason_code: reason,
+                            all_in_entry_cost_proven: false,
+                            reason_code: reason,
                         },
                     },
                     None => EntryFillEvidence::Incomplete {
@@ -934,13 +952,14 @@ impl TradeService {
                 },
             }
         } else {
-            EntryFillEvidence::NotEvaluated { all_in_entry_cost_proven: false }
+            EntryFillEvidence::NotEvaluated {
+                all_in_entry_cost_proven: false,
+            }
         };
         let entry_fill_pending =
             entry_fill_finance_pending(i.risk_increase, verified_zero_cancel, &entry_fill_evidence);
-        let settlement_pending = incremental_entry.is_pending()
-            || central_release.is_pending()
-            || entry_fill_pending;
+        let settlement_pending =
+            incremental_entry.is_pending() || central_release.is_pending() || entry_fill_pending;
         // A verified flat position alone cannot retire the durable SQL risk
         // stop. Final remediation requires independently complete finance,
         // Worker release, ZERO native lots and a NEW flat+orphan-free venue
@@ -985,8 +1004,10 @@ impl TradeService {
                     // fields were serde_json::Value maps (canonical sorted
                     // keys). Preserve that order at the *digest serialization
                     // boundary*, while all financial decisions stay typed.
-                    let fill_digest_wire = serde_json::to_value(&entry_fill_evidence).map_err(err)?;
-                    let release_digest_wire = serde_json::to_value(&central_release).map_err(err)?;
+                    let fill_digest_wire =
+                        serde_json::to_value(&entry_fill_evidence).map_err(err)?;
+                    let release_digest_wire =
+                        serde_json::to_value(&central_release).map_err(err)?;
                     let source_digest = digest(&(
                         "protection-flat-source-proof/v1",
                         &i.intent_id,
@@ -1010,7 +1031,8 @@ impl TradeService {
                     if committed {
                         i = self.find_intent(r, &i.intent_id).await?;
                         remediation_committed = true;
-                        protection_remediation = ProtectionRemediation::VerifiedFlatNoOrphans { source_digest };
+                        protection_remediation =
+                            ProtectionRemediation::VerifiedFlatNoOrphans { source_digest };
                     }
                 }
                 _ => {

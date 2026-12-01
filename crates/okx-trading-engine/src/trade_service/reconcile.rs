@@ -527,7 +527,7 @@ pub(super) enum EntryCostStatus {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct HistoricalQuoteSource {
+pub(super) struct HistoricalQuoteSource {
     observed_at_ms: i64,
     fee_generation: String,
     reference_generation: String,
@@ -535,7 +535,7 @@ struct HistoricalQuoteSource {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct AdmissionCostSource {
+pub(super) struct AdmissionCostSource {
     quote_digest: String,
     observed_at_ms: i64,
 }
