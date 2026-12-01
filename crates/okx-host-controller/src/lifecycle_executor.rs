@@ -15,6 +15,7 @@ use okx_host_protocol::{HostControlOperation, ResearchRuntimeStatus};
 use okx_ipc_contracts::{
     NATIVE_CHILD_CONTROL_MAX_BYTES, NATIVE_CHILD_CONTROL_PREFIX, NATIVE_CHILD_CONTROL_SCHEMA_V1,
     NativeChildOperation, NativeChildReply, NativeChildRequest,
+    storage_receipts::{AccountBackupReceipt, AccountRestoreReceipt},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -243,6 +244,44 @@ fn parse_native_initialization_receipt(
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
         serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+    }
+}
+
+/// A stopped Native storage operation has already crossed an irreversible
+/// process boundary. Decode its exact operation-owned receipt once and fail
+/// closed if any owner identity or field disagrees; never repeat the command
+/// to discover whether it took effect.
+fn parse_native_storage_receipt(
+    bytes: &[u8],
+    command_name: &str,
+    installation: &str,
+    expected_release: &str,
+    account_key: &str,
+    operation_id: Option<&str>,
+) -> HostControlResult<Value> {
+    match (command_name, operation_id) {
+        ("backup-account", None) => {
+            let receipt: AccountBackupReceipt = serde_json::from_slice(bytes)
+                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
+            if !receipt.valid_for(installation, expected_release, account_key) {
+                return Err(HostControlError::NativeStorageOutcomeUnknown);
+            }
+            serde_json::to_value(receipt)
+                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        }
+        ("restore-account", Some(operation_id)) => {
+            let receipt: AccountRestoreReceipt = serde_json::from_slice(bytes)
+                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
+            if !receipt.valid_for(installation, expected_release, account_key, operation_id) {
+                return Err(HostControlError::NativeStorageOutcomeUnknown);
+            }
+            // The original restore wire intentionally has no snapshot_id.
+            // Its SQLite/manifest binding is proved by the Engine owner;
+            // CONTROL must not infer that missing field from a success flag.
+            serde_json::to_value(receipt)
+                .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        }
+        _ => Err(HostControlError::NativeStorageOutcomeUnknown),
     }
 }
 
@@ -1332,15 +1371,28 @@ impl HostExecutor {
         release: Option<&str>,
         operation: Option<&str>,
     ) -> HostControlResult<Value> {
+        match (command_name, snapshot, release, operation) {
+            ("backup-account", None, None, None)
+            | ("restore-account", Some(_), Some(_), Some(_)) => {}
+            _ => return Err(HostControlError::InvalidExecutionPath),
+        }
         self.require_storage_stopped()?;
         // Even read-only backup bytes are produced by an executable that must
         // match CONTROL's installed and verified financial owner.
         self.require_independent_agent()?;
         let c = AccountCatalogStore::canonical().load()?;
         AccountCatalogStore::canonical().require_account(key, &c.installation_id)?;
-        if let Some(r) = release {
+        let expected_release = if let Some(r) = release {
             self.require_release(r)?;
-        }
+            r.to_owned()
+        } else {
+            // Backup supplies no caller release argument, so bind the reply
+            // to the already attested installed Engine source identity.
+            self.agent_provenance()
+                .load()?
+                .ok_or(HostControlError::IndependentEngineRequired)?
+                .source_tree
+        };
         let mut command = self.agent_command();
         command
             .arg("--root")
@@ -1357,11 +1409,18 @@ impl HostExecutor {
         if let Some(o) = operation {
             command.arg("--operation-id").arg(o);
         }
-        serde_json::from_slice(&bounded_native_output(
+        let bytes = bounded_native_output(
             &mut command,
             NATIVE_INITIALIZATION_TIMEOUT,
-        )?)
-        .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        )?;
+        parse_native_storage_receipt(
+            &bytes,
+            command_name,
+            &c.installation_id,
+            &expected_release,
+            key,
+            operation,
+        )
     }
 
     fn acceptance_kill_agent(&mut self) -> HostControlResult<Value> {
@@ -3644,6 +3703,257 @@ mod tests {
         .unwrap();
         assert_eq!(parsed, account);
         assert!(parsed.get("finance").is_none());
+    }
+
+    #[test]
+    fn native_account_storage_receipts_preserve_exact_backup_and_restore_wire() {
+        const RELEASE: &str = "0123456789abcdef0123456789abcdef01234567";
+        let account_key = format!("okx:real:{}", "a".repeat(64));
+        let backup = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"account-123",
+            "release":RELEASE,
+            "account_key":account_key,
+            "snapshot_id":"account-123"
+        });
+        let decoded = parse_native_storage_receipt(
+            &serde_json::to_vec(&backup).unwrap(),
+            "backup-account",
+            "install-identity",
+            RELEASE,
+            &account_key,
+            None,
+        )
+        .unwrap();
+        assert_eq!(decoded, backup);
+        assert!(decoded.get("reconcile_required").is_none());
+
+        let restored = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"restore-operation",
+            "release":RELEASE,
+            "account_key":account_key,
+            "reconcile_required":true
+        });
+        let decoded = parse_native_storage_receipt(
+            &serde_json::to_vec(&restored).unwrap(),
+            "restore-account",
+            "install-identity",
+            RELEASE,
+            &account_key,
+            Some("restore-operation"),
+        )
+        .unwrap();
+        assert_eq!(decoded, restored);
+        assert!(decoded.get("snapshot_id").is_none());
+    }
+
+    #[test]
+    fn native_account_storage_receipts_reject_foreign_incomplete_or_ambiguous_effects() {
+        const RELEASE: &str = "0123456789abcdef0123456789abcdef01234567";
+        let account_key = format!("okx:real:{}", "a".repeat(64));
+        let backup = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"account-123",
+            "release":RELEASE,
+            "account_key":account_key,
+            "snapshot_id":"account-123"
+        });
+        let restored = json!({
+            "status":"completed",
+            "installation_id":"install-identity",
+            "operation_id":"restore-operation",
+            "release":RELEASE,
+            "account_key":account_key,
+            "reconcile_required":true
+        });
+        for field in [
+            "status",
+            "installation_id",
+            "operation_id",
+            "release",
+            "account_key",
+            "snapshot_id",
+        ] {
+            let mut missing = backup.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                parse_native_storage_receipt(
+                    &serde_json::to_vec(&missing).unwrap(),
+                    "backup-account",
+                    "install-identity",
+                    RELEASE,
+                    &account_key,
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+                "NATIVE_STORAGE_OUTCOME_UNKNOWN",
+                "missing backup field {field}"
+            );
+        }
+
+        let mut malformed_backup = Vec::new();
+        let mut extra = backup.clone();
+        extra["untrusted"] = json!("field");
+        malformed_backup.push(extra);
+        let mut wrong_status = backup.clone();
+        wrong_status["status"] = json!("pending");
+        malformed_backup.push(wrong_status);
+        let mut wrong_operation = backup.clone();
+        wrong_operation["operation_id"] = json!("other-account-123");
+        malformed_backup.push(wrong_operation);
+        let mut wrong_snapshot = backup.clone();
+        wrong_snapshot["snapshot_id"] = json!("wrong-prefix-123");
+        malformed_backup.push(wrong_snapshot);
+        malformed_backup.push(restored.clone());
+        for bad in malformed_backup {
+            assert_eq!(
+                parse_native_storage_receipt(
+                    &serde_json::to_vec(&bad).unwrap(),
+                    "backup-account",
+                    "install-identity",
+                    RELEASE,
+                    &account_key,
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+                "NATIVE_STORAGE_OUTCOME_UNKNOWN"
+            );
+        }
+
+        let mut malformed_restore = Vec::new();
+        let mut not_reconciled = restored.clone();
+        not_reconciled["reconcile_required"] = json!(false);
+        malformed_restore.push(not_reconciled);
+        let mut extra_snapshot = restored.clone();
+        extra_snapshot["snapshot_id"] = json!("account-123");
+        malformed_restore.push(extra_snapshot);
+        malformed_restore.push(backup.clone());
+        let mut missing_reconcile = restored.clone();
+        missing_reconcile
+            .as_object_mut()
+            .unwrap()
+            .remove("reconcile_required");
+        malformed_restore.push(missing_reconcile);
+        for field in [
+            "status",
+            "installation_id",
+            "operation_id",
+            "release",
+            "account_key",
+        ] {
+            let mut missing = restored.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            malformed_restore.push(missing);
+        }
+        for bad in malformed_restore {
+            assert_eq!(
+                parse_native_storage_receipt(
+                    &serde_json::to_vec(&bad).unwrap(),
+                    "restore-account",
+                    "install-identity",
+                    RELEASE,
+                    &account_key,
+                    Some("restore-operation"),
+                )
+                .unwrap_err()
+                .code(),
+                "NATIVE_STORAGE_OUTCOME_UNKNOWN"
+            );
+        }
+
+        // A syntactically complete receipt from a different owner, release or
+        // operation is not evidence that this requested mutation completed.
+        for (command, wire, installation, expected_release, requested_account, operation) in [
+            (
+                "backup-account",
+                &backup,
+                "different-install",
+                RELEASE,
+                account_key.as_str(),
+                None,
+            ),
+            (
+                "backup-account",
+                &backup,
+                "install-identity",
+                "different-tree",
+                account_key.as_str(),
+                None,
+            ),
+            (
+                "backup-account",
+                &backup,
+                "install-identity",
+                RELEASE,
+                "other-account",
+                None,
+            ),
+            (
+                "restore-account",
+                &restored,
+                "install-identity",
+                RELEASE,
+                account_key.as_str(),
+                Some("other-operation"),
+            ),
+            (
+                "restore-account",
+                &restored,
+                "different-install",
+                RELEASE,
+                account_key.as_str(),
+                Some("restore-operation"),
+            ),
+            (
+                "restore-account",
+                &restored,
+                "install-identity",
+                RELEASE,
+                "other-account",
+                Some("restore-operation"),
+            ),
+            (
+                "restore-account",
+                &restored,
+                "install-identity",
+                "different-tree",
+                account_key.as_str(),
+                Some("restore-operation"),
+            ),
+        ] {
+            assert_eq!(
+                parse_native_storage_receipt(
+                    &serde_json::to_vec(wire).unwrap(),
+                    command,
+                    installation,
+                    expected_release,
+                    requested_account,
+                    operation,
+                )
+                .unwrap_err()
+                .code(),
+                "NATIVE_STORAGE_OUTCOME_UNKNOWN"
+            );
+        }
+        assert_eq!(
+            parse_native_storage_receipt(
+                b"not-json",
+                "backup-account",
+                "install-identity",
+                RELEASE,
+                &account_key,
+                None,
+            )
+            .unwrap_err()
+            .code(),
+            "NATIVE_STORAGE_OUTCOME_UNKNOWN"
+        );
     }
 
     #[test]

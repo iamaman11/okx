@@ -1,4 +1,23 @@
 use super::*;
+use okx_ipc_contracts::storage_receipts::{AccountBackupReceipt, AccountRestoreReceipt};
+
+fn backup_receipt(installation: &str, key: &AccountKey, snapshot_id: &str) -> AgentResult<Value> {
+    typed_receipt(AccountBackupReceipt::new(
+        installation,
+        build_release(),
+        key.wire(),
+        snapshot_id,
+    ))
+}
+
+fn restore_receipt(installation: &str, key: &AccountKey, operation_id: &str) -> AgentResult<Value> {
+    typed_receipt(AccountRestoreReceipt::new(
+        installation,
+        build_release(),
+        key.wire(),
+        operation_id,
+    ))
+}
 
 pub async fn backup_account(root: &Path, key: &str) -> AgentResult<Value> {
     release(build_release())?;
@@ -35,12 +54,7 @@ fn backup_stopped(root: &Path, key: &AccountKey) -> AgentResult<Value> {
         &target.with_extension("manifest.json"),
         &serde_json::to_vec(&manifest)?,
     )?;
-    Ok(reply(
-        &installation_id,
-        &snapshot_id,
-        Some(key),
-        json!({"snapshot_id":snapshot_id}),
-    ))
+    backup_receipt(&installation_id, key, &snapshot_id)
 }
 
 pub async fn restore_account(
@@ -122,12 +136,7 @@ fn restore_stopped(
             if let Ok(current) = current {
                 if let Some(prior) = current.operation(operation_id)? {
                     if prior.kind == "RESTORE" && prior.request_hash == snapshot_id {
-                        return Ok(reply(
-                            &installation_id,
-                            operation_id,
-                            Some(key),
-                            json!({"reconcile_required":true}),
-                        ));
+                        return restore_receipt(&installation_id, key, operation_id);
                     }
                     return Err(error("RESTORE_OPERATION_CONFLICT"));
                 }
@@ -189,12 +198,7 @@ fn restore_stopped(
         write_new(&marker, &serde_json::to_vec(&request)?)?;
         return Err(error);
     }
-    Ok(reply(
-        &installation_id,
-        operation_id,
-        Some(key),
-        json!({"reconcile_required":true}),
-    ))
+    restore_receipt(&installation_id, key, operation_id)
 }
 #[cfg(test)]
 mod tests {
@@ -251,12 +255,35 @@ mod tests {
         let (root, key) = fixture();
         let result = backup_stopped(&root, &key).unwrap();
         let snapshot = result["snapshot_id"].as_str().unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "status":"completed",
+                "installation_id":"installation-fixture",
+                "operation_id":snapshot,
+                "release":build_release(),
+                "account_key":key.wire(),
+                "snapshot_id":snapshot,
+            }),
+            "account backup must preserve the exact native reply shape"
+        );
         let path = account_root(&root, &key).join("account.sqlite");
         fs::write(&path, b"corrupt-current-file").unwrap();
         let first = restore_stopped(&root, &key, snapshot, "restore-operation").unwrap();
         let second = restore_stopped(&root, &key, snapshot, "restore-operation").unwrap();
         assert_eq!(first, second);
-        assert_eq!(first["reconcile_required"], true);
+        assert_eq!(
+            first,
+            json!({
+                "status":"completed",
+                "installation_id":"installation-fixture",
+                "operation_id":"restore-operation",
+                "release":build_release(),
+                "account_key":key.wire(),
+                "reconcile_required":true,
+            }),
+            "replayed restore must preserve the exact original native reply shape"
+        );
         let store =
             AccountStore::open_existing(&path, &key.wire(), "installation-fixture").unwrap();
         assert!(store.storage_recovery_required().unwrap());

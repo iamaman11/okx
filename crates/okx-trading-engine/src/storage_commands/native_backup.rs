@@ -1,6 +1,7 @@
 //! Stopped Native whole-finance maintenance. Catalog/credentials remain owned
 //! by their existing components; a snapshot never creates another identity.
 use super::*;
+use okx_ipc_contracts::storage_receipts::{FinanceBackupReceipt, FinanceRestoreReceipt};
 use okx_trade_execution::finance_snapshot::{
     FinanceBackupManifest, backup_stopped_finance, restore_stopped_finance,
 };
@@ -99,12 +100,13 @@ fn backup(root: &Path) -> AgentResult<Value> {
     let id = format!("finance-{:032x}", u128::from_le_bytes(nonce));
     let manifest = backup_stopped_finance(root, &installation, &accounts, &backups.join(&id))?;
     original_initialization(root, &manifest)?;
-    Ok(reply(
-        &installation,
-        &id,
-        None,
-        json!({"snapshot_id":id,"scope":"whole_installation",
-        "accounts":manifest.accounts,"campaigns":manifest.campaigns,"sha256":manifest.sha256}),
+    typed_receipt(FinanceBackupReceipt::new(
+        installation,
+        build_release(),
+        id,
+        manifest.accounts,
+        manifest.campaigns,
+        manifest.sha256,
     ))
 }
 
@@ -140,13 +142,13 @@ fn restore(root: &Path, snapshot: &str, operation: &str) -> AgentResult<Value> {
         serde_json::from_slice(&fs::read(directory.join("manifest.json"))?)?;
     original_initialization(root, &manifest)?;
     let result = restore_stopped_finance(root, &installation, &accounts, &directory)?;
-    Ok(reply(
-        &installation,
+    typed_receipt(FinanceRestoreReceipt::new(
+        installation,
+        build_release(),
         operation,
-        None,
-        json!({"snapshot_id":snapshot,
-        "scope":"whole_installation","accounts":result.accounts,"campaigns":result.campaigns,
-        "reconcile_required":true,"source_readiness":"NOT_INFERRED"}),
+        snapshot,
+        result.accounts,
+        result.campaigns,
     ))
 }
 
