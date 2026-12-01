@@ -346,8 +346,9 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         .unwrap();
 
     close_market(&socket, &public).await;
-    fixture.feed.expect_public_clock(envelope(json!([{
-        "ts":jiff::Timestamp::now().as_millisecond().to_string()}])));
+    // The verified clock is sampled when the reduce request reaches the
+    // exchange boundary, after planning and SQL source observations.
+    fixture.feed.expect_current_public_clock();
     snapshot(&fixture.feed, "99.9995", "0.1"); // reduction plan
     snapshot(&fixture.feed, "99.9995", "0.1"); // final signed position
     fixture.feed.expect_post(RecordedPost {
@@ -390,8 +391,8 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
     reduce_order(&fixture.feed, reduced_at);
     status_finance(&fixture.feed, "99.9993", "0.06");
     live_stop(&fixture.feed, &stop_client, "0.1", "live");
-    fixture.feed.expect_public_clock(envelope(json!([{
-        "ts":jiff::Timestamp::now().as_millisecond().to_string()}])));
+    // Stop resize has its own fresh signed time witness after fill capture.
+    fixture.feed.expect_current_public_clock();
     fixture.feed.expect_post(RecordedPost {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/amend-algos".into(),
@@ -514,9 +515,9 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
 
 async fn create_entry(fixture: &NativeFixture) -> String {
     let now = jiff::Timestamp::now().as_millisecond().to_string();
-    fixture
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":now}])));
+    // The test's source quotes keep their original timestamps; the separate
+    // public clock evidence must be sampled when the exchange serves it.
+    fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &now);
     record_leverage(&fixture.feed);
     record_leverage(&fixture.feed);

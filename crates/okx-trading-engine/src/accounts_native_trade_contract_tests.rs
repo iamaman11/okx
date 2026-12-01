@@ -322,6 +322,19 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         });
     }
     fixture.feed.arm_lost_next_create_ack();
+    // The opening/market setup and signed NAV capture are intentionally real
+    // asynchronous phases. They may age the first raw public snapshot under
+    // concurrent Windows witnesses. Publish one separately budgeted finite
+    // venue event immediately before Execute; the two original inventory
+    // events must still arrive and no source, risk or POST rule is bypassed.
+    fixture
+        .market_boundary
+        .market_updates_expected
+        .store(3, Ordering::SeqCst);
+    fixture
+        .market_boundary
+        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+        .await;
     let mut request = execute();
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         *expires_in_ms = 10_000;
@@ -369,7 +382,7 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         first["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN",
         "{first}"
     );
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     assert!(fixture.feed.lost_create_ack_was_consumed());
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
     let reference = first["intent_id"].as_str().unwrap().to_owned();
