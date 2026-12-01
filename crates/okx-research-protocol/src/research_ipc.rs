@@ -889,7 +889,7 @@ mod graph_signal_contract_tests {
         );
         assert_eq!(input.source_preimage().unwrap(), original);
         let mut changed = input.clone();
-        changed.bars[1].close = Some(111.0);
+        changed.bars[1].volume = Some(1.0);
         assert_ne!(changed.source_preimage().unwrap(), original);
         changed = input.clone();
         changed.bars[1].time_ms = changed.bars[0].time_ms;
