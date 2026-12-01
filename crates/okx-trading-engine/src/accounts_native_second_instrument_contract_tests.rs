@@ -108,10 +108,9 @@ async fn risk_book_contract_native_public_second_instrument_spec_precision_and_p
         .market_boundary
         .publish_market_observation(deadline())
         .await;
-    let now = jiff::Timestamp::now().as_millisecond().to_string();
-    fixture
-        .feed
-        .expect_public_clock(envelope(json!([{"ts":now}])));
+    // The strictly verified exchange clock must be fresh when Execute actually
+    // requests it, after the independent planning/source observations complete.
+    fixture.feed.expect_current_public_clock();
     fee(&fixture.feed); // plan
     leverage(&fixture.feed); // plan
     leverage(&fixture.feed); // original entry quote
