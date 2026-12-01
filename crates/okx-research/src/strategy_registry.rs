@@ -4,7 +4,7 @@ use crate::graph_signal::{GraphSignalSpec, compiled_graph};
 #[cfg(test)]
 use okx_analysis::operators::EmaParameters;
 use okx_analysis::operators::{StrategyKernel, StrategyParameters};
-use okx_analysis::query_plan::ClosedBar;
+use okx_analysis::query_plan::{ClosedBar, GraphAction, GraphPosition};
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -141,7 +141,15 @@ fn replay_with_hash(
         required_warmup,
         cancel,
         known_dataset_hash,
-        |bar| Ok(Some(kernel.push_closed(bar.close)?.unwrap_or(0))),
+        |bar| {
+            // Legacy named strategies have always interpreted an absent
+            // warmup sample as an explicit flat target, not GraphAction::Hold.
+            // Preserve that distinction for the old money/replay oracle.
+            let target = kernel.push_closed(bar.close)?.unwrap_or(0);
+            let position = GraphPosition::try_from(target)
+                .map_err(|_| "STRATEGY_TARGET_OUT_OF_RANGE".to_owned())?;
+            Ok(GraphAction::SetTarget(position))
+        },
     )
 }
 
@@ -266,7 +274,7 @@ fn replay_core(
     required_warmup: usize,
     cancel: &impl Fn() -> bool,
     known_dataset_hash: Option<&str>,
-    mut target_on_close: impl FnMut(&Bar) -> Result<Option<i8>, String>,
+    mut target_on_close: impl FnMut(&Bar) -> Result<GraphAction, String>,
 ) -> Result<ReplayResult, String> {
     if bars.len() > 1_000_000 {
         return Err("LIMIT_BARS:1000000".into());
@@ -409,8 +417,11 @@ fn replay_core(
             maxdd = maxdd.max((peak - nav) / peak);
             equity.push((b.time, nav));
         }
-        if let Some(target) = target_on_close(b)? {
-            desired = target;
+        // Hold retains the prior requested exposure, even if a stop already
+        // flattened the actual position. Explicit Flat, in contrast, clears
+        // the desired exposure and takes effect on the next bar's open.
+        if let GraphAction::SetTarget(target) = target_on_close(b)? {
+            desired = i8::from(target);
             if matches!(execution.mechanics, Mechanics::Spot) {
                 desired = desired.max(0)
             }
@@ -1440,6 +1451,50 @@ mod tests {
         assert_eq!(flat.summary.fees_exact, "2.2");
         assert_eq!(hold.dataset_hash, flat.dataset_hash);
         assert_ne!(hold.hash, flat.hash);
+    }
+
+    #[test]
+    fn typed_replay_hold_keeps_target_flat_replaces_it_and_error_stops_replay() {
+        // This exercises the new action boundary directly while retaining the
+        // original financial ledger and next-open execution semantics.
+        let bars = bars();
+        let spec = spec();
+        let execution = ReplayExecution::from(&spec);
+        let hold = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            Ok(if bar.time == bars[0].time {
+                GraphAction::SetTarget(GraphPosition::Long)
+            } else {
+                GraphAction::Hold
+            })
+        })
+        .unwrap();
+        assert_eq!(hold.trades.len(), 1);
+        assert_eq!(hold.trades[0].time, bars[1].time);
+
+        let flat = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            Ok(if bar.time == bars[0].time {
+                GraphAction::SetTarget(GraphPosition::Long)
+            } else if bar.time == bars[1].time {
+                GraphAction::SetTarget(GraphPosition::Flat)
+            } else {
+                GraphAction::Hold
+            })
+        })
+        .unwrap();
+        assert_eq!(flat.trades.len(), 2);
+        assert_eq!(flat.trades[1].time, bars[2].time);
+        assert_eq!(flat.trades[1].side, -1);
+        assert_ne!(hold.hash, flat.hash);
+
+        let error = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            if bar.time == bars[1].time {
+                Err("GRAPH_UNVERIFIED".into())
+            } else {
+                Ok(GraphAction::Hold)
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error, "GRAPH_UNVERIFIED");
     }
 
     #[test]
