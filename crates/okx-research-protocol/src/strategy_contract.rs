@@ -136,7 +136,12 @@ impl From<GraphPosition> for i8 {
 /// actual target that changes the position at the next eligible bar open.
 /// This new optional decision wire does not change GraphSignalSpec v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "position", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "action",
+    content = "position",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum GraphAction {
     Hold,
     SetTarget(GraphPosition),
@@ -532,7 +537,10 @@ mod tests {
             assert_eq!(serde_json::to_value(action).unwrap(), wire);
             assert_eq!(serde_json::from_value::<GraphAction>(wire).unwrap(), action);
         }
-        assert_ne!(GraphAction::Hold, GraphAction::SetTarget(GraphPosition::Flat));
+        assert_ne!(
+            GraphAction::Hold,
+            GraphAction::SetTarget(GraphPosition::Flat)
+        );
     }
 
     #[test]

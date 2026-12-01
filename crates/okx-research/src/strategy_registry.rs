@@ -1460,69 +1460,39 @@ mod tests {
         let bars = bars();
         let spec = spec();
         let execution = ReplayExecution::from(&spec);
-        let hold = replay_core(
-            &bars,
-            &execution,
-            &spec,
-            1,
-            5,
-            0,
-            &|| false,
-            None,
-            |bar| {
-                Ok(if bar.time == bars[0].time {
-                    GraphAction::SetTarget(GraphPosition::Long)
-                } else {
-                    GraphAction::Hold
-                })
-            },
-        )
+        let hold = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            Ok(if bar.time == bars[0].time {
+                GraphAction::SetTarget(GraphPosition::Long)
+            } else {
+                GraphAction::Hold
+            })
+        })
         .unwrap();
         assert_eq!(hold.trades.len(), 1);
         assert_eq!(hold.trades[0].time, bars[1].time);
 
-        let flat = replay_core(
-            &bars,
-            &execution,
-            &spec,
-            1,
-            5,
-            0,
-            &|| false,
-            None,
-            |bar| {
-                Ok(if bar.time == bars[0].time {
-                    GraphAction::SetTarget(GraphPosition::Long)
-                } else if bar.time == bars[1].time {
-                    GraphAction::SetTarget(GraphPosition::Flat)
-                } else {
-                    GraphAction::Hold
-                })
-            },
-        )
+        let flat = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            Ok(if bar.time == bars[0].time {
+                GraphAction::SetTarget(GraphPosition::Long)
+            } else if bar.time == bars[1].time {
+                GraphAction::SetTarget(GraphPosition::Flat)
+            } else {
+                GraphAction::Hold
+            })
+        })
         .unwrap();
         assert_eq!(flat.trades.len(), 2);
         assert_eq!(flat.trades[1].time, bars[2].time);
         assert_eq!(flat.trades[1].side, -1);
         assert_ne!(hold.hash, flat.hash);
 
-        let error = replay_core(
-            &bars,
-            &execution,
-            &spec,
-            1,
-            5,
-            0,
-            &|| false,
-            None,
-            |bar| {
-                if bar.time == bars[1].time {
-                    Err("GRAPH_UNVERIFIED".into())
-                } else {
-                    Ok(GraphAction::Hold)
-                }
-            },
-        )
+        let error = replay_core(&bars, &execution, &spec, 1, 5, 0, &|| false, None, |bar| {
+            if bar.time == bars[1].time {
+                Err("GRAPH_UNVERIFIED".into())
+            } else {
+                Ok(GraphAction::Hold)
+            }
+        })
         .unwrap_err();
         assert_eq!(error, "GRAPH_UNVERIFIED");
     }
