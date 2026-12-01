@@ -770,12 +770,14 @@ mod public_graph_signal_tests {
         ] {
             let mut forbidden = operation.clone();
             forbidden["request"][path] = value;
-            assert!(serde_json::from_value::<ResearchRequestEnvelope>(json!({
-                "schema": REQUEST_SCHEMA,
-                "request_id": "research_graph_edge_request_01",
-                "operation": forbidden
-            }))
-            .is_err());
+            assert!(
+                serde_json::from_value::<ResearchRequestEnvelope>(json!({
+                    "schema": REQUEST_SCHEMA,
+                    "request_id": "research_graph_edge_request_01",
+                    "operation": forbidden
+                }))
+                .is_err()
+            );
         }
 
         let mut future = operation.clone();
@@ -787,7 +789,9 @@ mod public_graph_signal_tests {
         let mut lookahead = operation.clone();
         lookahead["request"]["bars"][2]["time_ms"] = json!(300_000);
         assert_eq!(
-            ResearchCommand::try_from(envelope(lookahead)).err().as_deref(),
+            ResearchCommand::try_from(envelope(lookahead))
+                .err()
+                .as_deref(),
             Some("INVALID_GRAPH_SIGNAL_INPUT")
         );
         let mut malformed_price = operation;

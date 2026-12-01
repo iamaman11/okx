@@ -11276,7 +11276,7 @@
         "strategy_version": "fixture",
         "instrument": "fixture",
         "timeframe_ms": 1000,
-        "available_at_ms": 1796137200990,
+        "available_at_ms": 9007199254740991,
         "spec": {
           "version": "okx.graph-signal/v1",
           "graph": {

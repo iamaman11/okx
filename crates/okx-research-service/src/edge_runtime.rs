@@ -1262,21 +1262,21 @@ mod tests {
             validate_graph_signal_binding(&input, &GraphSignalOutcome::Proposal(valid.clone()))
                 .is_ok()
         );
-        let known_wire =
-            serde_json::to_value(GraphSignalOutcome::Proposal(valid.clone())).unwrap();
+        let known_wire = serde_json::to_value(GraphSignalOutcome::Proposal(valid.clone())).unwrap();
         assert_eq!(
             response_for_graph_signal("research_graph_edge_request_01", Ok(known_wire)).quality,
             DataQuality::Fresh
         );
-        for action in [GraphAction::Hold, GraphAction::SetTarget(GraphPosition::Flat)] {
+        for action in [
+            GraphAction::Hold,
+            GraphAction::SetTarget(GraphPosition::Flat),
+        ] {
             let mut missing = valid.clone();
             missing.signal_known = false;
             missing.action = action;
             let typed_wire = serde_json::to_value(GraphSignalOutcome::Proposal(missing)).unwrap();
-            let response = response_for_graph_signal(
-                "research_graph_edge_request_01",
-                Ok(typed_wire.clone()),
-            );
+            let response =
+                response_for_graph_signal("research_graph_edge_request_01", Ok(typed_wire.clone()));
             assert_eq!(response.quality, DataQuality::Degraded);
             assert_eq!(response.status, AgentResponseStatus::Completed);
             assert_eq!(response.result, Some(typed_wire));

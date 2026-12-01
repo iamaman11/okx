@@ -1947,7 +1947,8 @@ const invalidGraphSignalReads=[
  {...graphSignalRead,bars:[{...graphBarPositive,open:undefined}]},
  {...graphSignalRead,bars:[{...graphBarPositive,hidden:1}]},
  {...graphSignalRead,available_at_ms:60000},
- {...graphSignalRead,available_at_ms:Date.now()+60000},
+ // Fixed far-future timestamp: fixtures must remain byte-identical across CI runs.
+ {...graphSignalRead,available_at_ms:9007199254740991},
  {...graphSignalRead,spec:{...graphSignalRead.spec,signal_step:'missing'}},
  {...graphSignalRead,spec:{...graphSignalRead.spec,graph:{...graphSignalRead.spec.graph,
    steps:[{id:'future',op:'forward_return_label',input:'close',period:2,when:'close'}],result_steps:['future']},signal_step:'future'}},
