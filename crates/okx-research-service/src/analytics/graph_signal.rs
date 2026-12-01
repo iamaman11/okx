@@ -13,14 +13,16 @@ use okx_research_protocol::research_ipc::{
     HistoricalGraphBarOutcome, HistoricalGraphBarReason, HistoricalGraphDecision,
     HistoricalGraphDiagnostic, HistoricalGraphMode, HistoricalGraphReason,
     HistoricalGraphSignalEvidence, HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest,
-    HistoricalGraphSignalRow, HistoricalSourceAvailability, ResearchSha256Ref, SignalDefinitionId,
-    SignalDefinitionVersion, SignalInstrumentId, SignalSourceDigest, graph_source_preimage,
+    HistoricalGraphSignalRow, HistoricalSourceAvailability, HistoryCandle, ResearchSha256Ref,
+    SignalDefinitionId, SignalDefinitionVersion, SignalInstrumentId, SignalSourceDigest,
+    graph_source_preimage,
 };
 use okx_research_protocol::strategy_contract::GraphSignalSpec;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// A Research-internal source-backed evaluation request. Only the strategy
-/// identity, operator recipe and finite candle-page limit come from its caller;
+/// identity, operator recipe and finite closed-bar budget come from its caller;
 /// the candle bytes and their observation time MUST come from Research's
 /// verified public GET capture. This deliberately is not a new IPC action.
 #[derive(Debug, Clone)]
@@ -31,6 +33,117 @@ pub struct CapturedGraphRequest {
     pub timeframe_ms: u64,
     pub spec: GraphSignalSpec,
     pub limit: u16,
+}
+
+const MAX_CAPTURED_CLOSED_BARS: u16 = 1_000;
+const CAPTURE_PAGE_ROWS: u16 = 100;
+// 1,000 closed candles need at most 11 full pages when the newest candle is
+// forming and adjacent pages have one identical overlap. A finite additional
+// page allows a short final response without unbounded cursor exploration.
+const MAX_CAPTURE_PAGES: usize = 12;
+
+/// Build one source-backed, reproducible closed-bar window from native queued
+/// GET receipts. No normalized cache is trusted here: each page has its own
+/// verified exchange bytes, HTTP receipt and Research observation clock.
+/// The assembly watermark is the *latest* observed capture, never the first
+/// venue publication or a user-supplied timestamp.
+async fn capture_closed_graph_window(
+    source: &crate::source_api::PublicSourceClient,
+    instrument: &str,
+    timeframe: &str,
+    timeframe_ms: u64,
+    wanted_closed: u16,
+) -> Result<crate::source_api::VerifiedGraphCandlePage, GraphSignalReason> {
+    let mut observed = BTreeMap::<u64, HistoryCandle>::new();
+    let mut previous_oldest = None;
+    let mut after = None;
+    let mut acquired_at_ms = 0;
+    for _ in 0..MAX_CAPTURE_PAGES {
+        let page = source
+            .verified_graph_candles_page_after(
+                instrument,
+                timeframe,
+                after.as_deref(),
+                CAPTURE_PAGE_ROWS,
+            )
+            .await
+            .map_err(|reason| match reason.as_str() {
+                "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID" | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH" => {
+                    GraphSignalReason::InvalidInput
+                }
+                _ => GraphSignalReason::SourceUnavailable,
+            })?;
+        if page.rows.is_empty() {
+            return Err(GraphSignalReason::SourceUnavailable);
+        }
+        acquired_at_ms = acquired_at_ms.max(page.acquired_at_ms);
+        let mut oldest = u64::MAX;
+        for row in page.rows {
+            let open_ms = row
+                .open_time_ms
+                .parse::<u64>()
+                .map_err(|_| GraphSignalReason::InvalidInput)?;
+            if open_ms == 0 || open_ms > i64::MAX as u64 {
+                return Err(GraphSignalReason::InvalidInput);
+            }
+            let end_ms = open_ms
+                .checked_add(timeframe_ms)
+                .ok_or(GraphSignalReason::InvalidInput)?;
+            // A confirmed row may only be used if it had already nominally
+            // closed at the time *that page* was obtained. A later page may
+            // not retroactively legitimize a future candle from an earlier
+            // capture by increasing the assembly watermark.
+            if row.confirmed && end_ms > page.acquired_at_ms {
+                return Err(GraphSignalReason::SourceUnavailable);
+            }
+            if previous_oldest.is_some_and(|cursor| open_ms > cursor) {
+                return Err(GraphSignalReason::SourceUnavailable);
+            }
+            oldest = oldest.min(open_ms);
+            match observed.entry(open_ms) {
+                Entry::Vacant(slot) => {
+                    slot.insert(row);
+                }
+                Entry::Occupied(slot) if slot.get() != &row => {
+                    // Even a changed confirm flag at the overlap is a source
+                    // contradiction, not an update to silently accept.
+                    return Err(GraphSignalReason::SourceUnavailable);
+                }
+                _ => {}
+            }
+        }
+        if previous_oldest.is_some_and(|cursor| oldest >= cursor) {
+            return Err(GraphSignalReason::SourceUnavailable);
+        }
+        // Only the single globally newest candle may be unconfirmed. Never
+        // drop an unconfirmed older page, even if it would otherwise be
+        // outside the final last-N window: that would silently heal a gap.
+        let (&newest, _) = observed
+            .last_key_value()
+            .ok_or(GraphSignalReason::SourceUnavailable)?;
+        if observed
+            .iter()
+            .any(|(open_ms, row)| !row.confirmed && *open_ms != newest)
+        {
+            return Err(GraphSignalReason::SourceUnavailable);
+        }
+        let closed = observed.values().filter(|row| row.confirmed).count();
+        if closed >= usize::from(wanted_closed) {
+            let mut rows: Vec<HistoryCandle> = observed.into_values().collect();
+            if rows.last().is_some_and(|row| !row.confirmed) {
+                rows.pop();
+            }
+            let keep_from = rows.len() - usize::from(wanted_closed);
+            let kept = rows.split_off(keep_from);
+            return Ok(crate::source_api::VerifiedGraphCandlePage {
+                rows: kept,
+                acquired_at_ms,
+            });
+        }
+        previous_oldest = Some(oldest);
+        after = Some(oldest.to_string());
+    }
+    Err(GraphSignalReason::SourceUnavailable)
 }
 
 fn input_from_verified_capture(
@@ -374,7 +487,7 @@ impl AnalyticsService {
         &self,
         request: CapturedGraphRequest,
     ) -> Result<GraphSignalOutcome, String> {
-        if !(1..=100).contains(&request.limit) {
+        if !(1..=MAX_CAPTURED_CLOSED_BARS).contains(&request.limit) {
             return Ok(error(GraphSignalReason::InvalidInput));
         }
         if request.spec.validate_structure().is_err() {
@@ -383,22 +496,35 @@ impl AnalyticsService {
         let Ok(timeframe) = super::sources::timeframe(request.timeframe_ms) else {
             return Ok(error(GraphSignalReason::InvalidInput));
         };
-        let page = self
-            .sources
-            .bootstrap
-            .verified_graph_candles_page(request.instrument.as_str(), timeframe, request.limit)
-            .await;
-        let capture = match page {
+        // Retain the already-admitted one-page behavior for callers asking
+        // for at most 100 observed candles. Longer graphs require a complete,
+        // bounded last-N CLOSED window, with every native page verified.
+        let captured = if request.limit <= CAPTURE_PAGE_ROWS {
+            self.sources
+                .bootstrap
+                .verified_graph_candles_page(request.instrument.as_str(), timeframe, request.limit)
+                .await
+                .map_err(|reason| match reason.as_str() {
+                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID"
+                    | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH" => GraphSignalReason::InvalidInput,
+                    _ => GraphSignalReason::SourceUnavailable,
+                })
+        } else {
+            capture_closed_graph_window(
+                &self.sources.bootstrap,
+                request.instrument.as_str(),
+                timeframe,
+                request.timeframe_ms,
+                request.limit,
+            )
+            .await
+        };
+        let capture = match captured {
             Ok(capture) => capture,
-            Err(reason)
-                if matches!(
-                    reason.as_str(),
-                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID" | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH"
-                ) =>
-            {
-                return Ok(error(GraphSignalReason::InvalidInput));
+            Err(GraphSignalReason::SourceUnavailable) => {
+                return Ok(unknown(GraphSignalReason::SourceUnavailable));
             }
-            Err(_) => return Ok(unknown(GraphSignalReason::SourceUnavailable)),
+            Err(reason) => return Ok(error(reason)),
         };
         let input = match input_from_verified_capture(request, capture) {
             Ok(input) => input,

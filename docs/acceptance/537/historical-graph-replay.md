@@ -157,7 +157,7 @@ real-time execution latency. Those remain separate acceptance work.
   No new DB, worker, router, installation, deployment, venue POST, order or
   account-changing operation belongs to this proof.
 
-## Next Research-only stage — captured closed candle to typed graph observation
+## Research-only stage — captured closed candle to typed graph observation (#762)
 
 The accepted historical stage proves deterministic mathematical replay, **not**
 that an observation was available at a real decision time. This follow-up
@@ -165,12 +165,14 @@ must use the existing Research-owned public candle GET capture, rather than
 trust a caller-supplied timestamp as the origin of a new source receipt.
 The initial adapter is bounded to one native OKX candle page (at most 100
 rows); multi-page live warmup and a public activation route remain separate.
+PR #762 is green on its exact code HEAD but **not merged** into the canonical
+`main`. Its internal Research-only capability is not an installed live feature.
 
 | Acceptance boundary | Status | Required evidence |
 | --- | --- | --- |
-| Code: captured closed-bar adapter | In progress; independent review and CI pending | Existing `PublicCandleCapture` supplies the exact raw-response/source receipt and `acquired_at_ms`; only confirmed, causally closed and valid OHLCV rows enter the existing graph evaluator |
-| Code: typed Research result | In progress; not yet public end-to-end | Reuse the current `GraphSignalInput` / `GraphSignalProposal` type and checked graph, retaining graph/source SHA, last candle open, captured observation time, action and known/missing state; no financial order, Engine risk check or duplicate interpreter |
-| CI: exact Research-only PR | Pending | Research Windows, IPC, Clippy, component and single required `ci` success on exact HEAD; Engine build/isolation and all financial regression matrix jobs **skipped** |
+| Code: captured closed-bar adapter | Implemented in unmerged PR #762 | Existing `PublicCandleCapture` supplies checked raw-response/source receipt and `acquired_at_ms`; only confirmed, causally closed and valid OHLCV rows enter the existing graph evaluator |
+| Code: typed Research result | Implemented internally in unmerged PR #762; not public end-to-end | Reuse the current `GraphSignalInput` / `GraphSignalProposal` type and checked graph, retaining graph/source SHA, last candle open, captured observation time, action and known/missing state; no financial order, Engine risk check or duplicate interpreter |
+| CI: exact Research-only PR | **PASS**, HEAD `f19b579ac33fd3d70f89a1fc51b4f68b3a79b331`, tree `93812edebc087a8b9ff5ae7ce620f1e3881a6d20` | Run `46715495562`: Research Windows, IPC, Clippy, component and required `ci` passed; `causal_release_smoke` 12/12 passed, including three new source-backed tests; Engine build/isolation and financial regression matrix jobs **skipped** |
 | Physical: installed capture and live latency | Not tested | Separately authorized installed Research identity, real-world observation and independently unchanged installed Engine; neither historical replay nor a green CI is physical acceptance |
 
 ### Capture and negative acceptance
@@ -222,6 +224,52 @@ rows); multi-page live warmup and a public activation route remain separate.
   approved Research update remain a distinct physical check. No installation,
   deployment, venue POST, CONTROL mutation or financial operation is part of
   this source-backed code slice.
+
+## Follow-up Research-only stage — bounded verified multi-page closed history
+
+The one-page internal adapter deliberately cannot prove longer strategy
+warmups. This dependent **feature-code stage is pending its own exact-head
+CI**; the green #762 run must not be used as evidence for changes to source
+pagination. Until #762 is merged, the new stage is based on its exact accepted
+feature HEAD, not on an independently altered Engine or shared protocol.
+
+| Acceptance boundary | Status | Required evidence |
+| --- | --- | --- |
+| Code: verified multi-page capture | In progress; CI pending | Native Research GET pages of at most 100 rows, explicit finite total/page budget, validated `after` cursor, one independently verified raw-body/HTTP receipt and capture clock per page; no second market-data parser |
+| Code: one causal closed-bar window | In progress; CI pending | Stable oldest-to-newest canonical OHLCV rows; identical overlaps deduplicated; conflicting bytes or confirmation state rejected; strict cursor progress, no missing closed intervals and no artificial interpolation |
+| Code: typed graph and watermark | In progress; CI pending | Existing single Research graph interpreter, unchanged graph/source identity for the same admitted closed rows irrespective of page boundaries; aggregate readiness no earlier than the **maximum** checked `acquired_at_ms` over all contributing GET pages |
+| CI: Research owner route | Pending on next feature HEAD | Positive and negative tests of two-plus pages, overlap, conflict, confirmation, stalled/malformed cursor, incomplete history and bounded budget; Research Windows/IPC/Clippy/component and required `ci` pass, all Engine build/isolation and financial matrix jobs **skipped** |
+| Physical: installed Research and Engine isolation | Not tested | Later read-only installed identity, capture and actual latency; unchanged installed Engine binary/PID require separate authorization |
+
+### Multi-page negative controls and causality
+
+1. Validate *each* page through the same Research-owned raw OKX response
+   parser and HTTP delivery receipt. Preserve existing Research queued GET
+   admission; no unbounded retries, new transport, account or order access.
+2. Before requesting older history, validate the cursor: it must be numeric,
+   monotonic toward older opens and cannot revisit an already seen page.
+   Accept exact overlap only. Duplicate candle timestamps with conflicting
+   OHLCV or `confirmed` values fail closed instead of silently choosing a row.
+3. Only the single newest still-forming candle may be excluded. Interior
+   unconfirmed rows, timestamp gaps, malformed numbers or unsupported bar
+   duration must never be treated as a successful closed-bar signal. An
+   insufficient confirmed warmup returns typed `Unknown`, not a financial
+   `Hold`, `Flat` or an implicit target.
+4. A multi-page observation is usable no earlier than the latest verified
+   Research page receipt (`max(acquired_at_ms)`). That timestamp is an
+   **upper bound on assembly/observation**, not first venue publication or
+   a promise of availability for historical replay. Do not use the first
+   page's earlier clock to backdate a decision.
+5. Test explicit limits for row count, GET count, page length and cursor
+   progress. For identical admitted closed rows, varied page boundaries and
+   redundant identical overlaps must yield the same graph/source SHA and
+   typed decision; source inconsistency must produce bounded diagnostics,
+   never a financial execution intent.
+
+No new public Research action, shared IPC schema, Engine graph consumer,
+CONTROL/Edge mutation, DB, installation, deployment or trading operation is
+accepted by this follow-up. A later inter-owner Research-to-Engine contract
+needs its own versioned acceptance and conservative CI scope.
 
 ## What remains outside this code slice
 
