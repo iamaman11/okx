@@ -89,8 +89,8 @@ graph interpreter, venue source, Engine entry point or public Edge action.
 
 | Stage boundary | Status | Required evidence |
 | --- | --- | --- |
-| Code: Research batch/stepwise proof | Implemented in feature branch; independent source review complete, CI pending | One verified graph and pinned input sequence; typed decisions per bar, pure mathematical restoration, finite work and negative controls |
-| CI: new code slice | Pending | Exact feature HEAD in GitHub CI, including owner-selected Research Windows and the required `ci`; do not transfer the successful #759 run to this slice |
+| Code: Research batch/stepwise proof | Accepted in `main` via #760 | One verified graph and pinned input sequence; typed decisions per bar, pure mathematical restoration, finite work and negative controls |
+| CI: #760 Research-only code slice | Passed | Exact PR HEAD `1105956946625dda178af9b86c1fa22b389814b7`, tree `c5f937c24f51592623995962209698c339e821de`, run `46686910650` success; post-merge `main` run `46692562470` success, accepted Research component reuse without rebuilding Engine |
 | Physical: installed Research | Not tested | Read-only installed-child replay with exact binary identity, preserved pinned SHA and unchanged installed Engine; separately authorized |
 
 For acceptance, the same admitted graph/operator versions must drive both the
@@ -156,6 +156,72 @@ real-time execution latency. Those remain separate acceptance work.
 - Code acceptance and a green GitHub run are **not** physical acceptance.
   No new DB, worker, router, installation, deployment, venue POST, order or
   account-changing operation belongs to this proof.
+
+## Next Research-only stage — captured closed candle to typed graph observation
+
+The accepted historical stage proves deterministic mathematical replay, **not**
+that an observation was available at a real decision time. This follow-up
+must use the existing Research-owned public candle GET capture, rather than
+trust a caller-supplied timestamp as the origin of a new source receipt.
+The initial adapter is bounded to one native OKX candle page (at most 100
+rows); multi-page live warmup and a public activation route remain separate.
+
+| Acceptance boundary | Status | Required evidence |
+| --- | --- | --- |
+| Code: captured closed-bar adapter | In progress; independent review and CI pending | Existing `PublicCandleCapture` supplies the exact raw-response/source receipt and `acquired_at_ms`; only confirmed, causally closed and valid OHLCV rows enter the existing graph evaluator |
+| Code: typed Research result | In progress; not yet public end-to-end | Reuse the current `GraphSignalInput` / `GraphSignalProposal` type and checked graph, retaining graph/source SHA, last candle open, captured observation time, action and known/missing state; no financial order, Engine risk check or duplicate interpreter |
+| CI: exact Research-only PR | Pending | Research Windows, IPC, Clippy, component and single required `ci` success on exact HEAD; Engine build/isolation and all financial regression matrix jobs **skipped** |
+| Physical: installed capture and live latency | Not tested | Separately authorized installed Research identity, real-world observation and independently unchanged installed Engine; neither historical replay nor a green CI is physical acceptance |
+
+### Capture and negative acceptance
+
+1. Establish the data receipt **inside Research** from the real, successful
+   public market GET. Verify the raw response bytes against the typed rows
+   using the existing OKX parser and check the HTTP delivery receipt. The
+   proposal's `source_sha256` remains the canonical checked OHLCV preimage,
+   **not** a claimed raw-HTTP-body digest. Do not accept a fabricated
+   `available_at_ms` from a public caller as proof of capture.
+2. Admit only confirmed closed bars. The single newest unconfirmed candle,
+   when present, may be excluded explicitly; it must not enter the graph or
+   source fingerprint. An unconfirmed interior candle, a future/excessively
+   recent *admitted* candle whose nominal end follows the observation time,
+   duplicate/nonmonotonic timestamps, invalid OHLCV or unsupported requested
+   instrument/timeframe must fail closed with a bounded typed diagnostic.
+   The OKX OHLCV body itself does not contain independent instrument/timeframe
+   identifiers; those are bound by the checked public GET route and request.
+3. Distinguish the three clocks: **candle open**, nominal **candle end**, and
+   **Research observation** (`acquired_at_ms`). The last is an upper bound on
+   when Research received the response, **not** the exchange's first
+   publication time or a proven first-availability timestamp. Historical
+   `publication_time_unverified` evidence remains counterfactual and must
+   not gain synthetic live availability.
+4. Compare a successful captured observation with the same admitted graph
+   evaluated through existing typed Research code; retain source and graph
+   identities, `Unknown`/`Hold`/explicit `SetTarget`, and prove causal prefix
+   invariance when a future bar is changed or delayed. Negative receipts,
+   malformed raw data, missing values and caller-forged capture times must
+   produce explicit fail-closed results, never a successful trade decision.
+5. **No new public command is accepted by this code slice.** The current
+   `EvaluateGraphSignal` request still receives caller-supplied input; an
+   internal source-backed Research adapter does not retroactively make that
+   public action source-attested. A later external IPC/MCP composition would
+   require separate versioned contract and end-to-end acceptance.
+
+### Owner and installation guard
+
+- Keep code edits in Research-owned Rust implementation and tests plus this
+  acceptance ledger. Do not edit the shared Research protocol/domain Cargo
+  inputs, Engine, CONTROL, Edge or the CI workflow merely to expose the
+  adapter; reuse admitted native types and GET capture mechanics.
+- For an ordinary Research-only PR, `select-checks` must choose the Research
+  route; required `ci` must prove `engine-windows`, `engine-isolation-windows`,
+  `trading-engine-build-windows` and every financial regression matrix suite
+  were **skipped**. The resulting accepted Research-only release must not
+  rebuild, package, install or restart the Engine.
+- Real Windows non-restart and binary/PID invariance across an independently
+  approved Research update remain a distinct physical check. No installation,
+  deployment, venue POST, CONTROL mutation or financial operation is part of
+  this source-backed code slice.
 
 ## What remains outside this code slice
 

@@ -525,7 +525,7 @@ impl OpenInterestRow {
     }
 }
 
-fn parse_candles(raw: &[u8], max_rows: usize) -> Result<Vec<HistoryCandle>, String> {
+pub(crate) fn parse_candles(raw: &[u8], max_rows: usize) -> Result<Vec<HistoryCandle>, String> {
     let rows = rows::<Vec<String>>(raw, max_rows, "RESEARCH_PUBLIC_CANDLES_INVALID")?;
     let mut times = BTreeSet::new();
     let mut output = Vec::with_capacity(rows.len());

@@ -137,6 +137,58 @@ impl PublicSourceClient {
         self.candles(instrument, bar, after, before, limit, false)
             .await
     }
+
+    /// Strict Research-owned capture receipt for causal graph observations.
+    /// Generic public candle clients retain their original compatibility;
+    /// only this stronger graph boundary requires independently matched raw
+    /// exchange bytes, an HTTP delivery receipt and a native capture clock.
+    pub(crate) async fn verified_graph_candles_page(
+        &self,
+        instrument: &str,
+        bar: &str,
+        limit: u16,
+    ) -> Result<VerifiedGraphCandlePage, String> {
+        let admissible = PublicSourceRequest::Candles {
+            instrument: instrument.into(),
+            bar: bar.into(),
+            after: None,
+            before: None,
+            limit,
+            queued: true,
+        };
+        if !admissible.valid() {
+            return Err("INVALID_RESEARCH_SOURCE_REQUEST".into());
+        }
+        let capture = self
+            .analytics_candles_page(instrument, bar, None, None, limit)
+            .await?;
+        let acquired_at_ms = capture
+            .acquired_at_ms
+            .parse::<u64>()
+            .map_err(|_| "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID")?;
+        let delivery = capture
+            .http_delivery
+            .ok_or("RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID")?;
+        if acquired_at_ms == 0
+            || capture.raw_body.is_empty()
+            || capture.raw_body.len() > MAX_FRAME_BYTES / 8
+            || capture.rows.len() > usize::from(limit)
+            || delivery.transport_send_invocations != 1
+            || !(200..300).contains(&delivery.response_status)
+            || delivery.response_body_bytes != capture.raw_body.len() as u64
+        {
+            return Err("RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID".into());
+        }
+        let parsed = crate::independent_source::parse_candles(&capture.raw_body, usize::from(limit))
+            .map_err(|_| "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH")?;
+        if parsed != capture.rows {
+            return Err("RESEARCH_GRAPH_CANDLE_BODY_MISMATCH".into());
+        }
+        Ok(VerifiedGraphCandlePage {
+            rows: parsed,
+            acquired_at_ms,
+        })
+    }
     pub async fn analytics_candles_page(
         &self,
         instrument: &str,
@@ -231,6 +283,155 @@ impl PublicSourceClient {
         {
             PublicSourceReply::OpenInterest(value) => Ok(value),
             _ => Err("RESEARCH_SOURCE_KIND_MISMATCH".into()),
+        }
+    }
+}
+
+/// A checked native Research source observation, without an account, order or
+/// financial-execution capability. `acquired_at_ms` is the Research capture
+/// clock after the public GET, not a proven venue-publication timestamp.
+#[derive(Debug)]
+pub(crate) struct VerifiedGraphCandlePage {
+    pub rows: Vec<HistoryCandle>,
+    pub acquired_at_ms: u64,
+}
+
+#[cfg(test)]
+mod verified_graph_capture_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Fixture {
+        capture: PublicCandleCapture,
+        requests: Arc<Mutex<Vec<PublicSourceRequest>>>,
+    }
+
+    impl PublicSourceProvider for Fixture {
+        fn request(&self, request: PublicSourceRequest) -> SourceFuture<'_> {
+            self.requests.lock().unwrap().push(request);
+            let capture = self.capture.clone();
+            Box::pin(async move { Ok(PublicSourceReply::Candles(capture)) })
+        }
+    }
+
+    fn client(capture: PublicCandleCapture) -> PublicSourceClient {
+        PublicSourceClient::new(Arc::new(Fixture {
+            capture,
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }))
+    }
+
+    fn capture() -> PublicCandleCapture {
+        const RECORDED: &str =
+            r#"{"code":"0","data":[["1700000000000","100","120","90","110","2","200","1"]]}"#;
+        let raw_body = RECORDED.as_bytes().to_vec();
+        let rows = crate::independent_source::parse_candles(&raw_body, 100).unwrap();
+        PublicCandleCapture {
+            http_delivery: Some(PublicSourceHttpDelivery {
+                transport_send_invocations: 1,
+                response_status: 200,
+                response_body_bytes: raw_body.len() as u64,
+            }),
+            raw_body,
+            rows,
+            acquired_at_ms: "1700000100000".into(),
+        }
+    }
+
+    async fn result(capture: PublicCandleCapture) -> Result<VerifiedGraphCandlePage, String> {
+        client(capture)
+            .verified_graph_candles_page("BTC-USDT", "1m", 100)
+            .await
+    }
+
+    #[tokio::test]
+    async fn graph_capture_replays_exact_public_bytes_and_native_clock() {
+        let page = result(capture()).await.unwrap();
+        assert_eq!(page.acquired_at_ms, 1_700_000_100_000);
+        assert_eq!(page.rows.len(), 1);
+        assert!(page.rows[0].confirmed);
+        assert_eq!(page.rows[0].close, "110");
+        assert_eq!(
+            client(capture())
+                .verified_graph_candles_page("BTC-USDT", "1m", 0)
+                .await
+                .unwrap_err(),
+            "INVALID_RESEARCH_SOURCE_REQUEST"
+        );
+        assert_eq!(
+            client(capture())
+                .verified_graph_candles_page("https://invalid", "1m", 100)
+                .await
+                .unwrap_err(),
+            "INVALID_RESEARCH_SOURCE_REQUEST"
+        );
+    }
+
+    #[tokio::test]
+    async fn graph_capture_uses_existing_queued_analytics_get() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(Fixture {
+            capture: capture(),
+            requests: requests.clone(),
+        });
+        let client = PublicSourceClient::new(provider);
+        client
+            .verified_graph_candles_page("BTC-USDT", "1m", 100)
+            .await
+            .unwrap();
+        assert!(matches!(
+            requests.lock().unwrap().as_slice(),
+            [PublicSourceRequest::Candles {
+                instrument,
+                bar,
+                after: None,
+                before: None,
+                limit: 100,
+                queued: true
+            }] if instrument.as_str() == "BTC-USDT" && bar.as_str() == "1m"
+        ));
+    }
+
+    #[tokio::test]
+    async fn graph_capture_rejects_missing_or_inconsistent_delivery_without_fallback() {
+        let mut missing = capture();
+        missing.http_delivery = None;
+        let mut wrong_count = capture();
+        wrong_count.http_delivery.as_mut().unwrap().transport_send_invocations = 2;
+        let mut wrong_status = capture();
+        wrong_status.http_delivery.as_mut().unwrap().response_status = 500;
+        let mut wrong_size = capture();
+        wrong_size.http_delivery.as_mut().unwrap().response_body_bytes += 1;
+        let mut missing_clock = capture();
+        missing_clock.acquired_at_ms = "0".into();
+        let mut oversized = capture();
+        oversized.raw_body = vec![b'x'; MAX_FRAME_BYTES / 8 + 1];
+        for invalid in [
+            missing,
+            wrong_count,
+            wrong_status,
+            wrong_size,
+            missing_clock,
+            oversized,
+        ] {
+            assert_eq!(
+                result(invalid).await.unwrap_err(),
+                "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_capture_rejects_forged_decoded_rows_and_body() {
+        let mut changed_row = capture();
+        changed_row.rows[0].close = "111".into();
+        let mut changed_raw = capture();
+        changed_raw.raw_body[0] = b'[';
+        for invalid in [changed_row, changed_raw] {
+            assert_eq!(
+                result(invalid).await.unwrap_err(),
+                "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH"
+            );
         }
     }
 }

@@ -13,10 +13,96 @@ use okx_research_protocol::research_ipc::{
     HistoricalGraphBarOutcome, HistoricalGraphBarReason, HistoricalGraphDecision,
     HistoricalGraphDiagnostic, HistoricalGraphMode, HistoricalGraphReason,
     HistoricalGraphSignalEvidence, HistoricalGraphSignalOutcome, HistoricalGraphSignalRequest,
-    HistoricalGraphSignalRow, HistoricalSourceAvailability, ResearchSha256Ref, SignalSourceDigest,
-    graph_source_preimage,
+    HistoricalGraphSignalRow, HistoricalSourceAvailability, ResearchSha256Ref, SignalDefinitionId,
+    SignalDefinitionVersion, SignalInstrumentId, SignalSourceDigest, graph_source_preimage,
 };
+use okx_research_protocol::strategy_contract::GraphSignalSpec;
 use sha2::{Digest, Sha256};
+
+/// A Research-internal source-backed evaluation request. Only the strategy
+/// identity, operator recipe and finite candle-page limit come from its caller;
+/// the candle bytes and their observation time MUST come from Research's
+/// verified public GET capture. This deliberately is not a new IPC action.
+#[derive(Debug, Clone)]
+pub struct CapturedGraphRequest {
+    pub strategy_id: SignalDefinitionId,
+    pub strategy_version: SignalDefinitionVersion,
+    pub instrument: SignalInstrumentId,
+    pub timeframe_ms: u64,
+    pub spec: GraphSignalSpec,
+    pub limit: u16,
+}
+
+fn input_from_verified_capture(
+    request: CapturedGraphRequest,
+    capture: crate::source_api::VerifiedGraphCandlePage,
+) -> Result<GraphSignalInput, GraphSignalReason> {
+    // OKX's most recent public candle may still be forming. The independently
+    // checked source parser has already sorted unique UTC-open times; exclude
+    // exactly that newest unconfirmed row from both graph inputs and their
+    // source SHA. Any older unconfirmed candle is an unavailable gap, never a
+    // missing value to interpolate or an implicit Hold/Flat decision.
+    let mut rows = capture.rows;
+    if rows.last().is_some_and(|row| !row.confirmed) {
+        rows.pop();
+    }
+    if rows.is_empty() || rows.iter().any(|row| !row.confirmed) {
+        return Err(GraphSignalReason::SourceUnavailable);
+    }
+    let mut bars = Vec::with_capacity(rows.len());
+    let mut previous_open = None;
+    for row in rows {
+        let open_ms = row
+            .open_time_ms
+            .parse::<u64>()
+            .map_err(|_| GraphSignalReason::InvalidInput)?;
+        let end_ms = open_ms
+            .checked_add(request.timeframe_ms)
+            .ok_or(GraphSignalReason::InvalidInput)?;
+        if open_ms == 0 || open_ms > i64::MAX as u64 {
+            return Err(GraphSignalReason::InvalidInput);
+        }
+        if end_ms > capture.acquired_at_ms {
+            return Err(GraphSignalReason::SourceUnavailable);
+        }
+        if let Some(previous) = previous_open {
+            if open_ms <= previous {
+                return Err(GraphSignalReason::InvalidInput);
+            }
+            if previous.checked_add(request.timeframe_ms) != Some(open_ms) {
+                return Err(GraphSignalReason::SourceUnavailable);
+            }
+        }
+        previous_open = Some(open_ms);
+        let number = |value: &str| -> Result<f64, GraphSignalReason> {
+            let parsed = value
+                .parse::<f64>()
+                .map_err(|_| GraphSignalReason::InvalidInput)?;
+            if !parsed.is_finite() {
+                return Err(GraphSignalReason::InvalidInput);
+            }
+            Ok(parsed)
+        };
+        bars.push(GraphClosedBar {
+            time_ms: open_ms,
+            open: Some(number(&row.open)?),
+            high: Some(number(&row.high)?),
+            low: Some(number(&row.low)?),
+            close: Some(number(&row.close)?),
+            volume: Some(number(&row.volume)?),
+        });
+    }
+    Ok(GraphSignalInput {
+        schema: GraphSignalInput::SCHEMA.into(),
+        strategy_id: request.strategy_id,
+        strategy_version: request.strategy_version,
+        instrument: request.instrument,
+        timeframe_ms: request.timeframe_ms,
+        available_at_ms: capture.acquired_at_ms,
+        spec: request.spec,
+        bars,
+    })
+}
 
 fn now_ms() -> u64 {
     jiff::Timestamp::now().as_millisecond().max(0) as u64
@@ -279,6 +365,62 @@ fn evaluate_graph_at(request: &GraphSignalInput, produced_at_ms: u64) -> GraphSi
 }
 
 impl AnalyticsService {
+    /// Evaluate only a Research-owned, independently verified real public
+    /// candle capture. The supplied request cannot forge candle values or the
+    /// Research acquisition timestamp of this particular capture. The source
+    /// does not prove first venue publication or first observer availability.
+    /// This is an internal capability, not a public live trading endpoint.
+    pub async fn evaluate_captured_graph_signal(
+        &self,
+        request: CapturedGraphRequest,
+    ) -> Result<GraphSignalOutcome, String> {
+        if !(1..=100).contains(&request.limit) {
+            return Ok(error(GraphSignalReason::InvalidInput));
+        }
+        if request.spec.validate_structure().is_err() {
+            return Ok(error(GraphSignalReason::InvalidGraph));
+        }
+        let Ok(timeframe) = super::sources::timeframe(request.timeframe_ms) else {
+            return Ok(error(GraphSignalReason::InvalidInput));
+        };
+        let page = self
+            .sources
+            .bootstrap
+            .verified_graph_candles_page(request.instrument.as_str(), timeframe, request.limit)
+            .await;
+        let capture = match page {
+            Ok(capture) => capture,
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID"
+                        | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH"
+                ) =>
+            {
+                return Ok(error(GraphSignalReason::InvalidInput));
+            }
+            Err(_) => return Ok(unknown(GraphSignalReason::SourceUnavailable)),
+        };
+        let input = match input_from_verified_capture(request, capture) {
+            Ok(input) => input,
+            Err(GraphSignalReason::SourceUnavailable) => {
+                return Ok(unknown(GraphSignalReason::SourceUnavailable));
+            }
+            Err(reason) => return Ok(error(reason)),
+        };
+        let result = self
+            .cpu
+            .run(Default::default(), move |_| {
+                Ok(evaluate_graph_at(&input, now_ms()))
+            })
+            .await;
+        Ok(match result {
+            Ok(outcome) => outcome,
+            Err(reason) if reason == "CPU_QUEUE_FULL" => unknown(GraphSignalReason::ResourceBusy),
+            Err(_) => error(GraphSignalReason::EvaluationFailed),
+        })
+    }
+
     /// Full historical evidence from a bounded, independently verified pinned
     /// SPOT dataset. Never emits a live proposal or sends to trading Engine.
     pub async fn replay_pinned_graph_signal(
