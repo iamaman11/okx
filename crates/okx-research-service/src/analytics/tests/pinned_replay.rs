@@ -151,7 +151,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     );
     let evidence_bytes = serde_json::to_vec(&named_evidence).unwrap();
     let job = service
-        .submit_pinned_named_graph("pinned-named".into(), named_request.clone())
+        .research(ResearchRequest::NamedGraphBacktest {
+            idempotency_key: "pinned-named".into(),
+            recipe: Box::new(named_request.clone()),
+        })
         .await
         .unwrap();
     let job_id = job["id"].as_str().unwrap();

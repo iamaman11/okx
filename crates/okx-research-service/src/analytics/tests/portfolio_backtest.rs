@@ -260,7 +260,10 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     assert!(flat_root.get("named_portfolio_evidence").is_none());
 
     let job = service
-        .submit_pinned_named_portfolio("named-portfolio-shared".into(), recipe.clone())
+        .research(ResearchRequest::NamedPortfolioBacktest {
+            idempotency_key: "named-portfolio-shared".into(),
+            recipe: Box::new(recipe.clone()),
+        })
         .await
         .unwrap();
     let id = job["id"].as_str().unwrap();

@@ -245,21 +245,7 @@ pub fn replay_named_graph_backtest(
     Ok(result)
 }
 
-/// Native pinned input. Execution mechanics and historical evidence flags
-/// come from the verified dataset contract, never from a caller.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PinnedNamedGraphBacktestSpec {
-    pub dataset_artifact_id: ResearchSha256Ref,
-    pub instrument: String,
-    pub timeframe_ms: u64,
-    pub start_ms: u64,
-    pub end_ms: u64,
-    pub graph: NamedGraphSignalSpec,
-    pub snapshot: NamedFunctionSnapshot,
-    pub costs: Costs,
-    pub seed: u64,
-}
+pub use okx_research_protocol::named_historical::PinnedNamedGraphBacktestSpec;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -293,18 +279,7 @@ fn prepare_pinned_graph(
     if !(1..=10_000).contains(&range.expected_bars) {
         return Err("PINNED_GRAPH_BARS_LIMIT".into());
     }
-    if request.costs.observed_funding {
-        return Err("PINNED_NAMED_GRAPH_FUNDING_SOURCE_UNAVAILABLE".into());
-    }
-    for cost in [
-        request.costs.maker_fee_bps,
-        request.costs.taker_fee_bps,
-        request.costs.slippage_bps,
-    ] {
-        if !cost.is_finite() || cost < 0.0 {
-            return Err("INVALID_COST".into());
-        }
-    }
+    request.costs.validate()?;
     let compiled = prepare_backtest(&request.graph, &request.snapshot, range.expected_bars)?;
     let (_, sources) = preflight_graph_sources(&compiled.expanded, range.expected_bars)?;
     for source in sources {
@@ -354,7 +329,12 @@ fn pinned_execution(
 ) -> ReplayExecution {
     ReplayExecution {
         mechanics,
-        costs: request.costs.clone(),
+        costs: Costs {
+            maker_fee_bps: request.costs.maker_fee_bps,
+            taker_fee_bps: request.costs.taker_fee_bps,
+            slippage_bps: request.costs.slippage_bps,
+            observed_funding: false,
+        },
         timeframe_ms: request.timeframe_ms,
         historical_observed: false,
         historical_rules: false,
@@ -421,47 +401,23 @@ pub(super) fn prepare_job_input(
     ))
 }
 
-/// A named grid varies only explicitly authored top-level scalar parameters.
-/// A call's key and body are immutable, including its projected output step.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PinnedNamedGraphGridSpec {
-    pub template: PinnedNamedGraphBacktestSpec,
-    pub variants: Vec<GraphVariant>,
-}
+pub use okx_research_protocol::named_historical::PinnedNamedGraphGridSpec;
 
 pub(super) struct NamedGridJobInput {
     pub(super) request: PinnedNamedGraphGridSpec,
 }
 
-impl PinnedNamedGraphGridSpec {
-    fn validate_overrides(&self, variant: &GraphVariant) -> Result<(), String> {
-        for parameter in &variant.overrides {
-            if !self
-                .template
-                .graph
-                .graph
-                .nodes
-                .iter()
-                .any(|node| matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id))
-            {
-                return Err("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP".into());
-            }
-        }
-        Ok(())
-    }
-
-    /// The existing parameter instantiator owns all scalar rules. Copy back
+/// The existing parameter instantiator owns all scalar rules. Copy back
     /// only its scalar changes to the authored steps; never copy generated
     /// references or operations into the named recipe.
-    fn candidate(
-        &self,
-        variant: &GraphVariant,
-        template: &GraphSignalSpec,
-    ) -> Result<NamedJobInput, String> {
-        self.validate_overrides(variant)?;
+fn candidate(
+    recipe: &PinnedNamedGraphGridSpec,
+    variant: &GraphVariant,
+    template: &GraphSignalSpec,
+) -> Result<NamedJobInput, String> {
+        recipe.validate_overrides(variant)?;
         let expanded = variant.instantiate(template)?;
-        let mut request = self.template.clone();
+        let mut request = recipe.template.clone();
         for parameter in &variant.overrides {
             let source = expanded
                 .graph
@@ -496,6 +452,7 @@ impl PinnedNamedGraphGridSpec {
         })
     }
 
+impl NamedGridJobInput {
     pub(super) fn candidate_evidence(
         &self,
         variant_id: &str,
@@ -503,11 +460,12 @@ impl PinnedNamedGraphGridSpec {
         result: &GraphOosResult,
     ) -> Result<PinnedNamedGraphBacktestEvidence, String> {
         let variant = self
+            .request
             .variants
             .iter()
             .find(|variant| variant.id == variant_id)
             .ok_or("NAMED_GRID_VARIANT_MISSING")?;
-        self.candidate(variant, template)?.evidence(result)
+        candidate(&self.request, variant, template)?.evidence(result)
     }
 }
 
@@ -547,7 +505,7 @@ pub(super) fn prepare_grid_job_input(
         range.expected_bars,
     )?;
     for variant in &request.variants {
-        request.candidate(variant, &compiled.expanded)?;
+        candidate(&request, variant, &compiled.expanded)?;
     }
     request.template = normalized_request(&request.template);
     Ok((execution, NamedGridJobInput { request }))
@@ -587,7 +545,7 @@ pub(super) fn verify_grid_candidate_lineage(
             {
                 return Err(mismatch());
             }
-            let candidate = recipe.candidate(variant, template)?;
+            let candidate = candidate(&recipe, variant, template)?;
             let expected = pinned_evidence(
                 &candidate.request,
                 candidate.fingerprint,

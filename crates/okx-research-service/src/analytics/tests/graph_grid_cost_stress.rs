@@ -183,7 +183,10 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     .unwrap();
 
     let job = service
-        .submit_pinned_named_grid("named-cost-grid".into(), recipe.clone())
+        .research(ResearchRequest::NamedGraphGrid {
+            idempotency_key: "named-cost-grid".into(),
+            recipe: Box::new(recipe.clone()),
+        })
         .await
         .unwrap();
     let job_id = job["id"].as_str().unwrap();

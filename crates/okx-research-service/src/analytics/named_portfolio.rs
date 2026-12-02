@@ -4,11 +4,7 @@ use super::named_graph::compile_named_graph;
 use okx_analysis::time_series::ClosedRange;
 use okx_research::{canonical_sha256, portfolio_replay::PortfolioTargetExposure};
 use okx_research_protocol::{
-    analytics::{
-        JointPinnedPort, PortfolioExecutionRules, PortfolioSignalWeights, ResearchCosts,
-        ResearchDataMode, ResearchRequest,
-    },
-    named_graph::{NamedFunctionSnapshot, NamedGraphSignalSpec},
+    analytics::{JointPinnedPort, ResearchDataMode, ResearchRequest},
     research_ipc::ResearchSha256Ref,
 };
 use serde::{Deserialize, Serialize};
@@ -17,21 +13,7 @@ use serde_json::{Value, json};
 const SCHEMA: &str = "okx.research.pinned-named-portfolio/v1";
 const MISMATCH: &str = "NAMED_PORTFOLIO_LINEAGE_MISMATCH";
 
-/// Both graphs refer to exact function revisions in one immutable snapshot.
-/// Portfolio inputs retain the existing typed SPOT, weight and cost contracts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PinnedNamedPortfolioSpec {
-    pub primary: JointPinnedPort,
-    pub secondary: JointPinnedPort,
-    pub primary_graph: NamedGraphSignalSpec,
-    pub secondary_graph: NamedGraphSignalSpec,
-    pub snapshot: NamedFunctionSnapshot,
-    pub primary_weights: PortfolioSignalWeights,
-    pub secondary_weights: PortfolioSignalWeights,
-    pub rules: PortfolioExecutionRules,
-    pub costs: ResearchCosts,
-}
+pub use okx_research_protocol::named_historical::PinnedNamedPortfolioSpec;
 
 pub(super) struct NamedPortfolioJobInput {
     pub(super) request: PinnedNamedPortfolioSpec,

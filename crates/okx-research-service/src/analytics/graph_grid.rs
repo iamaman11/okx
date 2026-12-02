@@ -212,7 +212,7 @@ impl AnalyticsService {
                     });
                     if let Some(named) = &named {
                         experiment_inputs["named_graph_evidence"] = json!(
-                            named.request.candidate_evidence(&candidate.id, &graph_signal, &oos)?
+                            named.candidate_evidence(&candidate.id, &graph_signal, &oos)?
                         );
                     }
                     let experiment = store
