@@ -187,7 +187,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         .await
         .unwrap();
     let queued_id = queued["id"].as_str().unwrap();
-    assert_eq!(service.jobs.get(queued_id).unwrap().state, jobs::State::Queued);
+    assert_eq!(
+        service.jobs.get(queued_id).unwrap().state,
+        jobs::State::Queued
+    );
     assert_eq!(
         service.jobs.begin_retention().err().unwrap(),
         "RESEARCH_RETENTION_ACTIVE_JOBS"
@@ -205,7 +208,8 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         {"type":"step","id":"gain","op":"returns_series","input":"close"},
         {"type":"step","id":"entry","op":"greater_than","input":"gain","threshold":0.0},
         {"type":"step","id":"both","op":"and","input":"signal","other":"entry"}
-    ])).unwrap();
+    ]))
+    .unwrap();
     template.graph.graph.result_steps = vec!["both".into()];
     template.graph.signal_step = "both".into();
     let grid: named_graph::PinnedNamedGraphGridSpec = serde_json::from_value(json!({
@@ -219,22 +223,35 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     bad.variants[0].overrides[0].step_id = "signal".into();
     let before = service.jobs.snapshot().len();
     assert_eq!(
-        service.submit_pinned_named_grid("named-grid-bad".into(), bad).await.unwrap_err(),
+        service
+            .submit_pinned_named_grid("named-grid-bad".into(), bad)
+            .await
+            .unwrap_err(),
         "NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP"
     );
     assert_eq!(service.jobs.snapshot().len(), before);
-    let grid_job = service.submit_pinned_named_grid("named-grid".into(), grid.clone()).await.unwrap();
+    let grid_job = service
+        .submit_pinned_named_grid("named-grid".into(), grid.clone())
+        .await
+        .unwrap();
     let grid_id = grid_job["id"].as_str().unwrap();
     let grid_artifact = completed_job(&service, grid_id).await;
-    let grid_result: Value = service.artifacts.read_evidence_json(&grid_artifact).unwrap();
-    let grid_input: Value = service.artifacts.read_evidence_json(
-        grid_result["experiment_artifact"].as_str().unwrap()
-    ).unwrap();
+    let grid_result: Value = service
+        .artifacts
+        .read_evidence_json(&grid_artifact)
+        .unwrap();
+    let grid_input: Value = service
+        .artifacts
+        .read_evidence_json(grid_result["experiment_artifact"].as_str().unwrap())
+        .unwrap();
     assert_eq!(grid_input["named_grid_recipe"], json!(grid));
     for index in 0..2 {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
-            &service.artifacts, &grid_result, index
-        ).unwrap();
+            &service.artifacts,
+            &grid_result,
+            index,
+        )
+        .unwrap();
         let proof = verify_export_manifest(&service.artifacts, &lineage.leaf).unwrap();
         assert_eq!(proof["semantic_reexecution_verified"], true);
     }
@@ -268,18 +285,26 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert!(reopened.artifacts.read_evidence(&original).is_err());
     assert!(reopened.jobs.get(job_id).unwrap().pinned);
     assert!(reopened.jobs.get(grid_id).unwrap().pinned);
-    let grid_result: Value = reopened.artifacts.read_evidence_json(&grid_artifact).unwrap();
+    let grid_result: Value = reopened
+        .artifacts
+        .read_evidence_json(&grid_artifact)
+        .unwrap();
     for index in 0..2 {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
-            &reopened.artifacts, &grid_result, index
-        ).unwrap();
+            &reopened.artifacts,
+            &grid_result,
+            index,
+        )
+        .unwrap();
         assert_eq!(
-            verify_export_manifest(&reopened.artifacts, &lineage.leaf).unwrap()
-                ["semantic_reexecution_verified"],
+            verify_export_manifest(&reopened.artifacts, &lineage.leaf).unwrap()["semantic_reexecution_verified"],
             true
         );
     }
-    assert_eq!(reopened.jobs.get(queued_id).unwrap().state, jobs::State::Cancelled);
+    assert_eq!(
+        reopened.jobs.get(queued_id).unwrap().state,
+        jobs::State::Cancelled
+    );
     let replayed =
         named_graph::replay_pinned_named_graph_backtest(&reopened.artifacts, &evidence, &|| false)
             .unwrap();

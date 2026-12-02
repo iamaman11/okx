@@ -437,9 +437,14 @@ pub(super) struct NamedGridJobInput {
 impl PinnedNamedGraphGridSpec {
     fn validate_overrides(&self, variant: &GraphVariant) -> Result<(), String> {
         for parameter in &variant.overrides {
-            if !self.template.graph.graph.nodes.iter().any(|node| {
-                matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id)
-            }) {
+            if !self
+                .template
+                .graph
+                .graph
+                .nodes
+                .iter()
+                .any(|node| matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id))
+            {
                 return Err("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP".into());
             }
         }

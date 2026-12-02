@@ -49,8 +49,9 @@ impl AnalyticsService {
                     end_ms,
                 };
                 if bounded_named {
-                    let dataset =
-                        pinned_dataset::load_pinned_graph_dataset(&store, &source_id, &expected, 10_000)?;
+                    let dataset = pinned_dataset::load_pinned_graph_dataset(
+                        &store, &source_id, &expected, 10_000,
+                    )?;
                     if dataset.metadata.bar_count as u64 != (end_ms - start_ms) / timeframe_ms {
                         return Err("PINNED_DATASET_MISMATCH".into());
                     }
