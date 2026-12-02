@@ -49,9 +49,14 @@ async fn complete(service: &AnalyticsService, value: Value) -> (String, String) 
     let request: ResearchRequest = serde_json::from_value(value).unwrap();
     let job = service.research(request).await.unwrap();
     let id = job["id"].as_str().unwrap().to_owned();
-    let artifact = tokio::time::timeout(Duration::from_secs(30), async {
+    let artifact = complete_job(service, &id).await;
+    (id, artifact)
+}
+
+async fn complete_job(service: &AnalyticsService, id: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let job = service.jobs.get(&id).unwrap();
+            let job = service.jobs.get(id).unwrap();
             match job.state {
                 jobs::State::Completed => return job.artifact.unwrap(),
                 jobs::State::Failed | jobs::State::Interrupted | jobs::State::Cancelled => {
@@ -62,8 +67,7 @@ async fn complete(service: &AnalyticsService, value: Value) -> (String, String) 
         }
     })
     .await
-    .expect("Research owner fixture deadline");
-    (id, artifact)
+    .expect("Research owner fixture deadline")
 }
 
 async fn fixture() -> (
@@ -139,6 +143,150 @@ async fn cleanup(directory: std::path::PathBuf, service: AnalyticsService) {
             Err(e) => panic!("cleanup {}: {e}", directory.display()),
         }
     }
+}
+
+#[tokio::test]
+async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
+    let (directory, service, transport, dataset) = fixture().await;
+    let definitions: Vec<okx_research_protocol::named_graph::FunctionDefinition> =
+        serde_json::from_value(json!([{
+            "key":{"name":"above","revision":1},
+            "arguments":[{"name":"price","unit":"price"},{"name":"average","unit":"price"}],
+            "body":[{"type":"step","id":"compare","op":"greater_than_series",
+                     "input":"price","other":"average"}],
+            "output":"compare","output_unit":"boolean"
+        }]))
+        .unwrap();
+    let snapshot_hash = okx_research::canonical_sha256(&definitions).unwrap();
+    let recipe: named_graph::PinnedNamedGraphGridSpec = serde_json::from_value(json!({
+        "template":{
+            "dataset_artifact_id":dataset,
+            "instrument":"BTC-USDT","timeframe_ms":TF,"start_ms":START,"end_ms":END,
+            "graph":{
+                "graph":{"nodes":[
+                    {"type":"step","id":"avg","op":"rolling_mean","input":"close","period":2},
+                    {"type":"call","id":"entry","function":{"name":"above","revision":1},
+                     "arguments":["close","avg"]}
+                ],"result_steps":["entry"]},
+                "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
+            },
+            "snapshot":{"definitions":definitions,"content_sha256":snapshot_hash},
+            "costs":{"maker_fee_bps":8.5,"taker_fee_bps":1.25,"slippage_bps":2.5,
+                     "observed_funding":false},
+            "seed":7
+        },
+        "variants":[
+            {"id":"p2","overrides":[{"step_id":"avg","parameter":{"kind":"period","value":2}}]},
+            {"id":"p10","overrides":[{"step_id":"avg","parameter":{"kind":"period","value":10}}]}
+        ]
+    }))
+    .unwrap();
+
+    let job = service
+        .submit_pinned_named_grid("named-cost-grid".into(), recipe.clone())
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap();
+    let artifact = complete_job(&service, job_id).await;
+    let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+    let selection =
+        graph_grid_selection::verify_grid_train_selection(&service.artifacts, &root).unwrap();
+    assert!(selection["selected"]["variant_id"].is_string());
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id: job_id.into(),
+            cursor: None,
+            limit: 10,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        export["integrity"]["train_selection_semantic_reexecution_verified"],
+        true
+    );
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+
+    // The exact same flat admission is produced by the authored named grid.
+    // Change only holdout OHLCV and verify that the whole train selection
+    // remains byte-identical while holdout result hashes change.
+    let (ordinary, _) =
+        named_graph::prepare_grid_job_input("named-cost-native-proof".into(), recipe).unwrap();
+    let ResearchRequest::GraphGrid {
+        graph_signal,
+        variants,
+        ..
+    } = ordinary
+    else {
+        panic!("named recipe must route through the ordinary GraphGrid");
+    };
+    let pinned = pinned_dataset::load_pinned_dataset(
+        &service.artifacts,
+        &dataset,
+        &pinned_dataset::PinnedExpected {
+            instrument: "BTC-USDT",
+            timeframe_ms: TF,
+            start_ms: START,
+            end_ms: END,
+        },
+    )
+    .unwrap();
+    let admission = okx_research::graph_grid::preflight_graph_grid(
+        &graph_signal,
+        &variants,
+        pinned.bars.len() as u64,
+    )
+    .unwrap();
+    let input: Value = service
+        .artifacts
+        .read_evidence_json(root["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+    let execution: replay::ReplayExecution =
+        serde_json::from_value(input["execution"].clone()).unwrap();
+    let original = okx_research::graph_grid::run_graph_grid(
+        &pinned.bars,
+        &execution,
+        &admission,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(
+        json!(original.selection.selected_variant_id),
+        selection["selected"]["variant_id"]
+    );
+    let mut changed = pinned.bars.as_ref().clone();
+    for bar in &mut changed[original.selection.split_index..] {
+        bar.open *= 1.5;
+        bar.high *= 1.5;
+        bar.low *= 1.5;
+        bar.close *= 1.5;
+    }
+    let altered =
+        okx_research::graph_grid::run_graph_grid(&changed, &execution, &admission, &|| false)
+            .unwrap();
+    assert_eq!(json!(original.selection), json!(altered.selection));
+    for (before, after) in original.candidates.iter().zip(altered.candidates.iter()) {
+        assert_eq!(before.oos.train.hash, after.oos.train.hash);
+        assert_ne!(before.oos.test.hash, after.oos.test.hash);
+    }
+
+    // Existing derived Research operations accept the same retained lineage.
+    let (_, stress) = complete(
+        &service,
+        json!({
+            "action":"graph_grid_cost_stress",
+            "idempotency_key":"named-grid-cost-stress",
+            "source":{"job_id":job_id,"result_id":artifact},
+            "scenarios":[{"id":"fee_only","taker_fee_delta_bps":5,"slippage_delta_bps":0}]
+        }),
+    )
+    .await;
+    let result: Value = service.artifacts.read_evidence_json(&stress).unwrap();
+    assert_eq!(result["source_grid_artifact"], artifact);
+    assert_eq!(result["report"]["no_holdout_inputs_used"], true);
+    assert_eq!(result["report"]["selection_uses_holdout"], false);
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup(directory, service).await;
 }
 
 #[tokio::test]
