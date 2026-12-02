@@ -182,6 +182,14 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     }))
     .unwrap();
 
+    // Identical effective graphs with distinct IDs must still be rejected
+    // by the single ordinary native GraphGrid preflight.
+    let mut duplicate = recipe.clone();
+    duplicate.variants[1].overrides = duplicate.variants[0].overrides.clone();
+    assert!(
+        named_graph::prepare_grid_job_input("named-duplicate-proof".into(), duplicate).is_err()
+    );
+
     let job = service
         .research(ResearchRequest::NamedGraphGrid {
             idempotency_key: "named-cost-grid".into(),

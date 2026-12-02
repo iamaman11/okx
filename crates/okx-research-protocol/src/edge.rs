@@ -761,6 +761,80 @@ mod public_graph_signal_tests {
     }
 
     #[test]
+    fn named_historical_mcp_fixtures_use_research_edge_and_ipc_work_lanes() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        for action in [
+            "named_graph_backtest",
+            "named_graph_grid",
+            "named_portfolio_backtest",
+        ] {
+            let fixture = fixtures
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == "research" && entry["action"] == action)
+                .unwrap();
+            let operation = json!({"type": "research", "request": fixture["positive"]});
+            let command = ResearchCommand::try_from(envelope(operation.clone())).unwrap();
+            assert_eq!(command.lane(), ResearchLane::Work);
+            let ResearchCommand::Research(request) = command else {
+                panic!("expected Research owner");
+            };
+            assert!(request.valid());
+            let ipc: crate::research_ipc::ResearchCommand =
+                serde_json::from_value(operation.clone()).unwrap();
+            assert_eq!(ipc.lane(), ResearchLane::Work);
+            let crate::research_ipc::ResearchCommand::Research { request: decoded } = ipc else {
+                panic!("expected typed Research IPC");
+            };
+            assert_eq!(
+                serde_json::to_value(decoded).unwrap(),
+                serde_json::to_value(request).unwrap()
+            );
+            let mut account = json!({
+                "schema": REQUEST_SCHEMA,
+                "request_id": "named_historical_edge_01",
+                "account": "private",
+                "operation": operation
+            });
+            assert!(
+                ResearchCommand::try_from(
+                    serde_json::from_value::<ResearchRequestEnvelope>(account.clone()).unwrap()
+                )
+                .is_err()
+            );
+            account["account"] = Value::Null;
+            for negative in fixture["negative"].as_array().unwrap() {
+                // Duplicate effective parameter sets require the existing
+                // native graph compiler, not a second Edge compiler.
+                if action == "named_graph_grid"
+                    && negative["recipe"]["variants"]
+                        .as_array()
+                        .is_some_and(|variants| variants.len() == 2)
+                {
+                    continue;
+                }
+                account["operation"]["request"] = negative.clone();
+                if let Ok(decoded) =
+                    serde_json::from_value::<ResearchRequestEnvelope>(account.clone())
+                {
+                    assert!(ResearchCommand::try_from(decoded).is_err(), "{action}");
+                }
+                if let Ok(crate::research_ipc::ResearchCommand::Research { request }) =
+                    serde_json::from_value::<crate::research_ipc::ResearchCommand>(
+                        account["operation"].clone(),
+                    )
+                {
+                    assert!(!request.valid(), "{action}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn captured_graph_route_accepts_only_bounded_source_requests() {
         let mut input = graph_operation(1)["request"].clone();
         let request = input.as_object_mut().unwrap();
