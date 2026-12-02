@@ -449,6 +449,55 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
 }
 
 #[tokio::test]
+async fn named_portfolio_corrupt_source_after_admission_fails_without_result_or_fallback() {
+    let transport = RecordedGet::new(vec![]);
+    let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+    let (btc, _) = publish(&service, "BTC-USDT", &bars(&[100.0; 40]));
+    let (eth, secondary_page) = publish(&service, "ETH-USDT", &bars(&[50.0; 40]));
+    let heavy = service.heavy.clone().acquire_many_owned(2).await.unwrap();
+    let job = service
+        .submit_pinned_named_portfolio(
+            "named-portfolio-source-error".into(),
+            named_portfolio_recipe(&btc, &eth),
+        )
+        .await
+        .unwrap();
+    let id = job["id"].as_str().unwrap();
+    assert_eq!(service.jobs.get(id).unwrap().state, jobs::State::Queued);
+    // Admission has verified both complete SHA trees. Corrupt only the
+    // fixture's secondary page before the existing heavy lease is acquired.
+    std::fs::write(secondary_page, b"tampered secondary OHLCV").unwrap();
+    drop(heavy);
+    let terminal = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let job = service.jobs.get(id).unwrap();
+            if !matches!(job.state, jobs::State::Queued | jobs::State::Running) {
+                break job;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(terminal.state, jobs::State::Failed);
+    assert!(terminal.artifact.is_none());
+    assert!(matches!(
+        terminal.error.as_deref(),
+        Some("PINNED_DATASET_INVALID" | "ARTIFACT_CORRUPT" | "DATASET_ARTIFACT_CORRUPT")
+    ));
+    assert!(transport.routes.lock().unwrap().is_empty());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.begin_drain().await.unwrap().active_jobs != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn two_spot_shared_cash_oos_export_and_signed_paging_without_market_reads() {
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
