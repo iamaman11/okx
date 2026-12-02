@@ -18,6 +18,10 @@ impl CompiledNamedComposition {
     pub fn projections(&self) -> &BTreeMap<String, String> {
         &self.projections
     }
+
+    pub fn into_parts(self) -> (CheckedComposition, BTreeMap<String, String>) {
+        (self.checked, self.projections)
+    }
 }
 
 /// Expand exact function revisions and admit the resulting graph through the
@@ -32,8 +36,19 @@ pub fn compile_named_composition(
         request,
         checks,
         projections,
+        step_paths,
     } = expand(request, snapshot)?;
-    let checked = CheckedComposition::compile(request, total_bars)?;
+    let checked = CheckedComposition::compile(request, total_bars).map_err(|error| {
+        let path = error
+            .strip_prefix("composition.steps[")
+            .and_then(|rest| rest.split_once(']'))
+            .and_then(|(index, _)| index.parse::<usize>().ok())
+            .and_then(|index| step_paths.get(index));
+        match path {
+            Some(path) => format!("{error}:path={path}"),
+            None => error,
+        }
+    })?;
     let units: BTreeMap<_, _> = checked
         .steps()
         .iter()
@@ -50,8 +65,12 @@ pub fn compile_named_composition(
                 |formal| format!("argument.{formal}"),
             );
             return Err(format!(
-                "named_series:UNIT_MISMATCH:{}@{}:{binding}:reference={}:expected={:?}:actual={actual:?}",
-                check.function.name, check.function.revision, check.reference, check.expected,
+                "named_series:UNIT_MISMATCH:{}@{}:{binding}:reference={}:expected={:?}:actual={actual:?}:path={}",
+                check.function.name,
+                check.function.revision,
+                check.reference,
+                check.expected,
+                check.path,
             ));
         }
     }

@@ -1,9 +1,12 @@
 import {
   EVALUATE_CAPTURED_GRAPH_SIGNAL,
+  EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,
+  REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,
   executionProfilePermitsOperation,
   isExecutionMutation,
   isResearchNativeOperation,
   validCapturedGraphSignalRequest,
+  validCapturedNamedGraphSignalRequest,
 } from "./execution_tools.js";
 import { initializeGovernance, setAccountLimits, governanceRequest, lowerCampaignLimit, enrollObservedAccount, stopNewRealRisk, setAccountPause, GOVERNANCE_STORAGE_KEY } from "./account_governance_store.js";
 import {validGovernance,accessEnabled,validLimits} from "./account_governance.js";
@@ -779,10 +782,13 @@ export class RuntimeSession {
     if (owner !== "engine" && !researchOnlyPermits(request))
       return transportFailure("RESEARCH_OPERATION_FORBIDDEN", false);
     const capturedGraph = operation?.type === EVALUATE_CAPTURED_GRAPH_SIGNAL;
-    if (capturedGraph &&
+    const namedGraph = operation?.type === EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL ||
+      operation?.type === REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL;
+    if ((capturedGraph || namedGraph) &&
         (!exactFields(operation, ["request", "type"]) ||
          !Object.keys(request).every(key => ["schema", "request_id", "target_owner", "operation"].includes(key)) ||
-         !validCapturedGraphSignalRequest(payload)))
+         !(capturedGraph ? validCapturedGraphSignalRequest(payload) :
+           validCapturedNamedGraphSignalRequest(operation?.type, payload))))
       return transportFailure("INVALID_REQUEST", false);
     const active = this.activeSocket(owner);
     if (!active) return transportFailure(ownerOfflineReason(owner));
@@ -870,7 +876,7 @@ export class RuntimeSession {
       const response = this.waitFor(
         `response:${requestId}`,
         active.attachment.generation,
-        capturedGraph ? CAPTURED_GRAPH_RESPONSE_DEADLINE_MS : RESPONSE_DEADLINE_MS,
+        capturedGraph || namedGraph ? CAPTURED_GRAPH_RESPONSE_DEADLINE_MS : RESPONSE_DEADLINE_MS,
       );
       const completion=Promise.all([ack,response]);
       // Install a rejection observer before send: synchronous WS failure and

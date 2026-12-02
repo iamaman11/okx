@@ -61,16 +61,17 @@ def check(root):
     # not an artificial all-tools response which this server never emits.
     # The complete allowlist is still checked above; no schema is truncated.
     first_names=('accounts','strategies','market')
-    second_names=('research','portfolio','diagnostics')
+    second_names=('research',)
+    third_names=('portfolio','diagnostics')
     first=[t for t in tools if t['name'] in first_names]
     second=[t for t in tools if t['name'] in second_names]
-    third=[t for t in tools if t['name'].startswith('trade.')]
+    third=[t for t in tools if t['name'] in third_names or t['name'].startswith('trade.')]
     pages=[{'tools':first,'nextCursor':'v2:p2'},
            {'tools':second,'nextCursor':'v2:p3'},
            {'tools':third}]
     if ([t['name'] for t in first]!=list(first_names) or
         [t['name'] for t in second]!=list(second_names) or
-        [t['name'] for t in third]!=['trade.'+action for action in TRADE_ACTIONS]):
+        [t['name'] for t in third]!=[*third_names,*('trade.'+action for action in TRADE_ACTIONS)]):
         errors.append('tools/list pagination lost, reordered, or duplicated a public tool')
     for page in pages:
         response={'jsonrpc':'2.0','id':1,'result':page}

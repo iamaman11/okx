@@ -11,7 +11,7 @@ export const MCP_SERVER_VERSION = "0.8.1";
 // Model-visible Research action guidance and bounded schema-error recovery
 // are versioned together with the public tool catalog. Keep this marker in
 // sync with PUBLIC_TOOLS and its generated contract snapshot.
-export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-12-01.410";
+export const TOOL_CONTRACT_VERSION = "okx.mcp.tools/2026-12-02.537";
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_INFLIGHT = 8;
 // Bounded admission: read-only requests wait, while mutation/status stays free.

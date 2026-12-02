@@ -1,62 +1,13 @@
-use crate::query_plan::{MAX_COMPOSITION_STEPS, SeriesSource, SeriesStep, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_DEFINITIONS: usize = 32;
-pub(super) const MAX_NODES: usize = MAX_COMPOSITION_STEPS;
-pub(super) const MAX_ARGUMENTS: usize = 16;
+pub use okx_research_protocol::named_graph::{
+    FormalArgument, FunctionDefinition, FunctionKey, NamedComposition, SeriesCall, SeriesNode,
+};
+pub(super) use okx_research_protocol::named_graph::{MAX_ARGUMENTS, valid_identifier};
+use okx_research_protocol::named_graph::{MAX_DEFINITIONS, MAX_NODES};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeSeq};
 
-/// An exact name and revision within a supplied snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FunctionKey {
-    pub name: String,
-    pub revision: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FormalArgument {
-    pub name: String,
-    pub unit: Unit,
-}
-
-/// A lexically scoped declaration with ordered arguments and one series output.
-#[derive(Debug, Clone)]
-pub struct FunctionDefinition {
-    pub key: FunctionKey,
-    pub arguments: Vec<FormalArgument>,
-    pub body: Vec<SeriesNode>,
-    pub output: String,
-    pub output_unit: Unit,
-}
-
-#[derive(Debug, Clone)]
-pub enum SeriesNode {
-    Step(SeriesStep),
-    Call(SeriesCall),
-}
-
-impl SeriesNode {
-    pub(super) fn id(&self) -> &str {
-        match self {
-            Self::Step(step) => &step.id,
-            Self::Call(call) => &call.id,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SeriesCall {
-    pub id: String,
-    pub function: FunctionKey,
-    /// Positional references in the caller's scope.
-    pub arguments: Vec<String>,
-}
-
-/// Native input to expansion into a v1 composition.
-#[derive(Debug, Clone)]
-pub struct NamedComposition {
-    pub nodes: Vec<SeriesNode>,
-    pub result_steps: Vec<String>,
-}
+use crate::query_plan::SeriesSource;
 
 /// Owns the exact definition content behind every key for its lifetime.
 ///
@@ -74,7 +25,16 @@ impl FunctionSnapshot {
         }
         let mut by_key = BTreeMap::new();
         for definition in definitions {
-            validate_definition(&definition)?;
+            validate_definition(&definition).map_err(|error| {
+                if valid_identifier(&definition.key.name) {
+                    format!(
+                        "{error}:function={}@{}",
+                        definition.key.name, definition.key.revision
+                    )
+                } else {
+                    error
+                }
+            })?;
             let key = definition.key.clone();
             if by_key.insert(key, definition).is_some() {
                 return Err("named_series.snapshot:DUPLICATE_KEY".into());
@@ -91,11 +51,20 @@ impl FunctionSnapshot {
     }
 }
 
-pub(super) fn valid_identifier(value: &str) -> bool {
-    (1..=32).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+impl Serialize for FunctionSnapshot {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(self.definitions.len()))?;
+        for definition in self.definitions.values() {
+            sequence.serialize_element(definition)?;
+        }
+        sequence.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for FunctionSnapshot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(Vec::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
 }
 
 fn validate_definition(definition: &FunctionDefinition) -> Result<(), String> {
@@ -112,29 +81,40 @@ fn validate_definition(definition: &FunctionDefinition) -> Result<(), String> {
     for argument in &definition.arguments {
         insert_binding(&mut scope, &argument.name)?;
     }
-    for node in &definition.body {
-        match node {
-            SeriesNode::Step(step) => {
-                validate_reference(&scope, &step.input)?;
-                for reference in [&step.other, &step.when].into_iter().flatten() {
-                    validate_reference(&scope, reference)?;
-                }
+    for (index, node) in definition.body.iter().enumerate() {
+        validate_node(&mut scope, node).map_err(|error| format!("{error}:body[{index}]"))?;
+    }
+    validate_reference(&scope, &definition.output).map_err(|error| format!("{error}:output"))
+}
+
+fn validate_node<'a>(scope: &mut BTreeSet<&'a str>, node: &'a SeriesNode) -> Result<(), String> {
+    match node {
+        SeriesNode::Step(step) => {
+            validate_reference(scope, &step.input)?;
+            for reference in [&step.other, &step.when].into_iter().flatten() {
+                validate_reference(scope, reference)?;
             }
-            SeriesNode::Call(call) => {
-                if !valid_identifier(&call.function.name) {
-                    return Err("named_series.definition:INVALID_CALL_KEY".into());
-                }
-                if call.arguments.len() > MAX_ARGUMENTS {
-                    return Err("named_series.definition:ARGUMENT_LIMIT".into());
-                }
-                for reference in &call.arguments {
-                    validate_reference(&scope, reference)?;
-                }
+            if [step.threshold, step.factor]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+            {
+                return Err("named_series.definition:NONFINITE_PARAMETER".into());
             }
         }
-        insert_binding(&mut scope, node.id())?;
+        SeriesNode::Call(call) => {
+            if !valid_identifier(&call.function.name) {
+                return Err("named_series.definition:INVALID_CALL_KEY".into());
+            }
+            if call.arguments.len() > MAX_ARGUMENTS {
+                return Err("named_series.definition:ARGUMENT_LIMIT".into());
+            }
+            for reference in &call.arguments {
+                validate_reference(scope, reference)?;
+            }
+        }
     }
-    validate_reference(&scope, &definition.output)
+    insert_binding(scope, node.id())
 }
 
 fn insert_binding<'a>(scope: &mut BTreeSet<&'a str>, name: &'a str) -> Result<(), String> {

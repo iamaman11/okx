@@ -1,8 +1,8 @@
-import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
-for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario','evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
+for(const type of ['market','market_capabilities','market_microstructure','research','find_instruments','market_overview','portfolio_scenario','evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL]){
  const op={type,request:{action:'capabilities'}};
  fail(isResearchNativeOperation(op)&&executionProfilePermitsOperation('research',op),`Research owner admits ${type}`);
 }
@@ -55,6 +55,18 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.instrument='BTC-USDT-SWAP';
   good.limit=1000;
   good.spec=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive.spec;
+ }
+ if(tool==='research'&&good.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL){
+  good.instrument='BTC-USDT-SWAP';
+  good.limit=1000;
+  const key={name:'identity',revision:7};
+  good.snapshot={definitions:[{key,arguments:[{name:'value',unit:'price'}],
+   body:[],output:'value',output_unit:'price'}],
+   content_sha256:'sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86'};
+  good.spec={graph:{nodes:[
+   {type:'call',id:'reading',function:key,arguments:['close']},
+   {type:'step',id:'above',op:'greater_than',input:'reading',threshold:100},
+  ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
  }
  if(tool==='research'&&good.action==='graph_grid'){
   good.instruments=['ETH-USDT'];good.timeframe_ms=60000;good.start_ms=0;good.end_ms=6000000;
@@ -1652,8 +1664,8 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-01.410',
- 'P1 discovery extension requires a new model-visible MCP tool contract release marker');
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-02.537',
+ 'Named capture discovery requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
 for(const invalid of ['f'.repeat(64),'sha256:wrong','sha256:'+'F'.repeat(64),'sha256:'+'f'.repeat(65)])
@@ -1732,6 +1744,13 @@ for(const tool of PUBLIC_TOOLS as any[]){
       variants.every((branch:any)=>branch.additionalProperties===false),
       'research shared types preserve action-specific closed objects');
   if(tool.name==='research'){
+   for(const action of ['evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
+    const branch=expanded.oneOf.find((schema:any)=>schema.properties.action.const===action);
+    const legacySpec=ACTION_SCHEMAS.research.find(schema=>schema.properties.action.const===action)!.properties.spec;
+    fail(JSON.stringify(branch?.properties.spec)===JSON.stringify({
+     type:'object',properties:{...legacySpec.properties,graph:{type:'object'}},required:legacySpec.required,
+    }),'legacy v1 published graph spec preserves its exact shallow schema through named discovery');
+   }
    const stress=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress')!;
    // With two derived GraphGrid actions the public compiler may factor the
    // identical source object to the Research root instead of duplicating it.
@@ -1992,3 +2011,45 @@ for(const bad of invalidCapturedReads)
 payloadFixtures.push({tool:'research',action:EVALUATE_CAPTURED_GRAPH_SIGNAL+'_strict',positive:capturedRead,
  negative:invalidCapturedReads});
 console.log('research_evaluate_captured_graph_signal_strict_read_only PASS');
+
+const namedRead=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL)!.positive;
+const namedReplay=payloadFixtures.find(x=>x.tool==='research'&&x.action===REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL)!.positive;
+const futureNode={type:'step',id:'future',op:'forward_return_label',input:'close',period:2,when:'above'};
+const badNamedReads=[
+ {...namedRead,bars:[graphBarPositive]},
+ {...namedRead,schema:capturedRead.schema},
+ {...namedRead,available_at_ms:120000},
+ {...namedRead,snapshot:{...namedRead.snapshot,content_sha256:'sha256:invalid'}},
+ {...namedRead,snapshot:{...namedRead.snapshot,definitions:Array(33).fill(namedRead.snapshot.definitions[0])}},
+ {...namedRead,snapshot:{...namedRead.snapshot,
+  definitions:[{...namedRead.snapshot.definitions[0],body:[futureNode]}]}},
+ {...namedRead,spec:{...namedRead.spec,signal_step:'hidden'}},
+ {...namedRead,spec:{...namedRead.spec,graph:{...namedRead.spec.graph,nodes:[futureNode]}}},
+ {...namedRead,spec:{...namedRead.spec,graph:{...namedRead.spec.graph,
+  nodes:[{...namedRead.spec.graph.nodes[0],function:{name:'identity',revision:4294967296}}]}}},
+ {...namedRead,spec:{...namedRead.spec,graph:{...namedRead.spec.graph,
+  nodes:[{...namedRead.spec.graph.nodes[0],arguments:Array(17).fill('close')}]}}},
+];
+const badNamedReplays=[
+ {...namedReplay,artifact_id:'a'.repeat(64)},
+ {...namedReplay,account:'account_forbidden'},
+ {...namedReplay,snapshot:namedRead.snapshot},
+];
+const oversizedNamed={...namedRead,snapshot:{...namedRead.snapshot,
+ definitions:Array.from({length:32},(_,revision)=>({
+  ...namedRead.snapshot.definitions[0],key:{name:'identity',revision},
+  body:Array.from({length:28},(_,index)=>({type:'step',id:'step_'+index,op:'scale_series',
+   input:'value',factor:1.123456789})),
+ }))}};
+fail(matches({oneOf:ACTION_SCHEMAS.research},oversizedNamed)&&
+ !validTool('research',oversizedNamed),
+ 'named graph byte cap rejects large definitions even within all structural bounds');
+for(const [positive,negative] of [[namedRead,badNamedReads],[namedReplay,badNamedReplays]]){
+ const {action,...request}=positive;
+ fail(validCapturedNamedGraphSignalRequest(action,request)&&
+  !validCapturedNamedGraphSignalRequest(action,positive)&&!isExecutionMutation('research',action),
+  'named capture and replay dispatch closed Research-only read DTOs');
+ for(const bad of negative)fail(!validTool('research',bad),'malformed named graph request admitted');
+ payloadFixtures.push({tool:'research',action:action+'_strict',positive,negative});
+}
+console.log('research_captured_named_graph_signal_strict_read_only PASS');

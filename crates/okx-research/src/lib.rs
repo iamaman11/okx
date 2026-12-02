@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
@@ -28,6 +28,8 @@ pub enum ResearchError {
     InvalidArtifactId,
     #[error("artifact content does not match identity")]
     ArtifactIdentityMismatch,
+    #[error("artifact exceeds the read limit")]
+    ArtifactReadLimit,
     #[error("RESEARCH_STORAGE_BYTE_QUOTA_EXCEEDED:used={used},new={additional},limit={limit}")]
     StorageByteQuotaExceeded {
         used: u64,
@@ -441,6 +443,36 @@ impl ResearchArtifactStore {
             .source_cache_dir()
             .join(format!("{}.bin", sha256_hex(raw_sha256)?));
         let bytes = fs::read(path)?;
+        if sha256_bytes(&bytes) != raw_sha256 {
+            return Err(ResearchError::ArtifactIdentityMismatch);
+        }
+        Ok(bytes)
+    }
+
+    /// Reads an immutable source from a caller-selected content address,
+    /// bounding both filesystem I/O and memory independently of storage quota.
+    pub fn read_source_bytes_bounded(
+        &self,
+        raw_sha256: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, ResearchError> {
+        let path = self
+            .source_cache_dir()
+            .join(format!("{}.bin", sha256_hex(raw_sha256)?));
+        let directory = path.parent().ok_or(ResearchError::InvalidArtifactId)?;
+        if !fs::symlink_metadata(directory)?.is_dir() || !fs::symlink_metadata(&path)?.is_file() {
+            return Err(ResearchError::StorageUnsafeEntry);
+        }
+        let file = fs::File::open(path)?;
+        if file.metadata()?.len() > max_bytes {
+            return Err(ResearchError::ArtifactReadLimit);
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(ResearchError::ArtifactReadLimit);
+        }
         if sha256_bytes(&bytes) != raw_sha256 {
             return Err(ResearchError::ArtifactIdentityMismatch);
         }

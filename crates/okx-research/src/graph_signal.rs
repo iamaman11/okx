@@ -144,7 +144,45 @@ pub fn project_graph_closed(
     bars: &[ClosedBar],
 ) -> Result<ClosedGraphProjection, String> {
     validate_closed_bars(bars)?;
-    let (checked, mut stream) = compiled_graph_closed(spec, bars.len() as u64)?;
+    let checked = CheckedGraphSignal::compile(spec.clone(), bars.len() as u64)?;
+    let stream = closed_projection_stream(&checked, bars.len() as u64)?;
+    project_graph_stream(&checked, stream, bars)
+}
+
+/// An admitted graph and its matched stream, prepared before acquiring bars.
+pub struct ClosedGraphProjectionEvaluator {
+    checked: CheckedGraphSignal,
+    stream: CausalGraphStream,
+    max_bars: u64,
+}
+
+impl ClosedGraphProjectionEvaluator {
+    pub fn new(checked: CheckedGraphSignal) -> Result<Self, String> {
+        let max_bars = checked.graph().estimated_cells() / checked.graph().steps().len() as u64;
+        let stream = closed_projection_stream(&checked, max_bars)?;
+        Ok(Self {
+            checked,
+            stream,
+            max_bars,
+        })
+    }
+
+    pub fn project(self, bars: &[ClosedBar]) -> Result<ClosedGraphProjection, String> {
+        validate_closed_bars(bars)?;
+        let count = bars.len() as u64;
+        if count > self.max_bars {
+            return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
+        }
+        check_projection_warmup(&self.checked, count)?;
+        project_graph_stream(&self.checked, self.stream, bars)
+    }
+}
+
+fn project_graph_stream(
+    checked: &CheckedGraphSignal,
+    mut stream: CausalGraphStream,
+    bars: &[ClosedBar],
+) -> Result<ClosedGraphProjection, String> {
     let mut latest = None;
     for bar in bars {
         latest = Some(stream.on_closed_bar(*bar)?);
@@ -242,20 +280,57 @@ impl CheckedGraphSignal {
             return Err("graph_signal:UNPROJECTED_SIGNAL".into());
         }
         let checked = CheckedComposition::compile(spec.graph, total_bars)?;
+        Self::from_checked_targets(checked, spec.signal_step, targets, spec.missing)
+    }
+
+    /// Admit a resolved projected step on a graph produced by the single
+    /// Strategy Core compiler, without expanding or compiling it again.
+    pub fn from_checked(
+        graph: CheckedComposition,
+        signal_step: String,
+        target_if_false: i8,
+        target_if_true: i8,
+        missing: MissingSignalPolicy,
+    ) -> Result<Self, String> {
+        let targets = [
+            GraphPosition::try_from(target_if_false)
+                .map_err(|_| "graph_signal:INVALID_TARGET_POSITION")?,
+            GraphPosition::try_from(target_if_true)
+                .map_err(|_| "graph_signal:INVALID_TARGET_POSITION")?,
+        ];
+        if graph
+            .steps()
+            .iter()
+            .any(|step| step.step.op == SeriesOp::ForwardReturnLabel)
+        {
+            return Err("graph_signal:FORWARD_LABEL_FORBIDDEN".into());
+        }
+        if !graph.result_steps().contains(&signal_step) {
+            return Err("graph_signal:UNPROJECTED_SIGNAL".into());
+        }
+        Self::from_checked_targets(graph, signal_step, targets, missing)
+    }
+
+    fn from_checked_targets(
+        checked: CheckedComposition,
+        signal_step: String,
+        targets: [GraphPosition; 2],
+        missing: MissingSignalPolicy,
+    ) -> Result<Self, String> {
         let output = checked
             .steps()
             .iter()
-            .find(|step| step.step.id == spec.signal_step)
+            .find(|step| step.step.id == signal_step)
             .ok_or("graph_signal:UNKNOWN_SIGNAL_STEP")?;
         if !matches!(output.unit, Unit::Boolean | Unit::Event) {
             return Err("graph_signal:SIGNAL_MUST_BE_BOOLEAN_OR_EVENT".into());
         }
-        let warmup_bars = required_score_start(&checked, &spec.signal_step)?;
+        let warmup_bars = required_score_start(&checked, &signal_step)?;
         Ok(CheckedGraphSignal {
             graph: checked,
-            signal_step: spec.signal_step,
+            signal_step,
             targets,
-            missing: spec.missing,
+            missing,
             warmup_bars,
         })
     }
@@ -331,13 +406,26 @@ pub(crate) fn compiled_graph_closed(
     total_bars: u64,
 ) -> Result<(CheckedGraphSignal, CausalGraphStream), String> {
     let checked = CheckedGraphSignal::compile(spec.clone(), total_bars)?;
+    let stream = closed_projection_stream(&checked, total_bars)?;
+    Ok((checked, stream))
+}
+
+fn closed_projection_stream(
+    checked: &CheckedGraphSignal,
+    total_bars: u64,
+) -> Result<CausalGraphStream, String> {
     // Admission-time proof that this graph has no unimplemented or unavailable
     // source/operator. Source acquisition is not allowed before this check.
     let stream = CausalGraphStream::new(checked.graph())?;
+    check_projection_warmup(checked, total_bars)?;
+    Ok(stream)
+}
+
+fn check_projection_warmup(checked: &CheckedGraphSignal, total_bars: u64) -> Result<(), String> {
     if total_bars < checked.warmup_bars() as u64 {
         return Err("graph_signal:INSUFFICIENT_BARS_FOR_WARMUP".into());
     }
-    Ok((checked, stream))
+    Ok(())
 }
 
 /// Validate the complete causal graph without reading market data or creating

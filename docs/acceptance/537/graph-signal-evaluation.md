@@ -9,14 +9,16 @@ from an installed Windows Research binary and authenticated deployed Edge.
 | --- | --- | --- | --- | --- | --- |
 | `research.evaluate_graph_signal` | Y | S (local only) | — | — | S (local only) |
 | `research.evaluate_captured_graph_signal` | Y | — | — | — | — |
+| `research.evaluate_captured_named_graph_signal` | Y | — | — | — | — |
+| `research.replay_captured_named_graph_signal` | Y | — | — | — | — |
 
 `Y` means the typed source action and its dedicated native route are present.
 `S (local only)` means the strict-schema/negative fixture roster passed with
 Node.js 26.13.1 on 2026-12-01; it does **not** claim a successful GitHub Ready
 run, installed binary, deployed Worker or production call. The Ready CI and
 later physical evidence must update this record independently.
-The captured action row records the source contract. Test execution and
-physical acceptance for that action require their own evidence.
+The captured and named action rows record the source contract. Test execution
+and physical acceptance for those actions require their own evidence.
 
 ## Ownership and scope
 
@@ -122,3 +124,58 @@ owner that implements it.
 5. Establish source and CI evidence for the shared Research protocol and Edge
    changes. Installed binaries, deployed Edge and authenticated production
    observations require separate release evidence.
+
+## Named functions in verified capture and replay
+
+`research.evaluate_captured_named_graph_signal` accepts an
+`okx.research.captured-named-graph-signal-request/v1` request. It uses the
+same instrument, timeframe and closed-candle limits as verified capture.
+The typed `spec.graph.nodes` array contains ordered `step` and `call` nodes.
+A call binds an exact `{name, revision}` in `snapshot.definitions` and passes
+positional series references. Each definition declares input units, local
+nodes, an output reference and its unit. `spec.graph.result_steps` projects
+caller-visible bindings, and `spec.signal_step` selects a projected Boolean or Event.
+Multiple projections can resolve to the same checked step.
+
+`snapshot.content_sha256` pins the full definition set. Compute SHA-256 over
+the UTF-8 bytes from `serde_json::to_vec` of the typed definitions array
+sorted by `(name, revision)`, and encode it as `sha256:` followed by 64
+lowercase hexadecimal digits. Use typed field order and omit absent optional
+step parameters. Argument and body order remain significant. Integral values
+in floating-point fields serialize as `2.0`, for example. This one-line
+preimage without a final newline hashes to
+`sha256:637327b172e8d3f498eaa03a172dec0d7b1d65ec6ad5b14fc98112afc5491be8`.
+
+```json
+[{"key":{"name":"alpha","revision":1},"arguments":[{"name":"value","unit":"price"}],"body":[{"type":"step","id":"scaled","op":"scale_series","input":"value","factor":2.0}],"output":"scaled","output_unit":"price"}]
+```
+
+A name and revision are scoped to the snapshot digest. Changing the definition
+content requires a different digest. Research verifies it before acquiring
+candles and binds the proposal's graph fingerprint to the snapshot and
+checked expansion.
+The existing named compiler checks types, exact revisions, call recursion,
+depth, step count and work. Forward-looking labels are refused on this route.
+Exact-revision resolution and inferred-unit checks apply to reachable calls,
+including calls whose outputs are unprojected. Definitions never reached by
+the submitted graph receive structural and lexical checks.
+
+A proposal includes the snapshot digest and a content-addressed `artifact_id`.
+`research.replay_captured_named_graph_signal` accepts that identifier under
+`okx.research.captured-named-graph-signal-replay-request/v1`. Research reopens
+the saved artifact, loads the exact definitions and normalized closed-candle
+inputs, and verifies the proposal by running the same checked graph with the
+recorded clocks. Replay uses the existing authenticated Research owner scope
+and returns proposal evidence with the original capture clocks. The artifact
+uses the existing quota-metered Research source cache, which survives the job
+evidence startup sweep and has no automatic expiry for these captures.
+The saved candle preimage represents normalized inputs from verified capture.
+The artifact does not carry the original HTTP bodies or prove first venue
+publication. Historical data access through Research jobs and portfolio
+backtests remain follow-up work.
+
+Both actions appear under Research in `tools/list` and under
+`synchronous_reads` in the Research capabilities overview. The Research
+descriptor occupies page two of `tools/list`. Portfolio and diagnostics now
+appear on page three alongside the trade descriptors. The existing cursors
+and overall descriptor order are preserved.

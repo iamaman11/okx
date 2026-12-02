@@ -1,5 +1,5 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL,PUBLIC_TOOLS} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
 import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
@@ -263,8 +263,9 @@ const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
  thirdTools=thirdPage.result.tools;
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
- JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research','portfolio','diagnostics'])||
- thirdTools.length!==7||thirdTools.some((tool:any)=>!tool.name.startsWith('trade.')))
+ JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
+ JSON.stringify(thirdTools.slice(0,2).map((tool:any)=>tool.name))!==JSON.stringify(['portfolio','diagnostics'])||
+ thirdTools.length!==9||thirdTools.slice(2).some((tool:any)=>!tool.name.startsWith('trade.')))
  throw Error('tools/list pagination must preserve three fixed owner partitions');
 const body:any={result:{tools:[...firstTools,...secondTools,...thirdTools]}};
 const publishedNames=PUBLIC_TOOLS.map((tool:any)=>tool.name);
@@ -1504,6 +1505,56 @@ for(const [result,status,code] of [
   throw Error('Captured unknown, errors, and policy fallback must not become fresh proposals');
 }
 console.log('research_captured_graph_mcp_verified_identity_and_diagnostics PASS');
+
+const namedCaptureFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL+'_strict')!;
+const namedReplayFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL+'_strict')!;
+const namedCaptureArgs=namedCaptureFixture.positive,namedReplayArgs=namedReplayFixture.positive;
+const namedEvidence={schema:'okx.research.captured-named-graph-signal-evidence/v1',
+ artifact_id:namedReplayArgs.artifact_id,definition_snapshot_sha256:namedCaptureArgs.snapshot.content_sha256,
+ proposal:{...captureProposal,strategy_id:namedCaptureArgs.strategy_id,strategy_version:namedCaptureArgs.strategy_version}};
+captureReply={kind:'proposal',data:namedEvidence};
+for(const fixture of [namedCaptureFixture,namedReplayFixture]){
+ const {action,...request}=fixture.positive;
+ const replay=action===REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL;
+ captureNativePatch={quality:replay?'STALE':'FRESH'};
+ const result=(await callCapture(fixture.positive)).result?.structuredContent;
+ const sent=captureDispatches.at(-1);
+ if(result?.status!==(replay?'partial':'completed')||result?.data?.data?.artifact_id!==namedEvidence.artifact_id||
+    result.request_id!==sent.request_id||sent.target_owner!=='research'||
+    sent.operation.type!==action||JSON.stringify(sent.operation.request)!==JSON.stringify(request)||
+    (replay&&(result.as_of_ms!==captureProposal.available_at_ms||result.quality?.state!=='stale')))
+  throw Error('Named graph response must bind the request, artifact and archived capture clock');
+ const dispatched=captureDispatches.length;
+ for(const invalid of fixture.negative)
+  if((await callCapture(invalid)).error?.code!==-32602)throw Error('Named graph malformed request reached dispatch');
+ if((await rawCapture(fixture.positive,{auth:{scope:['research:read']}})).status!==403||
+    captureDispatches.length!==dispatched)throw Error('Named graph denied call reached Research');
+}
+for(const [args,quality,change] of [
+ [namedCaptureArgs,'FRESH',{definition_snapshot_sha256:'sha256:'+'1'.repeat(64)}],
+ [namedCaptureArgs,'FRESH',{artifact_id:'broken'}],
+ [namedReplayArgs,'STALE',{artifact_id:'sha256:'+'1'.repeat(64)}],
+ [namedReplayArgs,'FRESH',{}],
+] as const){
+ captureReply={kind:'proposal',data:{...namedEvidence,...change}};captureNativePatch={quality};
+ const result=(await callCapture(args)).result?.structuredContent;
+ if(result?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||result.data!==null)
+  throw Error('Named graph reply escaped identity or replay clock validation');
+}
+captureNativePatch={quality:'DEGRADED'};
+const detail='named_series:UNKNOWN_FUNCTION:identity@8:path=reading@identity@8';
+captureReply={kind:'error',data:{reason:'invalid_graph',detail}};
+const namedError=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+if(namedError?.status!=='failed'||namedError?.data?.data?.detail!==detail||
+   namedError.request_id!==captureDispatches.at(-1).request_id)
+ throw Error('Named graph diagnostic lost its reason, call path or invocation');
+for(const badDetail of ['secret output','named_series:secret output',detail+'\n',detail.repeat(30)]){
+ captureReply={kind:'error',data:{reason:'invalid_graph',detail:badDetail}};
+ const result=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+ if(result?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||result.data!==null)
+  throw Error('Named graph diagnostic allowed unbounded or untyped native text');
+}
+console.log('research_named_captured_graph_mcp_eval_replay_binding_and_diagnostics PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.
 let inFlightRead=0,maxInFlightRead=0,nativeReadCount=0;
@@ -1545,6 +1596,17 @@ const capturedGraphCapability={
  window:{up_to_100:'bounded_recent_capture_closed_bars',above_100:'complete_contiguous_closed_window'},
  trading_authority:false,
 };
+const namedGraphCapabilities={
+ [EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL]:{
+  request_schema:namedCaptureArgs.schema,evidence_schema:namedEvidence.schema,
+  source_kind:'verified_research_capture',definition_identity:'snapshot_content_sha256',
+  max_definitions:32,max_nodes:32,max_arguments:16,max_projections:14,trading_authority:false,
+ },
+ [REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL]:{
+  request_schema:namedReplayArgs.schema,evidence_schema:namedEvidence.schema,
+  source_kind:'immutable_capture_artifact',available_at:'original_research_capture',trading_authority:false,
+ },
+};
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
@@ -1554,7 +1616,7 @@ for(const [section,result] of [
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
    section_count:30,trading_authority:false,
-   synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability}}],
+   synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1616,7 +1678,9 @@ for(const [section,result] of [
     (projected.data.section_count!==30||
      derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
      JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
-       JSON.stringify(capturedGraphCapability)))
+       JSON.stringify(capturedGraphCapability)||
+     Object.entries(namedGraphCapabilities).some(([action,capability])=>
+       JSON.stringify(projected.data.synchronous_reads?.[action])!==JSON.stringify(capability))))
    throw Error('Research capability sections and captured graph limits must survive overview projection');
  if(derivedGraphCapabilitySections.some(([name])=>name===section)){
    const descriptor=projected.data.descriptor;

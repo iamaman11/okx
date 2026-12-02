@@ -1,6 +1,6 @@
 import {RuntimeSession} from "./runtime_session.js";
 import {CAPTURED_GRAPH_RESPONSE_DEADLINE_MS,FRAME_SCHEMA,MAX_BODY_BYTES,RESPONSE_DEADLINE_MS} from "./shared.js";
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL} from "./execution_tools.js";
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL} from "./execution_tools.js";
 import {mcpApi} from "./mcp.js";
 import {initial,account} from "./account_governance.test.js";
 function check(v:boolean,label:string){if(!v)throw Error(label);}
@@ -203,6 +203,7 @@ for(const event of ["close","error"] as const){
  const responseDeadlines:number[]=[];
  let owner:any;
  let connected=true;
+ const capturedReads=[EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL];
  const ws={deserializeAttachment:()=>({...researchAttachment}),close:()=>{},send:(text:string)=>{
   const frame=JSON.parse(text);
   if(frame.type==="ping")queueMicrotask(()=>owner.resolvePending(`pong:${frame.nonce}`,researchGeneration,{}));
@@ -213,9 +214,9 @@ for(const event of ["close","error"] as const){
     owner.resolvePending(`ack:${id}`,researchGeneration,{});
     owner.resolvePending(`response:${id}`,researchGeneration,{
      schema:"okx.agent.response/v1",request_id:id,status:"completed",
-     quality:frame.request.operation.type===EVALUATE_CAPTURED_GRAPH_SIGNAL?'DEGRADED':'FRESH',warnings:[],
+     quality:capturedReads.includes(frame.request.operation.type)?'DEGRADED':'FRESH',warnings:[],
      generated_at:new Date().toISOString(),result_schema:'okx.product/v1',failure:null,
-     result:['evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL].includes(frame.request.operation.type)
+     result:['evaluate_graph_signal',...capturedReads].includes(frame.request.operation.type)
       ?{kind:'unknown',data:{reason:'insufficient_warmup'}}
       :{source:"independent-public-fixture",operation:frame.request.operation.type},
     });
@@ -272,28 +273,51 @@ for(const event of ["close","error"] as const){
   strategy_id:graphSignalArgs.strategy_id,strategy_version:graphSignalArgs.strategy_version,
   instrument:graphSignalArgs.instrument,timeframe_ms:graphSignalArgs.timeframe_ms,
   limit:1000,spec:graphSignalArgs.spec};
- const callCaptured=async()=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
+ const callCaptured=async(action:string,request:Record<string,unknown>)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
   body:JSON.stringify({jsonrpc:'2.0',id:90,method:'tools/call',
-   params:{name:'research',arguments:{action:EVALUATE_CAPTURED_GRAPH_SIGNAL,...capturedGraphRequest}}})}),env,
+   params:{name:'research',arguments:{action,...request}}})}),env,
   {auth:{scope:['mcp:use']}})).json() as any;
- const capturedResult=await callCaptured();
+ const capturedResult=await callCaptured(EVALUATE_CAPTURED_GRAPH_SIGNAL,capturedGraphRequest);
  check(!capturedResult.error&&capturedResult.result?.structuredContent?.status==='partial'&&
   capturedResult.result.structuredContent.data?.kind==='unknown'&&
   sent[5]?.request.operation.type===EVALUATE_CAPTURED_GRAPH_SIGNAL&&
   JSON.stringify(sent[5].request.operation.request)===JSON.stringify(capturedGraphRequest),
   'captured graph crosses MCP -> DO -> Research-only WSS with exact typed read request');
+ const namedCapture={...capturedGraphRequest,schema:'okx.research.captured-named-graph-signal-request/v1',
+  spec:{graph:{nodes:[{type:'step',...graphSignalArgs.spec.graph.steps[0]}],result_steps:['above']},
+   signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'},
+  snapshot:{definitions:[],content_sha256:'sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'}};
+ const namedReplay={schema:'okx.research.captured-named-graph-signal-replay-request/v1',
+  artifact_id:'sha256:'+'1'.repeat(64)};
+ const namedReads=[[EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,namedCapture],
+  [REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,namedReplay]] as const;
+ for(const [type,request] of namedReads){
+  const result=await callCaptured(type,request);
+  const dispatched=sent.at(-1)?.request.operation;
+  check(!result.error&&result.result?.structuredContent?.status==='partial'&&
+   result.result.structuredContent.data?.kind==='unknown'&&dispatched?.type===type&&
+   JSON.stringify(dispatched.request)===JSON.stringify(request),
+   'Named capture and replay cross the authenticated Research-only DO/WebSocket');
+  for(const injection of [{operator_governance:{}},{operator_signature:'forbidden'},{bars:graphSignalArgs.bars}]){
+   const invalid:any=await owner.dispatch({schema:'okx.agent.request/v1',
+    request_id:'forbidden_named_graph_injected_field',target_owner:'research',
+    operation:{type,request:{...request,...injection}}});
+   check(invalid.status==='FAILED'&&invalid.reason==='INVALID_REQUEST',
+    'Named graph closed request validation also applies at the DO');
+  }
+ }
  check(responseDeadlines.slice(0,5).every(ms=>ms===RESPONSE_DEADLINE_MS)&&
-  responseDeadlines[5]===CAPTURED_GRAPH_RESPONSE_DEADLINE_MS&&responseDeadlines.length===6,
+  responseDeadlines.slice(5).every(ms=>ms===CAPTURED_GRAPH_RESPONSE_DEADLINE_MS)&&responseDeadlines.length===8,
   'captured graph receives the bounded native Work response budget without changing existing reads');
- check(sent.length===6&&sent.every(f=>f.type==="request"&&
+ check(sent.length===8&&sent.every(f=>f.type==="request"&&
    !('operator_governance' in f)&&!('target_owner' in f.request)&&
    !('account' in f.request)&&Object.keys(f.request).sort().join(",")==="operation,request_id,schema"),
-  "all six native frames omit Engine credentials, account and owner metadata");
+  "all eight native frames omit Engine credentials, account and owner metadata");
  check(sent.slice(0,4).map(f=>f.request.operation.type).join(",")===cases.map(c=>c[2]).join(","),
   "four market operations have exact public Research route order");
  // Defend the DO even when a caller bypasses the public MCP schema. No
  // financial account selector or forged owner hint may reach Research WSS.
- for(const type of [...cases.map(c=>c[2]),'evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
+ for(const type of [...cases.map(c=>c[2]),'evaluate_graph_signal',...capturedReads]){
   const operation={type};
   for(const invalid of [
    {target_owner:"engine"},
@@ -320,7 +344,7 @@ for(const event of ["close","error"] as const){
   check(invalid.status==='FAILED'&&['INVALID_REQUEST','RESEARCH_OPERATION_FORBIDDEN'].includes(invalid.reason),
    'forged captured graph fields cannot pass typed DO admission');
  }
- check(sent.length===6,"forged owner/account selection cannot reach WSS");
+ check(sent.length===8,"forged owner/account selection cannot reach WSS");
  const researchStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1&owner=research"))).json();
  const engineStatus:any=await(await owner.fetch(new Request("https://runtime.internal/status?probe=1"))).json();
  check(researchStatus.status==="PASS"&&researchStatus.owner==="research"&&
@@ -332,11 +356,13 @@ for(const event of ["close","error"] as const){
   check(result.status==="failed"&&result.reason_code==="RESEARCH_RUNTIME_OFFLINE"&&
    result.retryable===true,`market.${action} offline must fail closed without Engine fallback`);
  }
- const offlineCapture=(await callCaptured()).result?.structuredContent;
- check(offlineCapture?.status==='failed'&&offlineCapture.reason_code==='RESEARCH_RUNTIME_OFFLINE'&&
-  offlineCapture.scope==='research'&&offlineCapture.data===null,
-  'captured graph fails closed when the Research socket is offline');
- check(sent.length===6,"offline public calls must not dispatch to a stale Research socket");
+ for(const [type,request] of [[EVALUATE_CAPTURED_GRAPH_SIGNAL,capturedGraphRequest],...namedReads] as const){
+  const offlineCapture=(await callCaptured(type,request)).result?.structuredContent;
+  check(offlineCapture?.status==='failed'&&offlineCapture.reason_code==='RESEARCH_RUNTIME_OFFLINE'&&
+   offlineCapture.scope==='research'&&offlineCapture.data===null,
+   'captured graph fails closed when the Research socket is offline');
+ }
+ check(sent.length===8,"offline public calls must not dispatch to a stale Research socket");
 }
 
 // Windows CONTROL is the sole owner of native binary installation evidence.
