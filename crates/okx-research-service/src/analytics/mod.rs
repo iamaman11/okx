@@ -26,6 +26,7 @@ mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
+pub mod named_graph;
 mod pair_lagged;
 mod pair_lagged_result;
 mod pair_residual;

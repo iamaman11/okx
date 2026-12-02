@@ -3,9 +3,10 @@ use super::{
     named_artifact::{NamedGraphArtifact, load_named_graph_artifact, publish_named_graph_artifact},
     now_ms,
 };
-use okx_analysis::query_plan::{COMPOSITION_VERSION, ClosedBar};
-use okx_research::graph_signal::{CheckedGraphSignal, ClosedGraphProjectionEvaluator};
-use okx_research::{ResearchArtifactStore, canonical_sha256, sha256_bytes};
+use super::super::named_graph::{CompileFailure, compile_named_graph};
+use okx_analysis::query_plan::ClosedBar;
+use okx_research::graph_signal::ClosedGraphProjectionEvaluator;
+use okx_research::{ResearchArtifactStore, sha256_bytes};
 use okx_research_protocol::{
     named_graph::{
         NamedCapturedGraphSignalDiagnostic, NamedCapturedGraphSignalEvidence,
@@ -17,7 +18,6 @@ use okx_research_protocol::{
         SignalSourceDigest, graph_source_preimage,
     },
 };
-use okx_strategy_core::named_series::{FunctionSnapshot, compile_named_composition};
 
 struct PreparedNamedGraph {
     evaluator: ClosedGraphProjectionEvaluator,
@@ -33,61 +33,14 @@ fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGra
         };
         failure(reason, Some(detail))
     })?;
-    let snapshot_hash = canonical_sha256(&request.snapshot.sorted_definitions())
-        .map_err(|_| failure(GraphSignalReason::InvalidGraph, None))?;
-    if snapshot_hash != request.snapshot.content_sha256.as_str() {
-        return Err(failure(
-            GraphSignalReason::InvalidGraph,
-            Some("snapshot.content_sha256:MISMATCH".into()),
-        ));
-    }
-
-    let snapshot =
-        FunctionSnapshot::new(request.snapshot.definitions.clone()).map_err(compile_failure)?;
-    let compiled = compile_named_composition(
-        request.spec.graph.clone(),
-        &snapshot,
-        u64::from(request.limit),
-    )
-    .map_err(compile_failure)?;
-    let (graph, projections) = compiled.into_parts();
-    let signal_step = projections
-        .get(&request.spec.signal_step)
-        .cloned()
-        .ok_or_else(|| compile_failure("spec.signal_step:UNPROJECTED".into()))?;
-
-    // Hash the authored recipe, canonical exact definitions identity, and
-    // ordered expanded graph together. Both the alias map and resolved
-    // signal are included because a named projection can return an alias.
-    let steps: Vec<_> = graph.steps().iter().map(|step| &step.step).collect();
-    let hash = canonical_sha256(&(
-        "okx.research.captured-named-graph-fingerprint/v1",
-        &request.snapshot.content_sha256,
-        &request.spec,
-        COMPOSITION_VERSION,
-        steps,
-        graph.result_steps(),
-        &projections,
-        &signal_step,
-    ))
-    .map_err(|_| failure(GraphSignalReason::EvaluationFailed, None))?;
-    let graph_sha256 = digest(&hash)?;
-    let checked = CheckedGraphSignal::from_checked(
-        graph,
-        signal_step.clone(),
-        request.spec.target_if_false,
-        request.spec.target_if_true,
-        request.spec.missing,
-    )
-    .map_err(|detail| {
-        if detail == "graph_signal:SIGNAL_MUST_BE_BOOLEAN_OR_EVENT" {
-            compile_failure(format!(
-                "spec.signal_step:SIGNAL_MUST_BE_BOOLEAN_OR_EVENT:resolved={signal_step}"
-            ))
-        } else {
-            compile_failure(detail)
-        }
-    })?;
+    let compiled = compile_named_graph(&request.spec, &request.snapshot, u64::from(request.limit))
+        .map_err(|error| match error {
+            CompileFailure::SnapshotHash => failure(GraphSignalReason::InvalidGraph, None),
+            CompileFailure::Graph(detail) => compile_failure(detail),
+            CompileFailure::FingerprintHash => failure(GraphSignalReason::EvaluationFailed, None),
+        })?;
+    let graph_sha256 = digest(compiled.fingerprint.as_str())?;
+    let checked = compiled.checked;
     let evaluator = ClosedGraphProjectionEvaluator::new(checked).map_err(compile_failure)?;
     Ok(PreparedNamedGraph {
         evaluator,
