@@ -343,6 +343,24 @@ pub(super) fn verify_post_held_selected(
     if received > now_ms
         || !crate::config::evidence_fresh(received, now_ms, crate::config::ACCOUNT_MAX_AGE_MS)
     {
+        let age_ms = now_ms.saturating_sub(received);
+        tracing::warn!(
+            owner = "engine",
+            stage = "verify_post_held_selected",
+            code = "POST_HELD_ACCOUNT_EVIDENCE_STALE",
+            age_ms,
+            max_age_ms = crate::config::ACCOUNT_MAX_AGE_MS,
+            started_after_held_ms = witness.started_after_held_ms,
+            completed_after_held_ms = witness.completed_after_held_ms,
+            "post-HELD account evidence rejected"
+        );
+        #[cfg(test)]
+        eprintln!(
+            "POST_HELD_ACCOUNT_EVIDENCE_STALE age_ms={age_ms} max_age_ms={} started_after_held_ms={} completed_after_held_ms={}",
+            crate::config::ACCOUNT_MAX_AGE_MS,
+            witness.started_after_held_ms,
+            witness.completed_after_held_ms
+        );
         return Err("POST_HELD_ACCOUNT_EVIDENCE_STALE".into());
     }
     if witness.executor_config.position_mode != witness.snapshot.position_mode
@@ -1844,6 +1862,10 @@ impl TradeService {
         until: Instant,
         held_received: Instant,
     ) -> Result<PostHeldSelected, String> {
+        #[cfg(test)]
+        if let Ok(gate) = super::RECORDED_POST_HELD_GATE.try_with(Arc::clone) {
+            gate.before_observation(until).await?;
+        }
         // Begin before the first request, never synthesize an after-HELD
         // timestamp from the completion of an earlier cached observation.
         let started_after_held_ms = held_received.elapsed().as_millis() as u64;

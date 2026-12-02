@@ -31,6 +31,39 @@ pub(crate) use admission_source::{ProducedPost, ProducedReserve};
 mod entry_settlement;
 mod entry_source_failure;
 mod execute;
+
+// Only the recorded positive interleaving test uses this boundary. It pauses
+// before new authenticated observations, never while a shared source lock is
+// held or after a source timestamp has been sampled.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct RecordedPostHeldGate {
+    pub(crate) entered: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
+    entered_once: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl RecordedPostHeldGate {
+    async fn before_observation(&self, until: Instant) -> Result<(), String> {
+        if self
+            .entered_once
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Ok(());
+        }
+        self.entered.notify_one();
+        tokio::time::timeout_at(until.into(), self.release.notified())
+            .await
+            .map_err(|_| "COMMAND_EXPIRED".to_owned())
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static RECORDED_POST_HELD_GATE: Arc<RecordedPostHeldGate>;
+}
+
 mod opening_source;
 pub(crate) use opening_source::ProducedOpening;
 mod plan;

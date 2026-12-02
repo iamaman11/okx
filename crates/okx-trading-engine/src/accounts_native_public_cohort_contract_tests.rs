@@ -1,6 +1,6 @@
 //! Two public Execute callers and their original whole-cohort census share
-//! one Native financial owner. The held account's HTTP delivery is the only
-//! scheduling barrier; no fixture constructs a plan, reserve or money fact.
+//! one Native financial owner. A recorded caller can wait after durable HELD
+//! and before fresh observations; no fixture constructs a plan or money fact.
 use super::filled_fixture::{
     keep_captured_readiness_current, opened_market, stop_captured_readiness,
 };
@@ -413,17 +413,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .market_boundary
         .market_updates_expected
         .store(6, Ordering::SeqCst);
-    let gate = Arc::new(PlanningFeeGate::default());
-    *fixture
-        .market_boundary
-        .planning_fee_gate_actor
-        .lock()
-        .unwrap() = Some("fixture-observer-a".into());
-    fixture
-        .market_boundary
-        .planning_fee_skip
-        .store(2, Ordering::SeqCst);
-    *fixture.market_boundary.planning_fee_gate.lock().unwrap() = Some(gate.clone());
+    let gate = Arc::new(crate::trade_service::RecordedPostHeldGate::default());
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at); // A plan
     leverage(&fixture.feed, "fixture-observer-a");
@@ -431,11 +421,19 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     fee(&fixture.feed, "fixture-observer-a", &at);
     let trade = fixture.trade.clone();
     let authority = fixture.authority.clone();
-    let pending_a =
-        tokio::spawn(async move { trade.trade("fixture-a", &request(), Some(&authority)).await });
+    let observation_gate = gate.clone();
+    let pending_a = tokio::spawn(async move {
+        let request = request();
+        crate::trade_service::RECORDED_POST_HELD_GATE
+            .scope(
+                observation_gate,
+                trade.trade("fixture-a", &request, Some(&authority)),
+            )
+            .await
+    });
     tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
         .await
-        .expect("A must reach its independent post-HELD fee source");
+        .expect("A must reach durable HELD before acquiring post-HELD sources");
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
     let deadline = || Instant::now() + Duration::from_secs(3);
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
@@ -503,8 +501,8 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
 
-    // A's third observation is a finite new signed source event after B's
-    // decision. The gate precedes raw delivery; it never refreshes old pages.
+    // A has not yet acquired its post-HELD witness. The original signed
+    // observations must be read after B's decision, with real receipt times.
     let b_denied = fixture
         .owner
         .lookup_intent(
