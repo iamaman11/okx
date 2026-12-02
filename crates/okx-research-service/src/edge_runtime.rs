@@ -16,6 +16,11 @@ use okx_research_protocol::{
         AGENT_RESPONSE_SCHEMA_V1, AgentFailure, AgentResponse, AgentResponseStatus, DataQuality,
         FRAME_LIMIT, IncomingFrame, OutgoingFrame, PRODUCT_CONTRACT, ResearchCommand, SCHEMA,
     },
+    named_graph::{
+        MAX_ARGUMENTS, MAX_DEFINITIONS, MAX_NODES, MAX_PROJECTIONS,
+        NamedCapturedGraphSignalEvidence, NamedCapturedGraphSignalOutcome,
+        NamedCapturedGraphSignalReplayRequest, NamedCapturedGraphSignalRequest,
+    },
     research_ipc::{
         CapturedGraphSignalEvidence, CapturedGraphSignalOutcome, CapturedGraphSignalRequest,
         CapturedGraphSourceKind, GraphSignalOutcome, GraphSignalReason, InvocationId, ResearchLane,
@@ -532,7 +537,12 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                             let graph_signal =
                                 matches!(&command, ResearchCommand::EvaluateGraphSignal(_));
                             let captured_graph_signal =
-                                matches!(&command, ResearchCommand::EvaluateCapturedGraphSignal(_));
+                                matches!(&command,
+                                    ResearchCommand::EvaluateCapturedGraphSignal(_)
+                                        | ResearchCommand::EvaluateCapturedNamedGraphSignal(_)
+                                );
+                            let captured_graph_replay =
+                                matches!(&command, ResearchCommand::ReplayCapturedNamedGraphSignal(_));
                             requests.push(Box::pin(async move {
                                 // Multi-page verified capture shares the existing Research work
                                 // deadline, including public GET admission, HTTP, and CPU queue.
@@ -544,6 +554,12 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                                     response_for_graph_signal(&id, result)
                                 } else if captured_graph_signal {
                                     response_for_captured_graph_signal(&id, result)
+                                } else if captured_graph_replay {
+                                    let mut response = response_for_captured_graph_signal(&id, result);
+                                    if response.quality == DataQuality::Fresh {
+                                        response.quality = DataQuality::Stale;
+                                    }
+                                    response
                                 } else {
                                     response_for(&id, result)
                                 };
@@ -594,6 +610,12 @@ async fn dispatch(
         }
         ResearchCommand::EvaluateCapturedGraphSignal(request) => {
             evaluate_captured_graph(service, request).await
+        }
+        ResearchCommand::EvaluateCapturedNamedGraphSignal(request) => {
+            named_graph_response(service.evaluate_captured_named_graph_signal(request).await)
+        }
+        ResearchCommand::ReplayCapturedNamedGraphSignal(request) => {
+            named_graph_response(service.replay_captured_named_graph_signal(request).await)
         }
         ResearchCommand::EvaluateGraphSignal(request) => {
             let origin = crate::invocation::current();
@@ -911,8 +933,67 @@ fn captured_graph_capability() -> serde_json::Value {
             "window": {"up_to_100": "bounded_recent_capture_closed_bars",
                        "above_100": "complete_contiguous_closed_window"},
             "trading_authority": false,
+        },
+        "evaluate_captured_named_graph_signal": {
+            "request_schema": NamedCapturedGraphSignalRequest::SCHEMA,
+            "evidence_schema": NamedCapturedGraphSignalEvidence::SCHEMA,
+            "source_kind": CapturedGraphSourceKind::VerifiedResearchCapture,
+            "available_at": "research_capture",
+            "first_venue_publication_verified": false,
+            "limit": {"min": 1, "max": CapturedGraphSignalRequest::MAX_CLOSED_BARS},
+            "timeframes_ms": CapturedGraphSignalRequest::TIMEFRAMES_MS,
+            "definition_identity": "snapshot_content_sha256",
+            "max_definitions": MAX_DEFINITIONS,
+            "max_nodes": MAX_NODES,
+            "max_arguments": MAX_ARGUMENTS,
+            "max_projections": MAX_PROJECTIONS,
+            "trading_authority": false,
+        },
+        "replay_captured_named_graph_signal": {
+            "request_schema": NamedCapturedGraphSignalReplayRequest::SCHEMA,
+            "evidence_schema": NamedCapturedGraphSignalEvidence::SCHEMA,
+            "source_kind": "immutable_capture_artifact",
+            "available_at": "original_research_capture",
+            "trading_authority": false,
         }
     })
+}
+
+fn named_graph_response(
+    outcome: NamedCapturedGraphSignalOutcome,
+) -> Result<serde_json::Value, String> {
+    let origin = crate::invocation::current();
+    let request_id = origin
+        .as_ref()
+        .map(InvocationId::as_str)
+        .unwrap_or("unscoped");
+    match &outcome {
+        NamedCapturedGraphSignalOutcome::Proposal(_) => {
+            tracing::info!(
+                request_id,
+                outcome = "proposal",
+                "Research named graph completed"
+            );
+        }
+        NamedCapturedGraphSignalOutcome::Unknown(diagnostic) => {
+            tracing::info!(
+                request_id,
+                outcome = "unknown",
+                reason_code = graph_signal_reason_code(diagnostic.reason),
+                "Research named graph unknown"
+            );
+        }
+        NamedCapturedGraphSignalOutcome::Error(diagnostic) => {
+            tracing::warn!(
+                request_id,
+                outcome = "error",
+                reason_code = graph_signal_reason_code(diagnostic.reason),
+                detail = diagnostic.detail.as_deref().unwrap_or_default(),
+                "Research named graph failed"
+            );
+        }
+    }
+    serde_json::to_value(outcome).map_err(|_| "RESEARCH_NAMED_GRAPH_RESULT_SERIALIZE_FAILED".into())
 }
 
 async fn evaluate_captured_graph(
@@ -1783,3 +1864,7 @@ mod standalone_mcp_tests;
 #[cfg(test)]
 #[path = "edge_runtime/captured_graph_tests.rs"]
 mod captured_graph_tests;
+
+#[cfg(test)]
+#[path = "edge_runtime/named_captured_graph_tests.rs"]
+mod named_captured_graph_tests;

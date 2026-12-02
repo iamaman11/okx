@@ -76,6 +76,42 @@ fn reject<T>(result: Result<T, String>, code: &str) {
 }
 
 #[test]
+fn typed_snapshot_round_trips_in_key_order_and_revalidates_lexical_scope() {
+    let alpha = definition(
+        key("alpha", 1),
+        vec![argument("value", Unit::Price)],
+        vec![scale("scaled", "value", 2.0)],
+        "scaled",
+        Unit::Price,
+    );
+    let zeta = definition(
+        key("zeta", 2),
+        vec![argument("value", Unit::Price)],
+        vec![call("nested", key("alpha", 1), &["value"])],
+        "nested",
+        Unit::Price,
+    );
+    let snapshot = FunctionSnapshot::new(vec![zeta.clone(), alpha.clone()]).unwrap();
+    let mut wire = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(wire, serde_json::json!([alpha, zeta]));
+    let one_definition = FunctionSnapshot::new(vec![alpha]).unwrap();
+    assert_eq!(
+        serde_json::to_string(&one_definition).unwrap(),
+        concat!(
+            r#"[{"key":{"name":"alpha","revision":1},"arguments":[{"name":"value","unit":"price"}],"#,
+            r#""body":[{"type":"step","id":"scaled","op":"scale_series","input":"value","factor":2.0}],"#,
+            r#""output":"scaled","output_unit":"price"}]"#,
+        )
+    );
+    assert_eq!(wire[0]["body"][0]["type"], "step");
+    assert_eq!(wire[1]["body"][0]["type"], "call");
+    let reopened: FunctionSnapshot = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(reopened.get(&key("zeta", 2)), Some(&zeta));
+    wire[1]["body"][0]["arguments"][0] = serde_json::json!("undeclared");
+    assert!(serde_json::from_value::<FunctionSnapshot>(wire).is_err());
+}
+
+#[test]
 fn nested_calls_match_flat_batch_and_stream_on_all_closed_candles() {
     let mean = SeriesStep {
         period: Some(3),

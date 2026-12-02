@@ -2644,25 +2644,7 @@ pub enum Source {
     OpenInterest,
     Request,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unit {
-    Price,
-    Contracts,
-    /// Provider-native candle volume. Spot base quantity and derivative
-    /// contract counts must not silently become interchangeable dimensions.
-    NativeVolume,
-    Ratio,
-    Boolean,
-    Event,
-    OutcomeRatio,
-    AnnualizedRatio,
-    Coefficient,
-    Index,
-    Bps,
-    Quantity,
-    QuoteCurrency,
-}
+pub use okx_research_protocol::named_graph::Unit;
 /// The complete finite set of v1 Market composition input ports. These are
 /// source contracts, not additional executable operators or source adapters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

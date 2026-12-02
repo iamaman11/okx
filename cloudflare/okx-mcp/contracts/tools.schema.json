@@ -909,7 +909,7 @@
     },
     {
       "name": "research",
-      "description": "Research reads: list/status/result/capabilities/decision; evaluate_graph_signal (256 caller bars max); evaluate_captured_graph_signal (1000 max, verified Research capture); writes: jobs/retention",
+      "description": "Research reads: jobs, capabilities, decisions, graph evaluation (caller bars or verified Research capture), named capture and artifact replay; writes: jobs/retention",
       "inputSchema": {
         "properties": {
           "job_id": {
@@ -1049,50 +1049,7 @@
             "additionalProperties": false
           },
           "strategy_version": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9_.:-]+$"
-          },
-          "spec": {
-            "type": "object",
-            "properties": {
-              "version": {
-                "enum": [
-                  "okx.graph-signal/v1"
-                ]
-              },
-              "graph": {
-                "type": "object"
-              },
-              "signal_step": {
-                "$ref": "#/$defs/x"
-              },
-              "target_if_true": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
-              },
-              "target_if_false": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
-              },
-              "missing": {
-                "enum": [
-                  "hold",
-                  "flat"
-                ]
-              }
-            },
-            "required": [
-              "version",
-              "graph",
-              "signal_step",
-              "target_if_true",
-              "target_if_false",
-              "missing"
-            ]
+            "$ref": "#/$defs/I"
           }
         },
         "required": [
@@ -2076,17 +2033,11 @@
                 ]
               },
               "strategy_id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^[A-Za-z0-9_.:-]+$"
+                "$ref": "#/$defs/I"
               },
               "strategy_version": {},
               "instrument": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^[A-Za-z0-9_.:-]+$"
+                "$ref": "#/$defs/I"
               },
               "timeframe_ms": {
                 "type": "integer",
@@ -2096,7 +2047,9 @@
               "available_at_ms": {
                 "$ref": "#/$defs/i"
               },
-              "spec": {},
+              "spec": {
+                "$ref": "#/$defs/L"
+              },
               "bars": {
                 "type": "array",
                 "minItems": 1,
@@ -2147,10 +2100,7 @@
                 ]
               },
               "strategy_id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^[A-Za-z0-9_.:-]+$"
+                "$ref": "#/$defs/I"
               },
               "strategy_version": {},
               "instrument": {
@@ -2161,11 +2111,11 @@
                 "$ref": "#/$defs/f"
               },
               "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 1000
+                "$ref": "#/$defs/y"
               },
-              "spec": {}
+              "spec": {
+                "$ref": "#/$defs/L"
+              }
             },
             "required": [
               "schema",
@@ -2175,6 +2125,184 @@
               "timeframe_ms",
               "limit",
               "spec"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "evaluate_captured_named_graph_signal"
+              },
+              "schema": {
+                "const": "okx.research.captured-named-graph-signal-request/v1"
+              },
+              "strategy_id": {
+                "$ref": "#/$defs/I"
+              },
+              "strategy_version": {},
+              "instrument": {
+                "type": "string",
+                "pattern": "^[A-Z0-9-]{1,64}$"
+              },
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
+              "limit": {
+                "$ref": "#/$defs/y"
+              },
+              "spec": {
+                "type": "object",
+                "properties": {
+                  "graph": {
+                    "type": "object",
+                    "properties": {
+                      "nodes": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/N"
+                        },
+                        "maxItems": 32,
+                        "minItems": 1
+                      },
+                      "result_steps": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "minItems": 1,
+                        "maxItems": 14,
+                        "uniqueItems": true
+                      }
+                    },
+                    "required": [
+                      "nodes",
+                      "result_steps"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "signal_step": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "target_if_true": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 1
+                  },
+                  "target_if_false": {
+                    "type": "integer",
+                    "minimum": -1,
+                    "maximum": 1
+                  },
+                  "missing": {
+                    "enum": [
+                      "hold",
+                      "flat"
+                    ]
+                  }
+                },
+                "required": [
+                  "graph",
+                  "signal_step",
+                  "target_if_true",
+                  "target_if_false",
+                  "missing"
+                ],
+                "additionalProperties": false
+              },
+              "snapshot": {
+                "type": "object",
+                "properties": {
+                  "definitions": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "$ref": "#/$defs/K"
+                        },
+                        "arguments": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "$ref": "#/$defs/x"
+                              },
+                              "unit": {
+                                "$ref": "#/$defs/U"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "unit"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 16
+                        },
+                        "body": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/N"
+                          },
+                          "maxItems": 32
+                        },
+                        "output": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "output_unit": {
+                          "$ref": "#/$defs/U"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "arguments",
+                        "body",
+                        "output",
+                        "output_unit"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 32
+                  },
+                  "content_sha256": {
+                    "$ref": "#/$defs/a"
+                  }
+                },
+                "required": [
+                  "definitions",
+                  "content_sha256"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "schema",
+              "strategy_id",
+              "strategy_version",
+              "instrument",
+              "timeframe_ms",
+              "limit",
+              "spec",
+              "snapshot"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "replay_captured_named_graph_signal"
+              },
+              "schema": {
+                "const": "okx.research.captured-named-graph-signal-replay-request/v1"
+              },
+              "artifact_id": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "required": [
+              "schema",
+              "artifact_id"
             ],
             "additionalProperties": false
           },
@@ -2459,6 +2587,11 @@
             "minimum": 1,
             "maximum": 50
           },
+          "y": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
           "r": {
             "enum": [
               "ema_cross_v1",
@@ -2620,34 +2753,7 @@
                           "$ref": "#/$defs/x"
                         },
                         "op": {
-                          "enum": [
-                            "returns_series",
-                            "rolling_mean",
-                            "rolling_max",
-                            "rolling_min",
-                            "rolling_range",
-                            "rolling_quantile",
-                            "rolling_pearson",
-                            "rolling_zscore",
-                            "rolling_stddev",
-                            "ema_series",
-                            "scale_series",
-                            "add_series",
-                            "subtract_series",
-                            "divide_series",
-                            "and",
-                            "or",
-                            "not",
-                            "if_else",
-                            "lag",
-                            "greater_than",
-                            "greater_than_series",
-                            "less_than",
-                            "less_than_series",
-                            "rising_edge",
-                            "falling_edge",
-                            "cooldown"
-                          ]
+                          "$ref": "#/$defs/O"
                         },
                         "input": {
                           "$ref": "#/$defs/x"
@@ -2656,9 +2762,7 @@
                           "$ref": "#/$defs/x"
                         },
                         "period": {
-                          "type": "integer",
-                          "minimum": 1,
-                          "maximum": 1000
+                          "$ref": "#/$defs/y"
                         },
                         "quantile_bps": {
                           "type": "integer",
@@ -2777,10 +2881,197 @@
             ],
             "additionalProperties": false
           },
+          "I": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_.:-]+$"
+          },
+          "L": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.graph-signal/v1"
+                ]
+              },
+              "graph": {
+                "type": "object"
+              },
+              "signal_step": {
+                "$ref": "#/$defs/x"
+              },
+              "target_if_true": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "target_if_false": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "missing": {
+                "enum": [
+                  "hold",
+                  "flat"
+                ]
+              }
+            },
+            "required": [
+              "version",
+              "graph",
+              "signal_step",
+              "target_if_true",
+              "target_if_false",
+              "missing"
+            ]
+          },
+          "N": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "step"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "op": {
+                    "$ref": "#/$defs/O"
+                  },
+                  "input": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "other": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "period": {
+                    "$ref": "#/$defs/y"
+                  },
+                  "quantile_bps": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "threshold": {
+                    "type": "number"
+                  },
+                  "factor": {
+                    "type": "number"
+                  },
+                  "when": {
+                    "$ref": "#/$defs/x"
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "op",
+                  "input"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "call"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/x"
+                  },
+                  "function": {
+                    "$ref": "#/$defs/K"
+                  },
+                  "arguments": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "maxItems": 16
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "function",
+                  "arguments"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "U": {
+            "enum": [
+              "price",
+              "contracts",
+              "native_volume",
+              "ratio",
+              "boolean",
+              "event",
+              "outcome_ratio",
+              "annualized_ratio",
+              "coefficient",
+              "index",
+              "bps",
+              "quantity",
+              "quote_currency"
+            ]
+          },
           "s": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64
+          },
+          "K": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/x"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            },
+            "required": [
+              "name",
+              "revision"
+            ],
+            "additionalProperties": false
+          },
+          "O": {
+            "enum": [
+              "returns_series",
+              "rolling_mean",
+              "rolling_max",
+              "rolling_min",
+              "rolling_range",
+              "rolling_quantile",
+              "rolling_pearson",
+              "rolling_zscore",
+              "rolling_stddev",
+              "ema_series",
+              "scale_series",
+              "add_series",
+              "subtract_series",
+              "divide_series",
+              "and",
+              "or",
+              "not",
+              "if_else",
+              "lag",
+              "greater_than",
+              "greater_than_series",
+              "less_than",
+              "less_than_series",
+              "rising_edge",
+              "falling_edge",
+              "cooldown"
+            ]
           }
         }
       },

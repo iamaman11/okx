@@ -1,10 +1,12 @@
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL,PUBLIC_TOOLS,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS,SUPPORTED_CANDLE_TIMEFRAMES_MS,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
 import {isGovernanceReason} from './account_governance_reasons.js';
 import {validAccount,validGovernance,type Account} from './account_governance.js';
 import {CAPTURED_GRAPH_NATIVE_WORK_MS,CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
 import type {OAuthResourceContext} from '@cloudflare/workers-oauth-provider';
+import toolPagination from './tools.pagination.json' with {type:'json'};
 const NORMAL_RESULT_BYTES=12_288;
 const RESEARCH_OWNER = {target_owner:'research'} as const;
+const toolPageCursors=toolPagination.pages.slice(1).map((_,index)=>`${toolPagination.cursorPrefix}${index+2}`);
 // OAuthProvider types apiHandler as the platform ExecutionContext while it
 // injects an OAuthResourceContext.auth at runtime. Optional platform methods
 // allow direct scope-only negative fixtures; authorization still fails closed.
@@ -616,13 +618,14 @@ const GRAPH_PROPOSAL_FIELDS=[
  'produced_at_ms','observed_bars','signal_known','action',
 ];
 const graphDigest=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
-function validGraphProposalAction(data:Record<string,unknown>,input:Record<string,unknown>):boolean{
+function validGraphProposalAction(data:Record<string,unknown>,input?:Record<string,unknown>):boolean{
  const action=data.action;
  if(typeof data.signal_known!=='boolean'||!isObject(action))return false;
  const held=exactKeys(action,['action'])&&action.action==='hold';
  const targeted=exactKeys(action,['action','position'])&&action.action==='set_target'&&
    typeof action.position==='string'&&['flat','long','short'].includes(action.position);
  if(!held&&!targeted)return false;
+ if(!input)return data.signal_known?targeted:held||(targeted&&action.position==='flat');
  const spec=isObject(input.spec)?input.spec:null;
  if(data.signal_known){
    const position=action.position==='long'?1:action.position==='short'?-1:0;
@@ -680,8 +683,8 @@ function graphSignalToolResult(value:Json,input:Record<string,unknown>):Json{
  if(bytes(projected)>NORMAL_RESULT_BYTES)return fail();
  return baseToolResult(projected);
 }
-function capturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,generatedAt:number):
- 'known'|'fallback'|'unknown'|'error'|null{
+type CapturedGraphOutcome='known'|'fallback'|'unknown'|'error'|null;
+function capturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,generatedAt:number):CapturedGraphOutcome{
  if(!isObject(outcome)||!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return null;
  const data=outcome.data;
  if(outcome.kind==='unknown'||outcome.kind==='error'){
@@ -694,33 +697,69 @@ function capturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,gener
  if(outcome.kind!=='proposal'||!exactKeys(data,['schema','source_kind','proposal'])||
     data.schema!=='okx.research.captured-graph-signal-evidence/v1'||
     data.source_kind!=='verified_research_capture'||!isObject(data.proposal))return null;
- const proposal=data.proposal;
+ return capturedGraphProposal(data.proposal,generatedAt,input);
+}
+function capturedGraphProposal(proposal:Record<string,unknown>,generatedAt:number,
+ input?:Record<string,unknown>):CapturedGraphOutcome{
+ const identity=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
  if(!exactKeys(proposal,GRAPH_PROPOSAL_FIELDS)||
     proposal.schema!=='okx.research.graph-proposal/v1'||
-    proposal.strategy_id!==input.strategy_id||proposal.strategy_version!==input.strategy_version||
-    proposal.instrument!==input.instrument||proposal.timeframe_ms!==input.timeframe_ms||
+    (input ? proposal.strategy_id!==input.strategy_id||proposal.strategy_version!==input.strategy_version||
+      proposal.instrument!==input.instrument||proposal.timeframe_ms!==input.timeframe_ms :
+      !identity(proposal.strategy_id)||!identity(proposal.strategy_version)||
+      typeof proposal.instrument!=='string'||!/^[A-Z0-9-]{1,64}$/.test(proposal.instrument)||
+      !SUPPORTED_CANDLE_TIMEFRAMES_MS.some(period=>period===proposal.timeframe_ms))||
     !graphDigest(proposal.graph_sha256)||!graphDigest(proposal.source_sha256)||
     !validGraphProposalAction(proposal,input))return null;
  // Research binds the exact digest of the Rust-serialized typed graph.
  // JSON.stringify may encode f64 values differently. The authenticated and
  // request-correlated Research response supplies that digest to Edge.
  const {last_closed_ms:last,available_at_ms:captured,produced_at_ms:produced,observed_bars:count}=proposal;
- const limit=Number(input.limit),period=Number(input.timeframe_ms);
+ const limit=Number(input?.limit??1000),period=Number(proposal.timeframe_ms);
  // All three clocks are on Research's host. The owner checks that acquisition
  // followed admission, using its own clock instead of synchronization to Edge.
  if(typeof count!=='number'||!Number.isSafeInteger(count)||count<1||count>limit||
-    (limit>100&&count!==limit)||
+    (input&&limit>100&&count!==limit)||
     typeof last!=='number'||!Number.isSafeInteger(last)||last<=(count-1)*period||
     typeof captured!=='number'||!Number.isSafeInteger(captured)||last>captured-period||
     typeof produced!=='number'||!Number.isSafeInteger(produced)||produced<captured||produced>generatedAt||
     produced-captured>CAPTURED_GRAPH_NATIVE_WORK_MS)return null;
  return proposal.signal_known?'known':'fallback';
 }
-function capturedGraphToolResult(value:Json,input:Record<string,unknown>):Json{
+function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
+ generatedAt:number,replay:boolean):CapturedGraphOutcome{
+ if(!isObject(outcome)||!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return null;
+ const data=outcome.data;
+ if(outcome.kind==='unknown'||outcome.kind==='error'){
+   const reasons=outcome.kind==='unknown'
+     ?['insufficient_warmup','source_unavailable','resource_busy']
+     :['invalid_input','invalid_graph','evaluation_failed','source_unavailable'];
+   // Native diagnostics contain bounded schema paths, validated identifiers and
+   // reason codes. Reject keys or characters outside that diagnostic grammar.
+   const detail=data.detail;
+   const validDetail=typeof detail==='string'&&detail.length<=1024&&
+     /^[a-zA-Z0-9_:.\[\]@/=, ()-]+$/.test(detail)&&
+     /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:(?:REQUIRED_0\.\.10000|[A-Z][A-Z_0-9]*)(?::|$))/.test(detail);
+   return (exactKeys(data,['reason'])||(exactKeys(data,['reason','detail'])&&validDetail))&&
+    typeof data.reason==='string'&&reasons.includes(data.reason)
+     ?outcome.kind:null;
+ }
+ const artifactDigest=(value:unknown)=>typeof value==='string'&&/^sha256:[0-9a-f]{64}$/.test(value);
+ if(outcome.kind!=='proposal'||
+    !exactKeys(data,['schema','artifact_id','definition_snapshot_sha256','proposal'])||
+    data.schema!=='okx.research.captured-named-graph-signal-evidence/v1'||
+    !artifactDigest(data.artifact_id)||!artifactDigest(data.definition_snapshot_sha256)||
+    (replay?data.artifact_id!==input.artifact_id:
+      !isObject(input.snapshot)||data.definition_snapshot_sha256!==input.snapshot.content_sha256)||
+    !isObject(data.proposal))return null;
+ return capturedGraphProposal(data.proposal,generatedAt,replay?undefined:input);
+}
+function capturedGraphToolResult(value:Json,input:Record<string,unknown>,named?:{replay:boolean}):Json{
  const projected=projectNativeResponse(value);
+ const reasonPrefix=named?'RESEARCH_CAPTURED_NAMED_GRAPH':'RESEARCH_CAPTURED_GRAPH';
  const invalid=()=>baseToolResult({request_id:projected.request_id,status:'failed',
    as_of_ms:Date.now(),data:null,quality:'NOT_READY',warnings:[],
-   reason_code:'RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID',scope:'research',retryable:false,
+   reason_code:reasonPrefix+'_OUTCOME_INVALID',scope:'research',retryable:false,
    next_action:'inspect_diagnostics'});
  if(isObject(value)&&value.schema==='okx.direct-transport.result/v1'&&validDirectFailure(value))
    return baseToolResult({...projected,scope:'research',next_action:'inspect_diagnostics'});
@@ -736,15 +775,26 @@ function capturedGraphToolResult(value:Json,input:Record<string,unknown>):Json{
  const generatedAt=Date.parse(value.generated_at);
  if(!Number.isSafeInteger(generatedAt)||generatedAt<=0||
     new Date(generatedAt).toISOString().slice(0,19)!==value.generated_at.slice(0,19))return invalid();
- const outcome=capturedGraphOutcome(value.result,input,generatedAt);
- if(!outcome||value.quality!==(outcome==='known'?'FRESH':'DEGRADED'))return invalid();
+ const outcome=named?namedCapturedGraphOutcome(value.result,input,generatedAt,named.replay):
+   capturedGraphOutcome(value.result,input,generatedAt);
+ if(!outcome||value.quality!==(outcome==='known'?(named?.replay?'STALE':'FRESH'):'DEGRADED'))return invalid();
  projected.as_of_ms=generatedAt;
+ if(named?.replay&&(outcome==='known'||outcome==='fallback')&&
+    isObject(value.result)&&isObject(value.result.data)&&isObject(value.result.data.proposal)){
+   const {available_at_ms}=value.result.data.proposal;
+   if(typeof available_at_ms!=='number')return invalid();
+   projected.as_of_ms=available_at_ms;
+ }
+ if(named?.replay&&outcome==='known'){
+   projected.quality={state:'stale'};
+   projected.warnings=['RESEARCH_CAPTURED_NAMED_GRAPH_ARCHIVED_REPLAY'];
+ }
  if(outcome!=='known'){
    projected.status=outcome==='error'?'failed':'partial';
    projected.quality={state:outcome==='error'?'not_evaluated':'partial'};
    projected.warnings=[];
-   projected.reason_code=outcome==='unknown'?'RESEARCH_CAPTURED_GRAPH_UNKNOWN':
-     outcome==='error'?'RESEARCH_CAPTURED_GRAPH_EVALUATION_ERROR':'RESEARCH_CAPTURED_GRAPH_POLICY_FALLBACK';
+   projected.reason_code=reasonPrefix+(outcome==='unknown'?'_UNKNOWN':
+     outcome==='error'?'_EVALUATION_ERROR':'_POLICY_FALLBACK');
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
  }
  if(bytes(projected)>NORMAL_RESULT_BYTES)return invalid();
@@ -788,22 +838,20 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
   // Fixed, stateless catalog pages keep every strict input schema below the
   // existing 24 KiB response budget. Cursors are opaque and versioned; an
   // unknown or retired cursor is rejected so clients can restart the listing.
-  const secondCursor='v2:p2',thirdCursor='v2:p3';
   const params=rpc.params;
   if(params!==undefined&&(!isObject(params)||
     Object.keys(params).some(key=>key!=='cursor')||
-    ('cursor'in params&&params.cursor!==secondCursor&&params.cursor!==thirdCursor)))
+    ('cursor'in params&&(typeof params.cursor!=='string'||!toolPageCursors.includes(params.cursor)))))
    return jsonRpcError(id,-32602,'invalid tools/list cursor');
   const cursor=isObject(params)?params.cursor:undefined;
-  const page=cursor===secondCursor?2:cursor===thirdCursor?3:1;
+  const page=typeof cursor==='string'?toolPageCursors.indexOf(cursor)+1:0;
+  const names=toolPagination.pages[page];
   const tools=PUBLIC_TOOLS.filter(tool=>{
    const name=publishedToolName(tool);
-   if(page===1)return name==='accounts'||name==='strategies'||name==='market';
-   if(page===2)return name==='research'||name==='portfolio'||name==='diagnostics';
-   return name?.startsWith('trade.')===true;
+   return name!==null&&names.includes(name);
   });
-  return jsonRpc(id,page===1?{tools,nextCursor:secondCursor}:
-    page===2?{tools,nextCursor:thirdCursor}:{tools});
+  const nextCursor=toolPageCursors[page];
+  return jsonRpc(id,nextCursor===undefined?{tools}:{tools,nextCursor});
  }
  if(rpc.method!=='tools/call')return jsonRpcError(id,-32601,'method not found');
  if(!isObject(rpc.params))return invalidCall(id,{reason_code:'INVALID_TOOL_CALL_PARAMS',
@@ -1091,6 +1139,13 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
    const response=await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:edgeRequestId,
      ...RESEARCH_OWNER,operation:{type:EVALUATE_CAPTURED_GRAPH_SIGNAL,request}});
    return jsonRpc(id,capturedGraphToolResult(response,request));
+ }
+ if(name==='research'&&
+    (args.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL||args.action===REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL)){
+   const {action,...request}=args;
+   const response=await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:edgeRequestId,
+     ...RESEARCH_OWNER,operation:{type:action,request}});
+   return jsonRpc(id,capturedGraphToolResult(response,request,{replay:action===REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL}));
  }
  const {account,...body}=nativeArgs;
  const payload=nativeName==='portfolio'?nativeArgs:nativeName==='diagnostics'?{reference:nativeArgs.reference??null,account:nativeArgs.account??null,view:nativeArgs.view??null,cycle_id:nativeArgs.cycle_id??null,limit:nativeArgs.limit??null}:body;

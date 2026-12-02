@@ -1,6 +1,7 @@
 //! Edge wire shapes for the independently authenticated Research owner.
 
 use crate::analytics::{MarketRequest, PortfolioScenarioRequest, ResearchRequest};
+use crate::named_graph::{NamedCapturedGraphSignalReplayRequest, NamedCapturedGraphSignalRequest};
 use crate::research_ipc::{CapturedGraphSignalRequest, GraphSignalInput, ResearchLane};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -126,6 +127,12 @@ enum ResearchOperation {
     EvaluateCapturedGraphSignal {
         request: CapturedGraphSignalRequest,
     },
+    EvaluateCapturedNamedGraphSignal {
+        request: NamedCapturedGraphSignalRequest,
+    },
+    ReplayCapturedNamedGraphSignal {
+        request: NamedCapturedGraphSignalReplayRequest,
+    },
     PortfolioScenario {
         request: PortfolioScenarioRequest,
     },
@@ -173,6 +180,8 @@ pub enum ResearchCommand {
     Research(ResearchRequest),
     EvaluateGraphSignal(GraphSignalInput),
     EvaluateCapturedGraphSignal(CapturedGraphSignalRequest),
+    EvaluateCapturedNamedGraphSignal(NamedCapturedGraphSignalRequest),
+    ReplayCapturedNamedGraphSignal(NamedCapturedGraphSignalReplayRequest),
     PortfolioScenario(PortfolioScenarioRequest),
     ExplainJob(Option<String>),
     MarketMicrostructure {
@@ -569,6 +578,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
             ResearchOperation::EvaluateCapturedGraphSignal { request } => {
                 request.validate_structure()?;
                 Self::EvaluateCapturedGraphSignal(request)
+            }
+            ResearchOperation::EvaluateCapturedNamedGraphSignal { request } => {
+                Self::EvaluateCapturedNamedGraphSignal(request)
+            }
+            ResearchOperation::ReplayCapturedNamedGraphSignal { request } => {
+                Self::ReplayCapturedNamedGraphSignal(request)
             }
             ResearchOperation::Research {
                 request: request @ ResearchRequest::GraphBacktest { .. },

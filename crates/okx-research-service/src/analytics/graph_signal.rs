@@ -21,6 +21,9 @@ use okx_research_protocol::strategy_contract::GraphSignalSpec;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, btree_map::Entry};
 
+mod named;
+mod named_artifact;
+
 /// A Research-internal source-backed evaluation request. Only the strategy
 /// identity, operator recipe and finite closed-bar budget come from its caller;
 /// the candle bytes and their observation time MUST come from Research's
@@ -151,6 +154,24 @@ fn input_from_verified_capture(
     request: CapturedGraphRequest,
     capture: crate::source_api::VerifiedGraphCandlePage,
 ) -> Result<GraphSignalInput, GraphSignalReason> {
+    let available_at_ms = capture.acquired_at_ms;
+    let bars = bars_from_verified_capture(request.timeframe_ms, capture)?;
+    Ok(GraphSignalInput {
+        schema: GraphSignalInput::SCHEMA.into(),
+        strategy_id: request.strategy_id,
+        strategy_version: request.strategy_version,
+        instrument: request.instrument,
+        timeframe_ms: request.timeframe_ms,
+        available_at_ms,
+        spec: request.spec,
+        bars,
+    })
+}
+
+fn bars_from_verified_capture(
+    timeframe_ms: u64,
+    capture: crate::source_api::VerifiedGraphCandlePage,
+) -> Result<Vec<GraphClosedBar>, GraphSignalReason> {
     // OKX's most recent public candle may still be forming. The independently
     // checked source parser has already sorted unique UTC-open times; exclude
     // exactly that newest unconfirmed row from both graph inputs and their
@@ -171,7 +192,7 @@ fn input_from_verified_capture(
             .parse::<u64>()
             .map_err(|_| GraphSignalReason::InvalidInput)?;
         let end_ms = open_ms
-            .checked_add(request.timeframe_ms)
+            .checked_add(timeframe_ms)
             .ok_or(GraphSignalReason::InvalidInput)?;
         if open_ms == 0 || open_ms > i64::MAX as u64 {
             return Err(GraphSignalReason::InvalidInput);
@@ -183,7 +204,7 @@ fn input_from_verified_capture(
             if open_ms <= previous {
                 return Err(GraphSignalReason::InvalidInput);
             }
-            if previous.checked_add(request.timeframe_ms) != Some(open_ms) {
+            if previous.checked_add(timeframe_ms) != Some(open_ms) {
                 return Err(GraphSignalReason::SourceUnavailable);
             }
         }
@@ -206,16 +227,33 @@ fn input_from_verified_capture(
             volume: Some(number(&row.volume)?),
         });
     }
-    Ok(GraphSignalInput {
-        schema: GraphSignalInput::SCHEMA.into(),
-        strategy_id: request.strategy_id,
-        strategy_version: request.strategy_version,
-        instrument: request.instrument,
-        timeframe_ms: request.timeframe_ms,
-        available_at_ms: capture.acquired_at_ms,
-        spec: request.spec,
-        bars,
-    })
+    Ok(bars)
+}
+
+async fn acquire_verified_graph_capture(
+    source: &crate::source_api::PublicSourceClient,
+    instrument: &str,
+    timeframe_ms: u64,
+    limit: u16,
+) -> Result<crate::source_api::VerifiedGraphCandlePage, GraphSignalReason> {
+    let timeframe =
+        super::sources::timeframe(timeframe_ms).map_err(|_| GraphSignalReason::InvalidInput)?;
+    // At most 100 observed candles use the original one-page capture with
+    // its possibly forming newest candle. Larger requests require last-N
+    // closed candles with every page verified.
+    if limit <= CAPTURE_PAGE_ROWS {
+        source
+            .verified_graph_candles_page(instrument, timeframe, limit)
+            .await
+            .map_err(|reason| match reason.as_str() {
+                "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID" | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH" => {
+                    GraphSignalReason::InvalidInput
+                }
+                _ => GraphSignalReason::SourceUnavailable,
+            })
+    } else {
+        capture_closed_graph_window(source, instrument, timeframe, timeframe_ms, limit).await
+    }
 }
 
 fn now_ms() -> u64 {
@@ -494,32 +532,13 @@ impl AnalyticsService {
         if request.spec.validate_structure().is_err() {
             return Ok(error(GraphSignalReason::InvalidGraph));
         }
-        let Ok(timeframe) = super::sources::timeframe(request.timeframe_ms) else {
-            return Ok(error(GraphSignalReason::InvalidInput));
-        };
-        // Retain the already-admitted one-page behavior for callers asking
-        // for at most 100 observed candles. Longer graphs require a complete,
-        // bounded last-N CLOSED window, with every native page verified.
-        let captured = if request.limit <= CAPTURE_PAGE_ROWS {
-            self.sources
-                .bootstrap
-                .verified_graph_candles_page(request.instrument.as_str(), timeframe, request.limit)
-                .await
-                .map_err(|reason| match reason.as_str() {
-                    "RESEARCH_GRAPH_CANDLE_RECEIPT_INVALID"
-                    | "RESEARCH_GRAPH_CANDLE_BODY_MISMATCH" => GraphSignalReason::InvalidInput,
-                    _ => GraphSignalReason::SourceUnavailable,
-                })
-        } else {
-            capture_closed_graph_window(
-                &self.sources.bootstrap,
-                request.instrument.as_str(),
-                timeframe,
-                request.timeframe_ms,
-                request.limit,
-            )
-            .await
-        };
+        let captured = acquire_verified_graph_capture(
+            &self.sources.bootstrap,
+            request.instrument.as_str(),
+            request.timeframe_ms,
+            request.limit,
+        )
+        .await;
         let capture = match captured {
             Ok(capture) => capture,
             Err(GraphSignalReason::SourceUnavailable) => {

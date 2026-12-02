@@ -11,6 +11,24 @@ use okx_trade_execution::account_worker::{
     UnifiedFinanceBoundSettlement, UnifiedFinanceBoundUnsent, UnifiedFinanceHandle,
 };
 
+// Preserve the public refusal while distinguishing bounded owner failures.
+// Do not emit SQL, IO details, campaign identifiers or arbitrary error text.
+fn campaign_identity_failure(error: &okx_trade_execution::StoreError) -> &'static str {
+    use okx_trade_execution::StoreError;
+    match error {
+        StoreError::Invalid("UNIFIED_FINANCE_QUEUE_DEADLINE") => "UNIFIED_FINANCE_QUEUE_DEADLINE",
+        StoreError::Invalid("UNIFIED_FINANCE_QUEUE_FULL") => "UNIFIED_FINANCE_QUEUE_FULL",
+        StoreError::Invalid("UNIFIED_FINANCE_WORKER_STOPPED") => "UNIFIED_FINANCE_WORKER_STOPPED",
+        StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY") => {
+            "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY"
+        }
+        StoreError::Invalid("FINANCE_CAMPAIGN_AMBIGUOUS") => "FINANCE_CAMPAIGN_AMBIGUOUS",
+        StoreError::Sql(_) => "ACCOUNT_STORAGE_SQL_UNAVAILABLE",
+        StoreError::Io(_) => "ACCOUNT_STORAGE_IO_UNAVAILABLE",
+        StoreError::Invalid(_) => "FINANCE_CAMPAIGN_OWNER_REJECTED",
+    }
+}
+
 /// Observing authorized configuration is not an SQL financial permission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativePolicyObservation {
@@ -56,11 +74,28 @@ impl NativeFinanceRisk {
         if !self.campaign.is_empty() {
             return Ok(self.clone());
         }
+        let started = std::time::Instant::now();
         let campaign = self
             .owner
-            .configured_campaign(std::time::Instant::now() + std::time::Duration::from_secs(2))
+            .configured_campaign(started + std::time::Duration::from_secs(2))
             .await
-            .map_err(|_| "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE")?
+            .map_err(|error| {
+                let cause = campaign_identity_failure(&error);
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                tracing::warn!(
+                    owner = "execution.unified_finance",
+                    stage = "resolve_campaign",
+                    code = "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE",
+                    cause,
+                    elapsed_ms,
+                    "campaign identity lookup failed"
+                );
+                #[cfg(test)]
+                eprintln!(
+                    "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE cause={cause} elapsed_ms={elapsed_ms}"
+                );
+                "FINANCE_CAMPAIGN_IDENTITY_UNAVAILABLE"
+            })?
             .ok_or("FINANCE_CAMPAIGN_POLICY_REQUIRED")?;
         Self::new(self.owner.clone(), self.installation.clone(), campaign)
     }
@@ -515,6 +550,28 @@ mod tests {
     use okx_ipc_contracts::risk_authority::{
         NativeRiskCensus, RISK_COMMAND_SCHEMA_V1, RiskCommand,
     };
+
+    #[test]
+    fn campaign_identity_failure_preserves_finite_owner_causes() {
+        use okx_trade_execution::StoreError;
+        for code in [
+            "UNIFIED_FINANCE_QUEUE_DEADLINE",
+            "UNIFIED_FINANCE_QUEUE_FULL",
+            "UNIFIED_FINANCE_WORKER_STOPPED",
+            "UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY",
+            "FINANCE_CAMPAIGN_AMBIGUOUS",
+        ] {
+            assert_eq!(campaign_identity_failure(&StoreError::Invalid(code)), code);
+        }
+        assert_eq!(
+            campaign_identity_failure(&StoreError::Invalid("unexpected internal detail")),
+            "FINANCE_CAMPAIGN_OWNER_REJECTED"
+        );
+        assert_eq!(
+            campaign_identity_failure(&StoreError::Io(std::io::Error::other("private detail"))),
+            "ACCOUNT_STORAGE_IO_UNAVAILABLE"
+        );
+    }
 
     #[test]
     fn all_six_mutating_actions_have_one_local_fail_closed_match() {

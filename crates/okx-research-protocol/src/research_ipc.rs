@@ -1639,7 +1639,7 @@ pub enum PublicSourceRequest {
         period: String,
     },
 }
-fn valid_public_source_symbol(s: &str) -> bool {
+pub(crate) fn valid_public_source_symbol(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
