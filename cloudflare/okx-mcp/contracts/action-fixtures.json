@@ -1518,6 +1518,2506 @@
   },
   {
     "tool": "research",
+    "action": "named_graph_backtest",
+    "positive": {
+      "action": "named_graph_backtest",
+      "idempotency_key": "command_0001",
+      "recipe": {
+        "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 60000,
+        "start_ms": 0,
+        "end_ms": 7200000,
+        "graph": {
+          "graph": {
+            "nodes": [
+              {
+                "type": "call",
+                "id": "reading",
+                "function": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  "close"
+                ]
+              },
+              {
+                "type": "step",
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "reading",
+                "period": 2
+              },
+              {
+                "type": "step",
+                "id": "above",
+                "op": "greater_than_series",
+                "input": "reading",
+                "other": "average"
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "snapshot": {
+          "definitions": [
+            {
+              "key": {
+                "name": "identity",
+                "revision": 7
+              },
+              "arguments": [
+                {
+                  "name": "value",
+                  "unit": "price"
+                }
+              ],
+              "body": [],
+              "output": "value",
+              "output_unit": "price"
+            }
+          ],
+          "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+        },
+        "costs": {
+          "maker_fee_bps": 2,
+          "taker_fee_bps": 5,
+          "slippage_bps": 2,
+          "observed_funding": false
+        },
+        "seed": 7
+      }
+    },
+    "negative": [
+      {
+        "action": "named_graph_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        },
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        }
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        }
+      },
+      {
+        "action": "named_graph_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7,
+          "engine": "forbidden"
+        }
+      },
+      {
+        "action": "named_graph_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": true
+          },
+          "seed": 7
+        }
+      },
+      {
+        "action": "named_graph_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200001,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        }
+      },
+      {
+        "action": "named_graph_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "wrong"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        }
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "named_graph_grid",
+    "positive": {
+      "action": "named_graph_grid",
+      "idempotency_key": "command_0001",
+      "recipe": {
+        "template": {
+          "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "costs": {
+            "maker_fee_bps": 2,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "observed_funding": false
+          },
+          "seed": 7
+        },
+        "variants": [
+          {
+            "id": "period3",
+            "overrides": [
+              {
+                "step_id": "average",
+                "parameter": {
+                  "kind": "period",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "negative": [
+      {
+        "action": "named_graph_grid",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "action": "named_graph_grid",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ],
+          "engine": "forbidden"
+        }
+      },
+      {
+        "action": "named_graph_grid",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "reading",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "action": "named_graph_grid",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "template": {
+            "dataset_artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "graph": {
+              "graph": {
+                "nodes": [
+                  {
+                    "type": "call",
+                    "id": "reading",
+                    "function": {
+                      "name": "identity",
+                      "revision": 7
+                    },
+                    "arguments": [
+                      "close"
+                    ]
+                  },
+                  {
+                    "type": "step",
+                    "id": "average",
+                    "op": "rolling_mean",
+                    "input": "reading",
+                    "period": 2
+                  },
+                  {
+                    "type": "step",
+                    "id": "above",
+                    "op": "greater_than_series",
+                    "input": "reading",
+                    "other": "average"
+                  }
+                ],
+                "result_steps": [
+                  "above"
+                ]
+              },
+              "signal_step": "above",
+              "target_if_true": 1,
+              "target_if_false": 0,
+              "missing": "hold"
+            },
+            "snapshot": {
+              "definitions": [
+                {
+                  "key": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    {
+                      "name": "value",
+                      "unit": "price"
+                    }
+                  ],
+                  "body": [],
+                  "output": "value",
+                  "output_unit": "price"
+                }
+              ],
+              "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+            },
+            "costs": {
+              "maker_fee_bps": 2,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "observed_funding": false
+            },
+            "seed": 7
+          },
+          "variants": [
+            {
+              "id": "period3",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            },
+            {
+              "id": "duplicate",
+              "overrides": [
+                {
+                  "step_id": "average",
+                  "parameter": {
+                    "kind": "period",
+                    "value": 3
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "named_portfolio_backtest",
+    "positive": {
+      "action": "named_portfolio_backtest",
+      "idempotency_key": "command_0001",
+      "recipe": {
+        "primary": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "secondary": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 7200000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "primary_graph": {
+          "graph": {
+            "nodes": [
+              {
+                "type": "call",
+                "id": "reading",
+                "function": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  "close"
+                ]
+              },
+              {
+                "type": "step",
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "reading",
+                "period": 2
+              },
+              {
+                "type": "step",
+                "id": "above",
+                "op": "greater_than_series",
+                "input": "reading",
+                "other": "average"
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "secondary_graph": {
+          "graph": {
+            "nodes": [
+              {
+                "type": "call",
+                "id": "reading",
+                "function": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  "close"
+                ]
+              },
+              {
+                "type": "step",
+                "id": "average",
+                "op": "rolling_mean",
+                "input": "reading",
+                "period": 2
+              },
+              {
+                "type": "step",
+                "id": "above",
+                "op": "greater_than_series",
+                "input": "reading",
+                "other": "average"
+              }
+            ],
+            "result_steps": [
+              "above"
+            ]
+          },
+          "signal_step": "above",
+          "target_if_true": 1,
+          "target_if_false": 0,
+          "missing": "hold"
+        },
+        "snapshot": {
+          "definitions": [
+            {
+              "key": {
+                "name": "identity",
+                "revision": 7
+              },
+              "arguments": [
+                {
+                  "name": "value",
+                  "unit": "price"
+                }
+              ],
+              "body": [],
+              "output": "value",
+              "output_unit": "price"
+            }
+          ],
+          "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+        },
+        "primary_weights": {
+          "on_true_bps": 4000,
+          "on_false_bps": 0
+        },
+        "secondary_weights": {
+          "on_true_bps": 3000,
+          "on_false_bps": 0
+        },
+        "rules": {
+          "primary_lot_size": "0.001",
+          "secondary_lot_size": "0.001",
+          "min_notional_quote": "1"
+        },
+        "costs": {
+          "maker_fee_bps": 0,
+          "taker_fee_bps": 5,
+          "slippage_bps": 2,
+          "funding_mode": "zero_assumption"
+        }
+      }
+    },
+    "negative": [
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        },
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      },
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          },
+          "engine": "forbidden"
+        }
+      },
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDC",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      },
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      },
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "flat"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 4000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      },
+      {
+        "action": "named_portfolio_backtest",
+        "idempotency_key": "command_0001",
+        "recipe": {
+          "primary": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "secondary": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 7200000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "primary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "secondary_graph": {
+            "graph": {
+              "nodes": [
+                {
+                  "type": "call",
+                  "id": "reading",
+                  "function": {
+                    "name": "identity",
+                    "revision": 7
+                  },
+                  "arguments": [
+                    "close"
+                  ]
+                },
+                {
+                  "type": "step",
+                  "id": "average",
+                  "op": "rolling_mean",
+                  "input": "reading",
+                  "period": 2
+                },
+                {
+                  "type": "step",
+                  "id": "above",
+                  "op": "greater_than_series",
+                  "input": "reading",
+                  "other": "average"
+                }
+              ],
+              "result_steps": [
+                "above"
+              ]
+            },
+            "signal_step": "above",
+            "target_if_true": 1,
+            "target_if_false": 0,
+            "missing": "hold"
+          },
+          "snapshot": {
+            "definitions": [
+              {
+                "key": {
+                  "name": "identity",
+                  "revision": 7
+                },
+                "arguments": [
+                  {
+                    "name": "value",
+                    "unit": "price"
+                  }
+                ],
+                "body": [],
+                "output": "value",
+                "output_unit": "price"
+              }
+            ],
+            "content_sha256": "sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86"
+          },
+          "primary_weights": {
+            "on_true_bps": 8000,
+            "on_false_bps": 0
+          },
+          "secondary_weights": {
+            "on_true_bps": 3000,
+            "on_false_bps": 0
+          },
+          "rules": {
+            "primary_lot_size": "0.001",
+            "secondary_lot_size": "0.001",
+            "min_notional_quote": "1"
+          },
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "zero_assumption"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "graph_grid_cost_stress",
     "positive": {
       "action": "graph_grid_cost_stress",

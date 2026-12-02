@@ -1179,7 +1179,7 @@ for(const invalid of [
 console.log('mcp_joint_gate_portfolio_backtest_research_only PASS exact DTO, ten local denials, zero exchange');
 for(const action of ['named_graph_backtest','named_graph_grid','named_portfolio_backtest']){
  const fixture=payloadFixtures.find(f=>f.tool==='research'&&f.action===action)!;
- const before=gateNativeCalls.length;
+ const before:number=gateNativeCalls.length;
  const response=await invokeGate(fixture.positive);
  const native=gateNativeCalls[before];
  if(response.error||response.result?.structuredContent?.status!=='accepted'||

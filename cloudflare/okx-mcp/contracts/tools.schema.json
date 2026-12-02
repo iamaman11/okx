@@ -702,14 +702,10 @@
                     "maximum": 9007199254740991
                   },
                   "fee_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 10000
+                    "$ref": "#/$defs/Z"
                   },
                   "slippage_bps": {
-                    "type": "number",
-                    "minimum": 0,
-                    "maximum": 10000
+                    "$ref": "#/$defs/Z"
                   }
                 },
                 "required": [],
@@ -898,6 +894,11 @@
             "type": "number",
             "minimum": 1e-9,
             "maximum": 9007199254740991
+          },
+          "Z": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000
           }
         }
       },
@@ -909,8 +910,9 @@
     },
     {
       "name": "research",
-      "description": "Research reads: jobs, capabilities, decisions, graph evaluation (caller bars or verified Research capture), named capture and artifact replay; writes: jobs/retention",
+      "description": "Research reads: jobs, capabilities, decisions, graph evaluation (caller bars or verified Research capture), named capture and historical recipes, artifact replay; writes: jobs/retention",
       "inputSchema": {
+        "type": "object",
         "properties": {
           "job_id": {
             "type": "string",
@@ -945,36 +947,10 @@
             "$ref": "#/$defs/q"
           },
           "source": {
-            "type": "object",
-            "properties": {
-              "job_id": {
-                "$ref": "#/$defs/j"
-              },
-              "result_id": {
-                "$ref": "#/$defs/a"
-              }
-            },
-            "required": [
-              "job_id",
-              "result_id"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/R"
           },
           "anchor": {
-            "type": "object",
-            "properties": {
-              "job_id": {
-                "$ref": "#/$defs/j"
-              },
-              "result_id": {
-                "$ref": "#/$defs/a"
-              }
-            },
-            "required": [
-              "job_id",
-              "result_id"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/R"
           },
           "primary": {
             "$ref": "#/$defs/P"
@@ -991,10 +967,8 @@
                     "const": "exact_closed"
                   }
                 },
-                "required": [
-                  "kind"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 1
               },
               {
                 "type": "object",
@@ -1008,11 +982,8 @@
                     "maximum": 604800000
                   }
                 },
-                "required": [
-                  "kind",
-                  "max_age_ms"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 2
               }
             ]
           },
@@ -1029,24 +1000,7 @@
             ]
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "primary_lot_size": {
-                "$ref": "#/$defs/d"
-              },
-              "secondary_lot_size": {
-                "$ref": "#/$defs/d"
-              },
-              "min_notional_quote": {
-                "$ref": "#/$defs/d"
-              }
-            },
-            "required": [
-              "primary_lot_size",
-              "secondary_lot_size",
-              "min_notional_quote"
-            ],
-            "additionalProperties": false
+            "$ref": "#/$defs/D"
           },
           "strategy_version": {
             "$ref": "#/$defs/I"
@@ -1150,9 +1104,7 @@
               },
               "idempotency_key": {},
               "instrument": {
-                "type": "string",
-                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
-                "maxLength": 65
+                "$ref": "#/$defs/M"
               },
               "timeframe_ms": {
                 "$ref": "#/$defs/f"
@@ -1160,14 +1112,8 @@
               "start_ms": {},
               "end_ms": {}
             },
-            "required": [
-              "idempotency_key",
-              "instrument",
-              "timeframe_ms",
-              "start_ms",
-              "end_ms"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 6
           },
           {
             "properties": {
@@ -1180,49 +1126,18 @@
                     "type": "object",
                     "properties": {
                       "type": {
-                        "const": "inspect"
+                        "enum": [
+                          "inspect",
+                          "pin",
+                          "unpin"
+                        ]
                       },
                       "job_id": {
                         "$ref": "#/$defs/j"
                       }
                     },
-                    "required": [
-                      "type",
-                      "job_id"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "pin"
-                      },
-                      "job_id": {
-                        "$ref": "#/$defs/j"
-                      }
-                    },
-                    "required": [
-                      "type",
-                      "job_id"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "type": {
-                        "const": "unpin"
-                      },
-                      "job_id": {
-                        "$ref": "#/$defs/j"
-                      }
-                    },
-                    "required": [
-                      "type",
-                      "job_id"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 2
                   },
                   {
                     "type": "object",
@@ -1248,10 +1163,8 @@
                 ]
               }
             },
-            "required": [
-              "operation"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           {
             "properties": {
@@ -1375,10 +1288,8 @@
                         "const": "live_closed_candles"
                       }
                     },
-                    "required": [
-                      "kind"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 1
                   },
                   {
                     "type": "object",
@@ -1390,11 +1301,8 @@
                         "$ref": "#/$defs/a"
                       }
                     },
-                    "required": [
-                      "kind",
-                      "artifact_id"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 2
                   }
                 ]
               }
@@ -1467,6 +1375,161 @@
           {
             "properties": {
               "action": {
+                "const": "named_graph_backtest"
+              },
+              "idempotency_key": {},
+              "recipe": {
+                "$ref": "#/$defs/B"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 3
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "named_graph_grid"
+              },
+              "idempotency_key": {},
+              "recipe": {
+                "type": "object",
+                "properties": {
+                  "template": {
+                    "$ref": "#/$defs/B"
+                  },
+                  "variants": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "overrides": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "step_id": {
+                                "$ref": "#/$defs/x"
+                              },
+                              "parameter": {
+                                "oneOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "const": "period"
+                                      },
+                                      "value": {
+                                        "$ref": "#/$defs/y"
+                                      }
+                                    },
+                                    "additionalProperties": false,
+                                    "minProperties": 2
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "const": "quantile_bps"
+                                      },
+                                      "value": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 10000
+                                      }
+                                    },
+                                    "additionalProperties": false,
+                                    "minProperties": 2
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {
+                                        "enum": [
+                                          "threshold",
+                                          "factor"
+                                        ]
+                                      },
+                                      "value": {
+                                        "type": "number"
+                                      }
+                                    },
+                                    "additionalProperties": false,
+                                    "minProperties": 2
+                                  }
+                                ]
+                              }
+                            },
+                            "additionalProperties": false,
+                            "minProperties": 2
+                          },
+                          "minItems": 1,
+                          "maxItems": 8
+                        }
+                      },
+                      "additionalProperties": false,
+                      "minProperties": 2
+                    },
+                    "minItems": 1,
+                    "maxItems": 100
+                  }
+                },
+                "additionalProperties": false,
+                "minProperties": 2
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 3
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "named_portfolio_backtest"
+              },
+              "idempotency_key": {},
+              "recipe": {
+                "type": "object",
+                "properties": {
+                  "primary": {
+                    "$ref": "#/$defs/P"
+                  },
+                  "secondary": {
+                    "$ref": "#/$defs/P"
+                  },
+                  "primary_graph": {
+                    "$ref": "#/$defs/J"
+                  },
+                  "secondary_graph": {
+                    "$ref": "#/$defs/J"
+                  },
+                  "snapshot": {
+                    "$ref": "#/$defs/H"
+                  },
+                  "primary_weights": {
+                    "$ref": "#/$defs/W"
+                  },
+                  "secondary_weights": {
+                    "$ref": "#/$defs/W"
+                  },
+                  "rules": {
+                    "$ref": "#/$defs/D"
+                  },
+                  "costs": {
+                    "$ref": "#/$defs/C"
+                  }
+                },
+                "additionalProperties": false,
+                "minProperties": 9
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 3
+          },
+          {
+            "properties": {
+              "action": {
                 "const": "graph_grid_cost_stress"
               },
               "idempotency_key": {},
@@ -1490,23 +1553,15 @@
                       "maximum": 1000
                     }
                   },
-                  "required": [
-                    "id",
-                    "taker_fee_delta_bps",
-                    "slippage_delta_bps"
-                  ],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "minProperties": 3
                 },
                 "minItems": 1,
                 "maxItems": 4
               }
             },
-            "required": [
-              "idempotency_key",
-              "source",
-              "scenarios"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 4
           },
           {
             "properties": {
@@ -1516,11 +1571,8 @@
               "idempotency_key": {},
               "source": {}
             },
-            "required": [
-              "idempotency_key",
-              "source"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -1530,11 +1582,8 @@
               "idempotency_key": {},
               "source": {}
             },
-            "required": [
-              "idempotency_key",
-              "source"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -1551,11 +1600,8 @@
                 }
               }
             },
-            "required": [
-              "idempotency_key",
-              "sources"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -1575,12 +1621,8 @@
                 }
               }
             },
-            "required": [
-              "idempotency_key",
-              "anchor",
-              "targets"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 4
           },
           {
             "properties": {
@@ -1603,20 +1645,13 @@
                       "$ref": "#/$defs/P"
                     }
                   },
-                  "required": [
-                    "primary",
-                    "secondary"
-                  ],
-                  "additionalProperties": false
+                  "additionalProperties": false,
+                  "minProperties": 2
                 }
               }
             },
-            "required": [
-              "idempotency_key",
-              "anchor",
-              "targets"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 4
           },
           {
             "properties": {
@@ -1632,10 +1667,8 @@
                 }
               }
             },
-            "required": [
-              "results"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           {
             "properties": {
@@ -1652,14 +1685,8 @@
                 ]
               }
             },
-            "required": [
-              "idempotency_key",
-              "primary",
-              "secondary",
-              "join",
-              "data_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 6
           },
           {
             "properties": {
@@ -1679,17 +1706,8 @@
                 ]
               }
             },
-            "required": [
-              "idempotency_key",
-              "primary",
-              "secondary",
-              "join",
-              "primary_graph",
-              "secondary_graph",
-              "gate",
-              "data_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 9
           },
           {
             "properties": {
@@ -1750,22 +1768,13 @@
                           "$ref": "#/$defs/W"
                         }
                       },
-                      "required": [
-                        "id",
-                        "primary_weights",
-                        "secondary_weights"
-                      ],
-                      "additionalProperties": false
+                      "additionalProperties": false,
+                      "minProperties": 3
                     }
                   }
                 },
-                "required": [
-                  "kind",
-                  "train_fraction_bps",
-                  "folds",
-                  "candidates"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 4
               }
             },
             "required": [
@@ -1797,51 +1806,14 @@
                 "type": "object",
                 "properties": {
                   "on_true": {
-                    "type": "object",
-                    "properties": {
-                      "primary_bps": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10000
-                      },
-                      "secondary_bps": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10000
-                      }
-                    },
-                    "required": [
-                      "primary_bps",
-                      "secondary_bps"
-                    ],
-                    "additionalProperties": false
+                    "$ref": "#/$defs/T"
                   },
                   "on_false": {
-                    "type": "object",
-                    "properties": {
-                      "primary_bps": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10000
-                      },
-                      "secondary_bps": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 10000
-                      }
-                    },
-                    "required": [
-                      "primary_bps",
-                      "secondary_bps"
-                    ],
-                    "additionalProperties": false
+                    "$ref": "#/$defs/T"
                   }
                 },
-                "required": [
-                  "on_true",
-                  "on_false"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 2
               },
               "rules": {},
               "costs": {
@@ -1853,19 +1825,8 @@
                 ]
               }
             },
-            "required": [
-              "idempotency_key",
-              "primary",
-              "secondary",
-              "primary_graph",
-              "secondary_graph",
-              "gate",
-              "targets",
-              "rules",
-              "costs",
-              "data_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 11
           },
           {
             "properties": {
@@ -1889,43 +1850,25 @@
                         "maximum": 1000
                       }
                     },
-                    "required": [
-                      "kind",
-                      "beta"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 2
                   },
                   {
                     "type": "object",
                     "properties": {
                       "kind": {
-                        "const": "train_prefix_return_ols_v1"
+                        "enum": [
+                          "train_prefix_return_ols_v1",
+                          "train_prefix_return_ols_diagnostics_v1",
+                          "lagged_return_ols_v1"
+                        ]
                       },
                       "train_fraction_bps": {
                         "$ref": "#/$defs/F"
                       }
                     },
-                    "required": [
-                      "kind",
-                      "train_fraction_bps"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "const": "train_prefix_return_ols_diagnostics_v1"
-                      },
-                      "train_fraction_bps": {
-                        "$ref": "#/$defs/F"
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "train_fraction_bps"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 2
                   },
                   {
                     "type": "object",
@@ -1942,12 +1885,8 @@
                         "maximum": 4
                       }
                     },
-                    "required": [
-                      "kind",
-                      "train_fraction_bps",
-                      "folds"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 3
                   },
                   {
                     "type": "object",
@@ -1979,31 +1918,8 @@
                         "maximum": 3
                       }
                     },
-                    "required": [
-                      "kind",
-                      "fraction_start_bps",
-                      "fraction_step_bps",
-                      "fraction_count",
-                      "folds_start",
-                      "folds_count"
-                    ],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "const": "lagged_return_ols_v1"
-                      },
-                      "train_fraction_bps": {
-                        "$ref": "#/$defs/F"
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "train_fraction_bps"
-                    ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "minProperties": 6
                   }
                 ]
               },
@@ -2013,14 +1929,8 @@
                 ]
               }
             },
-            "required": [
-              "idempotency_key",
-              "primary",
-              "secondary",
-              "model",
-              "data_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 6
           },
           {
             "properties": {
@@ -2077,17 +1987,8 @@
                 }
               }
             },
-            "required": [
-              "schema",
-              "strategy_id",
-              "strategy_version",
-              "instrument",
-              "timeframe_ms",
-              "available_at_ms",
-              "spec",
-              "bars"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 9
           },
           {
             "properties": {
@@ -2117,16 +2018,8 @@
                 "$ref": "#/$defs/L"
               }
             },
-            "required": [
-              "schema",
-              "strategy_id",
-              "strategy_version",
-              "instrument",
-              "timeframe_ms",
-              "limit",
-              "spec"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 8
           },
           {
             "properties": {
@@ -2151,142 +2044,14 @@
                 "$ref": "#/$defs/y"
               },
               "spec": {
-                "type": "object",
-                "properties": {
-                  "graph": {
-                    "type": "object",
-                    "properties": {
-                      "nodes": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/$defs/N"
-                        },
-                        "maxItems": 32,
-                        "minItems": 1
-                      },
-                      "result_steps": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/$defs/x"
-                        },
-                        "minItems": 1,
-                        "maxItems": 14,
-                        "uniqueItems": true
-                      }
-                    },
-                    "required": [
-                      "nodes",
-                      "result_steps"
-                    ],
-                    "additionalProperties": false
-                  },
-                  "signal_step": {
-                    "$ref": "#/$defs/x"
-                  },
-                  "target_if_true": {
-                    "type": "integer",
-                    "minimum": -1,
-                    "maximum": 1
-                  },
-                  "target_if_false": {
-                    "type": "integer",
-                    "minimum": -1,
-                    "maximum": 1
-                  },
-                  "missing": {
-                    "enum": [
-                      "hold",
-                      "flat"
-                    ]
-                  }
-                },
-                "required": [
-                  "graph",
-                  "signal_step",
-                  "target_if_true",
-                  "target_if_false",
-                  "missing"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/S"
               },
               "snapshot": {
-                "type": "object",
-                "properties": {
-                  "definitions": {
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "key": {
-                          "$ref": "#/$defs/K"
-                        },
-                        "arguments": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "name": {
-                                "$ref": "#/$defs/x"
-                              },
-                              "unit": {
-                                "$ref": "#/$defs/U"
-                              }
-                            },
-                            "required": [
-                              "name",
-                              "unit"
-                            ],
-                            "additionalProperties": false
-                          },
-                          "maxItems": 16
-                        },
-                        "body": {
-                          "type": "array",
-                          "items": {
-                            "$ref": "#/$defs/N"
-                          },
-                          "maxItems": 32
-                        },
-                        "output": {
-                          "$ref": "#/$defs/x"
-                        },
-                        "output_unit": {
-                          "$ref": "#/$defs/U"
-                        }
-                      },
-                      "required": [
-                        "key",
-                        "arguments",
-                        "body",
-                        "output",
-                        "output_unit"
-                      ],
-                      "additionalProperties": false
-                    },
-                    "maxItems": 32
-                  },
-                  "content_sha256": {
-                    "$ref": "#/$defs/a"
-                  }
-                },
-                "required": [
-                  "definitions",
-                  "content_sha256"
-                ],
-                "additionalProperties": false
+                "$ref": "#/$defs/H"
               }
             },
-            "required": [
-              "schema",
-              "strategy_id",
-              "strategy_version",
-              "instrument",
-              "timeframe_ms",
-              "limit",
-              "spec",
-              "snapshot"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 9
           },
           {
             "properties": {
@@ -2300,11 +2065,8 @@
                 "$ref": "#/$defs/a"
               }
             },
-            "required": [
-              "schema",
-              "artifact_id"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -2313,10 +2075,8 @@
               },
               "idempotency_key": {}
             },
-            "required": [
-              "idempotency_key"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           {
             "properties": {
@@ -2325,10 +2085,8 @@
               },
               "job_id": {}
             },
-            "required": [
-              "job_id"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           {
             "properties": {
@@ -2338,11 +2096,8 @@
               "job_id": {},
               "idempotency_key": {}
             },
-            "required": [
-              "job_id",
-              "idempotency_key"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -2383,6 +2138,7 @@
                 "enum": [
                   "overview",
                   "pin_dataset",
+                  "named_historical",
                   "retention",
                   "strategy_ids",
                   "graph_backtest",
@@ -2494,11 +2250,8 @@
                 "$ref": "#/$defs/v"
               }
             },
-            "required": [
-              "cases",
-              "data_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 3
           },
           {
             "properties": {
@@ -2615,11 +2368,8 @@
                     "maximum": 1000
                   }
                 },
-                "required": [
-                  "fast",
-                  "slow"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 2
               },
               {
                 "type": "object",
@@ -2630,10 +2380,8 @@
                     "maximum": 1000
                   }
                 },
-                "required": [
-                  "lookback"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 1
               }
             ]
           },
@@ -2666,13 +2414,8 @@
                 ]
               }
             },
-            "required": [
-              "maker_fee_bps",
-              "taker_fee_bps",
-              "slippage_bps",
-              "funding_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 4
           },
           "e": {
             "type": "object",
@@ -2686,11 +2429,8 @@
                 "maxLength": 29
               }
             },
-            "required": [
-              "currency",
-              "amount"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           "v": {
             "enum": [
@@ -2702,9 +2442,7 @@
             "type": "object",
             "properties": {
               "instrument": {
-                "type": "string",
-                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
-                "maxLength": 65
+                "$ref": "#/$defs/M"
               },
               "timeframe_ms": {
                 "$ref": "#/$defs/f"
@@ -2719,14 +2457,8 @@
                 "$ref": "#/$defs/a"
               }
             },
-            "required": [
-              "instrument",
-              "timeframe_ms",
-              "start_ms",
-              "end_ms",
-              "artifact_id"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 5
           },
           "G": {
             "type": "object",
@@ -2798,12 +2530,8 @@
                     "maxItems": 14
                   }
                 },
-                "required": [
-                  "version",
-                  "steps",
-                  "result_steps"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 3
               },
               "signal_step": {
                 "$ref": "#/$defs/x"
@@ -2818,15 +2546,8 @@
                 "const": "hold"
               }
             },
-            "required": [
-              "version",
-              "graph",
-              "signal_step",
-              "target_if_true",
-              "target_if_false",
-              "missing"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 6
           },
           "F": {
             "type": "integer",
@@ -2847,11 +2568,8 @@
                 "maximum": 10000
               }
             },
-            "required": [
-              "on_true_bps",
-              "on_false_bps"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 2
           },
           "C": {
             "type": "object",
@@ -2860,9 +2578,7 @@
                 "const": 0
               },
               "taker_fee_bps": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 10000
+                "$ref": "#/$defs/Z"
               },
               "slippage_bps": {
                 "type": "number",
@@ -2873,13 +2589,8 @@
                 "const": "zero_assumption"
               }
             },
-            "required": [
-              "maker_fee_bps",
-              "taker_fee_bps",
-              "slippage_bps",
-              "funding_mode"
-            ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "minProperties": 4
           },
           "I": {
             "type": "string",
@@ -2926,6 +2637,246 @@
               "target_if_false",
               "missing"
             ]
+          },
+          "H": {
+            "type": "object",
+            "properties": {
+              "definitions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "$ref": "#/$defs/K"
+                    },
+                    "arguments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "$ref": "#/$defs/x"
+                          },
+                          "unit": {
+                            "$ref": "#/$defs/U"
+                          }
+                        },
+                        "additionalProperties": false,
+                        "minProperties": 2
+                      },
+                      "maxItems": 16
+                    },
+                    "body": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/N"
+                      },
+                      "maxItems": 32
+                    },
+                    "output": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "output_unit": {
+                      "$ref": "#/$defs/U"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "minProperties": 5
+                },
+                "maxItems": 32
+              },
+              "content_sha256": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 2
+          },
+          "B": {
+            "type": "object",
+            "properties": {
+              "dataset_artifact_id": {
+                "$ref": "#/$defs/a"
+              },
+              "instrument": {
+                "$ref": "#/$defs/M"
+              },
+              "timeframe_ms": {
+                "$ref": "#/$defs/f"
+              },
+              "start_ms": {
+                "$ref": "#/$defs/i"
+              },
+              "end_ms": {
+                "$ref": "#/$defs/n"
+              },
+              "graph": {
+                "$ref": "#/$defs/S"
+              },
+              "snapshot": {
+                "$ref": "#/$defs/H"
+              },
+              "costs": {
+                "type": "object",
+                "properties": {
+                  "maker_fee_bps": {
+                    "$ref": "#/$defs/Z"
+                  },
+                  "taker_fee_bps": {
+                    "$ref": "#/$defs/Z"
+                  },
+                  "slippage_bps": {
+                    "$ref": "#/$defs/Z"
+                  },
+                  "observed_funding": {
+                    "const": false
+                  }
+                },
+                "additionalProperties": false,
+                "minProperties": 4
+              },
+              "seed": {
+                "$ref": "#/$defs/i"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 9
+          },
+          "J": {
+            "type": "object",
+            "properties": {
+              "graph": {
+                "$ref": "#/$defs/A"
+              },
+              "signal_step": {
+                "$ref": "#/$defs/x"
+              },
+              "target_if_true": {
+                "const": 1
+              },
+              "target_if_false": {
+                "const": 0
+              },
+              "missing": {
+                "const": "hold"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 5
+          },
+          "D": {
+            "type": "object",
+            "properties": {
+              "primary_lot_size": {
+                "$ref": "#/$defs/d"
+              },
+              "secondary_lot_size": {
+                "$ref": "#/$defs/d"
+              },
+              "min_notional_quote": {
+                "$ref": "#/$defs/d"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 3
+          },
+          "T": {
+            "type": "object",
+            "properties": {
+              "primary_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "secondary_bps": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 2
+          },
+          "R": {
+            "type": "object",
+            "properties": {
+              "job_id": {
+                "$ref": "#/$defs/j"
+              },
+              "result_id": {
+                "$ref": "#/$defs/a"
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 2
+          },
+          "s": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "M": {
+            "type": "string",
+            "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
+            "maxLength": 65
+          },
+          "S": {
+            "type": "object",
+            "properties": {
+              "graph": {
+                "$ref": "#/$defs/A"
+              },
+              "signal_step": {
+                "$ref": "#/$defs/x"
+              },
+              "target_if_true": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "target_if_false": {
+                "type": "integer",
+                "minimum": -1,
+                "maximum": 1
+              },
+              "missing": {
+                "enum": [
+                  "hold",
+                  "flat"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 5
+          },
+          "Z": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "A": {
+            "type": "object",
+            "properties": {
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/N"
+                },
+                "maxItems": 32,
+                "minItems": 1
+              },
+              "result_steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/x"
+                },
+                "minItems": 1,
+                "maxItems": 14,
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 2
           },
           "N": {
             "oneOf": [
@@ -2993,15 +2944,25 @@
                     "maxItems": 16
                   }
                 },
-                "required": [
-                  "type",
-                  "id",
-                  "function",
-                  "arguments"
-                ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "minProperties": 4
               }
             ]
+          },
+          "K": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/x"
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 2
           },
           "U": {
             "enum": [
@@ -3019,29 +2980,6 @@
               "quantity",
               "quote_currency"
             ]
-          },
-          "s": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "K": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "$ref": "#/$defs/x"
-              },
-              "revision": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 4294967295
-              }
-            },
-            "required": [
-              "name",
-              "revision"
-            ],
-            "additionalProperties": false
           },
           "O": {
             "enum": [
@@ -3176,14 +3114,10 @@
                       "maximum": 10000
                     },
                     "volatility_bps": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 10000
+                      "$ref": "#/$defs/Q"
                     },
                     "liquidity_cost_bps": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 10000
+                      "$ref": "#/$defs/Q"
                     }
                   },
                   "required": [
@@ -3256,6 +3190,11 @@
             },
             "maxItems": 32,
             "uniqueItems": true
+          },
+          "Q": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
           }
         }
       },
