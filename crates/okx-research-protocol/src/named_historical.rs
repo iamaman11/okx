@@ -102,9 +102,14 @@ impl PinnedNamedGraphBacktestSpec {
 impl PinnedNamedGraphGridSpec {
     pub fn validate_overrides(&self, variant: &GraphVariant) -> Result<(), String> {
         for parameter in &variant.overrides {
-            if !self.template.graph.graph.nodes.iter().any(
-                |node| matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id),
-            ) {
+            if !self
+                .template
+                .graph
+                .graph
+                .nodes
+                .iter()
+                .any(|node| matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id))
+            {
                 return Err("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP".into());
             }
         }
@@ -121,7 +126,10 @@ impl PinnedNamedGraphGridSpec {
             if !ids.insert(&variant.id)
                 || !(1..=8).contains(&variant.overrides.len())
                 || !(1..=32).contains(&variant.id.len())
-                || !variant.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                || !variant
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             {
                 return Err("NAMED_GRID_VARIANT_INVALID".into());
             }
@@ -138,8 +146,12 @@ impl PinnedNamedPortfolioSpec {
         // Use the ordinary portfolio's single shared input validator;
         // it checks the exact same sources, economics and weight limits.
         crate::analytics::validate_portfolio_inputs(
-            &self.primary, &self.secondary, &self.primary_weights,
-            &self.secondary_weights, &self.rules, &self.costs,
+            &self.primary,
+            &self.secondary,
+            &self.primary_weights,
+            &self.secondary_weights,
+            &self.rules,
+            &self.costs,
         )?;
         for graph in [&self.primary_graph, &self.secondary_graph] {
             graph.validate_structure()?;
@@ -156,7 +168,9 @@ impl PinnedNamedPortfolioSpec {
 
 pub(crate) fn validate_key(key: &str) -> Result<(), String> {
     if !(8..=128).contains(&key.len())
-        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         return Err("NAMED_HISTORICAL_IDEMPOTENCY_KEY_INVALID".into());
     }

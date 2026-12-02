@@ -408,49 +408,49 @@ pub(super) struct NamedGridJobInput {
 }
 
 /// The existing parameter instantiator owns all scalar rules. Copy back
-    /// only its scalar changes to the authored steps; never copy generated
-    /// references or operations into the named recipe.
+/// only its scalar changes to the authored steps; never copy generated
+/// references or operations into the named recipe.
 fn candidate(
     recipe: &PinnedNamedGraphGridSpec,
     variant: &GraphVariant,
     template: &GraphSignalSpec,
 ) -> Result<NamedJobInput, String> {
-        recipe.validate_overrides(variant)?;
-        let expanded = variant.instantiate(template)?;
-        let mut request = recipe.template.clone();
-        for parameter in &variant.overrides {
-            let source = expanded
-                .graph
-                .steps
-                .iter()
-                .find(|step| step.id == parameter.step_id)
-                .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
-            let target = request
-                .graph
-                .graph
-                .nodes
-                .iter_mut()
-                .find_map(|node| match node {
-                    SeriesNode::Step(step) if step.id == parameter.step_id => Some(step),
-                    _ => None,
-                })
-                .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
-            target.period = source.period;
-            target.quantile_bps = source.quantile_bps;
-            target.threshold = source.threshold;
-            target.factor = source.factor;
-        }
-        let (compiled, _) = prepare_pinned_graph(&request)?;
-        if serde_json::to_value(&compiled.expanded).map_err(|e| e.to_string())?
-            != serde_json::to_value(expanded).map_err(|e| e.to_string())?
-        {
-            return Err("NAMED_GRID_EXPANSION_MISMATCH".into());
-        }
-        Ok(NamedJobInput {
-            request: normalized_request(&request),
-            fingerprint: compiled.fingerprint,
-        })
+    recipe.validate_overrides(variant)?;
+    let expanded = variant.instantiate(template)?;
+    let mut request = recipe.template.clone();
+    for parameter in &variant.overrides {
+        let source = expanded
+            .graph
+            .steps
+            .iter()
+            .find(|step| step.id == parameter.step_id)
+            .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
+        let target = request
+            .graph
+            .graph
+            .nodes
+            .iter_mut()
+            .find_map(|node| match node {
+                SeriesNode::Step(step) if step.id == parameter.step_id => Some(step),
+                _ => None,
+            })
+            .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
+        target.period = source.period;
+        target.quantile_bps = source.quantile_bps;
+        target.threshold = source.threshold;
+        target.factor = source.factor;
     }
+    let (compiled, _) = prepare_pinned_graph(&request)?;
+    if serde_json::to_value(&compiled.expanded).map_err(|e| e.to_string())?
+        != serde_json::to_value(expanded).map_err(|e| e.to_string())?
+    {
+        return Err("NAMED_GRID_EXPANSION_MISMATCH".into());
+    }
+    Ok(NamedJobInput {
+        request: normalized_request(&request),
+        fingerprint: compiled.fingerprint,
+    })
+}
 
 impl NamedGridJobInput {
     pub(super) fn candidate_evidence(

@@ -315,10 +315,12 @@ impl AnalyticsService {
         // Graph structural failure must retain its typed path before any
         // job/source I/O. Other Research operations keep their established
         // request admission and error contract.
-        if matches!(&request, ResearchRequest::NamedGraphBacktest { .. }
-            | ResearchRequest::NamedGraphGrid { .. }
-            | ResearchRequest::NamedPortfolioBacktest { .. })
-        {
+        if matches!(
+            &request,
+            ResearchRequest::NamedGraphBacktest { .. }
+                | ResearchRequest::NamedGraphGrid { .. }
+                | ResearchRequest::NamedPortfolioBacktest { .. }
+        ) {
             request.validate_named_historical()?;
         } else if matches!(&request, ResearchRequest::GraphBacktest { .. }) {
             request.validate_graph_backtest()?;
@@ -360,12 +362,27 @@ impl AnalyticsService {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
         match request {
-            ResearchRequest::NamedGraphBacktest { idempotency_key, recipe } =>
-                self.submit_pinned_named_graph(idempotency_key, *recipe).await,
-            ResearchRequest::NamedGraphGrid { idempotency_key, recipe } =>
-                self.submit_pinned_named_grid(idempotency_key, *recipe).await,
-            ResearchRequest::NamedPortfolioBacktest { idempotency_key, recipe } =>
-                self.submit_pinned_named_portfolio(idempotency_key, *recipe).await,
+            ResearchRequest::NamedGraphBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_graph(idempotency_key, *recipe)
+                    .await
+            }
+            ResearchRequest::NamedGraphGrid {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_grid(idempotency_key, *recipe)
+                    .await
+            }
+            ResearchRequest::NamedPortfolioBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_portfolio(idempotency_key, *recipe)
+                    .await
+            }
             ResearchRequest::CompareResults { results } => {
                 let service = self.clone();
                 self.cpu

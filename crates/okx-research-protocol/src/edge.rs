@@ -586,7 +586,8 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 Self::ReplayCapturedNamedGraphSignal(request)
             }
             ResearchOperation::Research {
-                request: request @ (ResearchRequest::NamedGraphBacktest { .. }
+                request:
+                    request @ (ResearchRequest::NamedGraphBacktest { .. }
                     | ResearchRequest::NamedGraphGrid { .. }
                     | ResearchRequest::NamedPortfolioBacktest { .. }),
             } => {

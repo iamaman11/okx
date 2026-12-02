@@ -52,7 +52,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         );
         if section == Section::NamedHistorical {
             assert!(legacy.get("named_historical").is_none());
-            assert_eq!(response["descriptor"]["actions"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                response["descriptor"]["actions"].as_array().unwrap().len(),
+                3
+            );
             assert_eq!(response["descriptor"]["data_mode"], "counterfactual");
         } else if section == Section::PinDataset {
             assert_eq!(

@@ -1171,9 +1171,7 @@ pub(crate) fn validate_portfolio_inputs(
     const SCOPE: &str = "research.portfolio_backtest";
     primary.validate("portfolio_backtest", "primary")?;
     secondary.validate("portfolio_backtest", "secondary")?;
-    if primary.instrument == secondary.instrument
-        || primary.artifact_id == secondary.artifact_id
-    {
+    if primary.instrument == secondary.instrument || primary.artifact_id == secondary.artifact_id {
         return Err(format!("{SCOPE}.sources:DUPLICATE"));
     }
     let primary_quote = primary.instrument.rsplit_once('-').map(|(_, quote)| quote);
@@ -1255,15 +1253,24 @@ impl ResearchRequest {
     pub fn validate_named_historical(&self) -> Result<(), String> {
         use crate::named_historical::validate_key;
         match self {
-            Self::NamedGraphBacktest { idempotency_key, recipe } => {
+            Self::NamedGraphBacktest {
+                idempotency_key,
+                recipe,
+            } => {
                 validate_key(idempotency_key)?;
                 recipe.validate_structure()
             }
-            Self::NamedGraphGrid { idempotency_key, recipe } => {
+            Self::NamedGraphGrid {
+                idempotency_key,
+                recipe,
+            } => {
                 validate_key(idempotency_key)?;
                 recipe.validate_structure()
             }
-            Self::NamedPortfolioBacktest { idempotency_key, recipe } => {
+            Self::NamedPortfolioBacktest {
+                idempotency_key,
+                recipe,
+            } => {
                 validate_key(idempotency_key)?;
                 recipe.validate_structure()
             }
@@ -1987,7 +1994,12 @@ impl ResearchRequest {
             return Err(format!("{SCOPE}.idempotency_key:INVALID"));
         }
         let count = validate_portfolio_inputs(
-            primary, secondary, primary_weights, secondary_weights, rules, costs,
+            primary,
+            secondary,
+            primary_weights,
+            secondary_weights,
+            rules,
+            costs,
         )?;
         let mut total_cells = 0u64;
         for (field, graph) in [
