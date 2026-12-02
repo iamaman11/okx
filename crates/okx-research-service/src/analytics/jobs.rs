@@ -78,10 +78,7 @@ pub(super) struct NamedHistoricalLineage {
 }
 
 impl NamedHistoricalLineage {
-    pub(super) fn new(
-        kind: NamedHistoricalKind,
-        recipe: &impl Serialize,
-    ) -> Result<Self, String> {
+    pub(super) fn new(kind: NamedHistoricalKind, recipe: &impl Serialize) -> Result<Self, String> {
         let hash = okx_research::canonical_sha256(recipe)
             .map_err(|_| "NAMED_HISTORICAL_RECIPE_HASH_FAILED")?;
         Ok(Self {
@@ -369,7 +366,12 @@ impl Jobs {
                 )
                 .map_err(|e| e.to_string())?;
         }
-        for column in ["producer", "origin_invocation", "diagnostic_evidence", "named_lineage"] {
+        for column in [
+            "producer",
+            "origin_invocation",
+            "diagnostic_evidence",
+            "named_lineage",
+        ] {
             let columns = migration
                 .prepare("PRAGMA table_info(research_jobs)")
                 .map_err(|e| e.to_string())?
@@ -456,9 +458,12 @@ impl Jobs {
                 })
                 .transpose()?,
             request_hash: row.get(1)?,
-            named_lineage: row.get::<_, Option<String>>(13)?.map(|value| {
-                serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
-            }).transpose()?,
+            named_lineage: row
+                .get::<_, Option<String>>(13)?
+                .map(|value| {
+                    serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
+                })
+                .transpose()?,
             idempotency_key: row.get(2)?,
             cancel_keys: BTreeSet::new(),
             state,
@@ -568,7 +573,10 @@ impl Jobs {
             .is_some_and(|(_, digest)| digest.as_deref() == Some(semantic_hash.as_str()));
         let hash = owner.map(|(id, _)| id).unwrap_or(hash);
         let existing = Self::read(&tx, &hash)?;
-        if existing.as_ref().is_some_and(|job| job.named_lineage != named_lineage) {
+        if existing
+            .as_ref()
+            .is_some_and(|job| job.named_lineage != named_lineage)
+        {
             return Err("IDEMPOTENCY_CONFLICT".into());
         }
         let would_start = existing.is_none()
@@ -1413,7 +1421,8 @@ impl Jobs {
         hash: String,
         semantic: String,
     ) -> Result<(Job, bool, Arc<super::cpu_executor::Cancel>), String> {
-        self.enqueue_semantic_with_lineage_async(key, hash, semantic, None).await
+        self.enqueue_semantic_with_lineage_async(key, hash, semantic, None)
+            .await
     }
 
     pub(super) async fn enqueue_semantic_with_lineage_async(

@@ -184,7 +184,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert!(catalog.named_lineage.is_some());
     result::require_named_lineage(&service.artifacts, &catalog, &manifest).unwrap();
     let mut missing = inputs.clone();
-    missing.as_object_mut().unwrap().remove("named_graph_evidence");
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("named_graph_evidence");
     let missing_id = service.artifacts.publish_evidence(&missing).unwrap().0;
     let mut forged = manifest.clone();
     forged["experiment_artifact"] = json!(missing_id);
@@ -194,7 +197,11 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     );
     let mut changed_recipe = inputs.clone();
     changed_recipe["named_graph_evidence"]["request"]["seed"] = json!(999);
-    let changed_id = service.artifacts.publish_evidence(&changed_recipe).unwrap().0;
+    let changed_id = service
+        .artifacts
+        .publish_evidence(&changed_recipe)
+        .unwrap()
+        .0;
     forged["experiment_artifact"] = json!(changed_id);
     assert_eq!(
         result::require_named_lineage(&service.artifacts, &catalog, &forged).unwrap_err(),

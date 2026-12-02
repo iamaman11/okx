@@ -660,7 +660,8 @@ pub(super) fn require_named_lineage(
     match lineage.kind {
         Kind::GraphBacktest | Kind::GraphGrid => {
             let input: Value = read_verified_result(
-                store, root["experiment_artifact"].as_str().ok_or_else(missing)?,
+                store,
+                root["experiment_artifact"].as_str().ok_or_else(missing)?,
             )?;
             if lineage.kind == Kind::GraphGrid {
                 if root["kind"] != "graph_grid"
@@ -668,34 +669,34 @@ pub(super) fn require_named_lineage(
                 {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphGridSpec = serde_json::from_value(
-                    input["named_grid_recipe"].clone(),
-                ).map_err(|_| missing())?;
+                let recipe: PinnedNamedGraphGridSpec =
+                    serde_json::from_value(input["named_grid_recipe"].clone())
+                        .map_err(|_| missing())?;
                 lineage.verify(&recipe)
             } else {
                 if !root["graph_oos"].is_object()
                     || input["schema"] != "okx.research.experiment-inputs/v1"
-                    || input["named_graph_evidence"]["schema"] !=
-                        super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA
+                    || input["named_graph_evidence"]["schema"]
+                        != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA
                 {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphBacktestSpec = serde_json::from_value(
-                    input["named_graph_evidence"]["request"].clone(),
-                ).map_err(|_| missing())?;
+                let recipe: PinnedNamedGraphBacktestSpec =
+                    serde_json::from_value(input["named_graph_evidence"]["request"].clone())
+                        .map_err(|_| missing())?;
                 lineage.verify(&recipe)
             }
         }
         Kind::PortfolioBacktest => {
             if root["kind"] != "portfolio_backtest"
-                || root["named_portfolio_evidence"]["schema"] !=
-                    "okx.research.pinned-named-portfolio/v1"
+                || root["named_portfolio_evidence"]["schema"]
+                    != "okx.research.pinned-named-portfolio/v1"
             {
                 return Err(missing());
             }
-            let recipe: PinnedNamedPortfolioSpec = serde_json::from_value(
-                root["named_portfolio_evidence"]["request"].clone(),
-            ).map_err(|_| missing())?;
+            let recipe: PinnedNamedPortfolioSpec =
+                serde_json::from_value(root["named_portfolio_evidence"]["request"].clone())
+                    .map_err(|_| missing())?;
             lineage.verify(&recipe)
         }
     }
