@@ -109,6 +109,46 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert_eq!(dataset_of(&service, &b), id);
     assert!(transport.routes.lock().unwrap().is_empty());
 
+    let definitions: Vec<okx_research_protocol::named_graph::FunctionDefinition> =
+        serde_json::from_value(json!([{
+            "key":{"name":"rise","revision":1},
+            "arguments":[{"name":"price","unit":"price"}],
+            "body":[
+                {"type":"step","id":"r","op":"returns_series","input":"price"},
+                {"type":"step","id":"positive","op":"greater_than","input":"r","threshold":0.0}
+            ],
+            "output":"positive","output_unit":"boolean"
+        }]))
+        .unwrap();
+    let snapshot_hash = okx_research::canonical_sha256(&definitions).unwrap();
+    let named_request: named_graph::PinnedNamedGraphBacktestSpec =
+        serde_json::from_value(json!({
+            "dataset_artifact_id":id,
+            "instrument":"BTC-USDT",
+            "timeframe_ms":MS,"start_ms":START,"end_ms":END,
+            "graph":{
+                "graph":{"nodes":[
+                    {"type":"call","id":"signal","function":{"name":"rise","revision":1},
+                     "arguments":["close"]}
+                ],"result_steps":["signal"]},
+                "signal_step":"signal","target_if_true":1,"target_if_false":0,"missing":"hold"
+            },
+            "snapshot":{"definitions":definitions,"content_sha256":snapshot_hash},
+            "costs":{"maker_fee_bps":8.0,"taker_fee_bps":10.0,"slippage_bps":5.0,
+                     "observed_funding":false},
+            "seed":7
+        }))
+        .unwrap();
+    let (named_result, named_evidence) =
+        named_graph::pinned_named_graph_backtest(&service.artifacts, &named_request, &|| false)
+            .unwrap();
+    assert_eq!(
+        named_evidence.receipt.dataset_hash.as_str(),
+        manifest["dataset_hash"].as_str().unwrap()
+    );
+    let evidence_bytes = serde_json::to_vec(&named_evidence).unwrap();
+    assert!(transport.routes.lock().unwrap().is_empty());
+
     // Only the owner persists the dataset; after restart the fresh RAM cache
     // is empty, so this proves the absence of a hidden cache/network fallback.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -126,6 +166,39 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     )
     .await;
     assert_eq!(dataset_of(&reopened, &c), id);
+    assert!(transport.routes.lock().unwrap().is_empty());
+
+    let evidence: named_graph::PinnedNamedGraphBacktestEvidence =
+        serde_json::from_slice(&evidence_bytes).unwrap();
+    let replayed = named_graph::replay_pinned_named_graph_backtest(
+        &reopened.artifacts,
+        &evidence,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(replayed.result_sha256, named_result.result_sha256);
+    let mut tampered = evidence.clone();
+    tampered.receipt.result_sha256 = tampered.receipt.graph_sha256.clone();
+    assert_eq!(
+        named_graph::replay_pinned_named_graph_backtest(
+            &reopened.artifacts,
+            &tampered,
+            &|| false
+        )
+        .unwrap_err(),
+        "PINNED_NAMED_GRAPH_BACKTEST_REPLAY_MISMATCH"
+    );
+    let mut wrong_source = evidence.request;
+    wrong_source.instrument = "ETH-USDT".into();
+    assert_eq!(
+        named_graph::pinned_named_graph_backtest(
+            &reopened.artifacts,
+            &wrong_source,
+            &|| false
+        )
+        .unwrap_err(),
+        "PINNED_DATASET_MISMATCH"
+    );
     assert!(transport.routes.lock().unwrap().is_empty());
 
     // Admission fails before SQL and source I/O on an incompatible input.

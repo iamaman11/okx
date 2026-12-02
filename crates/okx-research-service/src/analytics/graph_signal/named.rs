@@ -1,9 +1,9 @@
+use super::super::named_graph::{CompileFailure, compile_named_graph};
 use super::{
     AnalyticsService, acquire_verified_graph_capture, bars_from_verified_capture,
     named_artifact::{NamedGraphArtifact, load_named_graph_artifact, publish_named_graph_artifact},
     now_ms,
 };
-use super::super::named_graph::{CompileFailure, compile_named_graph};
 use okx_analysis::query_plan::ClosedBar;
 use okx_research::graph_signal::ClosedGraphProjectionEvaluator;
 use okx_research::{ResearchArtifactStore, sha256_bytes};
