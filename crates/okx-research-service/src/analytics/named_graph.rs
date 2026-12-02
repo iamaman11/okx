@@ -17,9 +17,9 @@ use okx_research_protocol::{
     analytics::{
         FundingMode, GraphBacktestInput, ResearchCosts, ResearchDataMode, ResearchRequest,
     },
-    named_graph::{NamedFunctionSnapshot, NamedGraphSignalSpec},
+    named_graph::{NamedFunctionSnapshot, NamedGraphSignalSpec, SeriesNode},
     research_ipc::ResearchSha256Ref,
-    strategy_contract::{CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec},
+    strategy_contract::{CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec, GraphVariant},
 };
 use okx_strategy_core::named_series::{FunctionSnapshot, compile_named_composition};
 use serde::{Deserialize, Serialize};
@@ -419,6 +419,185 @@ pub(super) fn prepare_job_input(
             fingerprint: compiled.fingerprint,
         },
     ))
+}
+
+/// A named grid varies only explicitly authored top-level scalar parameters.
+/// A call's key and body are immutable, including its projected output step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedNamedGraphGridSpec {
+    pub template: PinnedNamedGraphBacktestSpec,
+    pub variants: Vec<GraphVariant>,
+}
+
+pub(super) struct NamedGridJobInput {
+    pub(super) request: PinnedNamedGraphGridSpec,
+}
+
+impl PinnedNamedGraphGridSpec {
+    fn validate_overrides(&self, variant: &GraphVariant) -> Result<(), String> {
+        for parameter in &variant.overrides {
+            if !self.template.graph.graph.nodes.iter().any(|node| {
+                matches!(node, SeriesNode::Step(step) if step.id == parameter.step_id)
+            }) {
+                return Err("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The existing parameter instantiator owns all scalar rules. Copy back
+    /// only its scalar changes to the authored steps; never copy generated
+    /// references or operations into the named recipe.
+    fn candidate(
+        &self,
+        variant: &GraphVariant,
+        template: &GraphSignalSpec,
+    ) -> Result<NamedJobInput, String> {
+        self.validate_overrides(variant)?;
+        let expanded = variant.instantiate(template)?;
+        let mut request = self.template.clone();
+        for parameter in &variant.overrides {
+            let source = expanded
+                .graph
+                .steps
+                .iter()
+                .find(|step| step.id == parameter.step_id)
+                .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
+            let target = request
+                .graph
+                .graph
+                .nodes
+                .iter_mut()
+                .find_map(|node| match node {
+                    SeriesNode::Step(step) if step.id == parameter.step_id => Some(step),
+                    _ => None,
+                })
+                .ok_or("NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP")?;
+            target.period = source.period;
+            target.quantile_bps = source.quantile_bps;
+            target.threshold = source.threshold;
+            target.factor = source.factor;
+        }
+        let (compiled, _) = prepare_pinned_graph(&request)?;
+        if serde_json::to_value(&compiled.expanded).map_err(|e| e.to_string())?
+            != serde_json::to_value(expanded).map_err(|e| e.to_string())?
+        {
+            return Err("NAMED_GRID_EXPANSION_MISMATCH".into());
+        }
+        Ok(NamedJobInput {
+            request: normalized_request(&request),
+            fingerprint: compiled.fingerprint,
+        })
+    }
+
+    pub(super) fn candidate_evidence(
+        &self,
+        variant_id: &str,
+        template: &GraphSignalSpec,
+        result: &GraphOosResult,
+    ) -> Result<PinnedNamedGraphBacktestEvidence, String> {
+        let variant = self
+            .variants
+            .iter()
+            .find(|variant| variant.id == variant_id)
+            .ok_or("NAMED_GRID_VARIANT_MISSING")?;
+        self.candidate(variant, template)?.evidence(result)
+    }
+}
+
+pub(super) fn prepare_grid_job_input(
+    idempotency_key: String,
+    mut request: PinnedNamedGraphGridSpec,
+) -> Result<(ResearchRequest, NamedGridJobInput), String> {
+    let (compiled, range) = prepare_pinned_graph(&request.template)?;
+    let template = &request.template;
+    let execution = ResearchRequest::GraphGrid {
+        idempotency_key,
+        instruments: vec![template.instrument.clone()],
+        timeframe_ms: template.timeframe_ms,
+        start_ms: template.start_ms,
+        end_ms: template.end_ms,
+        input: GraphBacktestInput::PinnedDataset {
+            artifact_id: template.dataset_artifact_id.as_str().to_owned(),
+        },
+        graph_signal: compiled.expanded.clone(),
+        fragment: None,
+        variants: request.variants.clone(),
+        costs: ResearchCosts {
+            maker_fee_bps: template.costs.maker_fee_bps,
+            taker_fee_bps: template.costs.taker_fee_bps,
+            slippage_bps: template.costs.slippage_bps,
+            funding_mode: FundingMode::ZeroAssumption,
+        },
+        data_mode: ResearchDataMode::Counterfactual,
+        seed: template.seed,
+    };
+    execution.validate_graph_grid()?;
+    // Check the ordinary aggregate CPU/cell limits before compiling candidate
+    // named recipes. The same core admission also drives the actual replay.
+    okx_research::graph_grid::preflight_graph_grid(
+        &compiled.expanded,
+        &request.variants,
+        range.expected_bars,
+    )?;
+    for variant in &request.variants {
+        request.candidate(variant, &compiled.expanded)?;
+    }
+    request.template = normalized_request(&request.template);
+    Ok((execution, NamedGridJobInput { request }))
+}
+
+/// Bind the retained authored grid to its ordinary flat lineage and the
+/// exact candidate receipt. Full economic verification stays in export.
+pub(super) fn verify_grid_candidate_lineage(
+    grid_input: &serde_json::Value,
+    experiment: &serde_json::Value,
+    template: &GraphSignalSpec,
+    variant: &GraphVariant,
+) -> Result<(), String> {
+    let mismatch = || "NAMED_GRID_LINEAGE_MISMATCH".to_owned();
+    match (
+        grid_input.get("named_grid_recipe"),
+        experiment.get("named_graph_evidence"),
+    ) {
+        (None, None) => Ok(()),
+        (Some(recipe), Some(evidence)) => {
+            let recipe: PinnedNamedGraphGridSpec =
+                serde_json::from_value(recipe.clone()).map_err(|_| mismatch())?;
+            let evidence: PinnedNamedGraphBacktestEvidence =
+                serde_json::from_value(evidence.clone()).map_err(|_| mismatch())?;
+            let (compiled, _) = prepare_pinned_graph(&recipe.template)?;
+            if serde_json::to_value(&compiled.expanded).map_err(|_| mismatch())?
+                != serde_json::to_value(template).map_err(|_| mismatch())?
+                || grid_input["variants"] != serde_json::json!(recipe.variants)
+                || grid_input["dataset_artifact"] != recipe.template.dataset_artifact_id.as_str()
+                || grid_input["execution"]
+                    != serde_json::json!(pinned_execution(&recipe.template, Mechanics::Spot))
+                || grid_input["instrument"] != recipe.template.instrument
+                || grid_input["timeframe_ms"] != recipe.template.timeframe_ms
+                || grid_input["range"]["start_ms"] != recipe.template.start_ms
+                || grid_input["range"]["end_ms"] != recipe.template.end_ms
+                || !grid_input["fragment"].is_null()
+            {
+                return Err(mismatch());
+            }
+            let candidate = recipe.candidate(variant, template)?;
+            let expected = pinned_evidence(
+                &candidate.request,
+                candidate.fingerprint,
+                evidence.receipt.result_sha256.clone(),
+                grid_input["dataset_hash"].as_str().ok_or_else(mismatch)?,
+            )?;
+            if serde_json::to_value(expected).map_err(|_| mismatch())?
+                != serde_json::to_value(evidence).map_err(|_| mismatch())?
+            {
+                return Err(mismatch());
+            }
+            Ok(())
+        }
+        _ => Err(mismatch()),
+    }
 }
 
 /// Verify the original authored recipe against the very same replay performed

@@ -138,6 +138,13 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let leaf: Value = read_verified_result(store, &leaf_id)?;
     let experiment_artifact = require_str(&leaf, "experiment_artifact")?.to_owned();
     let experiment: Value = read_verified_result(store, &experiment_artifact)?;
+    super::named_graph::verify_grid_candidate_lineage(
+        &grid_input,
+        &experiment,
+        &template,
+        declared_variant,
+    )
+    .map_err(|_| mismatch())?;
     let code_version = require_str(&experiment, "code_version")?;
     let warmup = experiment["graph_warmup_bars"]
         .as_u64()

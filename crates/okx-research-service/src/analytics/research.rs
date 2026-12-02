@@ -215,6 +215,11 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
     }
 }
 
+enum NamedHistoricalJob {
+    Backtest(named_graph::NamedJobInput),
+    Grid(named_graph::NamedGridJobInput),
+}
+
 impl AnalyticsService {
     pub(super) async fn submit(&self, request: ResearchRequest) -> Result<Value, String> {
         self.submit_with_named(request, None).await
@@ -233,13 +238,29 @@ impl AnalyticsService {
                 named_graph::prepare_job_input(idempotency_key, request)
             })
             .await?;
-        self.submit_with_named(execution, Some(named)).await
+        self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
+            .await
+    }
+
+    pub async fn submit_pinned_named_grid(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphGridSpec,
+    ) -> Result<Value, String> {
+        let (execution, named) = self
+            .cpu
+            .run(Default::default(), move |_| {
+                named_graph::prepare_grid_job_input(idempotency_key, request)
+            })
+            .await?;
+        self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
+            .await
     }
 
     async fn submit_with_named(
         &self,
         request: ResearchRequest,
-        named: Option<named_graph::NamedJobInput>,
+        named: Option<NamedHistoricalJob>,
     ) -> Result<Value, String> {
         // An unavailable data mode must fail before durable admission, resource
         // reservations or public market reads for every executable research kind.
@@ -568,6 +589,14 @@ impl AnalyticsService {
             start_ms,
             end_ms,
             ..
+        }
+        | ResearchRequest::GraphGrid {
+            input: GraphBacktestInput::PinnedDataset { artifact_id },
+            instruments,
+            timeframe_ms,
+            start_ms,
+            end_ms,
+            ..
         } = &request
         {
             let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
@@ -597,34 +626,6 @@ impl AnalyticsService {
                         pinned_dataset::verify_pinned_dataset(&store, &artifact_id, &expected)
                             .map(|_| ())
                     }
-                })
-                .await?;
-        }
-        if let ResearchRequest::GraphGrid {
-            input: GraphBacktestInput::PinnedDataset { artifact_id },
-            instruments,
-            timeframe_ms,
-            start_ms,
-            end_ms,
-            ..
-        } = &request
-        {
-            let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
-            let (timeframe_ms, start_ms, end_ms) = (*timeframe_ms, *start_ms, *end_ms);
-            let store = self.artifacts.clone();
-            self.cpu
-                .run(Default::default(), move |_| {
-                    pinned_dataset::verify_pinned_dataset(
-                        &store,
-                        &artifact_id,
-                        &pinned_dataset::PinnedExpected {
-                            instrument: &instrument,
-                            timeframe_ms,
-                            start_ms,
-                            end_ms,
-                        },
-                    )
-                    .map(|_| ())
                 })
                 .await?;
         }
@@ -699,14 +700,18 @@ impl AnalyticsService {
         // namespace now also binds lossless f64 source/JSON deserialization;
         // older best-effort-float results remain available through Result.
         let (job_version, semantic_version) = research_job_versions(&request);
-        let hash = if let Some(named) = &named {
-            okx_research::canonical_sha256(&(
+        let hash = match &named {
+            Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
                 "analytics/537.pinned-named-graph-v1",
                 &request,
                 &named.request,
-            ))
-        } else {
-            okx_research::canonical_sha256(&(job_version, &request))
+            )),
+            Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
+                "analytics/537.pinned-named-grid-v1",
+                &request,
+                &named.request,
+            )),
+            None => okx_research::canonical_sha256(&(job_version, &request)),
         }
         .map_err(|e| e.to_string())?;
         let hash = hash.strip_prefix("sha256:").unwrap_or(&hash).to_owned();
@@ -767,14 +772,18 @@ impl AnalyticsService {
             .as_object_mut()
             .ok_or("INVALID_JOB_REQUEST")?
             .remove("idempotency_key");
-        let semantic_hash = if let Some(named) = &named {
-            okx_research::canonical_sha256(&(
+        let semantic_hash = match &named {
+            Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
                 "analytics/semantic/537.pinned-named-graph-v1",
                 semantic,
                 &named.request,
-            ))
-        } else {
-            okx_research::canonical_sha256(&(semantic_version, semantic))
+            )),
+            Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
+                "analytics/semantic/537.pinned-named-grid-v1",
+                semantic,
+                &named.request,
+            )),
+            None => okx_research::canonical_sha256(&(semantic_version, semantic)),
         }
         .map_err(|e| e.to_string())?;
         let key =
@@ -872,7 +881,12 @@ impl AnalyticsService {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGrid { .. }) {
-                        return this.execute_graph_grid(request, cancel.clone()).await;
+                        let named = match named {
+                            Some(NamedHistoricalJob::Grid(input)) => Some(input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
+                        return this.execute_graph_grid(request, cancel.clone(), named).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
                         return this.execute_graph_grid_cost_stress(request, cancel.clone()).await;
@@ -896,6 +910,11 @@ impl AnalyticsService {
                         _ => unreachable!(),
                     };
                     if instruments.len() == 1 {
+                        let named = match named {
+                            Some(NamedHistoricalJob::Backtest(input)) => Some(input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
                         return this
                             .execute_one_observed(
                                 request,
