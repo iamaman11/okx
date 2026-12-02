@@ -7,6 +7,7 @@
 
 use super::{
     AnalyticsService, cpu_executor, cursor, pair_sources, pinned_dataset,
+    named_portfolio::{self, NamedPortfolioJobInput, PortfolioDecisionProof},
     result::read_verified_result, result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
@@ -40,6 +41,7 @@ pub(super) struct ComputedPortfolio {
     /// D1-only bounded source -> gate -> target proof. Legacy B1 never
     /// publishes this field or changes its original artifact identity.
     pub(super) gate_decisions: Option<Value>,
+    decision_proof: Option<PortfolioDecisionProof>,
 }
 
 /// Only signal-to-target conversion varies between the original P1-B1
@@ -157,6 +159,15 @@ pub(super) fn compute(
     request: &ResearchRequest,
     cancelled: impl Fn() -> bool,
 ) -> Result<ComputedPortfolio, String> {
+    compute_with_proof(store, request, cancelled, false)
+}
+
+fn compute_with_proof(
+    store: &ResearchArtifactStore,
+    request: &ResearchRequest,
+    cancelled: impl Fn() -> bool,
+    prove_targets: bool,
+) -> Result<ComputedPortfolio, String> {
     let (primary, secondary, primary_graph, secondary_graph, allocation, gate, rules, costs) =
         match request {
             ResearchRequest::PortfolioBacktest {
@@ -258,7 +269,7 @@ pub(super) fn compute(
         primary,
         secondary,
         &cancelled,
-        pair_sources::PairStudyKind::JointGraph,
+        pair_sources::PairStudyKind::Portfolio,
     )?;
     if checked.primary_range != checked.secondary_range
         || checked.primary.bars.len() != checked.secondary.bars.len()
@@ -346,6 +357,9 @@ pub(super) fn compute(
         }
         targets.push(ledger_target(target));
     }
+    let decision_proof = prove_targets
+        .then(|| PortfolioDecisionProof::from_targets(&targets))
+        .transpose()?;
     let replay_rules = portfolio_replay::PortfolioReplayRules {
         primary_lot_size: rules.primary_lot_size.clone(),
         secondary_lot_size: rules.secondary_lot_size.clone(),
@@ -434,6 +448,7 @@ pub(super) fn compute(
         unknown_decisions,
         no_trade_decisions,
         gate_decisions: gate_decisions.map(Value::Array),
+        decision_proof,
     })
 }
 
@@ -442,13 +457,14 @@ impl AnalyticsService {
         &self,
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
+        named: Option<NamedPortfolioJobInput>,
     ) -> Result<String, String> {
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
         self.cpu
             .run(cancel, move |token| {
                 let cancelled = || token.load(Ordering::Acquire);
-                let result = compute(&store, &request, cancelled)?;
+                let result = compute_with_proof(&store, &request, cancelled, named.is_some())?;
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
@@ -463,8 +479,7 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                store
-                    .publish_evidence(&json!({
+                let mut root = json!({
                         "kind":"portfolio_backtest",
                         "schema":ROOT_SCHEMA,
                         "producer":producer,
@@ -502,7 +517,13 @@ impl AnalyticsService {
                         "selection_uses_holdout":false,
                         "trading_authority":false,
                         "side_effects":"none",
-                    }))
+                    });
+                if let Some(named) = named {
+                    let decisions = result.decision_proof.ok_or("NAMED_PORTFOLIO_TARGET_PROOF_MISSING")?;
+                    root["named_portfolio_evidence"] = json!(named.evidence(&root, decisions)?);
+                }
+                store
+                    .publish_evidence(&root)
                     .map_err(|e| e.to_string())
                     .map(|(id, _)| id)
             })
@@ -624,9 +645,10 @@ pub(super) fn project(
     signing_key: &[u8],
 ) -> Result<Value, String> {
     let request = checked_root(root)?;
+    let named = named_portfolio::verify_root(root, &request)?;
     let train = checked_leaf(&service.artifacts, root, "train")?;
     let oos = checked_leaf(&service.artifacts, root, "oos")?;
-    let metadata = json!({
+    let mut metadata = json!({
         "job_id":job_id,"result_id":root_id,"expires_at_ms":expires_at_ms,
         "schema":ROOT_SCHEMA,"quote_currency":root["primary"]["economic_basis"]["quote_currency"],
         "split_index":root["split_index"],"warmup_bars":root["warmup_bars"],
@@ -636,6 +658,12 @@ pub(super) fn project(
         "quality":"counterfactual_historical_publication_unverified",
         "trading_authority":false,
     });
+    if let Some(evidence) = &named {
+        metadata["named_portfolio"] = json!({
+            "receipt":root["named_portfolio_evidence"]["receipt"],
+            "decisions":evidence.decisions,
+        });
+    }
     match view {
         ResearchResultView::Summary => {
             if signed.is_some() {
@@ -661,7 +689,12 @@ pub(super) fn project(
             // conditional on an unadvertised runtime resource decision.
             let primary = result_integrity::checked_port(&service.artifacts, &root["primary"])?;
             let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
-            let fresh = compute(&service.artifacts, &request, || false)?;
+            let fresh = compute_with_proof(&service.artifacts, &request, || false, named.is_some())?;
+            if let Some(evidence) = &named
+                && fresh.decision_proof.as_ref() != Some(&evidence.decisions)
+            {
+                return Err("NAMED_PORTFOLIO_TARGET_REPLAY_MISMATCH".into());
+            }
             if fresh.primary != root["primary"]
                 || fresh.secondary != root["secondary"]
                 || fresh.train != train
@@ -686,7 +719,7 @@ pub(super) fn project(
             {
                 return Err("PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH".into());
             }
-            Ok(json!({
+            let mut export = json!({
                 "view":"export","metadata":metadata,
                 "integrity":{
                     "quality":"partial",
@@ -705,7 +738,11 @@ pub(super) fn project(
                 "oos_achieved_weights":root["oos_achieved_weights"],
                 "baselines":root["baselines"],
                 "side_effects":"none","trading_authority":false,
-            }))
+            });
+            if named.is_some() {
+                export["integrity"]["named_recipe_reexecution_verified"] = json!(true);
+            }
+            Ok(export)
         }
         ResearchResultView::Trades | ResearchResultView::Equity => {
             let rows = paged_rows(root, &train, &oos, view)?;

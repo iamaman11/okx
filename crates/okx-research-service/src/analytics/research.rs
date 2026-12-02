@@ -218,6 +218,7 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
 enum NamedHistoricalJob {
     Backtest(named_graph::NamedJobInput),
     Grid(named_graph::NamedGridJobInput),
+    Portfolio(Box<named_portfolio::NamedPortfolioJobInput>),
 }
 
 impl AnalyticsService {
@@ -254,6 +255,21 @@ impl AnalyticsService {
             })
             .await?;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
+            .await
+    }
+
+    pub async fn submit_pinned_named_portfolio(
+        &self,
+        idempotency_key: String,
+        request: named_portfolio::PinnedNamedPortfolioSpec,
+    ) -> Result<Value, String> {
+        let (execution, named) = self
+            .cpu
+            .run(Default::default(), move |_| {
+                named_portfolio::prepare_job_input(idempotency_key, request)
+            })
+            .await?;
+        self.submit_with_named(execution, Some(NamedHistoricalJob::Portfolio(Box::new(named))))
             .await
     }
 
@@ -561,19 +577,30 @@ impl AnalyticsService {
             }
             let ports = (primary.clone(), secondary.clone());
             let store = self.artifacts.clone();
+            let bounded_named = matches!(&named, Some(NamedHistoricalJob::Portfolio(_)));
             self.cpu
                 .run(Default::default(), move |_| {
                     for port in [&ports.0, &ports.1] {
-                        pinned_dataset::verify_pinned_dataset(
-                            &store,
-                            &port.artifact_id,
-                            &pinned_dataset::PinnedExpected {
-                                instrument: &port.instrument,
-                                timeframe_ms: port.timeframe_ms,
-                                start_ms: port.start_ms,
-                                end_ms: port.end_ms,
-                            },
-                        )?;
+                        let expected = pinned_dataset::PinnedExpected {
+                            instrument: &port.instrument,
+                            timeframe_ms: port.timeframe_ms,
+                            start_ms: port.start_ms,
+                            end_ms: port.end_ms,
+                        };
+                        if bounded_named {
+                            let metadata = pinned_dataset::verify_pinned_graph_dataset(
+                                &store, &port.artifact_id, &expected, 8192,
+                            )?;
+                            if metadata.bar_count as u64
+                                != (port.end_ms - port.start_ms) / port.timeframe_ms
+                            {
+                                return Err("PINNED_DATASET_MISMATCH".into());
+                            }
+                        } else {
+                            pinned_dataset::verify_pinned_dataset(
+                                &store, &port.artifact_id, &expected,
+                            )?;
+                        }
                     }
                     Ok(())
                 })
@@ -711,6 +738,11 @@ impl AnalyticsService {
                 &request,
                 &named.request,
             )),
+            Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
+                "analytics/537.pinned-named-portfolio-v1",
+                &request,
+                &named.request,
+            )),
             None => okx_research::canonical_sha256(&(job_version, &request)),
         }
         .map_err(|e| e.to_string())?;
@@ -780,6 +812,11 @@ impl AnalyticsService {
             )),
             Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
                 "analytics/semantic/537.pinned-named-grid-v1",
+                semantic,
+                &named.request,
+            )),
+            Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
+                "analytics/semantic/537.pinned-named-portfolio-v1",
                 semantic,
                 &named.request,
             )),
@@ -872,7 +909,12 @@ impl AnalyticsService {
                         return this.execute_portfolio_validation(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
-                        return this.execute_portfolio_backtest(request, cancel.clone()).await;
+                        let named = match named {
+                            Some(NamedHistoricalJob::Portfolio(input)) => Some(*input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
+                        return this.execute_portfolio_backtest(request, cancel.clone(), named).await;
                     }
                     if matches!(&request, ResearchRequest::JointGatePortfolioBacktest { .. }) {
                         return this.execute_joint_gate_portfolio_backtest(request, cancel.clone()).await;

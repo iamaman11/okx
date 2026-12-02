@@ -31,7 +31,7 @@ pub(crate) enum CompileFailure {
 }
 
 impl CompileFailure {
-    fn detail(self) -> String {
+    pub(super) fn detail(self) -> String {
         match self {
             Self::SnapshotHash => "snapshot.content_sha256:HASH_FAILED".into(),
             Self::Graph(detail) => detail,

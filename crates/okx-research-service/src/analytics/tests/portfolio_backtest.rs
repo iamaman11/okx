@@ -132,9 +132,14 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (Str
         .as_str()
         .unwrap()
         .to_owned();
-    let artifact = tokio::time::timeout(Duration::from_secs(15), async {
+    let artifact = completed_job(service, &job_id).await;
+    (job_id, artifact)
+}
+
+async fn completed_job(service: &AnalyticsService, job_id: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let job = service.jobs.get(&job_id).unwrap();
+            let job = service.jobs.get(job_id).unwrap();
             match job.state {
                 jobs::State::Completed => return job.artifact.unwrap(),
                 jobs::State::Failed | jobs::State::Cancelled | jobs::State::Interrupted => {
@@ -145,8 +150,7 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (Str
         }
     })
     .await
-    .unwrap();
-    (job_id, artifact)
+    .unwrap()
 }
 
 async fn view(
@@ -164,6 +168,242 @@ async fn view(
         })
         .await
         .unwrap()
+}
+
+fn named_portfolio_recipe(
+    primary: &JointPinnedPort,
+    secondary: &JointPinnedPort,
+) -> named_portfolio::PinnedNamedPortfolioSpec {
+    let definitions: Vec<okx_research_protocol::named_graph::FunctionDefinition> =
+        serde_json::from_value(json!([{
+            "key":{"name":"direction","revision":1},
+            "arguments":[{"name":"price","unit":"price"}],
+            "body":[
+                {"type":"step","id":"r","op":"returns_series","input":"price"},
+                {"type":"step","id":"prior","op":"lag","input":"r","period":1},
+                {"type":"step","id":"ratio","op":"divide_series","input":"r","other":"prior"},
+                {"type":"step","id":"positive","op":"greater_than","input":"ratio","threshold":0.0}
+            ],
+            "output":"positive","output_unit":"boolean"
+        }]))
+        .unwrap();
+    let mut definitions = definitions;
+    let mut revised = definitions[0].clone();
+    revised.key.revision = 2;
+    definitions.push(revised);
+    let digest = okx_research::canonical_sha256(&definitions).unwrap();
+    let graph = |revision| {
+        json!({
+            "graph":{"nodes":[
+                {"type":"call","id":"signal","function":{"name":"direction","revision":revision},
+                 "arguments":["close"]}
+            ],"result_steps":["signal"]},
+            "signal_step":"signal","target_if_true":1,"target_if_false":0,"missing":"hold"
+        })
+    };
+    serde_json::from_value(json!({
+        "primary":primary,"secondary":secondary,
+        "primary_graph":graph(1),"secondary_graph":graph(2),
+        "snapshot":{"definitions":definitions,"content_sha256":digest},
+        "primary_weights":{"on_true_bps":4000,"on_false_bps":0},
+        "secondary_weights":{"on_true_bps":3000,"on_false_bps":0},
+        "rules":{"primary_lot_size":"0.0001","secondary_lot_size":"0.0001",
+                 "min_notional_quote":"1"},
+        "costs":{"maker_fee_bps":0.0,"taker_fee_bps":5.0,"slippage_bps":2.0,
+                 "funding_mode":"zero_assumption"}
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recipes() {
+    let transport = RecordedGet::new(vec![]);
+    let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+    let pattern = [100.0, 101.0, 102.0, 103.0, 103.0, 103.0, 104.0, 105.0, 104.0, 103.0];
+    let prices: Vec<_> = (0..40).map(|i| pattern[i % pattern.len()]).collect();
+    let other: Vec<_> = prices.iter().map(|price| price / 2.0).collect();
+    let (btc, _) = publish(&service, "BTC-USDT", &bars(&prices));
+    let (eth, _) = publish(&service, "ETH-USDT", &bars(&other));
+    let recipe = named_portfolio_recipe(&btc, &eth);
+
+    // Independent flat reference (not a copy of the compiler output).
+    let flat_graph: GraphSignalSpec = serde_json::from_value(json!({
+        "version":"okx.graph-signal/v1",
+        "graph":{"version":"okx.market.composition/v1","steps":[
+            {"id":"r","op":"returns_series","input":"close"},
+            {"id":"prior","op":"lag","input":"r","period":1},
+            {"id":"ratio","op":"divide_series","input":"r","other":"prior"},
+            {"id":"signal","op":"greater_than","input":"ratio","threshold":0.0}
+        ],"result_steps":["signal"]},
+        "signal_step":"signal","target_if_true":1,"target_if_false":0,"missing":"hold"
+    }))
+    .unwrap();
+    let mut flat = request("named-portfolio-flat-reference", &btc, &eth);
+    if let ResearchRequest::PortfolioBacktest {
+        primary_graph,
+        secondary_graph,
+        costs,
+        ..
+    } = &mut flat
+    {
+        **primary_graph = flat_graph.clone();
+        **secondary_graph = flat_graph;
+        *costs = recipe.costs.clone();
+    }
+    let (_, flat_artifact) = completed(&service, flat).await;
+    let flat_root: Value = service.artifacts.read_evidence_json(&flat_artifact).unwrap();
+    assert!(flat_root.get("named_portfolio_evidence").is_none());
+
+    let job = service
+        .submit_pinned_named_portfolio("named-portfolio-shared".into(), recipe.clone())
+        .await
+        .unwrap();
+    let id = job["id"].as_str().unwrap();
+    let artifact = completed_job(&service, id).await;
+    let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+    let evidence = &manifest["named_portfolio_evidence"];
+    assert_eq!(evidence["request"], json!(recipe));
+    assert_ne!(
+        evidence["receipt"]["primary_graph_sha256"],
+        evidence["receipt"]["secondary_graph_sha256"]
+    );
+    for field in [
+        "train_hash",
+        "oos_hash",
+        "train_result_artifact",
+        "oos_result_artifact",
+        "train_summary",
+        "oos_summary",
+    ] {
+        assert_eq!(manifest[field], flat_root[field]);
+    }
+    for field in ["hold", "flat", "allocated", "unknown"] {
+        assert!(evidence["decisions"][field].as_u64().unwrap() > 0, "{field}");
+    }
+    let train: Value = service
+        .artifacts
+        .read_evidence_json(manifest["train_result_artifact"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(train["summary"]["initial_nav_exact"], "10000");
+    assert_ne!(train["summary"]["fees_exact"], "0");
+    assert_eq!(
+        train["trades"][0]["time_ms"],
+        manifest["warmup_bars"].as_u64().unwrap() * MINUTE
+    );
+    assert!(train["trades"].as_array().unwrap().iter().any(|trade| trade["side"] == "sell"));
+    let export = view(&service, id, ResearchResultView::Export, None).await;
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["named_recipe_reexecution_verified"], true);
+    assert_eq!(export["metadata"]["named_portfolio"]["decisions"], evidence["decisions"]);
+
+    let mut reordered = recipe.clone();
+    reordered.snapshot.definitions.reverse();
+    let retry = service
+        .submit_pinned_named_portfolio("named-portfolio-shared".into(), reordered)
+        .await
+        .unwrap();
+    assert_eq!(retry["id"], id);
+    let mut revised = recipe.clone();
+    let mut graph = json!(revised.primary_graph);
+    graph["graph"]["nodes"][0]["function"]["revision"] = json!(2);
+    revised.primary_graph = serde_json::from_value(graph).unwrap();
+    assert_eq!(
+        service
+            .submit_pinned_named_portfolio("named-portfolio-shared".into(), revised)
+            .await
+            .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+
+    let before = service.jobs.snapshot().len();
+    let mut invalid = recipe.clone();
+    invalid.secondary.instrument = "ETH-USDC".into();
+    assert!(service
+        .submit_pinned_named_portfolio("named-portfolio-wrong-quote".into(), invalid)
+        .await
+        .is_err());
+    let mut invalid = recipe.clone();
+    invalid.secondary.artifact_id = btc.artifact_id.clone();
+    assert!(service
+        .submit_pinned_named_portfolio("named-portfolio-duplicate-source".into(), invalid)
+        .await
+        .is_err());
+    let mut invalid = recipe.clone();
+    invalid.snapshot.definitions[0].key.revision = 9;
+    assert_eq!(
+        service
+            .submit_pinned_named_portfolio("named-portfolio-forged-snapshot".into(), invalid)
+            .await
+            .unwrap_err(),
+        "snapshot.content_sha256:MISMATCH"
+    );
+    assert_eq!(service.jobs.snapshot().len(), before);
+
+    let ordinary: ResearchRequest = serde_json::from_value(manifest["request"].clone()).unwrap();
+    for field in ["primary_graph_sha256", "secondary_dataset_hash", "oos_hash", "result_sha256"] {
+        let mut tampered = manifest.clone();
+        tampered["named_portfolio_evidence"]["receipt"][field] =
+            json!(format!("sha256:{}", "0".repeat(64)));
+        assert!(named_portfolio::verify_root(&tampered, &ordinary).is_err());
+    }
+    // Even a self-consistent forged receipt cannot claim another target
+    // sequence: the ordinary export recomputes it from both closed histories.
+    let mut proof = named_portfolio::verify_root(&manifest, &ordinary)
+        .unwrap()
+        .unwrap()
+        .decisions;
+    proof.target_sha256 = okx_research_protocol::research_ipc::ResearchSha256Ref::new(
+        format!("sha256:{}", "0".repeat(64)),
+    )
+    .unwrap();
+    let (_, prepared) = named_portfolio::prepare_job_input(
+        "named-portfolio-shared".into(),
+        recipe.clone(),
+    )
+    .unwrap();
+    let mut forged = manifest.clone();
+    forged["named_portfolio_evidence"] = json!(prepared.evidence(&forged, proof).unwrap());
+    assert_eq!(
+        portfolio_backtest::project(
+            &service, id, &artifact, None, &forged, None, 8, ResearchResultView::Export, b"test",
+        )
+        .unwrap_err(),
+        "NAMED_PORTFOLIO_TARGET_REPLAY_MISMATCH"
+    );
+
+    let mut changed_prices = other.clone();
+    changed_prices[39] += 5.0;
+    let (changed_eth, _) = publish(&service, "ETH-USDT", &bars(&changed_prices));
+    let changed = named_portfolio_recipe(&btc, &changed_eth);
+    let changed_job = service
+        .submit_pinned_named_portfolio("named-portfolio-holdout-change".into(), changed)
+        .await
+        .unwrap();
+    let changed_artifact = completed_job(&service, changed_job["id"].as_str().unwrap()).await;
+    let changed_root: Value = service.artifacts.read_evidence_json(&changed_artifact).unwrap();
+    assert_eq!(changed_root["train_hash"], manifest["train_hash"]);
+    assert_ne!(changed_root["oos_hash"], manifest["oos_hash"]);
+
+    service.pin_job(id, true).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.begin_drain().await.unwrap().active_jobs != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let future = jiff::Timestamp::now().as_millisecond().max(0) as u64 + 8 * 86_400_000;
+    assert_eq!(service.apply_retention(future).unwrap(), 2);
+    assert!(service.artifacts.read_evidence(&flat_artifact).is_err());
+    drop(service);
+    let restarted = AnalyticsService::new(root.clone(), transport.client()).unwrap();
+    let exported = view(&restarted, id, ResearchResultView::Export, None).await;
+    assert_eq!(exported["integrity"]["named_recipe_reexecution_verified"], true);
+    assert!(restarted.artifacts.read_evidence(&btc.artifact_id).is_ok());
+    assert!(restarted.artifacts.read_evidence(&eth.artifact_id).is_ok());
+    assert!(transport.routes.lock().unwrap().is_empty());
+    drop(restarted);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]

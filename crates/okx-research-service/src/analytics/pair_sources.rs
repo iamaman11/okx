@@ -13,6 +13,7 @@ use okx_strategy_core::time_series::ClosedRange;
 pub(super) enum PairStudyKind {
     Joint,
     JointGraph,
+    Portfolio,
     PairResidual,
 }
 
@@ -20,7 +21,7 @@ impl PairStudyKind {
     const fn primary_range_error(self) -> &'static str {
         match self {
             Self::Joint => "JOINT_PRIMARY_RANGE_INVALID",
-            Self::JointGraph => "JOINT_GRAPH_PRIMARY_RANGE_INVALID",
+            Self::JointGraph | Self::Portfolio => "JOINT_GRAPH_PRIMARY_RANGE_INVALID",
             Self::PairResidual => "PAIR_RESIDUAL_PRIMARY_RANGE_INVALID",
         }
     }
@@ -28,7 +29,7 @@ impl PairStudyKind {
     const fn secondary_range_error(self) -> &'static str {
         match self {
             Self::Joint => "JOINT_SECONDARY_RANGE_INVALID",
-            Self::JointGraph => "JOINT_GRAPH_SECONDARY_RANGE_INVALID",
+            Self::JointGraph | Self::Portfolio => "JOINT_GRAPH_SECONDARY_RANGE_INVALID",
             Self::PairResidual => "PAIR_RESIDUAL_SECONDARY_RANGE_INVALID",
         }
     }
@@ -36,7 +37,7 @@ impl PairStudyKind {
     const fn range_mismatch_error(self) -> &'static str {
         match self {
             Self::Joint => "JOINT_DATASET_RANGE_MISMATCH",
-            Self::JointGraph => "JOINT_GRAPH_DATASET_RANGE_MISMATCH",
+            Self::JointGraph | Self::Portfolio => "JOINT_GRAPH_DATASET_RANGE_MISMATCH",
             Self::PairResidual => "PAIR_RESIDUAL_DATASET_RANGE_MISMATCH",
         }
     }
@@ -44,7 +45,7 @@ impl PairStudyKind {
     const fn basis_mismatch_error(self) -> &'static str {
         match self {
             Self::Joint => "JOINT_ECONOMIC_BASIS_MISMATCH",
-            Self::JointGraph => "JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH",
+            Self::JointGraph | Self::Portfolio => "JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH",
             Self::PairResidual => "PAIR_RESIDUAL_ECONOMIC_BASIS_MISMATCH",
         }
     }
@@ -75,29 +76,29 @@ pub(super) fn load_pinned_spot_pair(
     let secondary_range =
         ClosedRange::strict(secondary.start_ms, secondary.end_ms, secondary.timeframe_ms)
             .map_err(|_| study.secondary_range_error())?;
-    let first = pinned_dataset::load_pinned_dataset(
-        store,
-        &primary.artifact_id,
-        &PinnedExpected {
-            instrument: &primary.instrument,
-            timeframe_ms: primary.timeframe_ms,
-            start_ms: primary.start_ms,
-            end_ms: primary.end_ms,
-        },
-    )?;
+    let load = |port: &JointPinnedPort| {
+        let expected = PinnedExpected {
+            instrument: &port.instrument,
+            timeframe_ms: port.timeframe_ms,
+            start_ms: port.start_ms,
+            end_ms: port.end_ms,
+        };
+        if matches!(study, PairStudyKind::Portfolio) {
+            pinned_dataset::load_pinned_graph_dataset(
+                store,
+                &port.artifact_id,
+                &expected,
+                okx_research::portfolio_replay::MAX_PORTFOLIO_BARS,
+            )
+        } else {
+            pinned_dataset::load_pinned_dataset(store, &port.artifact_id, &expected)
+        }
+    };
+    let first = load(primary)?;
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let second = pinned_dataset::load_pinned_dataset(
-        store,
-        &secondary.artifact_id,
-        &PinnedExpected {
-            instrument: &secondary.instrument,
-            timeframe_ms: secondary.timeframe_ms,
-            start_ms: secondary.start_ms,
-            end_ms: secondary.end_ms,
-        },
-    )?;
+    let second = load(secondary)?;
     if first.bars.len() as u64 != primary_range.expected_bars
         || second.bars.len() as u64 != secondary_range.expected_bars
     {
