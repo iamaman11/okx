@@ -9,12 +9,14 @@ use okx_research::{
     ResearchArtifactStore, canonical_sha256,
     graph_signal::{CheckedGraphSignal, preflight_graph, preflight_graph_sources},
     strategy_registry::{
-        self, Bar, Costs, GraphOosPolicy, GraphOosResult, GraphReplaySpec, Mechanics, ReplayExecution,
-        ReplayResult,
+        self, Bar, Costs, GraphOosPolicy, GraphOosResult, GraphReplaySpec, Mechanics,
+        ReplayExecution, ReplayResult,
     },
 };
 use okx_research_protocol::{
-    analytics::{FundingMode, GraphBacktestInput, ResearchCosts, ResearchDataMode, ResearchRequest},
+    analytics::{
+        FundingMode, GraphBacktestInput, ResearchCosts, ResearchDataMode, ResearchRequest,
+    },
     named_graph::{NamedFunctionSnapshot, NamedGraphSignalSpec},
     research_ipc::ResearchSha256Ref,
     strategy_contract::{CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec},

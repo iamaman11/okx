@@ -170,7 +170,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             .unwrap_err(),
         "IDEMPOTENCY_CONFLICT"
     );
-    let manifest: Value = service.artifacts.read_evidence_json(&named_artifact).unwrap();
+    let manifest: Value = service
+        .artifacts
+        .read_evidence_json(&named_artifact)
+        .unwrap();
     let experiment_id = manifest["experiment_artifact"].as_str().unwrap();
     let inputs: Value = service.artifacts.read_evidence_json(experiment_id).unwrap();
     assert_eq!(inputs["named_graph_evidence"], json!(named_evidence));
@@ -204,7 +207,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert_eq!(replayed.result_sha256, named_result.result_sha256);
     let retained = reopened.jobs.get(job_id).unwrap();
     assert_eq!(retained.artifact.as_deref(), Some(named_artifact.as_str()));
-    let manifest: Value = reopened.artifacts.read_evidence_json(&named_artifact).unwrap();
+    let manifest: Value = reopened
+        .artifacts
+        .read_evidence_json(&named_artifact)
+        .unwrap();
     let proof = verify_export_manifest(&reopened.artifacts, &manifest).unwrap();
     assert_eq!(proof["semantic_reexecution_verified"], true);
     let mut tampered = evidence.clone();
