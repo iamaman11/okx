@@ -12,6 +12,7 @@ impl AnalyticsService {
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
         named: Option<named_graph::NamedGridJobInput>,
+        progress: Option<Arc<candidate_progress::Tracker>>,
     ) -> Result<String, String> {
         let ResearchRequest::GraphGrid {
             instruments,
@@ -101,11 +102,16 @@ impl AnalyticsService {
                     .as_str()
                     .ok_or("REPLAY_CURRENCY_MISSING")?
                     .to_owned();
-                let result = okx_research::graph_grid::run_graph_grid(
+                let result = okx_research::graph_grid::run_graph_grid_with_observer(
                     &bars,
                     &execution,
                     &admission,
                     &cancelled,
+                    &|value| {
+                        if let Some(tracker) = &progress {
+                            tracker.observe(0, value);
+                        }
+                    },
                 )?;
                 let mut grid_recipe = json!({
                         "schema":"okx.research.graph-grid-input/v2",

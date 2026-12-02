@@ -810,6 +810,9 @@ impl AnalyticsService {
                     instruments.len(),
                     variants.len(),
                 ))),
+                ResearchRequest::GraphGrid { variants, .. } => Some(Arc::new(
+                    candidate_progress::Tracker::new(1, variants.len()),
+                )),
                 _ => None,
             };
             if let Some(progress) = &progress {
@@ -886,7 +889,7 @@ impl AnalyticsService {
                             None => None,
                             _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
                         };
-                        return this.execute_graph_grid(request, cancel.clone(), named).await;
+                        return this.execute_graph_grid(request, cancel.clone(), named, progress.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
                         return this.execute_graph_grid_cost_stress(request, cancel.clone()).await;

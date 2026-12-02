@@ -13,7 +13,8 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CandidateProgress {
     pub phase: Phase,
-    /// A candidate completes only after training, holdout and doubled-fee replay.
+    /// A candidate completes after its three replay units: train/holdout/fee
+    /// sensitivity for Grid, or common train and both OOS ledgers for GraphGrid.
     pub completed_candidates: u64,
     pub total_candidates: u64,
     pub completed_work_units: u64,
@@ -28,7 +29,7 @@ impl CandidateProgress {
             && instruments.is_some_and(|n| {
                 (1..=8).contains(&n)
                     && self.total_candidates.is_multiple_of(n)
-                    && self.total_candidates / n <= 64
+                    && self.total_candidates / n <= if n == 1 { 100 } else { 64 }
             })
             && self.completed_candidates <= self.total_candidates
             && self.completed_work_units <= self.total_work_units

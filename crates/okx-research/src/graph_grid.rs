@@ -446,6 +446,7 @@ fn replay_graph_grid_common_train(
     common_train_start: usize,
     split: usize,
     cancel: &impl Fn() -> bool,
+    observe: &impl Fn(u64),
 ) -> Result<(String, Vec<GraphGridTrainCandidate>), String> {
     if split > bars.len() || split < common_train_start.saturating_add(2) {
         return Err("graph_grid:INSUFFICIENT_COMMON_TRAIN_BARS".into());
@@ -490,6 +491,7 @@ fn replay_graph_grid_common_train(
             eligible: meaningful_window && replay.summary.trades > 0,
             rank: None,
         });
+        observe(candidates.len() as u64);
     }
     rank_graph_grid_train(&mut candidates);
     Ok((
@@ -506,6 +508,16 @@ pub fn select_graph_grid_train(
     execution: &ReplayExecution,
     admission: &GraphGridAdmission,
     cancel: &impl Fn() -> bool,
+) -> Result<GraphGridTrainSelection, String> {
+    select_graph_grid_train_observed(bars, execution, admission, cancel, &|_| {})
+}
+
+fn select_graph_grid_train_observed(
+    bars: &[Bar],
+    execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    cancel: &impl Fn() -> bool,
+    observe: &impl Fn(u64),
 ) -> Result<GraphGridTrainSelection, String> {
     if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
         return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
@@ -527,6 +539,7 @@ pub fn select_graph_grid_train(
         common_train_start,
         split,
         cancel,
+        observe,
     )?;
     let meaningful_window = split - common_train_start >= MIN_GRAPH_GRID_SELECTION_TRAIN_BARS;
     let selected_variant_id = candidates
@@ -691,6 +704,7 @@ pub fn run_graph_grid_cost_stress(
             baseline.common_train_start,
             baseline.split_index,
             cancel,
+            &|_| {},
         )?;
         if train_dataset_hash != baseline.train_dataset_hash {
             return Err("graph_grid.cost_stress:TRAIN_DATASET_HASH_MISMATCH".into());
@@ -1063,10 +1077,31 @@ pub fn run_graph_grid(
     admission: &GraphGridAdmission,
     cancel: &impl Fn() -> bool,
 ) -> Result<GraphGridResult, String> {
-    if u64::try_from(bars.len()).ok() != Some(admission.declared_bars) {
-        return Err("graph_grid:DECLARED_BARS_MISMATCH".into());
-    }
-    let selection = select_graph_grid_train(bars, execution, admission, cancel)?;
+    run_graph_grid_with_observer(bars, execution, admission, cancel, &|_| {})
+}
+
+/// Same calculation and result identities; report only completed native work.
+/// Each candidate uses one common-train replay and two OOS ledger replays.
+/// Freezing the train-only ranking is one additional batch work unit.
+pub fn run_graph_grid_with_observer(
+    bars: &[Bar],
+    execution: &ReplayExecution,
+    admission: &GraphGridAdmission,
+    cancel: &impl Fn() -> bool,
+    observe: &impl Fn(strategy_registry::GridProgress),
+) -> Result<GraphGridResult, String> {
+    let count = admission.candidates.len() as u64;
+    let selection =
+        select_graph_grid_train_observed(bars, execution, admission, cancel, &|work| {
+            observe(strategy_registry::GridProgress {
+                completed_work_units: work,
+                completed_candidates: 0,
+            });
+        })?;
+    observe(strategy_registry::GridProgress {
+        completed_work_units: count + 1,
+        completed_candidates: 0,
+    });
     let mut results = Vec::with_capacity(admission.candidates.len());
     for candidate in admission.candidates() {
         if cancel() {
@@ -1089,6 +1124,11 @@ pub fn run_graph_grid(
             graph: candidate.graph.clone(),
             warmup: candidate.warmup_bars,
             oos: replay,
+        });
+        let completed = results.len() as u64;
+        observe(strategy_registry::GridProgress {
+            completed_work_units: count + 1 + 2 * completed,
+            completed_candidates: completed,
         });
     }
     Ok(GraphGridResult {

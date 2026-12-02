@@ -188,6 +188,14 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
         .unwrap();
     let job_id = job["id"].as_str().unwrap();
     let artifact = complete_job(&service, job_id).await;
+    let completed = service.jobs.get(job_id).unwrap();
+    assert_eq!(completed.progress, 100);
+    let progress = completed.candidate_progress.unwrap();
+    assert_eq!(progress.phase, candidate_progress::Phase::Publishing);
+    assert_eq!(progress.completed_candidates, 2);
+    assert_eq!(progress.total_candidates, 2);
+    assert_eq!(progress.completed_work_units, 7);
+    assert_eq!(progress.total_work_units, 7);
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
     let selection =
         graph_grid_selection::verify_grid_train_selection(&service.artifacts, &root).unwrap();
@@ -243,13 +251,9 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
         .unwrap();
     let execution: replay::ReplayExecution =
         serde_json::from_value(input["execution"].clone()).unwrap();
-    let original = okx_research::graph_grid::run_graph_grid(
-        &pinned.bars,
-        &execution,
-        &admission,
-        &|| false,
-    )
-    .unwrap();
+    let original =
+        okx_research::graph_grid::run_graph_grid(&pinned.bars, &execution, &admission, &|| false)
+            .unwrap();
     assert_eq!(
         json!(original.selection.selected_variant_id),
         selection["selected"]["variant_id"]
