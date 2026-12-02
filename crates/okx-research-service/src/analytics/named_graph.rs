@@ -171,8 +171,8 @@ fn prepare_backtest(
     if !(1..=1_000_000).contains(&total_bars) {
         return Err("NAMED_GRAPH_BACKTEST_BAR_LIMIT".into());
     }
-    let compiled = compile_named_graph(graph, snapshot, total_bars)
-        .map_err(CompileFailure::detail)?;
+    let compiled =
+        compile_named_graph(graph, snapshot, total_bars).map_err(CompileFailure::detail)?;
     let warmup = preflight_graph(&compiled.expanded, total_bars)?;
     let policy = strategy_registry::graph_oos_policy(total_bars as usize, warmup)?;
     // The usual historical job admission budgets the train prefix plus the
