@@ -235,6 +235,7 @@ impl AnalyticsService {
             // verified artifact identity; never let a caller supply an
             // unrelated leaf or silently choose from a multi-asset batch.
             let root: Value = read_verified_result(&self.artifacts, root_id)?;
+            super::result::require_named_lineage(&self.artifacts, &job, &root)?;
             let manifest: Value = if root["kind"] == "graph_grid" {
                 // Grid variants are independently published replay artifacts.
                 // Authorize their IDs through the owning job's immutable

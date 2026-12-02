@@ -193,13 +193,23 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     let artifact = complete_job(&service, job_id).await;
     let completed = service.jobs.get(job_id).unwrap();
     assert_eq!(completed.progress, 100);
-    let progress = completed.candidate_progress.unwrap();
+    let progress = completed.candidate_progress.clone().unwrap();
     assert_eq!(progress.phase, candidate_progress::Phase::Publishing);
     assert_eq!(progress.completed_candidates, 2);
     assert_eq!(progress.total_candidates, 2);
     assert_eq!(progress.completed_work_units, 7);
     assert_eq!(progress.total_work_units, 7);
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+    result::require_named_lineage(&service.artifacts, &completed, &root).unwrap();
+    let input_id = root["experiment_artifact"].as_str().unwrap();
+    let mut input: Value = service.artifacts.read_evidence_json(input_id).unwrap();
+    input.as_object_mut().unwrap().remove("named_grid_recipe");
+    let mut forged = root.clone();
+    forged["experiment_artifact"] = json!(service.artifacts.publish_evidence(&input).unwrap().0);
+    assert_eq!(
+        result::require_named_lineage(&service.artifacts, &completed, &forged).unwrap_err(),
+        "NAMED_HISTORICAL_LINEAGE_MISSING"
+    );
     let selection =
         graph_grid_selection::verify_grid_train_selection(&service.artifacts, &root).unwrap();
     assert!(selection["selected"]["variant_id"].is_string());

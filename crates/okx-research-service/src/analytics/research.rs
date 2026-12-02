@@ -834,10 +834,21 @@ impl AnalyticsService {
         let key =
             okx_research_protocol::research_ipc::IdempotencyKey::new(key).map_err(str::to_owned)?;
         let runner = RunnerGuard::new(self.runners.clone());
-        let (job, new, cancel) = self
-            .jobs
-            .enqueue_semantic_async(key, hash.clone(), semantic_hash)
-            .await?;
+        use jobs::{NamedHistoricalKind as Kind, NamedHistoricalLineage as Lineage};
+        let lineage = match &named {
+            Some(NamedHistoricalJob::Backtest(input)) =>
+                Some(Lineage::new(Kind::GraphBacktest, &input.request)?),
+            Some(NamedHistoricalJob::Grid(input)) =>
+                Some(Lineage::new(Kind::GraphGrid, &input.request)?),
+            Some(NamedHistoricalJob::Portfolio(input)) =>
+                Some(Lineage::new(Kind::PortfolioBacktest, &input.request)?),
+            None => None,
+        };
+        let (job, new, cancel) = if lineage.is_some() {
+            self.jobs.enqueue_semantic_with_lineage_async(key, hash.clone(), semantic_hash, lineage).await?
+        } else {
+            self.jobs.enqueue_semantic_async(key, hash.clone(), semantic_hash).await?
+        };
         let hash = job.id.clone();
         tracing::info!(job_id = %hash, stage = "admission", state = if new { "queued" } else { "replayed" }, "research job admission");
         if !new {

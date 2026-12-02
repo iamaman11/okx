@@ -641,6 +641,66 @@ fn verify_export_pages(
     })))
 }
 
+/// The catalog, not the result producer, says whether an authored recipe is
+/// mandatory. A new valid SHA alone cannot silently downgrade a named job
+/// into a legacy flat experiment or substitute an equivalent named recipe.
+pub(super) fn require_named_lineage(
+    store: &ResearchArtifactStore,
+    job: &jobs::Job,
+    root: &Value,
+) -> Result<(), String> {
+    use jobs::NamedHistoricalKind as Kind;
+    use okx_research_protocol::named_historical::{
+        PinnedNamedGraphBacktestSpec, PinnedNamedGraphGridSpec, PinnedNamedPortfolioSpec,
+    };
+    let Some(lineage) = &job.named_lineage else {
+        return Ok(());
+    };
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    match lineage.kind {
+        Kind::GraphBacktest | Kind::GraphGrid => {
+            let input: Value = read_verified_result(
+                store, root["experiment_artifact"].as_str().ok_or_else(missing)?,
+            )?;
+            if lineage.kind == Kind::GraphGrid {
+                if root["kind"] != "graph_grid"
+                    || input["schema"] != "okx.research.graph-grid-input/v2"
+                {
+                    return Err(missing());
+                }
+                let recipe: PinnedNamedGraphGridSpec = serde_json::from_value(
+                    input["named_grid_recipe"].clone(),
+                ).map_err(|_| missing())?;
+                lineage.verify(&recipe)
+            } else {
+                if !root["graph_oos"].is_object()
+                    || input["schema"] != "okx.research.experiment-inputs/v1"
+                    || input["named_graph_evidence"]["schema"] !=
+                        super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA
+                {
+                    return Err(missing());
+                }
+                let recipe: PinnedNamedGraphBacktestSpec = serde_json::from_value(
+                    input["named_graph_evidence"]["request"].clone(),
+                ).map_err(|_| missing())?;
+                lineage.verify(&recipe)
+            }
+        }
+        Kind::PortfolioBacktest => {
+            if root["kind"] != "portfolio_backtest"
+                || root["named_portfolio_evidence"]["schema"] !=
+                    "okx.research.pinned-named-portfolio/v1"
+            {
+                return Err(missing());
+            }
+            let recipe: PinnedNamedPortfolioSpec = serde_json::from_value(
+                root["named_portfolio_evidence"]["request"].clone(),
+            ).map_err(|_| missing())?;
+            lineage.verify(&recipe)
+        }
+    }
+}
+
 pub(super) fn verify_export_manifest(
     store: &ResearchArtifactStore,
     manifest: &Value,
@@ -1079,6 +1139,7 @@ impl AnalyticsService {
             || current.error != prepared.job.error
             || current.expires_at_ms != prepared.job.expires_at_ms
             || current.pinned != prepared.job.pinned
+            || current.named_lineage != prepared.job.named_lineage
         {
             return Err("RESULT_NOT_READY".into());
         }
@@ -1134,7 +1195,7 @@ impl AnalyticsService {
         if j.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION") {
             return Err("RESULT_EXPIRED".into());
         }
-        let artifact = j.artifact.ok_or("RESULT_NOT_READY")?;
+        let artifact = j.artifact.clone().ok_or("RESULT_NOT_READY")?;
         // A batch where every instrument failed retains its immutable
         // diagnostic root. Only its top-level summary/export can be read:
         // failed jobs do not acquire a tradable or re-playable result.
@@ -1191,6 +1252,7 @@ impl AnalyticsService {
                 (leaf_artifact, value, None)
             }
         };
+        require_named_lineage(&self.artifacts, &j, &value)?;
         if cursor
             .as_deref()
             .is_some_and(|token| token.starts_with("case:"))

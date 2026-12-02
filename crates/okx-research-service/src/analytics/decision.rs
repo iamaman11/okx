@@ -77,6 +77,7 @@ impl AnalyticsService {
                 jobs::Jobs::require_decision_result(&job)?;
                 let root_id = job.artifact.as_deref().ok_or("RESULT_NOT_READY")?;
                 let root: Value = read_verified_result(&self.artifacts, root_id)?;
+                super::result::require_named_lineage(&self.artifacts, &job, &root)?;
                 let selected = if root["kind"] == "graph_grid" {
                     // A GraphGrid decision selects one immutable candidate,
                     // but the SQL CAS always pins the owning ROOT job. No
@@ -258,6 +259,7 @@ impl AnalyticsService {
     fn decision_provenance(&self, job: &jobs::Job) -> Result<String, String> {
         let artifact = job.artifact.as_deref().ok_or("RESULT_NOT_READY")?;
         let manifest: Value = read_verified_result(&self.artifacts, artifact)?;
+        super::result::require_named_lineage(&self.artifacts, job, &manifest)?;
         let experiment = manifest
             .get("experiment_artifact")
             .and_then(Value::as_str)

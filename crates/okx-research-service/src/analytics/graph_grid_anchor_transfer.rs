@@ -58,6 +58,7 @@ impl AnalyticsService {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
         let root: Value = result::read_verified_result(&self.artifacts, &reference.result_id)?;
+        result::require_named_lineage(&self.artifacts, &job, &root)?;
         if root["schema"] != SOURCE_SCHEMA
             || root["kind"] != "graph_grid"
             || root["trading_authority"] != false
@@ -430,6 +431,7 @@ pub(super) fn project(
                 }
                 let source: Value =
                     result::read_verified_result(&service.artifacts, &reference.result_id)?;
+                result::require_named_lineage(&service.artifacts, &job, &source)?;
                 if source["schema"] != SOURCE_SCHEMA
                     || source["kind"] != "graph_grid"
                     || source["trading_authority"] != false

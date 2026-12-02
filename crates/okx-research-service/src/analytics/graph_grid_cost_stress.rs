@@ -117,6 +117,7 @@ fn verify_archived_stress_source(
         return Err("GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
     }
     let grid: Value = result::read_verified_result(&service.artifacts, &source.result_id)?;
+    result::require_named_lineage(&service.artifacts, &job, &grid)?;
     if grid["schema"] != SOURCE_SCHEMA
         || grid["kind"] != "graph_grid"
         || grid["trading_authority"] != false
@@ -157,6 +158,7 @@ impl AnalyticsService {
             return Err("GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
         let root: Value = result::read_verified_result(&self.artifacts, &source.result_id)?;
+        result::require_named_lineage(&self.artifacts, &job, &root)?;
         if root["schema"] != SOURCE_SCHEMA
             || root["kind"] != "graph_grid"
             || root["trading_authority"] != false

@@ -269,6 +269,20 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     let id = job["id"].as_str().unwrap();
     let artifact = completed_job(&service, id).await;
     let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+    let catalog = service.jobs.get(id).unwrap();
+    result::require_named_lineage(&service.artifacts, &catalog, &manifest).unwrap();
+    let mut missing = manifest.clone();
+    missing.as_object_mut().unwrap().remove("named_portfolio_evidence");
+    assert_eq!(
+        result::require_named_lineage(&service.artifacts, &catalog, &missing).unwrap_err(),
+        "NAMED_HISTORICAL_LINEAGE_MISSING"
+    );
+    let mut changed_recipe = manifest.clone();
+    changed_recipe["named_portfolio_evidence"]["request"]["primary_weights"]["on_true_bps"] = json!(3500);
+    assert_eq!(
+        result::require_named_lineage(&service.artifacts, &catalog, &changed_recipe).unwrap_err(),
+        "NAMED_HISTORICAL_RECIPE_MISMATCH"
+    );
     let evidence = &manifest["named_portfolio_evidence"];
     assert_eq!(evidence["request"], json!(recipe));
     assert_ne!(
