@@ -82,8 +82,9 @@ const capturedGraphSignalRequest=object({
 const evaluateCapturedGraphSignal=action(EVALUATE_CAPTURED_GRAPH_SIGNAL,capturedGraphSignalRequest.properties);
 // A native-grid predicate cannot silently turn an unavailable higher-timeframe
 // observation into false or into a target position. Its exact output is 0/1/null.
-const causalStep={...compositionStep,properties:{...compositionStep.properties,
- op:choice(...compositionStep.properties.op.enum.filter((op:string)=>op!=='forward_return_label'))}};
+const causalStep=object({...compositionStep.properties,
+ op:choice(...compositionStep.properties.op.enum.filter((op:string)=>op!=='forward_return_label'))},
+ compositionStep.required);
 const causalComposition={...composition,properties:{...composition.properties,
  steps:{...composition.properties.steps,items:causalStep}}};
 export const EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL='evaluate_captured_named_graph_signal';

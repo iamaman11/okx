@@ -3,8 +3,10 @@ import {isGovernanceReason} from './account_governance_reasons.js';
 import {validAccount,validGovernance,type Account} from './account_governance.js';
 import {CAPTURED_GRAPH_NATIVE_WORK_MS,CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
 import type {OAuthResourceContext} from '@cloudflare/workers-oauth-provider';
+import toolPagination from './tools.pagination.json' with {type:'json'};
 const NORMAL_RESULT_BYTES=12_288;
 const RESEARCH_OWNER = {target_owner:'research'} as const;
+const toolPageCursors=toolPagination.pages.slice(1).map((_,index)=>`${toolPagination.cursorPrefix}${index+2}`);
 // OAuthProvider types apiHandler as the platform ExecutionContext while it
 // injects an OAuthResourceContext.auth at runtime. Optional platform methods
 // allow direct scope-only negative fixtures; authorization still fails closed.
@@ -737,7 +739,7 @@ function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
    const detail=data.detail;
    const validDetail=typeof detail==='string'&&detail.length<=1024&&
      /^[a-zA-Z0-9_:.\[\]@/=, ()-]+$/.test(detail)&&
-     /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:[A-Z][A-Z_0-9]*(?::|$))/.test(detail);
+     /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:(?:REQUIRED_0\.\.10000|[A-Z][A-Z_0-9]*)(?::|$))/.test(detail);
    return (exactKeys(data,['reason'])||(exactKeys(data,['reason','detail'])&&validDetail))&&
     typeof data.reason==='string'&&reasons.includes(data.reason)
      ?outcome.kind:null;
@@ -836,22 +838,20 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
   // Fixed, stateless catalog pages keep every strict input schema below the
   // existing 24 KiB response budget. Cursors are opaque and versioned; an
   // unknown or retired cursor is rejected so clients can restart the listing.
-  const secondCursor='v2:p2',thirdCursor='v2:p3';
   const params=rpc.params;
   if(params!==undefined&&(!isObject(params)||
     Object.keys(params).some(key=>key!=='cursor')||
-    ('cursor'in params&&params.cursor!==secondCursor&&params.cursor!==thirdCursor)))
+    ('cursor'in params&&(typeof params.cursor!=='string'||!toolPageCursors.includes(params.cursor)))))
    return jsonRpcError(id,-32602,'invalid tools/list cursor');
   const cursor=isObject(params)?params.cursor:undefined;
-  const page=cursor===secondCursor?2:cursor===thirdCursor?3:1;
+  const page=typeof cursor==='string'?toolPageCursors.indexOf(cursor)+1:0;
+  const names=toolPagination.pages[page];
   const tools=PUBLIC_TOOLS.filter(tool=>{
    const name=publishedToolName(tool);
-   if(page===1)return name==='accounts'||name==='strategies'||name==='market';
-   if(page===2)return name==='research';
-   return name==='portfolio'||name==='diagnostics'||name?.startsWith('trade.')===true;
+   return name!==null&&names.includes(name);
   });
-  return jsonRpc(id,page===1?{tools,nextCursor:secondCursor}:
-    page===2?{tools,nextCursor:thirdCursor}:{tools});
+  const nextCursor=toolPageCursors[page];
+  return jsonRpc(id,nextCursor===undefined?{tools}:{tools,nextCursor});
  }
  if(rpc.method!=='tools/call')return jsonRpcError(id,-32601,'method not found');
  if(!isObject(rpc.params))return invalidCall(id,{reason_code:'INVALID_TOOL_CALL_PARAMS',

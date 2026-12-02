@@ -10,8 +10,9 @@ FORBIDDEN = re.compile(r'\b(?:DurableExecutionLedger|ExecutionLedgerStore|Execut
 # A per-action trading interface makes read-only and consequential
 # financial operations independently inspectable by the MCP host.
 TRADE_ACTIONS = ('preview','execute','status','cancel','close','capabilities','preflight')
-CORE_TOOLS = {'accounts','strategies','market','research','portfolio','diagnostics'}
-TOOLS = CORE_TOOLS | {'trade.' + action for action in TRADE_ACTIONS}
+TOOL_ORDER = ('accounts', 'strategies', 'market', 'research', 'portfolio', 'diagnostics',
+              *('trade.' + action for action in TRADE_ACTIONS))
+TOOLS = set(TOOL_ORDER)
 READ_TRADE = {'preview','status','capabilities','preflight'}
 WRITE_TRADE = {'execute','cancel','close'}
 def check_source(text):
@@ -47,6 +48,29 @@ def closed_strategy_union(schema):
         all(action(branch) or mutation_group(branch) for branch in schema['oneOf'])
     )
 
+def check_tool_pages(tools, pagination, expected_names=TOOL_ORDER):
+    if (not isinstance(pagination, dict) or set(pagination) != {'cursorPrefix', 'pages'}
+            or pagination['cursorPrefix'] != 'v2:p'):
+        return ['tools/list cursor contract missing from pagination manifest']
+    pages = pagination['pages']
+    if (not isinstance(pages, list) or len(pages) != 3
+            or not all(isinstance(page, list) and page for page in pages)
+            or [name for page in pages for name in page] != list(expected_names)):
+        return ['tools/list pagination lost, reordered, or duplicated a public tool']
+    catalog = {tool['name']: tool for tool in tools}
+    if set(catalog) != set(expected_names) or len(tools) != len(expected_names):
+        return ['tools/list pagination does not match the public catalog']
+    errors = []
+    for index, names in enumerate(pages, 1):
+        page = {'tools': [catalog[name] for name in names]}
+        if index < len(pages):
+            page['nextCursor'] = f"{pagination['cursorPrefix']}{index + 1}"
+        response = {'jsonrpc': '2.0', 'id': 1, 'result': page}
+        if len(json.dumps(response, ensure_ascii=False, separators=(',', ':')).encode()) > 24576 - 512:
+            errors.append(f'tools/list page {index} exceeds 24 KiB minus 512-byte reserve')
+    return errors
+
+
 def check(root):
     errors=[]
     for base in ['crates/okx-trading-engine/src','crates/okx-trade-execution/src','crates/okx-ipc-contracts/src','crates/okx-host-controller/src','cloudflare/okx-mcp/src']:
@@ -57,35 +81,10 @@ def check(root):
     tools=schema['tools']
     if {t['name'] for t in tools}!=TOOLS or len(tools)!=len(TOOLS):
         errors.append('public tool set must expose six core tools and seven explicit trade operations')
-    # MCP tools/list is standard cursor-paginated. Check actual page envelopes,
-    # not an artificial all-tools response which this server never emits.
-    # The complete allowlist is still checked above; no schema is truncated.
-    first_names=('accounts','strategies','market')
-    second_names=('research',)
-    third_names=('portfolio','diagnostics')
-    first=[t for t in tools if t['name'] in first_names]
-    second=[t for t in tools if t['name'] in second_names]
-    third=[t for t in tools if t['name'] in third_names or t['name'].startswith('trade.')]
-    pages=[{'tools':first,'nextCursor':'v2:p2'},
-           {'tools':second,'nextCursor':'v2:p3'},
-           {'tools':third}]
-    if ([t['name'] for t in first]!=list(first_names) or
-        [t['name'] for t in second]!=list(second_names) or
-        [t['name'] for t in third]!=[*third_names,*('trade.'+action for action in TRADE_ACTIONS)]):
-        errors.append('tools/list pagination lost, reordered, or duplicated a public tool')
-    for page in pages:
-        response={'jsonrpc':'2.0','id':1,'result':page}
-        if len(json.dumps(response,ensure_ascii=False,separators=(',',':')).encode())>24576-512:
-            errors.append('tools/list page exceeds 24 KiB minus 512-byte reserve')
-    mcp_source=(root/'cloudflare/okx-mcp/src/mcp.ts').read_text(encoding='utf-8-sig')
-    if (not all(token in mcp_source for token in (
-        "secondCursor='v2:p2'", "thirdCursor='v2:p3'",
-        'nextCursor:secondCursor', 'nextCursor:thirdCursor',
-        "name==='accounts'", "name==='strategies'", "name==='market'",
-        "name==='research'", "name==='portfolio'", "name==='diagnostics'",
-        "name.startsWith('trade.')")) or
-        'okx.mcp.tools.v1:trade' in mcp_source):
-        errors.append('tools/list cursor contract missing from actual transport')
+    # The live Worker consumes the same manifest. Its transport tests exercise
+    # actual cursors and full envelopes while this guard checks the catalog.
+    pagination = json.loads((root/'cloudflare/okx-mcp/src/tools.pagination.json').read_text(encoding='utf-8'))
+    errors.extend(check_tool_pages(tools, pagination))
     for tool in tools:
         name=tool['name']
         ann=tool.get('annotations',{})
@@ -170,6 +169,25 @@ if __name__=='__main__':
                  'required': ['idempotency_key', 'instance_id'], 'oneOf': strict['oneOf']}
         assert closed_strategy_union({**strict, 'oneOf': [group]})
         assert not closed_strategy_union({**strict, 'oneOf': [{**group, 'required': ['instance_id']}]})
+        test_names = ('accounts', 'research', 'portfolio', 'trade.preview')
+        tools = [{'name': name} for name in test_names]
+        pagination = {'cursorPrefix': 'v2:p', 'pages': [['accounts'], ['research'], ['portfolio', 'trade.preview']]}
+        assert not check_tool_pages(tools, pagination, test_names)
+        assert check_tool_pages(tools, {**pagination, 'cursorPrefix': 'legacy:'}, test_names)
+        assert check_tool_pages(tools[:-1], pagination, test_names)
+        for invalid_pages in (
+            [['accounts'], ['research']],
+            [['accounts'], ['research'], []],
+            [['accounts'], ['research'], ['portfolio']],
+            [['accounts'], ['research', 'research'], ['portfolio', 'trade.preview']],
+            [['accounts'], ['research'], ['trade.preview', 'portfolio']],
+            [['accounts'], ['unknown'], ['portfolio', 'trade.preview']],
+        ):
+            assert check_tool_pages(tools, {**pagination, 'pages': invalid_pages}, test_names)
+        oversized = [tools[0], {**tools[1], 'description': '€' * 8192}, *tools[2:]]
+        assert check_tool_pages(oversized, pagination, test_names) == [
+            'tools/list page 2 exceeds 24 KiB minus 512-byte reserve',
+        ]
         print('PRODUCT_CONTRACT_SELF_TEST=PASS');sys.exit(0)
     errors=check(ROOT)
     for error in errors:print(error,file=sys.stderr)

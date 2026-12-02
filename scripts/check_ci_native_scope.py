@@ -26,6 +26,11 @@ _RESEARCH_DIRS = (
 _RESEARCH_PROTECTED_SOURCES = (
     "crates/okx-research-protocol/", "crates/okx-research-domain/",
 )
+# This reviewed module is declared by the Research protocol crate's lib.rs.
+# Its addition may request closure proof, but is never statically Research-only.
+_REVIEWED_RESEARCH_SOURCE_ADDITIONS = {
+    "crates/okx-research-protocol/src/named_graph.rs",
+}
 _ENGINE_DIRS = ("crates/okx-trading-engine/", "crates/okx-trade-execution/")
 _CLOUDFLARE_DIR = "cloudflare/okx-mcp/"
 _HOST_CONTROL_TEST = "crates/okx-host-controller/tests/"
@@ -301,7 +306,7 @@ def dependency_candidate(pages):
     """Tentative owner only; NEVER authorizes skipping Native by itself.
 
     The resolved Windows Cargo closure must separately prove this candidate.
-    A missing manifest, changed CI/build script, or mixed owner is full.
+    A changed CI/build script or mixed owner is full.
     """
     files = verified_entries(pages)
     if files is None:
@@ -313,8 +318,15 @@ def dependency_candidate(pages):
                  if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS]
     protected_sources = [entry["filename"] for entry in files
                          if _research_protected_source(entry["filename"])]
-    if (not manifests and not protected_sources) or any(
-        entry["status"] != "modified" for entry in files
+    if not manifests and not protected_sources:
+        return "none"
+    if any(
+        entry["status"] != "modified"
+        and not (
+            entry["status"] == "added"
+            and entry["filename"] in _REVIEWED_RESEARCH_SOURCE_ADDITIONS
+        )
+        for entry in files
         if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS | {"Cargo.lock"}
         or _research_protected_source(entry["filename"])
     ):
@@ -632,6 +644,7 @@ def _self_test() -> None:
         files(".github/workflows/ci.yml"),
         files("scripts/prepare-research-release.ps1"),
         files("scripts/check_ci_native_scope.py"),
+        files("scripts/check_product_contract.py"),
         files("docs/a.yml"), files("crates/okx-trading-engine/src/readme.md"),
         files("docs/../crates/okx-trading-engine/README.md"), files("docs//a.md"),
         files("cloudflare/okx-mcp/../okx-trading-engine/src/a.ts"),
@@ -696,6 +709,29 @@ def _self_test() -> None:
                          "status": "removed"}]]
         assert classify(cross_owner) == "full"
         assert dependency_candidate(cross_owner) == "none"
+    named_graph = [{"filename": "crates/okx-research-protocol/src/named_graph.rs", "status": "added"}]
+    pagination = {"filename": "cloudflare/okx-mcp/src/tools.pagination.json", "status": "modified"}
+    assert classify([[pagination]]) == "cloudflare"
+    assert edge_changed([[pagination]])
+    plan = github_plan([named_graph + [pagination]], allow_dependency_candidate=True)
+    assert plan["scope"] == "full"
+    assert plan["manifest_candidate"] == "research"
+    assert plan["edge_changed"] == "true"
+    assert github_plan([named_graph], allow_dependency_candidate=False)["manifest_candidate"] == "none"
+    assert dependency_candidate([[{**named_graph[0], "status": "removed"}]]) == "none"
+    assert dependency_candidate([[{
+        **named_graph[0], "previous_filename": "crates/okx-trading-engine/src/research_client.rs",
+    }]]) == "none"
+    for path in (
+        "scripts/check_product_contract.py",
+        "scripts/check_ci_native_scope.py",
+        "scripts/ci-cargo-closure-proof.cjs",
+        "scripts/unknown_checker.py",
+        "crates/okx-ipc-contracts/src/lib.rs",
+    ):
+        changed = [named_graph + [pagination, {"filename": path, "status": "modified"}]]
+        assert classify(changed) == "full"
+        assert dependency_candidate(changed) == "none"
     for selection in (
         files("Cargo.lock"), files("Cargo.toml", "crates/okx-research-service/Cargo.toml"),
         files("crates/okx-ipc-contracts/Cargo.toml", "Cargo.lock"),

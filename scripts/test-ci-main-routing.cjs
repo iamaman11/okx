@@ -52,7 +52,7 @@ function checkResearchRuntimePolicyPlan() {
         input: JSON.stringify(entries),
         encoding: 'utf8',
       });
-      return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => {
+      return Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split(/\r?\n/).map(line => {
         const index = line.indexOf('=');
         assert.ok(index > 0, 'INVALID_GITHUB_POLICY_PLAN_OUTPUT');
         return [line.slice(0, index), line.slice(index + 1)];

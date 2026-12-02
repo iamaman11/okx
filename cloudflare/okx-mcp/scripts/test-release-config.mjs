@@ -17,7 +17,7 @@ assert.deepEqual(canonical.observability, {
   logs: { enabled: true, head_sampling_rate: 0.1 },
   traces: { enabled: true, head_sampling_rate: 0.01 },
 }, 'Workers Logs and sampled Traces must be explicitly configured');
-const deployWorkflow = readFileSync('../../.github/workflows/cloudflare-mcp-deploy.yml', 'utf8');
+const deployWorkflow = readFileSync('../../.github/workflows/cloudflare-mcp-deploy.yml', 'utf8').replaceAll('\r\n', '\n');
 function section(start, end) {
   const from = deployWorkflow.indexOf(start);
   const to = deployWorkflow.indexOf(end, from + start.length);

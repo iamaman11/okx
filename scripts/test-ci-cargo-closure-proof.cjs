@@ -2,11 +2,12 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {verify} = require('./ci-cargo-closure-proof.cjs');
 
-const root = '/tmp/ci-head';
-const base = '/tmp/ci-base';
+const root = path.join(os.tmpdir(), 'ci-head');
+const base = path.join(os.tmpdir(), 'ci-base');
 const owners = ['okx-trading-engine', 'okx-trade-execution', 'okx-host-controller',
   'okx-host-launcher', 'okx-host-protocol', 'okx-bridge-mcp', 'okx-research-service', 'okx-research', 'okx-strategy-core',
   'okx-ipc-contracts', 'okx-research-protocol', 'okx-research-domain'];
@@ -34,9 +35,9 @@ function metadata(workspaceRoot = root) {
         src_path: path.join(workspaceRoot, 'crates', name, 'src', 'lib.rs')}]})),
     ...externalNames.map(name => ({id: external(name), name, version: '1.0.0',
       source: 'registry+https://github.com/rust-lang/crates.io-index',
-      checksum: name.repeat(4), manifest_path: `/tmp/registry/${name}/Cargo.toml`,
+      checksum: name.repeat(4), manifest_path: path.join(os.tmpdir(), 'registry', name, 'Cargo.toml'),
       features: {}, targets: [{name, kind: ['lib'], crate_types: ['lib'],
-        src_path: `/tmp/registry/${name}/src/lib.rs`}]})),
+        src_path: path.join(os.tmpdir(), 'registry', name, 'src', 'lib.rs')}]})),
   ];
   return {workspace_root: workspaceRoot, workspace_members: owners,
     packages, resolve: {nodes: packages.map(pkg => ({id: pkg.id,
@@ -46,6 +47,9 @@ function metadata(workspaceRoot = root) {
 const files = (...names) => [names.map(filename => ({filename, status: 'modified'}))];
 const research = files('crates/okx-research-service/Cargo.toml', 'Cargo.lock');
 const host = files('crates/okx-host-controller/Cargo.toml', 'Cargo.lock');
+const addedNamedGraph = {filename: 'crates/okx-research-protocol/src/named_graph.rs', status: 'added'};
+const namedGraph = [[addedNamedGraph, ...files('crates/okx-research-protocol/src/lib.rs',
+  'cloudflare/okx-mcp/src/tools.pagination.json')[0]]];
 const head = metadata(), before = metadata(base);
 
 assert.equal(verify(before, head, research, 'research').protected_closures_identical, true);
@@ -55,6 +59,22 @@ assert.equal(verify(before, head, files('crates/okx-research-protocol/src/analyt
   'research').protected_closures_identical, true);
 assert.equal(verify(before, head, files('crates/okx-research-domain/src/numeric.rs'),
   'research').protected_closures_identical, true);
+assert.equal(verify(before, head, namedGraph, 'research').protected_closures_identical, true);
+for (const unsafePath of [
+  'scripts/check_product_contract.py',
+  'scripts/check_ci_native_scope.py',
+  'scripts/ci-cargo-closure-proof.cjs',
+  'scripts/unknown_checker.py',
+]) {
+  assert.throws(() => verify(before, head,
+    [[...namedGraph[0], {filename: unsafePath, status: 'modified'}]], 'research'),
+  /MIXED_OR_UNSAFE_CARGO_DIFF/);
+}
+assert.throws(() => verify(before, head, [[{...addedNamedGraph, status: 'removed'}]], 'research'),
+  /CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT/);
+assert.throws(() => verify(before, head, [[{...addedNamedGraph, status: 'modified',
+  previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]], 'research'),
+/CARGO_DIFF_NOT_VERIFIED/);
 // A filename-only list discards GH status and previous_filename provenance;
 // it must never stand in for the verified immutable compare API pages.
 assert.throws(() => verify(before, head,
@@ -193,6 +213,22 @@ for (const source of ['crates/okx-research-protocol/src/analytics.rs',
     /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED:okx-trading-engine/);
   assert.throws(() => verify(before, legacyHead, files(source), 'research'),
     /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED:okx-trading-engine/);
+}
+for (const [owner, kind] of [
+  ['okx-trading-engine', 'dev'],
+  ['okx-host-controller', 'build'],
+  ['okx-host-launcher', 'dev'],
+  ['okx-bridge-mcp', null],
+]) {
+  const protectedBase = structuredClone(before), protectedHead = structuredClone(head);
+  for (const graph of [protectedBase, protectedHead]) {
+    graph.resolve.nodes.find(node => node.id === owner)
+      .deps.push(edge('okx-research-protocol', kind));
+  }
+  assert.throws(() => verify(protectedBase, protectedHead, namedGraph, 'research'),
+    /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
+  assert.throws(() => verify(before, protectedHead, namedGraph, 'research'),
+    /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED/);
 }
 // Bridge also consumes the IPC contract and participates in Windows Host
 // regressions. An Engine-independent Research source cannot skip that consumer

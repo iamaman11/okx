@@ -39,6 +39,9 @@ const research = p => RESEARCH.has(p) || ['crates/okx-research/', 'crates/okx-an
   (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
 const protectedResearchSource = p => ['crates/okx-research-protocol/', 'crates/okx-research-domain/']
   .some(prefix => (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
+// Keep in sync with check_ci_native_scope.py. Reviewed additions only enter
+// the proof; the protected closure and changed-path checks still apply.
+const reviewedResearchSourceAdditions = new Set(['crates/okx-research-protocol/src/named_graph.rs']);
 const host = p => ['crates/okx-host-controller/src/', 'crates/okx-host-launcher/src/',
   'crates/okx-host-protocol/src/', 'crates/okx-host-controller/tests/',
   'crates/okx-host-launcher/tests/', 'crates/okx-host-protocol/tests/']
@@ -55,7 +58,9 @@ function candidateFiles(input, scope) {
   const manifests = scope === 'research' ? RESEARCH : HOST;
   const statuses = new Map(input.flat().map(entry => [entry.filename, entry.status]));
   if (files.some(file => (file === 'Cargo.lock' || manifests.has(file) ||
-      (scope === 'research' && protectedResearchSource(file))) && statuses.get(file) !== 'modified'))
+      (scope === 'research' && protectedResearchSource(file))) &&
+      statuses.get(file) !== 'modified' &&
+      !(scope === 'research' && reviewedResearchSourceAdditions.has(file) && statuses.get(file) === 'added')))
     throw Error('CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT');
   // Research wire/domain crates may enter a protected owner via future
   // dev/test edges, even if the current Engine build is decoupled. Their

@@ -1,0 +1,18 @@
+{
+  "cursorPrefix": "v2:p",
+  "pages": [
+    ["accounts", "strategies", "market"],
+    ["research"],
+    [
+      "portfolio",
+      "diagnostics",
+      "trade.preview",
+      "trade.execute",
+      "trade.status",
+      "trade.cancel",
+      "trade.close",
+      "trade.capabilities",
+      "trade.preflight"
+    ]
+  ]
+}

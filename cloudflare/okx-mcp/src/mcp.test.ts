@@ -1543,12 +1543,16 @@ for(const [args,quality,change] of [
 }
 captureNativePatch={quality:'DEGRADED'};
 const detail='named_series:UNKNOWN_FUNCTION:identity@8:path=reading@identity@8';
-captureReply={kind:'error',data:{reason:'invalid_graph',detail}};
-const namedError=(await callCapture(namedCaptureArgs)).result?.structuredContent;
-if(namedError?.status!=='failed'||namedError?.data?.data?.detail!==detail||
-   namedError.request_id!==captureDispatches.at(-1).request_id)
- throw Error('Named graph diagnostic lost its reason, call path or invocation');
-for(const badDetail of ['secret output','named_series:secret output',detail+'\n',detail.repeat(30)]){
+const quantileDetail='composition.steps[0].quantile_bps:REQUIRED_0..10000:path=signal@quantile@1/window';
+for(const validDetail of [detail,quantileDetail]){
+ captureReply={kind:'error',data:{reason:'invalid_graph',detail:validDetail}};
+ const namedError=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+ if(namedError?.status!=='failed'||namedError?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_EVALUATION_ERROR'||
+    namedError?.data?.data?.detail!==validDetail||namedError.request_id!==captureDispatches.at(-1).request_id)
+  throw Error('Named graph diagnostic lost its reason, call path or invocation');
+}
+for(const badDetail of ['secret output','named_series:secret output',detail+'\n',detail.repeat(30),
+ quantileDetail.replace('10000','10001')]){
  captureReply={kind:'error',data:{reason:'invalid_graph',detail:badDetail}};
  const result=(await callCapture(namedCaptureArgs)).result?.structuredContent;
  if(result?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||result.data!==null)
