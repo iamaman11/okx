@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const QUERY_PLAN_VERSION: &str = "okx.query-plan/448.1";
 pub const COMPOSITION_VERSION: &str = "okx.market.composition/v1";
 pub const MAX_COMPOSITION_WORK_UNITS: u64 = 64_000_000;
+pub(crate) const MAX_COMPOSITION_STEPS: usize = 32;
+pub(crate) const MAX_COMPOSITION_RESULTS: usize = 14;
 
 #[cfg(test)]
 mod t07_t10_projected_prefix_evaluation {
@@ -859,7 +861,7 @@ impl TryFrom<StoredCheckedComposition> for CheckedComposition {
     type Error = String;
 
     fn try_from(stored: StoredCheckedComposition) -> Result<Self, Self::Error> {
-        if stored.steps.is_empty() || stored.steps.len() > 32 {
+        if stored.steps.is_empty() || stored.steps.len() > MAX_COMPOSITION_STEPS {
             return Err("composition.checked:INVALID_STEP_COUNT".into());
         }
         let step_count = stored.steps.len() as u64;
@@ -1026,10 +1028,10 @@ impl CheckedComposition {
         if request.version != COMPOSITION_VERSION {
             return Err("composition.version:UNSUPPORTED".into());
         }
-        if request.steps.is_empty() || request.steps.len() > 32 {
+        if request.steps.is_empty() || request.steps.len() > MAX_COMPOSITION_STEPS {
             return Err("composition.steps:COUNT_LIMIT".into());
         }
-        if request.result_steps.is_empty() || request.result_steps.len() > 14 {
+        if request.result_steps.is_empty() || request.result_steps.len() > MAX_COMPOSITION_RESULTS {
             return Err("composition.result_steps:COUNT_LIMIT".into());
         }
         let cells = total_bars

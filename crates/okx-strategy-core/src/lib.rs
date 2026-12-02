@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod joint_series;
+pub mod named_series;
 pub mod operation_contract;
 pub mod operators;
 pub mod pair_lagged;
