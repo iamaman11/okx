@@ -1,16 +1,20 @@
 //! Shared Research-only compilation and native historical replay for named
 //! functions. All signal arithmetic and money accounting remain in the
 //! original compiler, causal stream and next-open replay owners.
-use super::pinned_dataset::{PinnedExpected, load_pinned_graph_dataset};
+use super::pinned_dataset::{
+    PinnedExpected, load_pinned_graph_dataset, verify_pinned_graph_dataset,
+};
 use okx_analysis::{query_plan::COMPOSITION_VERSION, time_series::ClosedRange};
 use okx_research::{
     ResearchArtifactStore, canonical_sha256,
     graph_signal::{CheckedGraphSignal, preflight_graph, preflight_graph_sources},
     strategy_registry::{
-        self, Bar, Costs, GraphOosPolicy, GraphReplaySpec, ReplayExecution, ReplayResult,
+        self, Bar, Costs, GraphOosPolicy, GraphOosResult, GraphReplaySpec, Mechanics, ReplayExecution,
+        ReplayResult,
     },
 };
 use okx_research_protocol::{
+    analytics::{FundingMode, GraphBacktestInput, ResearchCosts, ResearchDataMode, ResearchRequest},
     named_graph::{NamedFunctionSnapshot, NamedGraphSignalSpec},
     research_ipc::ResearchSha256Ref,
     strategy_contract::{CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec},
@@ -195,16 +199,7 @@ fn execute_prepared_backtest(
         execution: spec.execution.clone(),
     };
     let result = strategy_registry::graph_oos(bars, &replay_spec, cancel)?;
-    let result_hash = canonical_sha256(&(
-        "okx.research.named-graph-backtest-result/v1",
-        &compiled.fingerprint,
-        &spec.snapshot.content_sha256,
-        result.policy,
-        &result.train.hash,
-        &result.test.hash,
-    ))
-    .map_err(|_| "NAMED_GRAPH_BACKTEST_FINGERPRINT_FAILED")?;
-    let result_sha256 = ResearchSha256Ref::new(result_hash).map_err(str::to_owned)?;
+    let result_sha256 = named_result_hash(&compiled.fingerprint, &spec.snapshot, &result)?;
     Ok(NamedGraphBacktestResult {
         graph_sha256: compiled.fingerprint,
         definition_snapshot_sha256: spec.snapshot.content_sha256.clone(),
@@ -213,6 +208,23 @@ fn execute_prepared_backtest(
         test: result.test,
         result_sha256,
     })
+}
+
+fn named_result_hash(
+    graph_sha256: &ResearchSha256Ref,
+    snapshot: &NamedFunctionSnapshot,
+    result: &GraphOosResult,
+) -> Result<ResearchSha256Ref, String> {
+    let hash = canonical_sha256(&(
+        "okx.research.named-graph-backtest-result/v1",
+        graph_sha256,
+        &snapshot.content_sha256,
+        result.policy,
+        &result.train.hash,
+        &result.test.hash,
+    ))
+    .map_err(|_| "NAMED_GRAPH_BACKTEST_FINGERPRINT_FAILED")?;
+    ResearchSha256Ref::new(hash).map_err(str::to_owned)
 }
 
 /// Recompile the pinned authored input and reexecute both ledgers. A matching
@@ -271,16 +283,9 @@ impl PinnedNamedGraphBacktestEvidence {
     pub const SCHEMA: &'static str = "okx.research.pinned-named-graph-backtest/v1";
 }
 
-/// Validate the complete graph and its projected source contracts before
-/// loading existing immutable SPOT pages. There is no live source fallback.
-pub fn pinned_named_graph_backtest(
-    store: &ResearchArtifactStore,
+fn prepare_pinned_graph(
     request: &PinnedNamedGraphBacktestSpec,
-    cancel: &impl Fn() -> bool,
-) -> Result<(NamedGraphBacktestResult, PinnedNamedGraphBacktestEvidence), String> {
-    if cancel() {
-        return Err("CANCELLED".into());
-    }
+) -> Result<(CompiledNamedGraph, ClosedRange), String> {
     let range = ClosedRange::strict(request.start_ms, request.end_ms, request.timeframe_ms)
         .map_err(|reason| format!("named_graph.range:{reason}"))?;
     if !(1..=10_000).contains(&range.expected_bars) {
@@ -303,6 +308,170 @@ pub fn pinned_named_graph_backtest(
     for source in sources {
         source.bind(&request.instrument, range, 0)?;
     }
+    Ok((compiled, range))
+}
+
+fn normalized_request(request: &PinnedNamedGraphBacktestSpec) -> PinnedNamedGraphBacktestSpec {
+    let mut authored = request.clone();
+    authored
+        .snapshot
+        .definitions
+        .sort_by(|left, right| left.key.cmp(&right.key));
+    authored
+}
+
+fn pinned_evidence(
+    request: &PinnedNamedGraphBacktestSpec,
+    graph_sha256: ResearchSha256Ref,
+    result_sha256: ResearchSha256Ref,
+    dataset_hash: &str,
+) -> Result<PinnedNamedGraphBacktestEvidence, String> {
+    let authored = normalized_request(request);
+    let input_sha256 = canonical_sha256(&(
+        "okx.research.pinned-named-graph-backtest-input/v1",
+        &authored,
+    ))
+    .map_err(|_| "NAMED_GRAPH_BACKTEST_FINGERPRINT_FAILED")?;
+    let receipt = PinnedNamedGraphBacktestReceipt {
+        input_sha256: ResearchSha256Ref::new(input_sha256).map_err(str::to_owned)?,
+        dataset_hash: ResearchSha256Ref::new(dataset_hash.to_owned()).map_err(str::to_owned)?,
+        graph_sha256,
+        definition_snapshot_sha256: authored.snapshot.content_sha256.clone(),
+        result_sha256,
+    };
+    Ok(PinnedNamedGraphBacktestEvidence {
+        schema: PinnedNamedGraphBacktestEvidence::SCHEMA.into(),
+        request: authored,
+        receipt,
+    })
+}
+
+fn pinned_execution(
+    request: &PinnedNamedGraphBacktestSpec,
+    mechanics: Mechanics,
+) -> ReplayExecution {
+    ReplayExecution {
+        mechanics,
+        costs: request.costs.clone(),
+        timeframe_ms: request.timeframe_ms,
+        historical_observed: false,
+        historical_rules: false,
+        historical_fees: false,
+        seed: request.seed,
+        stop_fraction: None,
+        take_profit_fraction: None,
+    }
+}
+
+/// Prepared by the Research owner, never supplied as a trusted caller graph.
+/// Retain the authored input through the ordinary job and immutable experiment.
+pub(super) struct NamedJobInput {
+    pub(super) request: PinnedNamedGraphBacktestSpec,
+    fingerprint: ResearchSha256Ref,
+}
+
+impl NamedJobInput {
+    pub(super) fn evidence(
+        &self,
+        result: &GraphOosResult,
+    ) -> Result<PinnedNamedGraphBacktestEvidence, String> {
+        let result_hash = named_result_hash(&self.fingerprint, &self.request.snapshot, result)?;
+        pinned_evidence(
+            &self.request,
+            self.fingerprint.clone(),
+            result_hash,
+            &result.test.dataset_hash,
+        )
+    }
+}
+
+pub(super) fn prepare_job_input(
+    idempotency_key: String,
+    request: PinnedNamedGraphBacktestSpec,
+) -> Result<(ResearchRequest, NamedJobInput), String> {
+    let (compiled, _) = prepare_pinned_graph(&request)?;
+    let execution = ResearchRequest::GraphBacktest {
+        idempotency_key,
+        instruments: vec![request.instrument.clone()],
+        timeframe_ms: request.timeframe_ms,
+        start_ms: request.start_ms,
+        end_ms: request.end_ms,
+        input: GraphBacktestInput::PinnedDataset {
+            artifact_id: request.dataset_artifact_id.as_str().to_owned(),
+        },
+        graph_signal: compiled.expanded,
+        costs: ResearchCosts {
+            maker_fee_bps: request.costs.maker_fee_bps,
+            taker_fee_bps: request.costs.taker_fee_bps,
+            slippage_bps: request.costs.slippage_bps,
+            funding_mode: FundingMode::ZeroAssumption,
+        },
+        data_mode: ResearchDataMode::Counterfactual,
+        seed: request.seed,
+    };
+    execution.validate_graph_backtest()?;
+    Ok((
+        execution,
+        NamedJobInput {
+            request: normalized_request(&request),
+            fingerprint: compiled.fingerprint,
+        },
+    ))
+}
+
+/// Verify the original authored recipe against the very same replay performed
+/// by ordinary immutable export; do not execute a second historical ledger.
+pub(super) fn verify_job_evidence(
+    store: &ResearchArtifactStore,
+    evidence: &PinnedNamedGraphBacktestEvidence,
+    dataset_id: &str,
+    spec: &GraphReplaySpec,
+    result: &GraphOosResult,
+) -> Result<(), String> {
+    let request = &evidence.request;
+    let (compiled, range) = prepare_pinned_graph(request)?;
+    let metadata = verify_pinned_graph_dataset(
+        store,
+        dataset_id,
+        &PinnedExpected {
+            instrument: &request.instrument,
+            timeframe_ms: request.timeframe_ms,
+            start_ms: request.start_ms,
+            end_ms: request.end_ms,
+        },
+        10_000,
+    )?;
+    let input = NamedJobInput {
+        request: normalized_request(request),
+        fingerprint: compiled.fingerprint,
+    };
+    if evidence.schema != PinnedNamedGraphBacktestEvidence::SCHEMA
+        || request.dataset_artifact_id.as_str() != dataset_id
+        || metadata.bar_count as u64 != range.expected_bars
+        || metadata.dataset_hash != result.test.dataset_hash
+        || serde_json::to_value(&compiled.expanded).map_err(|e| e.to_string())?
+            != serde_json::to_value(&spec.graph).map_err(|e| e.to_string())?
+        || serde_json::to_value(pinned_execution(request, metadata.mechanics))
+            .map_err(|e| e.to_string())?
+            != serde_json::to_value(&spec.execution).map_err(|e| e.to_string())?
+        || input.evidence(result)?.receipt != evidence.receipt
+    {
+        return Err("PINNED_NAMED_GRAPH_BACKTEST_REPLAY_MISMATCH".into());
+    }
+    Ok(())
+}
+
+/// Validate the complete graph and its projected source contracts before
+/// loading existing immutable SPOT pages. There is no live source fallback.
+pub fn pinned_named_graph_backtest(
+    store: &ResearchArtifactStore,
+    request: &PinnedNamedGraphBacktestSpec,
+    cancel: &impl Fn() -> bool,
+) -> Result<(NamedGraphBacktestResult, PinnedNamedGraphBacktestEvidence), String> {
+    if cancel() {
+        return Err("CANCELLED".into());
+    }
+    let (compiled, range) = prepare_pinned_graph(request)?;
     if cancel() {
         return Err("CANCELLED".into());
     }
@@ -328,42 +497,15 @@ pub fn pinned_named_graph_backtest(
     let spec = NamedGraphBacktestSpec {
         graph: request.graph.clone(),
         snapshot: request.snapshot.clone(),
-        execution: ReplayExecution {
-            mechanics: pinned.metadata.mechanics,
-            costs: request.costs.clone(),
-            timeframe_ms: request.timeframe_ms,
-            historical_observed: false,
-            historical_rules: false,
-            historical_fees: false,
-            seed: request.seed,
-            stop_fraction: None,
-            take_profit_fraction: None,
-        },
+        execution: pinned_execution(request, pinned.metadata.mechanics),
     };
     let result = execute_prepared_backtest(pinned.bars.as_slice(), &spec, compiled, cancel)?;
-    let mut authored = request.clone();
-    authored
-        .snapshot
-        .definitions
-        .sort_by(|left, right| left.key.cmp(&right.key));
-    let input_sha256 = canonical_sha256(&(
-        "okx.research.pinned-named-graph-backtest-input/v1",
-        &authored,
-    ))
-    .map_err(|_| "NAMED_GRAPH_BACKTEST_FINGERPRINT_FAILED")?;
-    let receipt = PinnedNamedGraphBacktestReceipt {
-        input_sha256: ResearchSha256Ref::new(input_sha256).map_err(str::to_owned)?,
-        dataset_hash: ResearchSha256Ref::new(pinned.metadata.dataset_hash)
-            .map_err(str::to_owned)?,
-        graph_sha256: result.graph_sha256.clone(),
-        definition_snapshot_sha256: result.definition_snapshot_sha256.clone(),
-        result_sha256: result.result_sha256.clone(),
-    };
-    let evidence = PinnedNamedGraphBacktestEvidence {
-        schema: PinnedNamedGraphBacktestEvidence::SCHEMA.into(),
-        request: authored,
-        receipt,
-    };
+    let evidence = pinned_evidence(
+        request,
+        result.graph_sha256.clone(),
+        result.result_sha256.clone(),
+        &pinned.metadata.dataset_hash,
+    )?;
     Ok((result, evidence))
 }
 

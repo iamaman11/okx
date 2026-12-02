@@ -103,6 +103,10 @@ pub(super) fn verify(
     // Check CPU-aware work before allocation or any immutable source-page
     // reads; legacy named-grid accounting retains its original four passes.
     let graph_oos = inputs.get("graph_oos_policy").filter(|v| !v.is_null());
+    let named_evidence = inputs.get("named_graph_evidence");
+    if named_evidence.is_some() && (graph.is_none() || graph_oos.is_none()) {
+        return Err(mismatch());
+    }
     if count > MAX_BARS || candidates > 64 {
         return Ok(unverified("REEXECUTION_BUDGET_EXCEEDED"));
     }
@@ -135,6 +139,11 @@ pub(super) fn verify(
         }
         if let Some(recorded_policy) = graph_oos {
             let oos = replay::graph_oos(&bars, &spec, &|| false).map_err(|_| mismatch())?;
+            if let Some(evidence) = named_evidence {
+                let evidence = serde_json::from_value(evidence.clone()).map_err(|_| mismatch())?;
+                super::named_graph::verify_job_evidence(store, &evidence, dataset_id, &spec, &oos)
+                    .map_err(|_| mismatch())?;
+            }
             let split = oos.policy.split_index;
             let stored = &manifest["graph_oos"];
             let currency = inputs["economic_basis"]["quote_currency"]

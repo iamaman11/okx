@@ -39,9 +39,13 @@ async fn completed(service: &AnalyticsService, request: ResearchRequest) -> Stri
         .as_str()
         .unwrap()
         .to_owned();
+    completed_job(service, &id).await
+}
+
+async fn completed_job(service: &AnalyticsService, id: &str) -> String {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let job = service.jobs.get(&id).unwrap();
+            let job = service.jobs.get(id).unwrap();
             match job.state {
                 jobs::State::Completed => return job.artifact.unwrap(),
                 jobs::State::Failed | jobs::State::Cancelled | jobs::State::Interrupted => {
@@ -146,6 +150,31 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         manifest["dataset_hash"].as_str().unwrap()
     );
     let evidence_bytes = serde_json::to_vec(&named_evidence).unwrap();
+    let job = service
+        .submit_pinned_named_graph("pinned-named".into(), named_request.clone())
+        .await
+        .unwrap();
+    let job_id = job["id"].as_str().unwrap();
+    let named_artifact = completed_job(&service, job_id).await;
+    let repeated = service
+        .submit_pinned_named_graph("pinned-named".into(), named_request.clone())
+        .await
+        .unwrap();
+    assert_eq!(repeated["id"], job["id"]);
+    let mut changed = named_request.clone();
+    changed.seed += 1;
+    assert_eq!(
+        service
+            .submit_pinned_named_graph("pinned-named".into(), changed)
+            .await
+            .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    let manifest: Value = service.artifacts.read_evidence_json(&named_artifact).unwrap();
+    let experiment_id = manifest["experiment_artifact"].as_str().unwrap();
+    let inputs: Value = service.artifacts.read_evidence_json(experiment_id).unwrap();
+    assert_eq!(inputs["named_graph_evidence"], json!(named_evidence));
+    assert_eq!(dataset_of(&service, &named_artifact), id);
     assert!(transport.routes.lock().unwrap().is_empty());
 
     // Only the owner persists the dataset; after restart the fresh RAM cache
@@ -173,6 +202,11 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         named_graph::replay_pinned_named_graph_backtest(&reopened.artifacts, &evidence, &|| false)
             .unwrap();
     assert_eq!(replayed.result_sha256, named_result.result_sha256);
+    let retained = reopened.jobs.get(job_id).unwrap();
+    assert_eq!(retained.artifact.as_deref(), Some(named_artifact.as_str()));
+    let manifest: Value = reopened.artifacts.read_evidence_json(&named_artifact).unwrap();
+    let proof = verify_export_manifest(&reopened.artifacts, &manifest).unwrap();
+    assert_eq!(proof["semantic_reexecution_verified"], true);
     let mut tampered = evidence.clone();
     tampered.receipt.result_sha256 = tampered.receipt.graph_sha256.clone();
     assert_eq!(
@@ -182,6 +216,15 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     );
     let mut wrong_source = evidence.request;
     wrong_source.instrument = "ETH-USDT".into();
+    let before = reopened.jobs.snapshot().len();
+    assert_eq!(
+        reopened
+            .submit_pinned_named_graph("pinned-named-wrong-source".into(), wrong_source.clone())
+            .await
+            .unwrap_err(),
+        "PINNED_DATASET_MISMATCH"
+    );
+    assert_eq!(reopened.jobs.snapshot().len(), before);
     assert_eq!(
         named_graph::pinned_named_graph_backtest(&reopened.artifacts, &wrong_source, &|| false)
             .unwrap_err(),
