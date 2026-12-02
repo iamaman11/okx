@@ -219,7 +219,9 @@ fn named_portfolio_recipe(
 async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recipes() {
     let transport = RecordedGet::new(vec![]);
     let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
-    let pattern = [100.0, 101.0, 102.0, 103.0, 103.0, 103.0, 104.0, 105.0, 104.0, 103.0];
+    let pattern = [
+        100.0, 101.0, 102.0, 103.0, 103.0, 103.0, 104.0, 105.0, 104.0, 103.0,
+    ];
     let prices: Vec<_> = (0..40).map(|i| pattern[i % pattern.len()]).collect();
     let other: Vec<_> = prices.iter().map(|price| price / 2.0).collect();
     let (btc, _) = publish(&service, "BTC-USDT", &bars(&prices));
@@ -251,7 +253,10 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         *costs = recipe.costs.clone();
     }
     let (_, flat_artifact) = completed(&service, flat).await;
-    let flat_root: Value = service.artifacts.read_evidence_json(&flat_artifact).unwrap();
+    let flat_root: Value = service
+        .artifacts
+        .read_evidence_json(&flat_artifact)
+        .unwrap();
     assert!(flat_root.get("named_portfolio_evidence").is_none());
 
     let job = service
@@ -278,7 +283,10 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         assert_eq!(manifest[field], flat_root[field]);
     }
     for field in ["hold", "flat", "allocated", "unknown"] {
-        assert!(evidence["decisions"][field].as_u64().unwrap() > 0, "{field}");
+        assert!(
+            evidence["decisions"][field].as_u64().unwrap() > 0,
+            "{field}"
+        );
     }
     let train: Value = service
         .artifacts
@@ -290,11 +298,23 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         train["trades"][0]["time_ms"],
         manifest["warmup_bars"].as_u64().unwrap() * MINUTE
     );
-    assert!(train["trades"].as_array().unwrap().iter().any(|trade| trade["side"] == "sell"));
+    assert!(
+        train["trades"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|trade| trade["side"] == "sell")
+    );
     let export = view(&service, id, ResearchResultView::Export, None).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
-    assert_eq!(export["integrity"]["named_recipe_reexecution_verified"], true);
-    assert_eq!(export["metadata"]["named_portfolio"]["decisions"], evidence["decisions"]);
+    assert_eq!(
+        export["integrity"]["named_recipe_reexecution_verified"],
+        true
+    );
+    assert_eq!(
+        export["metadata"]["named_portfolio"]["decisions"],
+        evidence["decisions"]
+    );
 
     let mut reordered = recipe.clone();
     reordered.snapshot.definitions.reverse();
@@ -318,16 +338,20 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     let before = service.jobs.snapshot().len();
     let mut invalid = recipe.clone();
     invalid.secondary.instrument = "ETH-USDC".into();
-    assert!(service
-        .submit_pinned_named_portfolio("named-portfolio-wrong-quote".into(), invalid)
-        .await
-        .is_err());
+    assert!(
+        service
+            .submit_pinned_named_portfolio("named-portfolio-wrong-quote".into(), invalid)
+            .await
+            .is_err()
+    );
     let mut invalid = recipe.clone();
     invalid.secondary.artifact_id = btc.artifact_id.clone();
-    assert!(service
-        .submit_pinned_named_portfolio("named-portfolio-duplicate-source".into(), invalid)
-        .await
-        .is_err());
+    assert!(
+        service
+            .submit_pinned_named_portfolio("named-portfolio-duplicate-source".into(), invalid)
+            .await
+            .is_err()
+    );
     let mut invalid = recipe.clone();
     invalid.snapshot.definitions[0].key.revision = 9;
     assert_eq!(
@@ -340,7 +364,12 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     assert_eq!(service.jobs.snapshot().len(), before);
 
     let ordinary: ResearchRequest = serde_json::from_value(manifest["request"].clone()).unwrap();
-    for field in ["primary_graph_sha256", "secondary_dataset_hash", "oos_hash", "result_sha256"] {
+    for field in [
+        "primary_graph_sha256",
+        "secondary_dataset_hash",
+        "oos_hash",
+        "result_sha256",
+    ] {
         let mut tampered = manifest.clone();
         tampered["named_portfolio_evidence"]["receipt"][field] =
             json!(format!("sha256:{}", "0".repeat(64)));
@@ -352,20 +381,27 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         .unwrap()
         .unwrap()
         .decisions;
-    proof.target_sha256 = okx_research_protocol::research_ipc::ResearchSha256Ref::new(
-        format!("sha256:{}", "0".repeat(64)),
-    )
+    proof.target_sha256 = okx_research_protocol::research_ipc::ResearchSha256Ref::new(format!(
+        "sha256:{}",
+        "0".repeat(64)
+    ))
     .unwrap();
-    let (_, prepared) = named_portfolio::prepare_job_input(
-        "named-portfolio-shared".into(),
-        recipe.clone(),
-    )
-    .unwrap();
+    let (_, prepared) =
+        named_portfolio::prepare_job_input("named-portfolio-shared".into(), recipe.clone())
+            .unwrap();
     let mut forged = manifest.clone();
     forged["named_portfolio_evidence"] = json!(prepared.evidence(&forged, proof).unwrap());
     assert_eq!(
         portfolio_backtest::project(
-            &service, id, &artifact, None, &forged, None, 8, ResearchResultView::Export, b"test",
+            &service,
+            id,
+            &artifact,
+            None,
+            &forged,
+            None,
+            8,
+            ResearchResultView::Export,
+            b"test",
         )
         .unwrap_err(),
         "NAMED_PORTFOLIO_TARGET_REPLAY_MISMATCH"
@@ -380,7 +416,10 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         .await
         .unwrap();
     let changed_artifact = completed_job(&service, changed_job["id"].as_str().unwrap()).await;
-    let changed_root: Value = service.artifacts.read_evidence_json(&changed_artifact).unwrap();
+    let changed_root: Value = service
+        .artifacts
+        .read_evidence_json(&changed_artifact)
+        .unwrap();
     assert_eq!(changed_root["train_hash"], manifest["train_hash"]);
     assert_ne!(changed_root["oos_hash"], manifest["oos_hash"]);
 
@@ -398,7 +437,10 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     drop(service);
     let restarted = AnalyticsService::new(root.clone(), transport.client()).unwrap();
     let exported = view(&restarted, id, ResearchResultView::Export, None).await;
-    assert_eq!(exported["integrity"]["named_recipe_reexecution_verified"], true);
+    assert_eq!(
+        exported["integrity"]["named_recipe_reexecution_verified"],
+        true
+    );
     assert!(restarted.artifacts.read_evidence(&btc.artifact_id).is_ok());
     assert!(restarted.artifacts.read_evidence(&eth.artifact_id).is_ok());
     assert!(transport.routes.lock().unwrap().is_empty());

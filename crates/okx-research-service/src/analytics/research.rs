@@ -269,8 +269,11 @@ impl AnalyticsService {
                 named_portfolio::prepare_job_input(idempotency_key, request)
             })
             .await?;
-        self.submit_with_named(execution, Some(NamedHistoricalJob::Portfolio(Box::new(named))))
-            .await
+        self.submit_with_named(
+            execution,
+            Some(NamedHistoricalJob::Portfolio(Box::new(named))),
+        )
+        .await
     }
 
     async fn submit_with_named(
@@ -589,7 +592,10 @@ impl AnalyticsService {
                         };
                         if bounded_named {
                             let metadata = pinned_dataset::verify_pinned_graph_dataset(
-                                &store, &port.artifact_id, &expected, 8192,
+                                &store,
+                                &port.artifact_id,
+                                &expected,
+                                8192,
                             )?;
                             if metadata.bar_count as u64
                                 != (port.end_ms - port.start_ms) / port.timeframe_ms
@@ -598,7 +604,9 @@ impl AnalyticsService {
                             }
                         } else {
                             pinned_dataset::verify_pinned_dataset(
-                                &store, &port.artifact_id, &expected,
+                                &store,
+                                &port.artifact_id,
+                                &expected,
                             )?;
                         }
                     }

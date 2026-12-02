@@ -175,8 +175,7 @@ pub(super) struct NamedPortfolioEvidence {
 }
 
 fn sha(value: &Value) -> Result<ResearchSha256Ref, String> {
-    ResearchSha256Ref::new(value.as_str().ok_or(MISMATCH)?.to_owned())
-        .map_err(str::to_owned)
+    ResearchSha256Ref::new(value.as_str().ok_or(MISMATCH)?.to_owned()).map_err(str::to_owned)
 }
 
 impl NamedPortfolioJobInput {
@@ -186,8 +185,8 @@ impl NamedPortfolioJobInput {
         decisions: PortfolioDecisionProof,
     ) -> Result<NamedPortfolioEvidence, String> {
         let authored = &self.request;
-        let bars = (authored.primary.end_ms - authored.primary.start_ms)
-            / authored.primary.timeframe_ms;
+        let bars =
+            (authored.primary.end_ms - authored.primary.start_ms) / authored.primary.timeframe_ms;
         decisions.verify_counts(root, bars)?;
         let recipe_hash = canonical_sha256(&("okx.research.named-portfolio-recipe/v1", authored))
             .map_err(|_| "NAMED_PORTFOLIO_RECIPE_HASH_FAILED")?;
@@ -238,7 +237,10 @@ pub(super) fn verify_root(
     };
     let evidence: NamedPortfolioEvidence =
         serde_json::from_value(value.clone()).map_err(|_| MISMATCH)?;
-    let ResearchRequest::PortfolioBacktest { idempotency_key, .. } = execution else {
+    let ResearchRequest::PortfolioBacktest {
+        idempotency_key, ..
+    } = execution
+    else {
         return Err(MISMATCH.into());
     };
     let (expanded, prepared) =

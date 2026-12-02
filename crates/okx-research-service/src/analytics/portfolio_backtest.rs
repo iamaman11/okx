@@ -6,9 +6,11 @@
 //! Neither the trading Engine nor any public venue endpoint is reachable.
 
 use super::{
-    AnalyticsService, cpu_executor, cursor, pair_sources, pinned_dataset,
+    AnalyticsService, cpu_executor, cursor,
     named_portfolio::{self, NamedPortfolioJobInput, PortfolioDecisionProof},
-    result::read_verified_result, result_integrity,
+    pair_sources, pinned_dataset,
+    result::read_verified_result,
+    result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
@@ -480,46 +482,48 @@ impl AnalyticsService {
                     return Err("CANCELLED".into());
                 }
                 let mut root = json!({
-                        "kind":"portfolio_backtest",
-                        "schema":ROOT_SCHEMA,
-                        "producer":producer,
-                        "request":request,
-                        "primary":result.primary,
-                        "secondary":result.secondary,
-                        "split_index":result.split_index,
-                        "warmup_bars":result.warmup_bars,
-                        "known_decisions":result.known_decisions,
-                        "unknown_decisions":result.unknown_decisions,
-                        "no_trade_decisions":result.no_trade_decisions,
-                        "train_result_artifact":train_artifact,
-                        "oos_result_artifact":oos_artifact,
-                        "train_summary":result.train["summary"],
-                        "oos_summary":result.oos["summary"],
-                        "train_hash":result.train["hash"],
-                        "oos_hash":result.oos["hash"],
-                        "train_achieved_weights":result.train_achieved_weights,
-                        "oos_achieved_weights":result.oos_achieved_weights,
-                        "baselines":{
-                            "all_cash":{
-                                "train_return_fraction":0.0,
-                                "oos_return_fraction":0.0,
-                            },
-                            "equal_weight_50_50_buy_and_hold":{
-                                "train":result.train_buy_hold["summary"],
-                                "oos":result.oos_buy_hold["summary"],
-                                "train_hash":result.train_buy_hold["hash"],
-                                "oos_hash":result.oos_buy_hold["hash"],
-                            },
+                    "kind":"portfolio_backtest",
+                    "schema":ROOT_SCHEMA,
+                    "producer":producer,
+                    "request":request,
+                    "primary":result.primary,
+                    "secondary":result.secondary,
+                    "split_index":result.split_index,
+                    "warmup_bars":result.warmup_bars,
+                    "known_decisions":result.known_decisions,
+                    "unknown_decisions":result.unknown_decisions,
+                    "no_trade_decisions":result.no_trade_decisions,
+                    "train_result_artifact":train_artifact,
+                    "oos_result_artifact":oos_artifact,
+                    "train_summary":result.train["summary"],
+                    "oos_summary":result.oos["summary"],
+                    "train_hash":result.train["hash"],
+                    "oos_hash":result.oos["hash"],
+                    "train_achieved_weights":result.train_achieved_weights,
+                    "oos_achieved_weights":result.oos_achieved_weights,
+                    "baselines":{
+                        "all_cash":{
+                            "train_return_fraction":0.0,
+                            "oos_return_fraction":0.0,
                         },
-                        "data_mode":"counterfactual",
-                        "historical_publication_verified":false,
-                        "semantic_reexecution_supported":true,
-                        "selection_uses_holdout":false,
-                        "trading_authority":false,
-                        "side_effects":"none",
-                    });
+                        "equal_weight_50_50_buy_and_hold":{
+                            "train":result.train_buy_hold["summary"],
+                            "oos":result.oos_buy_hold["summary"],
+                            "train_hash":result.train_buy_hold["hash"],
+                            "oos_hash":result.oos_buy_hold["hash"],
+                        },
+                    },
+                    "data_mode":"counterfactual",
+                    "historical_publication_verified":false,
+                    "semantic_reexecution_supported":true,
+                    "selection_uses_holdout":false,
+                    "trading_authority":false,
+                    "side_effects":"none",
+                });
                 if let Some(named) = named {
-                    let decisions = result.decision_proof.ok_or("NAMED_PORTFOLIO_TARGET_PROOF_MISSING")?;
+                    let decisions = result
+                        .decision_proof
+                        .ok_or("NAMED_PORTFOLIO_TARGET_PROOF_MISSING")?;
                     root["named_portfolio_evidence"] = json!(named.evidence(&root, decisions)?);
                 }
                 store
@@ -689,7 +693,8 @@ pub(super) fn project(
             // conditional on an unadvertised runtime resource decision.
             let primary = result_integrity::checked_port(&service.artifacts, &root["primary"])?;
             let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
-            let fresh = compute_with_proof(&service.artifacts, &request, || false, named.is_some())?;
+            let fresh =
+                compute_with_proof(&service.artifacts, &request, || false, named.is_some())?;
             if let Some(evidence) = &named
                 && fresh.decision_proof.as_ref() != Some(&evidence.decisions)
             {
