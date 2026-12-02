@@ -2,7 +2,7 @@
 use super::*;
 use crate::accounts::native_trade_contracts::{
     filled_fixture::{
-        INSTRUMENT, OPEN_ORDER, keep_captured_readiness_current, opened_market,
+        INSTRUMENT, OPEN_ORDER, capture, keep_captured_readiness_current, opened_market,
         stop_captured_readiness,
     },
     fixture::{envelope, execute, fixture, record_fee, record_leverage},
@@ -114,6 +114,11 @@ async fn stale_bill_coverage_blocks_settlement_after_inspect() {
 async fn stale_terminal_coverage_blocks_release(stale_bills: bool) {
     let mut f = fixture().await;
     let (market_stop, market_task, _socket, _public) = opened_market(&mut f).await;
+    // Campaign readiness and the signed account NAV have independent clocks.
+    // Re-capture the original sources before queuing the first Execute's
+    // recorded observations; the terminal frontiers are made stale only
+    // after that Execute, as before.
+    capture(&f).await;
     // Setup under contended Windows CI must not age out the independently
     // captured campaign opening before the test's FIRST order. Keep the
     // existing production refresh running only until that order is admitted;

@@ -322,6 +322,18 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         });
     }
     fixture.feed.arm_lost_next_create_ack();
+    // The bootstrap maintenance was stopped before the market was installed.
+    // A fresh account NAV alone does not refresh the independent campaign
+    // opening receipt. Acknowledge it through the original production owner
+    // before testing lost ACK, without changing either freshness fence.
+    fixture
+        .trade
+        .install_captured_empty_campaign_opening(
+            &fixture.authority,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await
+        .expect("original captured campaign readiness before lost-ACK Execute");
     // The opening/market setup and signed NAV capture are intentionally real
     // asynchronous phases. They may age the first raw public snapshot under
     // concurrent Windows witnesses. Publish one separately budgeted finite
