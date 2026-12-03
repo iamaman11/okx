@@ -187,16 +187,16 @@ pub(super) struct StatusQuality {
 }
 
 #[derive(serde::Serialize)]
-struct StatusReadback {
+struct StatusReadback<T: serde::Serialize> {
     status: &'static str,
     as_of_ms: i64,
-    data: Value,
+    data: T,
     quality: StatusQuality,
     warnings: Vec<&'static str>,
 }
 
 pub(super) fn status_wire(
-    data: Value,
+    data: impl serde::Serialize,
     quality: StatusQuality,
     warning: Option<&'static str>,
     partial: bool,
@@ -208,6 +208,72 @@ pub(super) fn status_wire(
         quality,
         warnings: warning.into_iter().collect(),
     })
+}
+
+// Distinct observations preserve branch-specific null and omission.
+#[derive(serde::Serialize)]
+struct PreparedStatus<'a> {
+    intent: &'a StoredIntent,
+    remaining_exposure: &'static str,
+    entry_costs: Option<EntryCostStatus>,
+}
+
+#[derive(serde::Serialize)]
+struct NoSendStatus<'a> {
+    intent: &'a StoredIntent,
+    send_state: &'static str,
+    entry_costs: Option<EntryCostStatus>,
+    rejection_origin: &'static str,
+    primary_reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finance_state: Option<&'static str>,
+    central_release: CentralRelease,
+}
+
+#[derive(serde::Serialize)]
+struct ProtectionBlockedStatus<'a> {
+    intent: &'a StoredIntent,
+    remaining_exposure: Option<String>,
+    entry_costs: Option<EntryCostStatus>,
+    entry_fill_evidence: EntryFillEvidence,
+    protection_incident: bool,
+    protection_source_pending: bool,
+    aggregate_protection_blocker: Option<String>,
+    compensation: &'a ProtectionBeforeFinance,
+    financial_complete: bool,
+    central_release: CentralRelease,
+    next_action: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct ReconciledStatus {
+    intent: StoredIntent,
+    remaining_exposure: Option<String>,
+    entry_costs: Option<EntryCostStatus>,
+    entry_fill_evidence: EntryFillEvidence,
+    incremental_entry_settlement: IncrementalEntrySettlement,
+    protection: Option<okx_trade_execution::ProtectionReceipt>,
+    central_release: CentralRelease,
+    protection_adjustment: ProtectionAdjustment,
+    protection_remediation: ProtectionRemediation,
+    financial_error: Option<String>,
+    financial_complete: bool,
+    protection_incident: bool,
+    prior_protection_incident_unresolved: bool,
+    protection_source_pending: bool,
+    aggregate_protection_blocker: Option<String>,
+    compensation: Option<ProtectionBeforeFinance>,
+}
+
+#[derive(serde::Serialize)]
+struct SourceBoundCloseReadback<'a> {
+    kind: &'static str,
+    intent_id: &'a str,
+    signed_position: String,
+    sql_owned_quantity: String,
+    cancel_verified: bool,
+    // Existing serialized Close reply: not a financial settlement receipt.
+    outcome: Value,
 }
 
 impl TradeService {
@@ -337,9 +403,11 @@ impl TradeService {
                 i = self.find_intent(r, &i.intent_id).await?;
             } else {
                 return Ok((
-                    completed(
-                        json!({"intent":i,"remaining_exposure":"not_evaluated","entry_costs":entry_costs}),
-                    ),
+                    completed(PreparedStatus {
+                        intent: &i,
+                        remaining_exposure: "not_evaluated",
+                        entry_costs,
+                    }),
                     RecoveryOutcome::Pending { reason_code: None },
                 ));
             }
@@ -353,12 +421,15 @@ impl TradeService {
             .map_err(err)?;
         if declined_reserve {
             return Ok((
-                completed(json!({
-                    "intent":i,"send_state":"NOT_STARTED",
-                    "entry_costs":entry_costs,
-                    "rejection_origin":"CENTRAL","primary_reason":i.incident,
-                    "central_release":CentralRelease::NotRequired { proof: "RESERVE_DENIED" }
-                })),
+                completed(NoSendStatus {
+                    intent: &i,
+                    send_state: "NOT_STARTED",
+                    entry_costs,
+                    rejection_origin: "CENTRAL",
+                    primary_reason: i.incident.as_deref(),
+                    finance_state: None,
+                    central_release: CentralRelease::NotRequired { proof: "RESERVE_DENIED" },
+                }),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -374,15 +445,15 @@ impl TradeService {
             .map_err(err)?;
         if unsent_before_reserve {
             return Ok((
-                completed(json!({
-                    "intent":i,
-                    "send_state":"NOT_STARTED",
-                    "entry_costs":entry_costs,
-                    "rejection_origin":"LOCAL",
-                    "primary_reason":i.incident,
-                    "finance_state":"NOT_APPLICABLE",
-                    "central_release":CentralRelease::NotRequired { proof: "PRE_RESERVE_SQL" }
-                })),
+                completed(NoSendStatus {
+                    intent: &i,
+                    send_state: "NOT_STARTED",
+                    entry_costs,
+                    rejection_origin: "LOCAL",
+                    primary_reason: i.incident.as_deref(),
+                    finance_state: Some("NOT_APPLICABLE"),
+                    central_release: CentralRelease::NotRequired { proof: "PRE_RESERVE_SQL" },
+                }),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -417,15 +488,15 @@ impl TradeService {
             };
             let recovery = RecoveryOutcome::from_central_release(&central_release);
             return Ok((
-                completed(json!({
-                    "intent":i,
-                    "send_state":"NOT_STARTED",
-                    "entry_costs":entry_costs,
-                    "rejection_origin":"LOCAL",
-                    "primary_reason":i.incident,
-                    "finance_state":"NOT_APPLICABLE",
-                    "central_release":central_release
-                })),
+                completed(NoSendStatus {
+                    intent: &i,
+                    send_state: "NOT_STARTED",
+                    entry_costs,
+                    rejection_origin: "LOCAL",
+                    primary_reason: i.incident.as_deref(),
+                    finance_state: Some("NOT_APPLICABLE"),
+                    central_release,
+                }),
                 recovery,
             ));
         }
@@ -702,19 +773,23 @@ impl TradeService {
                 })
             );
             let result = status_wire(
-                json!({
-                    "intent":i,
-                    "remaining_exposure":null,
-                    "entry_costs":entry_costs,
-                    "entry_fill_evidence":EntryFillEvidence::NotEvaluated { all_in_entry_cost_proven: false },
-                    "protection_incident":true,
-                    "protection_source_pending":protection_source_pending,
-                    "aggregate_protection_blocker":aggregate_protection_blocker,
-                    "compensation":action,
-                    "financial_complete":false,
-                    "central_release":CentralRelease::Blocked { reason_code: "PROTECTION_INCIDENT_UNRESOLVED" },
-                    "next_action":"trade.status",
-                }),
+                ProtectionBlockedStatus {
+                    intent: &i,
+                    remaining_exposure: None,
+                    entry_costs,
+                    entry_fill_evidence: EntryFillEvidence::NotEvaluated {
+                        all_in_entry_cost_proven: false,
+                    },
+                    protection_incident: true,
+                    protection_source_pending,
+                    aggregate_protection_blocker,
+                    compensation: action,
+                    financial_complete: false,
+                    central_release: CentralRelease::Blocked {
+                        reason_code: "PROTECTION_INCIDENT_UNRESOLVED",
+                    },
+                    next_action: "trade.status",
+                },
                 StatusQuality {
                     execution: "authenticated_readback",
                     financial: "incomplete",
@@ -1088,19 +1163,24 @@ impl TradeService {
         };
         let recovery = RecoveryOutcome::from_central_release(&central_release);
         let result = status_wire(
-            json!({"intent":i,"remaining_exposure":if financial{Some(exact(exposure))}else{None},
-                "entry_costs":entry_costs,
-                "entry_fill_evidence":entry_fill_evidence,
-                "incremental_entry_settlement":incremental_entry,
-                "protection":protection,"central_release":central_release,
-                "protection_adjustment":protection_adjustment,
-                "protection_remediation":protection_remediation,
-                "financial_error":financial_error,"financial_complete":financial && !settlement_pending,
-                "protection_incident":live_protection_incident,
-                "prior_protection_incident_unresolved":prior_protection_incident_unresolved,
-                "protection_source_pending":protection_source_pending,
-                "aggregate_protection_blocker":aggregate_protection_blocker,
-                "compensation":compensation}),
+            ReconciledStatus {
+                intent: i,
+                remaining_exposure: financial.then(|| exact(exposure)),
+                entry_costs,
+                entry_fill_evidence,
+                incremental_entry_settlement: incremental_entry,
+                protection,
+                central_release,
+                protection_adjustment,
+                protection_remediation,
+                financial_error,
+                financial_complete: financial && !settlement_pending,
+                protection_incident: live_protection_incident,
+                prior_protection_incident_unresolved,
+                protection_source_pending,
+                aggregate_protection_blocker,
+                compensation,
+            },
             quality,
             warning,
             partial,
@@ -1253,13 +1333,35 @@ impl TradeService {
         )?;
         let key = format!("safety_close_{}", i.client_order_id);
         let outcome = Box::pin(self.close(r, &key, &i.intent_id, 2000, None, None)).await?;
-        Ok(json!({
-            "kind":"source_bound_close",
-            "intent_id":i.intent_id,
-            "signed_position":exact(signed_position),
-            "sql_owned_quantity":exact(owned),
-            "cancel_verified":canceled,
-            "outcome":outcome,
+        Ok(json!(SourceBoundCloseReadback {
+            kind: "source_bound_close",
+            intent_id: &i.intent_id,
+            signed_position: exact(signed_position),
+            sql_owned_quantity: exact(owned),
+            cancel_verified: canceled,
+            outcome,
         }))
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn source_bound_close_keeps_opaque_outcome() {
+        let wire = serde_json::to_value(SourceBoundCloseReadback {
+            kind: "source_bound_close",
+            intent_id: "intent",
+            signed_position: "2".into(),
+            sql_owned_quantity: "1".into(),
+            cancel_verified: false,
+            outcome: json!({"status":"unknown"}),
+        }).unwrap();
+        assert_eq!(wire, json!({
+            "kind":"source_bound_close","intent_id":"intent",
+            "signed_position":"2","sql_owned_quantity":"1",
+            "cancel_verified":false,"outcome":{"status":"unknown"}
+        }));
     }
 }
