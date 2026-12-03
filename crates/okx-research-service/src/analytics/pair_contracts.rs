@@ -85,6 +85,8 @@ impl From<TrainPrefixOlsApplicabilityStatus> for HoldoutStatus {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum RowGap {
+    #[serde(rename = "PAIR_RESIDUAL_FIRST_BAR")]
+    FirstBar,
     #[serde(rename = "PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE")]
     PreviousSourceUnavailable,
     #[serde(rename = "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")]
@@ -100,7 +102,17 @@ impl RowGap {
         match self {
             Self::InsufficientTrainPairs => Some(FitIssue::InsufficientTrainPairs),
             Self::DegenerateSecondaryVariance => Some(FitIssue::DegenerateSecondaryVariance),
-            Self::PreviousSourceUnavailable | Self::CurrentSourceUnavailable => None,
+            Self::FirstBar | Self::PreviousSourceUnavailable | Self::CurrentSourceUnavailable => None,
+        }
+    }
+}
+
+impl From<PairResidualGap> for RowGap {
+    fn from(gap: PairResidualGap) -> Self {
+        match gap {
+            PairResidualGap::FirstBar => Self::FirstBar,
+            PairResidualGap::PreviousSecondary(_) => Self::PreviousSourceUnavailable,
+            PairResidualGap::CurrentSecondary(_) => Self::CurrentSourceUnavailable,
         }
     }
 }
@@ -142,6 +154,12 @@ pub(super) struct FoldApplicability {
     pub(super) holdout_r_squared_vs_train_mean: Option<f64>,
     pub(super) holdout_scored_pairs: usize,
     pub(super) holdout_status: HoldoutStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) stationarity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) price_cointegration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) trading_profitability: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -227,9 +245,13 @@ pub(super) struct WalkForwardSummary {
     pub(super) residual_unit: String,
     pub(super) alpha_unit: String,
     pub(super) beta_unit: String,
+    #[serde(deserialize_with = "required_null")]
     pub(super) strategy_signal: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) position_model: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) trade_count: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) portfolio_pnl: (),
 }
 
@@ -369,9 +391,13 @@ pub(super) struct LaggedSummary {
     pub(super) residual_unit: String,
     pub(super) alpha_unit: String,
     pub(super) beta_unit: String,
+    #[serde(deserialize_with = "required_null")]
     pub(super) strategy_signal: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) position_model: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) trade_count: (),
+    #[serde(deserialize_with = "required_null")]
     pub(super) portfolio_pnl: (),
 }
 
@@ -395,6 +421,254 @@ pub(super) struct LaggedRoot {
     pub(super) sample_rows: usize,
     pub(super) total_rows: usize,
     pub(super) holdout_rows: usize,
+    pub(super) sample_scope: String,
+    pub(super) side_effects: String,
+}
+
+fn finite(value: Option<f64>) -> bool {
+    value.is_none_or(f64::is_finite)
+}
+
+fn nonnegative(value: Option<f64>) -> bool {
+    value.is_none_or(|n| n.is_finite() && n >= 0.0)
+}
+
+impl FoldApplicability {
+    pub(super) fn valid_for(&self, paired: usize, rms: Option<f64>, fit_available: bool) -> bool {
+        let a = self;
+        let scored = a.holdout_scored_pairs;
+        if ![
+            a.train_r_squared,
+            a.train_mean_primary_return,
+            a.holdout_r_squared_vs_train_mean,
+        ]
+        .into_iter()
+        .all(finite)
+            || ![a.holdout_baseline_rms, a.holdout_model_rms]
+                .into_iter()
+                .all(nonnegative)
+            || paired != scored
+            || rms != a.holdout_model_rms
+            || fit_available != a.train_mean_primary_return.is_some()
+            || (!fit_available && a.train_r_squared.is_some())
+            || a.train_r_squared
+                .is_some_and(|n| !(0.0..=1.0 + 1e-9).contains(&n))
+            || (scored == 0 && (a.holdout_baseline_rms.is_some() || a.holdout_model_rms.is_some()))
+            || (scored > 0 && (a.holdout_baseline_rms.is_none() || a.holdout_model_rms.is_none()))
+        {
+            return false;
+        }
+        match a.holdout_status {
+            HoldoutStatus::Available => {
+                let baseline = a.holdout_baseline_rms.unwrap_or(0.0);
+                let model = a.holdout_model_rms.unwrap_or(0.0);
+                let expected = 1.0 - (model / baseline).powi(2);
+                fit_available
+                    && scored >= okx_strategy_core::pair_models::MIN_HOLDOUT_APPLICABILITY_PAIRS
+                    && baseline > 1e-12
+                    && a.holdout_r_squared_vs_train_mean.is_some_and(|actual| {
+                        actual.is_finite()
+                            && actual <= 1.0 + 1e-9
+                            && expected.is_finite()
+                            && (actual - expected).abs() <= 1e-8 * (1.0 + expected.abs())
+                    })
+            }
+            HoldoutStatus::InsufficientHoldoutPairs => {
+                fit_available
+                    && scored < okx_strategy_core::pair_models::MIN_HOLDOUT_APPLICABILITY_PAIRS
+                    && a.holdout_r_squared_vs_train_mean.is_none()
+            }
+            HoldoutStatus::DegenerateBaseline => {
+                fit_available
+                    && scored >= okx_strategy_core::pair_models::MIN_HOLDOUT_APPLICABILITY_PAIRS
+                    && a.holdout_baseline_rms.is_some_and(|n| n <= 1e-12)
+                    && a.holdout_r_squared_vs_train_mean.is_none()
+            }
+            HoldoutStatus::ModelUnavailable => {
+                !fit_available && scored == 0 && a.holdout_r_squared_vs_train_mean.is_none()
+            }
+        }
+    }
+    pub(super) fn claims_absent(&self) -> bool {
+        self.stationarity.is_none() && self.price_cointegration.is_none()
+            && self.trading_profitability.is_none()
+    }
+
+    pub(super) fn residual_claims_valid(&self) -> bool {
+        self.stationarity.as_deref() == Some("not_tested")
+            && self.price_cointegration.as_deref() == Some("not_applicable_to_return_ols")
+            && self.trading_profitability.as_deref() == Some("not_tested")
+    }
+}
+
+fn required_null<'de, D>(deserializer: D) -> Result<(), D::Error>
+where
+    D: Deserializer<'de>,
+{
+    <()>::deserialize(deserializer)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FixedResidualSummary {
+    pub(super) semantics: String,
+    pub(super) quality: String,
+    pub(super) availability_proven: bool,
+    pub(super) total_decisions: usize,
+    pub(super) exact_closed_observations: usize,
+    pub(super) missing_no_completed: usize,
+    pub(super) missing_no_exact: usize,
+    pub(super) missing_value: usize,
+    pub(super) stale: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_source_ms: Option<u64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_residual_ms: Option<u64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_source_unavailable_residual_ms: Option<u64>,
+    pub(super) missing_first_bar: usize,
+    pub(super) missing_previous_secondary: usize,
+    pub(super) missing_current_secondary: usize,
+    pub(super) paired_returns: usize,
+    pub(super) unavailable_returns: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) mean_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) rms_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) max_abs_residual: Option<f64>,
+    pub(super) beta: f64,
+    pub(super) beta_origin: String,
+    pub(super) primary_return_unit: String,
+    pub(super) secondary_return_unit: String,
+    pub(super) residual_unit: String,
+    pub(super) beta_unit: String,
+    #[serde(deserialize_with = "required_null")]
+    pub(super) strategy_signal: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) position_model: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) trade_count: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) portfolio_pnl: (),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrainResidualSummary {
+    pub(super) semantics: String,
+    pub(super) quality: String,
+    pub(super) availability_proven: bool,
+    pub(super) total_decisions: usize,
+    pub(super) exact_closed_observations: usize,
+    pub(super) missing_no_completed: usize,
+    pub(super) missing_no_exact: usize,
+    pub(super) missing_value: usize,
+    pub(super) stale: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_source_ms: Option<u64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_holdout_ms: Option<u64>,
+    pub(super) train_fraction_bps: u16,
+    pub(super) split_index: usize,
+    pub(super) split_closed_ms: u64,
+    pub(super) train_valid_pairs: usize,
+    pub(super) holdout_decisions: usize,
+    pub(super) holdout_paired_returns: usize,
+    pub(super) holdout_unavailable_returns: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) mean_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) rms_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) max_abs_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_alpha: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_beta: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fit_issue: Option<FitIssue>,
+    pub(super) fit_status: FitStatus,
+    pub(super) beta_origin: String,
+    pub(super) primary_return_unit: String,
+    pub(super) secondary_return_unit: String,
+    pub(super) residual_unit: String,
+    pub(super) alpha_unit: String,
+    pub(super) beta_unit: String,
+    #[serde(deserialize_with = "required_null")]
+    pub(super) strategy_signal: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) position_model: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) trade_count: (),
+    #[serde(deserialize_with = "required_null")]
+    pub(super) portfolio_pnl: (),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) applicability: Option<FoldApplicability>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum ResidualSummary {
+    Fixed(FixedResidualSummary),
+    Train(TrainResidualSummary),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FixedResidualSample {
+    pub(super) decision_closed_ms: u64,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) primary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) residual_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) unavailable_reason: Option<RowGap>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_source_gap: Option<JointGap>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TrainResidualSample {
+    pub(super) source_index: usize,
+    pub(super) segment: HoldoutSegment,
+    pub(super) decision_closed_ms: u64,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) primary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) residual_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) unavailable_reason: Option<RowGap>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_source_gap: Option<JointGap>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResidualRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    pub(super) code_version: String,
+    pub(super) quality: String,
+    pub(super) data_mode: String,
+    pub(super) join: String,
+    pub(super) model: PairResidualModel,
+    pub(super) summary: ResidualSummary,
+    pub(super) source_proof: String,
+    pub(super) publication_time_verified: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) row_pages: [ArtifactId; 1],
+    pub(super) total_rows: usize,
+    pub(super) sample_rows: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) holdout_rows: Option<usize>,
     pub(super) sample_scope: String,
     pub(super) side_effects: String,
 }

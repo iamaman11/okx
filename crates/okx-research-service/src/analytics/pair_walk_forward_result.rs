@@ -8,7 +8,6 @@ use super::{
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{PairResidualModel, ResearchResultView};
-use okx_strategy_core::pair_models::MIN_HOLDOUT_APPLICABILITY_PAIRS;
 use serde_json::{Value, json};
 
 const INVALID: &str = "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID";
@@ -20,62 +19,6 @@ fn finite(value: Option<f64>) -> bool {
 
 fn nonnegative(value: Option<f64>) -> bool {
     value.is_none_or(|n| n.is_finite() && n >= 0.0)
-}
-
-fn checked_applicability(fold: &FoldEvidence, fit_available: bool) -> bool {
-    let a = &fold.applicability;
-    let scored = a.holdout_scored_pairs;
-    if ![
-        a.train_r_squared,
-        a.train_mean_primary_return,
-        a.holdout_r_squared_vs_train_mean,
-    ]
-    .into_iter()
-    .all(finite)
-        || ![a.holdout_baseline_rms, a.holdout_model_rms]
-            .into_iter()
-            .all(nonnegative)
-        || fold.holdout_paired_returns != scored
-        || fold.rms_residual != a.holdout_model_rms
-        || fit_available != a.train_mean_primary_return.is_some()
-        || (!fit_available && a.train_r_squared.is_some())
-        || a.train_r_squared
-            .is_some_and(|n| !(0.0..=1.0 + 1e-9).contains(&n))
-        || (scored == 0 && (a.holdout_baseline_rms.is_some() || a.holdout_model_rms.is_some()))
-        || (scored > 0 && (a.holdout_baseline_rms.is_none() || a.holdout_model_rms.is_none()))
-    {
-        return false;
-    }
-    match a.holdout_status {
-        HoldoutStatus::Available => {
-            let baseline = a.holdout_baseline_rms.unwrap_or(0.0);
-            let model = a.holdout_model_rms.unwrap_or(0.0);
-            let expected = 1.0 - (model / baseline).powi(2);
-            fit_available
-                && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS
-                && baseline > 1e-12
-                && a.holdout_r_squared_vs_train_mean.is_some_and(|actual| {
-                    actual.is_finite()
-                        && actual <= 1.0 + 1e-9
-                        && expected.is_finite()
-                        && (actual - expected).abs() <= 1e-8 * (1.0 + expected.abs())
-                })
-        }
-        HoldoutStatus::InsufficientHoldoutPairs => {
-            fit_available
-                && scored < MIN_HOLDOUT_APPLICABILITY_PAIRS
-                && a.holdout_r_squared_vs_train_mean.is_none()
-        }
-        HoldoutStatus::DegenerateBaseline => {
-            fit_available
-                && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS
-                && a.holdout_baseline_rms.is_some_and(|n| n <= 1e-12)
-                && a.holdout_r_squared_vs_train_mean.is_none()
-        }
-        HoldoutStatus::ModelUnavailable => {
-            !fit_available && scored == 0 && a.holdout_r_squared_vs_train_mean.is_none()
-        }
-    }
 }
 
 pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
@@ -201,7 +144,8 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
                 && train_valid_pairs < minimum)
             || (paired == 0 && stats.into_iter().any(|n| n.is_some()))
             || (paired > 0 && stats.into_iter().any(|n| n.is_none()))
-            || !checked_applicability(fold, fit_available)
+            || !fold.applicability.claims_absent()
+            || !fold.applicability.valid_for(paired, fold.rms_residual, fit_available)
         {
             return Err(INVALID.into());
         }
@@ -282,6 +226,7 @@ pub(super) fn checked_sample(
                 .unavailable_reason
                 .and_then(RowGap::fit_issue)
                 .is_some_and(|issue| Some(issue) != fold.fit_issue)
+            || row.unavailable_reason == Some(RowGap::FirstBar)
             || source_missing != row.secondary_source_gap.is_some()
             || row.residual_return.is_none() == row.unavailable_reason.is_none()
             || (row.residual_return.is_some()

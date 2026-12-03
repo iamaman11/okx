@@ -1,6 +1,8 @@
 //! Bounded immutable lagged-return OLS readback and negative tamper checks.
 //! A sampled checksum is not semantic replay of all aggregate statistics.
-use super::{cursor, pair_contracts::*, pair_lagged, result::read_bounded_evidence, result_integrity};
+use super::{
+    cursor, pair_contracts::*, pair_lagged, result::read_bounded_evidence, result_integrity,
+};
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{PairResidualModel, ResearchResultView};
 use serde_json::{Value, json};
@@ -63,89 +65,94 @@ pub(super) fn validate(root: &LaggedRoot) -> Result<(), String> {
     if timeframe == 0 || root.secondary.timeframe_ms != timeframe {
         return Err(INVALID.into());
     }
-    let n = end.checked_sub(start)
+    let n = end
+        .checked_sub(start)
         .filter(|span| *span > 0 && *span % timeframe == 0)
-        .ok_or(INVALID)? / timeframe;
+        .ok_or(INVALID)?
+        / timeframe;
     let n = usize::try_from(n).map_err(|_| INVALID)?;
-    let split = n.checked_mul(usize::from(train_fraction_bps))
-        .map(|n| n / 10_000).ok_or(INVALID)?;
+    let split = n
+        .checked_mul(usize::from(train_fraction_bps))
+        .map(|n| n / 10_000)
+        .ok_or(INVALID)?;
     let holdout = n.checked_sub(split).ok_or(INVALID)?;
     let predictor = &s.predictor_coverage;
-    let eligible_start = start.checked_add(timeframe.checked_mul(3).ok_or(INVALID)?)
+    let eligible_start = start
+        .checked_add(timeframe.checked_mul(3).ok_or(INVALID)?)
         .ok_or(INVALID)?;
     if predictor.total_target_bars != n
         || predictor.warmup_bars != 2
-        || predictor.matched_predictors.checked_add(predictor.unavailable_predictors)
-            .and_then(|count| count.checked_add(2)) != Some(n)
-        || (predictor.unavailable_predictors == 0) != predictor.first_unavailable_target_ms.is_none()
-        || predictor.first_unavailable_target_ms.is_some_and(|ms| {
-            ms < eligible_start || ms > end || (ms - start) % timeframe != 0
-        })
+        || predictor
+            .matched_predictors
+            .checked_add(predictor.unavailable_predictors)
+            .and_then(|count| count.checked_add(2))
+            != Some(n)
+        || (predictor.unavailable_predictors == 0)
+            != predictor.first_unavailable_target_ms.is_none()
+        || predictor
+            .first_unavailable_target_ms
+            .is_some_and(|ms| ms < eligible_start || ms > end || (ms - start) % timeframe != 0)
         || split < 33
         || holdout < 30
         || s.total_decisions != n
         || s.split_index != split
         || s.holdout_decisions != holdout
         || root.holdout_rows != holdout
-        || s.holdout_paired_returns.checked_add(s.holdout_unavailable_returns) != Some(holdout)
+        || s.holdout_paired_returns
+            .checked_add(s.holdout_unavailable_returns)
+            != Some(holdout)
         || s.raw_source_exact_closed_observations > n
         || s.train_valid_pairs >= split
-        || Some(s.split_closed_ms) != (split as u64).checked_mul(timeframe).and_then(|ms| start.checked_add(ms))
-        || ![s.mean_residual, s.rms_residual, s.max_abs_residual, s.fitted_alpha, s.fitted_beta]
-            .into_iter().all(finite)
+        || Some(s.split_closed_ms)
+            != (split as u64)
+                .checked_mul(timeframe)
+                .and_then(|ms| start.checked_add(ms))
+        || ![
+            s.mean_residual,
+            s.rms_residual,
+            s.max_abs_residual,
+            s.fitted_alpha,
+            s.fitted_beta,
+        ]
+        .into_iter()
+        .all(finite)
         || s.fit_status != FitStatus::from_issue(s.fit_issue)
     {
         return Err(INVALID.into());
     }
     if s.fit_issue.is_none() {
         if s.fitted_alpha.is_none()
-            || s.fitted_beta.is_none_or(|value| value.abs() > PairResidualModel::MAX_ABS_BETA)
+            || s.fitted_beta
+                .is_none_or(|value| value.abs() > PairResidualModel::MAX_ABS_BETA)
         {
             return Err(INVALID.into());
         }
     } else if s.fitted_alpha.is_some() || s.fitted_beta.is_some() || s.holdout_paired_returns != 0 {
         return Err(INVALID.into());
     }
-    let a = &s.applicability;
-    let scored = a.holdout_scored_pairs;
-    if scored != s.holdout_paired_returns
-        || a.holdout_model_rms != s.rms_residual
-        || ![a.train_r_squared, a.train_mean_primary_return, a.holdout_baseline_rms,
-            a.holdout_model_rms, a.holdout_r_squared_vs_train_mean].into_iter().all(finite)
+    if !s.applicability.claims_absent()
+        || !s.applicability.valid_for(
+            s.holdout_paired_returns,
+            s.rms_residual,
+            s.fit_issue.is_none(),
+        )
     {
         return Err(INVALID.into());
-    }
-    match a.holdout_status {
-        HoldoutStatus::Available => {
-            let baseline = a.holdout_baseline_rms.ok_or(INVALID)?;
-            let rms = a.holdout_model_rms.ok_or(INVALID)?;
-            let score = a.holdout_r_squared_vs_train_mean.ok_or(INVALID)?;
-            let expected = 1.0 - (rms / baseline).powi(2);
-            if scored < 30 || baseline <= 1e-12 || !expected.is_finite()
-                || (score - expected).abs() > 1e-8 * (1.0 + expected.abs())
-            {
-                return Err(INVALID.into());
-            }
-        }
-        HoldoutStatus::InsufficientHoldoutPairs
-            if scored < 30 && a.holdout_r_squared_vs_train_mean.is_none() => {}
-        HoldoutStatus::DegenerateBaseline
-            if scored >= 30 && a.holdout_baseline_rms.is_some_and(|n| n <= 1e-12)
-                && a.holdout_r_squared_vs_train_mean.is_none() => {}
-        HoldoutStatus::ModelUnavailable
-            if scored == 0 && a.holdout_r_squared_vs_train_mean.is_none() => {}
-        _ => return Err(INVALID.into()),
     }
     Ok(())
 }
 
-fn checked_sample(store: &ResearchArtifactStore, root: &LaggedRoot) -> Result<Vec<LaggedSample>, String> {
+fn checked_sample(
+    store: &ResearchArtifactStore,
+    root: &LaggedRoot,
+) -> Result<Vec<LaggedSample>, String> {
     let n = root.sample_rows;
     let holdout = root.holdout_rows;
     if n != holdout.min(50) || root.total_rows != n {
         return Err(BAD_SAMPLE.into());
     }
-    let rows: Vec<LaggedSample> = read_bounded_evidence(store, &root.row_pages[0]).map_err(|_| BAD_SAMPLE)?;
+    let rows: Vec<LaggedSample> =
+        read_bounded_evidence(store, &root.row_pages[0]).map_err(|_| BAD_SAMPLE)?;
     if rows.len() != n {
         return Err(BAD_SAMPLE.into());
     }
@@ -158,7 +165,8 @@ fn checked_sample(store: &ResearchArtifactStore, root: &LaggedRoot) -> Result<Ve
             holdout - 50 + index
         };
         let expected_index = s.split_index.checked_add(offset).ok_or(BAD_SAMPLE)?;
-        let close = (expected_index as u64).checked_add(1)
+        let close = (expected_index as u64)
+            .checked_add(1)
             .and_then(|i| i.checked_mul(interval))
             .and_then(|ms| root.primary.start_ms.checked_add(ms))
             .ok_or(BAD_SAMPLE)?;
@@ -166,7 +174,13 @@ fn checked_sample(store: &ResearchArtifactStore, root: &LaggedRoot) -> Result<Ve
             || row.source_index != expected_index
             || row.decision_closed_ms != close
             || Some(row.predictor_closed_ms) != close.checked_sub(interval)
-            || ![row.primary_return, row.lagged_secondary_return, row.residual_return].into_iter().all(finite)
+            || ![
+                row.primary_return,
+                row.lagged_secondary_return,
+                row.residual_return,
+            ]
+            .into_iter()
+            .all(finite)
         {
             return Err(BAD_SAMPLE.into());
         }
@@ -178,7 +192,8 @@ fn checked_sample(store: &ResearchArtifactStore, root: &LaggedRoot) -> Result<Ve
                 let alpha = s.fitted_alpha.ok_or(BAD_SAMPLE)?;
                 let beta = s.fitted_beta.ok_or(BAD_SAMPLE)?;
                 let expected = y - alpha - beta * x;
-                if row.secondary_source_gap.is_some() || !expected.is_finite()
+                if row.secondary_source_gap.is_some()
+                    || !expected.is_finite()
                     || (residual - expected).abs() > 1e-9 * (1.0 + expected.abs())
                 {
                     return Err(BAD_SAMPLE.into());
@@ -189,12 +204,13 @@ fn checked_sample(store: &ResearchArtifactStore, root: &LaggedRoot) -> Result<Ve
                     && row.lagged_secondary_return.is_none()
                     && row.primary_return.is_some()
                     && row.secondary_source_gap.is_some() => {}
-            Some(reason) if reason.fit_issue().is_some()
-                && reason.fit_issue() == s.fit_issue
-                && row.residual_return.is_none()
-                && row.lagged_secondary_return.is_some()
-                && row.primary_return.is_some()
-                && row.secondary_source_gap.is_none() => {}
+            Some(reason)
+                if reason.fit_issue().is_some()
+                    && reason.fit_issue() == s.fit_issue
+                    && row.residual_return.is_none()
+                    && row.lagged_secondary_return.is_some()
+                    && row.primary_return.is_some()
+                    && row.secondary_source_gap.is_none() => {}
             _ => return Err(BAD_SAMPLE.into()),
         }
     }
@@ -331,7 +347,13 @@ mod strict_shape_tests {
     fn typed_sample_rejects_missing_extra_and_unknown_reason() {
         let valid = row();
         assert!(serde_json::from_value::<LaggedSample>(valid.clone()).is_ok());
-        for unexpected in [json!(0), json!(false), json!([]), json!({"kind": "gap"}), json!("UNKNOWN_REASON")] {
+        for unexpected in [
+            json!(0),
+            json!(false),
+            json!([]),
+            json!({"kind": "gap"}),
+            json!("UNKNOWN_REASON"),
+        ] {
             let mut invalid = valid.clone();
             invalid["unavailable_reason"] = unexpected;
             assert!(serde_json::from_value::<LaggedSample>(invalid).is_err());
@@ -340,7 +362,10 @@ mod strict_shape_tests {
         extra["account_id"] = json!("not_allowed");
         assert!(serde_json::from_value::<LaggedSample>(extra).is_err());
         let mut missing = valid;
-        missing.as_object_mut().unwrap().remove("secondary_source_gap");
+        missing
+            .as_object_mut()
+            .unwrap()
+            .remove("secondary_source_gap");
         assert!(serde_json::from_value::<LaggedSample>(missing).is_err());
     }
 }

@@ -79,6 +79,9 @@ pub(super) fn publish(
                 holdout_r_squared_vs_train_mean: fold.applicability.holdout_r_squared_vs_train_mean,
                 holdout_scored_pairs: scored,
                 holdout_status: fold.applicability.holdout_status.into(),
+                stationarity: None,
+                price_cointegration: None,
+                trading_profitability: None,
             },
         });
         for row in &fold.sample {
