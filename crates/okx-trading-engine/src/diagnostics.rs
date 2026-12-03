@@ -52,12 +52,12 @@ async fn operation_diagnostics(
         }
     }
     if reference.starts_with("intent:") || reference.starts_with("request:") {
-        return Ok(native_intent::read(
+        return native_intent::read(
             &account,
             ctx.finance.accounts()?.installation_id(),
             reference,
         )
-        .await);
+        .await;
     }
     if reference.starts_with("cancel:")
         || reference.starts_with("close:")
