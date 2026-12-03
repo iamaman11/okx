@@ -5,8 +5,8 @@
 //! Contemporaneous return explanation is not a before-close forecast, price
 //! cointegration proof, portfolio valuation or trade execution permission.
 use super::{
-    *,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
+    *,
 };
 use okx_strategy_core::pair_walk_forward::ExpandingWalkForwardReturnOls;
 use serde::Serialize;

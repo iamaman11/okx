@@ -2,8 +2,8 @@
 //! experiments. No OOS winner is selected: different train fractions imply
 //! different holdout clocks and their R² values are not ranked.
 use super::{
-    *,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
+    *,
 };
 use okx_strategy_core::pair_sensitivity::SensitivityGrid;
 use serde::Serialize;

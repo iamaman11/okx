@@ -2,8 +2,8 @@
 //! The value observed at bar t-1 is used to explain bar t. Exchange
 //! publication time, trade execution and economic utility are unproven.
 use super::{
-    *,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
+    *,
 };
 use okx_strategy_core::{pair_lagged::LaggedReturnOls, pair_models::TrainPrefixOlsSegment};
 use serde::Serialize;
