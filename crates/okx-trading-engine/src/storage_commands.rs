@@ -650,8 +650,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(serde_json::to_value(&replay).unwrap(), first);
-        let wire = installation_initialized("installation_test", "initialize_test_001", replay)
-            .unwrap();
+        let wire =
+            installation_initialized("installation_test", "initialize_test_001", replay).unwrap();
         assert_eq!(
             wire,
             json!({
