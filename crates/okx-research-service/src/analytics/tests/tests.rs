@@ -309,9 +309,11 @@ async fn grid_result_includes_selected_train_test_and_equity() {
         equity: (0..100).map(|i| (i, 10000.0 + i as f64)).collect(),
         trades: vec![],
     };
-    let parameters = okx_analysis::operators::StrategyParameters::Ema(
-        okx_analysis::operators::EmaParameters { fast: 3, slow: 8 },
-    );
+    let parameters =
+        okx_analysis::operators::StrategyParameters::Ema(okx_analysis::operators::EmaParameters {
+            fast: 3,
+            slow: 8,
+        });
     let grid = NamedGridEvidence {
         selected: parameters,
         split_index: 70,
