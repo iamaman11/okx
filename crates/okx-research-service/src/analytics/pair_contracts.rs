@@ -613,7 +613,7 @@ pub(super) struct TrainResidualSummary {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(super) enum ResidualSummary {
-    Fixed(FixedResidualSummary),
+    Fixed(Box<FixedResidualSummary>),
     Train(Box<TrainResidualSummary>),
 }
 
