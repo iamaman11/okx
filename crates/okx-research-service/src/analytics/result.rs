@@ -403,6 +403,22 @@ fn require_replay_lineage(
     job: &jobs::Job,
     replay: &ReplayManifest,
 ) -> Result<(), String> {
+    if job.named_lineage.is_none() {
+        return Ok(());
+    }
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    let input: ExperimentInputs = read_bounded_evidence(
+        store,
+        replay.experiment_artifact.as_ref().ok_or_else(missing)?,
+    )?;
+    require_replay_input_lineage(job, replay, &input)
+}
+
+pub(super) fn require_replay_input_lineage(
+    job: &jobs::Job,
+    replay: &ReplayManifest,
+    input: &ExperimentInputs,
+) -> Result<(), String> {
     let Some(lineage) = &job.named_lineage else {
         return Ok(());
     };
@@ -410,10 +426,6 @@ fn require_replay_lineage(
     if lineage.kind != jobs::NamedHistoricalKind::GraphBacktest || replay.graph_oos.is_none() {
         return Err(missing());
     }
-    let input: ExperimentInputs = read_bounded_evidence(
-        store,
-        replay.experiment_artifact.as_ref().ok_or_else(missing)?,
-    )?;
     let evidence = input.named_graph_evidence.as_ref().ok_or_else(missing)?;
     if evidence.schema != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA {
         return Err(missing());
@@ -837,7 +849,7 @@ struct ResultHeader {
 /// replay, even when a foreign manifest also declares trade or row pages.
 /// Specialized projectors retain their own versioned schema validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResultKind {
+pub(super) enum ResultKind {
     Replay,
     Wrapper,
     Market,
@@ -953,7 +965,7 @@ impl ResultKind {
     }
 }
 
-enum ResultBody {
+pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     Link {
@@ -976,7 +988,7 @@ impl ResultBody {
     }
 }
 
-fn read_result_document(
+pub(super) fn read_result_document(
     store: &ResearchArtifactStore,
     artifact: &str,
 ) -> Result<ResultBody, String> {
@@ -1540,15 +1552,25 @@ fn verify_native_replay(
     store: &ResearchArtifactStore,
     replay: &ReplayManifest,
 ) -> Result<ExportIntegrity, String> {
+    let input = replay.experiment_artifact.as_ref()
+        .map(|id| read_bounded_evidence::<ExperimentInputs>(store, id))
+        .transpose()?;
+    verify_replay_with_input(store, replay, input.as_ref())
+}
+
+// The input is the typed decode of replay.experiment_artifact from the same
+// verified snapshot. Callers must never substitute an unrelated experiment.
+pub(super) fn verify_replay_with_input(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+    input: Option<&ExperimentInputs>,
+) -> Result<ExportIntegrity, String> {
     if replay.total_trades != replay.summary.trades {
         return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
     }
-    let (experiment, reexecution, reconciled, trades, rows, equity) = match replay
-        .experiment_artifact
-        .as_ref()
-    {
-        Some(experiment_id) => {
-            let inputs: ExperimentInputs = read_bounded_evidence(store, experiment_id)?;
+    let (experiment, reexecution, reconciled, trades, rows, equity) =
+        match (replay.experiment_artifact.as_ref(), input) {
+        (Some(experiment_id), Some(inputs)) => {
             if replay.dataset_artifact != inputs.dataset_artifact
                 || replay.code_version != inputs.code_version
             {
@@ -1565,7 +1587,7 @@ fn verify_native_replay(
                         .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
                 basis.verify_reference_capture(&captured)?;
             }
-            let (funding_capture, expected_funding) = verify_experiment_funding(store, &inputs)?;
+            let (funding_capture, expected_funding) = verify_experiment_funding(store, inputs)?;
             inputs
                 .validate()
                 .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
@@ -1580,11 +1602,11 @@ fn verify_native_replay(
             if replay.total_trades != replay.summary.trades {
                 return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
             }
-            let plan = result_reexecution::plan(&inputs, replay)?;
+            let plan = result_reexecution::plan(inputs, replay)?;
             let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
             let (dataset, bars, pinned) = verify_experiment_dataset(
                 store,
-                &inputs,
+                inputs,
                 replay,
                 expected_funding.as_deref(),
                 collect,
@@ -1593,7 +1615,7 @@ fn verify_native_replay(
                 result_reexecution::ReexecutionPlan::Skip(proof) => proof,
                 result_reexecution::ReexecutionPlan::Run { work } => result_reexecution::verify(
                     store,
-                    &inputs,
+                    inputs,
                     replay,
                     bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
                     pinned.as_ref(),
@@ -1631,7 +1653,7 @@ fn verify_native_replay(
                 Some(equity),
             )
         }
-        None => (
+        (None, None) => (
             None,
             result_reexecution::ReexecutionProof::missing_inputs(),
             true,
@@ -1651,6 +1673,7 @@ fn verify_native_replay(
                 false,
             )?),
         ),
+        _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
     };
     finish_export_integrity(experiment, reexecution, reconciled, trades, rows, equity)
 }
