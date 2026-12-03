@@ -25,7 +25,7 @@ const COMPOSITION_BUDGET_REASONS: &[&str] = &[
     "composition:SOURCE_CELLS_LIMIT",
 ];
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum ReexecutionReason {
     LegacyExperimentInputsNotRetained,
@@ -35,14 +35,14 @@ enum ReexecutionReason {
     ReexecutionBudgetExceeded,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub(super) struct ReexecutionProof {
     schema: &'static str,
     #[serde(flatten)]
     outcome: ReexecutionOutcome,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(tag = "quality", rename_all = "snake_case")]
 enum ReexecutionOutcome {
     NotVerified {
