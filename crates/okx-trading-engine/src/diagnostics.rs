@@ -149,14 +149,13 @@ async fn operation_diagnostics(
             operation,
         );
     }
-    match account.protection_operation_trace.read_projection(reference) {
-        Ok(operation) if operation.is_observed() => OperationTraceReport::into_wire(
-            account_key,
-            reference,
-            None,
-            "OBSERVED",
-            operation,
-        ),
+    match account
+        .protection_operation_trace
+        .read_projection(reference)
+    {
+        Ok(operation) if operation.is_observed() => {
+            OperationTraceReport::into_wire(account_key, reference, None, "OBSERVED", operation)
+        }
         Ok(operation) => UnavailableProtectionReport {
             schema: "okx.operation-diagnostics/v1",
             account: account_key,
