@@ -2,7 +2,10 @@
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
     AnalyticsService,
-    contracts::{BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs, ReplayManifest},
+    contracts::{
+        BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
+        ReplayManifest,
+    },
     cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
@@ -336,7 +339,11 @@ fn project_batch(
                 result_hash: (),
                 experiment_artifact: (),
             };
-            let rows = batch.instruments.iter().map(BatchSummaryRow::from_row).collect::<Vec<_>>();
+            let rows = batch
+                .instruments
+                .iter()
+                .map(BatchSummaryRow::from_row)
+                .collect::<Vec<_>>();
             serialize_result_page(ResultPage {
                 view: "summary",
                 metadata,
@@ -346,8 +353,8 @@ fn project_batch(
                 next_cursor: None,
             })
         }
-        ResearchResultView::Export => serialize_result_page(
-            ExportPage::<crate::producer::Producer, BatchSummary> {
+        ResearchResultView::Export => {
+            serialize_result_page(ExportPage::<crate::producer::Producer, BatchSummary> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id,
@@ -385,8 +392,8 @@ fn project_batch(
                 read_data_via: &["summary"],
                 side_effects: "none",
                 graph_oos: None,
-            },
-        ),
+            })
+        }
         _ => Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into()),
     }
 }
@@ -621,7 +628,9 @@ fn checked_batch(kind: ResultKind, root: &Value) -> Result<Option<BatchManifest>
 }
 
 fn batch_artifact(batch: &BatchManifest, index: u64) -> Result<&ArtifactId, String> {
-    batch.instruments.iter()
+    batch
+        .instruments
+        .iter()
         .find(|row| row.index() as u64 == index)
         .ok_or("INVALID_CURSOR")?
         .completed()
@@ -1593,7 +1602,8 @@ impl AnalyticsService {
             Some(_) => return Err("INVALID_CURSOR".into()),
             None => None,
         };
-        let (mut leaf_artifact, mut value, mut selected_cache, kind, batch_manifest) = match cached {
+        let (mut leaf_artifact, mut value, mut selected_cache, kind, batch_manifest) = match cached
+        {
             Some((root_id, leaf_id, value, selected, kind, batch)) => {
                 if root_id != artifact {
                     return Err("RESULT_NOT_READY".into());
@@ -1864,7 +1874,9 @@ impl AnalyticsService {
             ResultKind::Wrapper => return Err("RESULT_MANIFEST_INVALID".into()),
         }
         if failed_batch_diagnostic
-            && batch_manifest.as_ref().is_none_or(|batch| batch.summary.completed != 0)
+            && batch_manifest
+                .as_ref()
+                .is_none_or(|batch| batch.summary.completed != 0)
         {
             return Err("RESULT_NOT_READY".into());
         }
@@ -1914,10 +1926,19 @@ impl AnalyticsService {
         {
             return Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into());
         }
-        if let Some(batch) = batch_manifest.as_ref().filter(|_| instrument_index.is_none()) {
+        if let Some(batch) = batch_manifest
+            .as_ref()
+            .filter(|_| instrument_index.is_none())
+        {
             return project_batch(
-                &self.artifacts, batch, &job_id, &artifact, &leaf_artifact,
-                j.expires_at_ms, cursor.as_deref(), view,
+                &self.artifacts,
+                batch,
+                &job_id,
+                &artifact,
+                &leaf_artifact,
+                j.expires_at_ms,
+                cursor.as_deref(),
+                view,
             );
         }
         let offset = signed.as_ref().map_or(0, |s| s.offset);
@@ -2372,10 +2393,21 @@ mod result_kind_tests {
         let different = super::super::artifact_job_fixtures::audited_batch_row(
             0, "USDT", "2", "0", "0", "0", "2",
         );
-        batch.row_pages[0] = ArtifactId::try_from(store.publish_evidence(&vec![different]).unwrap().0).unwrap();
+        batch.row_pages[0] =
+            ArtifactId::try_from(store.publish_evidence(&vec![different]).unwrap().0).unwrap();
         batch.validate().unwrap();
         assert_eq!(
-            project_batch(store, &batch, "job", "root", "leaf", None, None, ResearchResultView::Export).unwrap_err(),
+            project_batch(
+                store,
+                &batch,
+                "job",
+                "root",
+                "leaf",
+                None,
+                None,
+                ResearchResultView::Export
+            )
+            .unwrap_err(),
             "BATCH_PAGE_CONTENT_MISMATCH"
         );
         drop(service);

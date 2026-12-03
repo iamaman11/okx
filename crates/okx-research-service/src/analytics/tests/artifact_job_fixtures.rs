@@ -2365,4 +2365,3 @@ pub(super) fn audited_batch_row(
         trades_cursor: format!("instrument:{index}:0"),
     }))
 }
-
