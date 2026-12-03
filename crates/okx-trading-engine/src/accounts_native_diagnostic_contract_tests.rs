@@ -72,7 +72,7 @@ async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_n
         ),
         "a possibly sent order must never acquire an unsent proof"
     );
-    let result = read(&account, fixture.owner.installation_id(), &reference).await;
+    let result = read(&account, fixture.owner.installation_id(), &reference).await.unwrap();
     assert_eq!(result["state"], "UNKNOWN", "{result}");
     assert_eq!(result["stage"], "UNKNOWN");
     assert_eq!(result["reference"], reference);
@@ -206,22 +206,22 @@ async fn risk_book_contract_native_intent_diagnostic_is_account_scoped_and_refus
         .unwrap();
     let reference = format!("intent:{id}");
     let requests = fixture.feed.requests.lock().unwrap().clone();
-    let own = read(&a, fixture.owner.installation_id(), &reference).await;
+    let own = read(&a, fixture.owner.installation_id(), &reference).await.unwrap();
     assert_eq!(own["state"], "PREPARED", "{own}");
     assert_eq!(own["account"], a.configuration.account_key.wire());
-    let other = read(&b, fixture.owner.installation_id(), &reference).await;
+    let other = read(&b, fixture.owner.installation_id(), &reference).await.unwrap();
     assert_eq!(other["state"], "NOT_FOUND", "{other}");
     assert_eq!(other["reason_code"], "INTENT_NOT_FOUND_IN_ACCOUNT_SQL");
     assert_eq!(other["stage"], "INTENT_LOOKUP");
     assert_eq!(other["reference"], reference);
     assert!(other.get("intent").is_none());
     assert_eq!(other["send_permission"], "NOT_GRANTED");
-    let foreign = read(&a, "installation_foreign", &reference).await;
+    let foreign = read(&a, "installation_foreign", &reference).await.unwrap();
     assert_eq!(foreign["state"], "NOT_EVALUATED");
     assert_eq!(foreign["reason_code"], "ACCOUNT_IDENTITY_MISMATCH");
     assert_eq!(foreign["stage"], "SCOPE_CHECK");
     assert!(foreign.get("intent").is_none());
-    let invalid = read(&a, fixture.owner.installation_id(), "intent:").await;
+    let invalid = read(&a, fixture.owner.installation_id(), "intent:").await.unwrap();
     assert_eq!(invalid["reason_code"], "INVALID_INTENT_REFERENCE");
     assert_eq!(fixture.feed.requests.lock().unwrap().as_slice(), requests);
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
