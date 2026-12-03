@@ -91,7 +91,9 @@ pub(super) fn validate(root: &LaggedRoot) -> Result<(), String> {
             != predictor.first_unavailable_target_ms.is_none()
         || predictor
             .first_unavailable_target_ms
-            .is_some_and(|ms| ms < eligible_start || ms > end || (ms - start) % timeframe != 0)
+            .is_some_and(|ms| {
+                ms < eligible_start || ms > end || !(ms - start).is_multiple_of(timeframe)
+            })
         || split < 33
         || holdout < 30
         || s.total_decisions != n

@@ -452,7 +452,7 @@ fn publish_train_prefix_result(
         data_mode: "counterfactual".into(),
         join: "exact_closed".into(),
         model,
-        summary: ResidualSummary::Train(summary),
+        summary: ResidualSummary::Train(Box::new(summary)),
         source_proof: "immutable_sha256_verified_not_publication_time".into(),
         publication_time_verified: false,
         semantic_reexecution_verified: false,
