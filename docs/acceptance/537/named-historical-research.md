@@ -5,9 +5,9 @@ extend Engine or authorize trading. Preserve previous acceptance registers.
 
 | Action | Code | Draft CI witnesses | Ready CI | Installed | Physical MCP |
 | --- | --- | --- | --- | --- | --- |
-| `research.named_graph_backtest` | Y | S+F | Pending | — | — |
-| `research.named_graph_grid` | Y | S+F | Pending | — | — |
-| `research.named_portfolio_backtest` | Y | S+F | Pending | — | — |
+| `research.named_graph_backtest` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
+| `research.named_graph_grid` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
+| `research.named_portfolio_backtest` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
 
 Y = source contract. S+F = strict positive/negative schema fixtures and
 Worker routing fixtures passed on [draft run 46986878829](https://github.com/iamaman11/okx/actions/runs/46986878829),
@@ -55,3 +55,11 @@ a structural hash match is not a full replay or historical publication proof.
    negative cases, and bounded resource use. No real exchange order.
 5. No claims of historical publication availability, statistical significance
    or future returns from counterfactual replay alone.
+
+## 3 December 2026 — accepted build and physical canaries
+
+- [Ready CI 47079616750](https://github.com/iamaman11/okx/actions/runs/47079616750) passed on exact tree `a9cdc860ed580e48e9345b14575c6cb2a78d480f`; protected Cargo closure unchanged, Engine/Host compilation skipped. [Main CI 47081962370](https://github.com/iamaman11/okx/actions/runs/47081962370) and accepted component publication passed.
+- [CONTROL installation PASS](https://github.com/iamaman11/okx/issues/12#issuecomment-7374750190), Research SHA `7c6607e0ab05a492e1d18c2ec5883624b84d73353b26e5fb5395bdfd4518579d`. Running physical canaries and exact export evidence: [#537 comment](https://github.com/iamaman11/okx/issues/537#issuecomment-7375062477). All three completed, semantic reexecution verified; one grid candidate. Engine PID/SHA/WSS generation unchanged during canaries, not independent pre/post-install proof. No trade operations.
+- Discovery is already complete via `research(action=capabilities, section=overview)` (31 sections) and `section=named_historical` (three actions). No-section legacy manifest intentionally remains stable; do not extend it.
+- After `pin_dataset`, wait for completed status, then use `research(action=result, job_id=<id>, view=summary, limit=1)`. The source identifier is **data.dataset_artifact**, not **status.data.artifact**, which identifies the durable job-result wrapper. All three named actions correctly reject the wrapper as PINNED_DATASET_UNVERIFIED. Preserve this fail-closed behavior; do not silently resolve or substitute IDs.
+- Remaining acceptance: physical cancel under actual work, independent numeric oracle, version/restart and retained replay, CONTROL attestation and independent installation identity proof. Historical publication and significance remain unverified. Keep #537 open.
