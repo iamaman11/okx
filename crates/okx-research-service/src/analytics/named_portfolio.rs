@@ -1,6 +1,6 @@
 //! Authored two-SPOT portfolio recipes. This module owns only compilation
 //! and immutable provenance; portfolio_backtest owns the one existing ledger.
-use super::named_graph::compile_named_graph;
+use super::{named_graph::compile_named_graph, portfolio_contracts::PortfolioRoot};
 use okx_analysis::time_series::ClosedRange;
 use okx_research::{canonical_sha256, portfolio_replay::PortfolioTargetExposure};
 use okx_research_protocol::{
@@ -8,7 +8,6 @@ use okx_research_protocol::{
     research_ipc::ResearchSha256Ref,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 const SCHEMA: &str = "okx.research.pinned-named-portfolio/v1";
 const MISMATCH: &str = "NAMED_PORTFOLIO_LINEAGE_MISMATCH";
@@ -116,16 +115,16 @@ impl PortfolioDecisionProof {
         })
     }
 
-    fn verify_counts(&self, root: &Value, bars: u64) -> Result<(), String> {
+    fn verify_counts(&self, root: &PortfolioRoot, bars: u64) -> Result<(), String> {
         let known = self.flat.checked_add(self.allocated).ok_or(MISMATCH)?;
         let total = known
             .checked_add(self.hold)
             .and_then(|count| count.checked_add(self.unknown))
             .ok_or(MISMATCH)?;
         if total as u64 != bars
-            || root["known_decisions"] != json!(known)
-            || root["no_trade_decisions"] != json!(self.hold)
-            || root["unknown_decisions"] != json!(self.unknown)
+            || root.known_decisions != known
+            || root.no_trade_decisions != self.hold
+            || root.unknown_decisions != self.unknown
         {
             return Err(MISMATCH.into());
         }
@@ -135,7 +134,7 @@ impl PortfolioDecisionProof {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortfolioReceipt {
+pub(super) struct PortfolioReceipt {
     recipe_sha256: ResearchSha256Ref,
     definition_snapshot_sha256: ResearchSha256Ref,
     primary_graph_sha256: ResearchSha256Ref,
@@ -147,23 +146,23 @@ struct PortfolioReceipt {
     result_sha256: ResearchSha256Ref,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NamedPortfolioEvidence {
     schema: String,
-    request: PinnedNamedPortfolioSpec,
-    receipt: PortfolioReceipt,
+    pub(super) request: PinnedNamedPortfolioSpec,
+    pub(super) receipt: PortfolioReceipt,
     pub(super) decisions: PortfolioDecisionProof,
 }
 
-fn sha(value: &Value) -> Result<ResearchSha256Ref, String> {
-    ResearchSha256Ref::new(value.as_str().ok_or(MISMATCH)?.to_owned()).map_err(str::to_owned)
+fn sha(value: &str) -> Result<ResearchSha256Ref, String> {
+    ResearchSha256Ref::new(value.to_owned()).map_err(str::to_owned)
 }
 
 impl NamedPortfolioJobInput {
     pub(super) fn evidence(
         &self,
-        root: &Value,
+        root: &PortfolioRoot,
         decisions: PortfolioDecisionProof,
     ) -> Result<NamedPortfolioEvidence, String> {
         let authored = &self.request;
@@ -172,10 +171,10 @@ impl NamedPortfolioJobInput {
         decisions.verify_counts(root, bars)?;
         let recipe_hash = canonical_sha256(&("okx.research.named-portfolio-recipe/v1", authored))
             .map_err(|_| "NAMED_PORTFOLIO_RECIPE_HASH_FAILED")?;
-        let primary_dataset_hash = sha(&root["primary"]["dataset_hash"])?;
-        let secondary_dataset_hash = sha(&root["secondary"]["dataset_hash"])?;
-        let train_hash = sha(&root["train_hash"])?;
-        let oos_hash = sha(&root["oos_hash"])?;
+        let primary_dataset_hash = sha(root.primary.dataset_hash.as_str())?;
+        let secondary_dataset_hash = sha(root.secondary.dataset_hash.as_str())?;
+        let train_hash = root.train_hash.clone();
+        let oos_hash = root.oos_hash.clone();
         let result_hash = canonical_sha256(&(
             SCHEMA,
             &recipe_hash,
@@ -208,17 +207,15 @@ impl NamedPortfolioJobInput {
 }
 
 /// Recompile the retained authored recipe before any source replay. The
-/// legacy root is still authoritative for the existing portfolio contract.
+/// native root is authoritative for the portfolio contract.
 /// Full Export then reproduces BOTH native ledgers and the decision digest.
 pub(super) fn verify_root(
-    root: &Value,
+    root: &PortfolioRoot,
     execution: &ResearchRequest,
 ) -> Result<Option<NamedPortfolioEvidence>, String> {
-    let Some(value) = root.get("named_portfolio_evidence") else {
+    let Some(evidence) = &root.named_portfolio_evidence else {
         return Ok(None);
     };
-    let evidence: NamedPortfolioEvidence =
-        serde_json::from_value(value.clone()).map_err(|_| MISMATCH)?;
     let ResearchRequest::PortfolioBacktest {
         idempotency_key, ..
     } = execution
@@ -227,10 +224,10 @@ pub(super) fn verify_root(
     };
     let (expanded, prepared) =
         prepare_job_input(idempotency_key.clone(), evidence.request.clone())?;
-    if json!(expanded) != json!(execution)
-        || json!(prepared.evidence(root, evidence.decisions.clone())?) != *value
+    if &expanded != execution
+        || prepared.evidence(root, evidence.decisions.clone())? != *evidence
     {
         return Err(MISMATCH.into());
     }
-    Ok(Some(evidence))
+    Ok(Some(evidence.clone()))
 }

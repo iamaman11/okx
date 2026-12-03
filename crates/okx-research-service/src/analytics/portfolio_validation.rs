@@ -397,8 +397,8 @@ pub(super) fn recompute(
     Ok(ValidationComputed {
         summary: json!({
             "schema":"okx.research.spot-portfolio-validation-computed/v1",
-            "primary":portfolio_backtest::source_manifest(primary, &pair.primary),
-            "secondary":portfolio_backtest::source_manifest(secondary, &pair.secondary),
+            "primary":super::pair_sources::PinnedPortEvidence::new(primary, &pair.primary)?,
+            "secondary":super::pair_sources::PinnedPortEvidence::new(secondary, &pair.secondary)?,
             "quote_currency":quote_currency,
             "warmup_bars":warmup_bars,
             "folds":fold_summaries,

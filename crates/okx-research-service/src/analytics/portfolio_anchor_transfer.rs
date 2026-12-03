@@ -544,8 +544,8 @@ pub(super) fn recompute_transfer(
         }
         periods.push(json!({
             "index":index,
-            "primary":portfolio_backtest::source_manifest(&target.primary, &pair.primary),
-            "secondary":portfolio_backtest::source_manifest(&target.secondary, &pair.secondary),
+            "primary":super::pair_sources::PinnedPortEvidence::new(&target.primary, &pair.primary)?,
+            "secondary":super::pair_sources::PinnedPortEvidence::new(&target.secondary, &pair.secondary)?,
             "start_ms":target.primary.start_ms,"end_ms":target.primary.end_ms,
             "raw_bars":count,"score_start_index":warmup,
             "score_end_index":count,"scored_bars":count-warmup,

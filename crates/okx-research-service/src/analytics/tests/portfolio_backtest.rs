@@ -394,11 +394,13 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         let mut tampered = manifest.clone();
         tampered["named_portfolio_evidence"]["receipt"][field] =
             json!(format!("sha256:{}", "0".repeat(64)));
+        let tampered: portfolio_contracts::PortfolioRoot = serde_json::from_value(tampered).unwrap();
         assert!(named_portfolio::verify_root(&tampered, &ordinary).is_err());
     }
     // Even a self-consistent forged receipt cannot claim another target
     // sequence: the ordinary export recomputes it from both closed histories.
-    let mut proof = named_portfolio::verify_root(&manifest, &ordinary)
+    let typed: portfolio_contracts::PortfolioRoot = serde_json::from_value(manifest.clone()).unwrap();
+    let mut proof = named_portfolio::verify_root(&typed, &ordinary)
         .unwrap()
         .unwrap()
         .decisions;
@@ -411,7 +413,8 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         named_portfolio::prepare_job_input("named-portfolio-shared".into(), recipe.clone())
             .unwrap();
     let mut forged = manifest.clone();
-    forged["named_portfolio_evidence"] = json!(prepared.evidence(&forged, proof).unwrap());
+    forged["named_portfolio_evidence"] = json!(prepared.evidence(&typed, proof).unwrap());
+    let forged: portfolio_contracts::PortfolioRoot = serde_json::from_value(forged).unwrap();
     assert_eq!(
         portfolio_backtest::project(
             &service,
