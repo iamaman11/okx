@@ -136,17 +136,52 @@ fn parse_key(wire: &str) -> AgentResult<AccountKey> {
 fn account_root(root: &Path, key: &AccountKey) -> PathBuf {
     root.join("accounts").join(key_hash(key))
 }
-fn reply(installation: &str, operation: &str, key: Option<&AccountKey>, extra: Value) -> Value {
-    let mut v = json!({"status":"completed","installation_id":installation,"operation_id":operation,"release":build_release()});
-    if let Some(key) = key {
-        v["account_key"] = Value::String(key.wire());
-    }
-    if let Some(fields) = extra.as_object() {
-        for (k, value) in fields {
-            v[k] = value.clone();
-        }
-    }
-    v
+// Initialization receipts have distinct mandatory fields. There is no
+// arbitrary extension object that can overwrite the completed identity.
+#[derive(serde::Serialize)]
+struct InstallationInitialized<'a> {
+    status: &'static str,
+    installation_id: &'a str,
+    operation_id: &'a str,
+    release: &'static str,
+    finance: okx_trade_execution::FinanceInstallationReceipt,
+}
+
+#[derive(serde::Serialize)]
+struct AccountInitialized<'a> {
+    status: &'static str,
+    installation_id: &'a str,
+    operation_id: &'a str,
+    release: &'static str,
+    account_key: String,
+}
+
+fn installation_initialized(
+    installation_id: &str,
+    operation_id: &str,
+    finance: okx_trade_execution::FinanceInstallationReceipt,
+) -> AgentResult<Value> {
+    typed_receipt(InstallationInitialized {
+        status: "completed",
+        installation_id,
+        operation_id,
+        release: build_release(),
+        finance,
+    })
+}
+
+fn account_initialized(
+    installation_id: &str,
+    operation_id: &str,
+    key: &AccountKey,
+) -> AgentResult<Value> {
+    typed_receipt(AccountInitialized {
+        status: "completed",
+        installation_id,
+        operation_id,
+        release: build_release(),
+        account_key: key.wire(),
+    })
 }
 // Completed backup/restore operations carry their own closed receipt DTO.
 // Convert it to JSON once, at the existing native process response boundary.
@@ -160,7 +195,7 @@ async fn initialize_finance(
     installation_id: &str,
     request_id: &str,
     source_tree: &str,
-) -> AgentResult<Value> {
+) -> AgentResult<okx_trade_execution::FinanceInstallationReceipt> {
     if root.join(account_catalog_proto::CATALOG_FILE).exists() {
         let existing = account_catalog_proto::load(root)?;
         if existing.installation_id != installation_id {
@@ -190,7 +225,7 @@ async fn initialize_finance(
             .await
             .map_err(|_| error("FINANCE_WORKER_SHUTDOWN_UNCONFIRMED"))?;
     }
-    Ok(serde_json::to_value(result?)?)
+    Ok(result?)
 }
 pub async fn initialize_installation(
     root: &Path,
@@ -222,12 +257,7 @@ pub async fn initialize_installation(
         }
         let finance =
             initialize_finance(root, installation_id, operation_id, expected_release).await?;
-        return Ok(reply(
-            installation_id,
-            operation_id,
-            None,
-            json!({"finance":finance}),
-        ));
+        return installation_initialized(installation_id, operation_id, finance);
     }
     if root.join(account_catalog_proto::CATALOG_FILE).exists() {
         return Err(error("INSTALLATION_ALREADY_EXISTS"));
@@ -238,12 +268,7 @@ pub async fn initialize_installation(
     write_new(&op_path, &serde_json::to_vec(&expected)?)?;
     crate::accounts::initialize_installation(root, installation_id)?;
     let finance = initialize_finance(root, installation_id, operation_id, expected_release).await?;
-    Ok(reply(
-        installation_id,
-        operation_id,
-        None,
-        json!({"finance":finance}),
-    ))
+    installation_initialized(installation_id, operation_id, finance)
 }
 /// Explicit stopped-Engine account initialization on the ONE Native financial
 /// owner. Exact retry is read from original SQL receipts without private HTTP,
@@ -290,7 +315,7 @@ pub async fn initialize_account(
             .map_err(|_| error("FINANCE_WORKER_SHUTDOWN_UNCONFIRMED"))?;
     }
     result?;
-    Ok(reply(installation_id, operation_id, Some(key), json!({})))
+    account_initialized(installation_id, operation_id, key)
 }
 
 /// Same operation for public CLI and direct original-owner regression tests.
@@ -360,6 +385,21 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         path
     }
+    #[test]
+    fn account_initialization_receipt_has_exact_identity_and_no_finance_field() {
+        let key = parse_key(&format!("okx:demo:{}", "a".repeat(64))).unwrap();
+        assert_eq!(
+            account_initialized("installation_test", "operation_test", &key).unwrap(),
+            json!({
+                "status": "completed",
+                "installation_id": "installation_test",
+                "operation_id": "operation_test",
+                "release": build_release(),
+                "account_key": key.wire()
+            })
+        );
+    }
+
     #[test]
     fn native_storage_requires_exclusive_stopped_engine() {
         let root = root();
@@ -604,11 +644,24 @@ mod tests {
         let first = initialize_finance(&root, "installation_test", "initialize_test_001", &tree)
             .await
             .unwrap();
+        let first = serde_json::to_value(first).unwrap();
         assert_eq!(first["schema_version"], 8);
         let replay = initialize_finance(&root, "installation_test", "initialize_test_001", &tree)
             .await
             .unwrap();
-        assert_eq!(replay, first);
+        assert_eq!(serde_json::to_value(&replay).unwrap(), first);
+        let wire = installation_initialized("installation_test", "initialize_test_001", replay)
+            .unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "status": "completed",
+                "installation_id": "installation_test",
+                "operation_id": "initialize_test_001",
+                "release": build_release(),
+                "finance": first
+            })
+        );
         assert!(
             initialize_finance(&root, "installation_test", "different_request_002", &tree)
                 .await
