@@ -198,10 +198,8 @@ mod tests {
         assert!(value["economic_audit"].is_null());
         assert!(value.get("graph_oos").is_none());
         assert_eq!(bytes, serde_json::to_vec(&manifest).unwrap());
-        let root = std::env::temp_dir().join(format!(
-            "okx-typed-replay-contract-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("okx-typed-replay-contract-{}", std::process::id()));
         let store = okx_research::ResearchArtifactStore::at(&root);
         let (id, path) = store.publish_evidence(&manifest).unwrap();
         assert_eq!(id, okx_research::canonical_sha256(&manifest).unwrap());
