@@ -12,10 +12,10 @@ use super::{
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
-    joint_graph_result, joint_result,
-    pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
-    pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
-    portfolio_joint_gate, portfolio_validation_result, result_reexecution,
+    joint_graph_result, joint_result, pair_lagged_result, pair_residual_result,
+    pair_sensitivity_result, pair_walk_forward_result, pin_dataset, pinned_dataset,
+    portfolio_anchor_transfer_result, portfolio_backtest, portfolio_joint_gate,
+    portfolio_validation_result, result_reexecution,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as replay};
 use okx_research_protocol::analytics::ResearchResultView;
@@ -1048,8 +1048,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::JointSeries(Box::new(root)))
         }
         ResultKind::JointGraph => {
-            let root: JointGraphManifest =
-                serde_json::from_slice(&bytes).map_err(|_| "JOINT_GRAPH_RESULT_MANIFEST_INVALID")?;
+            let root: JointGraphManifest = serde_json::from_slice(&bytes)
+                .map_err(|_| "JOINT_GRAPH_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::JointGraph(Box::new(root)))
         }

@@ -133,7 +133,9 @@ impl AnalyticsService {
                         .as_ref()
                         .and_then(|stat| stat.reason_code)
                         .or_else(|| {
-                            pearson.is_none().then_some("JOINT_CORRELATION_REQUIRES_SAME_TF_EXACT")
+                            pearson
+                                .is_none()
+                                .then_some("JOINT_CORRELATION_REQUIRES_SAME_TF_EXACT")
                         })
                         .map(CorrelationReason::try_from)
                         .transpose()?,

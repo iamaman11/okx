@@ -1,13 +1,13 @@
 //! Shared, read-only SHA re-verification for Research source ports.
 use super::{pair_sources::PinnedPortEvidence, pinned_dataset};
-use okx_research::ResearchArtifactStore;
+use okx_research::{ArtifactId, ResearchArtifactStore};
 use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Serialize)]
 pub(super) struct PortIntegrity {
-    artifact: String,
-    dataset_hash: String,
+    artifact: ArtifactId,
+    dataset_hash: ArtifactId,
     bar_count: usize,
     checksum_verified: bool,
     publication_time_verified: bool,
@@ -33,8 +33,8 @@ pub(super) fn checked_typed_port(
         return Err("JOINT_RESULT_SOURCE_MISMATCH".into());
     }
     Ok(PortIntegrity {
-        artifact: checked.dataset_id,
-        dataset_hash: checked.dataset_hash,
+        artifact: port.dataset_artifact.clone(),
+        dataset_hash: port.dataset_hash.clone(),
         bar_count: checked.bar_count,
         checksum_verified: true,
         publication_time_verified: false,

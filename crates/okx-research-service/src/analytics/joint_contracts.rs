@@ -1,5 +1,6 @@
 //! Bidirectional evidence contracts for descriptive joint studies.
 use super::pair_sources::PinnedPortEvidence;
+use okx_analysis::query_plan::{SeriesOp, boolean_gate};
 use okx_research::ArtifactId;
 use okx_research_protocol::{
     analytics::{JointBooleanGate, JointJoinPolicy, ResearchDataMode},
@@ -9,10 +10,13 @@ use okx_strategy_core::{joint_series::ClosedJoinGap, time_series::ClosedRange};
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub(super) const SAMPLE_LIMIT: usize = 50;
-pub(super) const SERIES_QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
-pub(super) const GRAPH_QUALITY: &str = "counterfactual_native_closed_graphs_publication_time_unverified";
+pub(super) const SERIES_QUALITY: &str =
+    "counterfactual_closed_bar_only_publication_time_unverified";
+pub(super) const GRAPH_QUALITY: &str =
+    "counterfactual_native_closed_graphs_publication_time_unverified";
 pub(super) const SERIES_SEMANTICS: &str = "descriptive_two_port_join_no_positions_or_trades";
-pub(super) const GRAPH_SEMANTICS: &str = "descriptive_two_native_graphs_boolean_gate_no_positions_or_trades";
+pub(super) const GRAPH_SEMANTICS: &str =
+    "descriptive_two_native_graphs_boolean_gate_no_positions_or_trades";
 pub(super) const SOURCE_PROOF: &str = "immutable_sha256_verified_not_publication_time";
 pub(super) const SAMPLE_SCOPE: &str = "first_50_decisions_only";
 
@@ -244,14 +248,12 @@ impl JointGraphRow {
         {
             return false;
         }
-        let expected = self.primary_signal.zip(self.secondary_signal).map(|(a, b)| {
-            let yes = match gate {
-                JointBooleanGate::And => a == 1.0 && b == 1.0,
-                JointBooleanGate::Or => a == 1.0 || b == 1.0,
-            };
-            if yes { 1.0 } else { 0.0 }
-        });
-        self.combined_signal == expected
+        let op = match gate {
+            JointBooleanGate::And => SeriesOp::And,
+            JointBooleanGate::Or => SeriesOp::Or,
+        };
+        boolean_gate(op, self.primary_signal, self.secondary_signal)
+            .is_ok_and(|expected| self.combined_signal == expected)
     }
 
     pub(super) fn valid(
@@ -296,7 +298,9 @@ impl JointSeriesManifest {
                 ],
                 summary.first_unavailable_ms,
             )
-            || summary.correlation.is_some_and(|value| !(-1.0..=1.0).contains(&value))
+            || summary
+                .correlation
+                .is_some_and(|value| !(-1.0..=1.0).contains(&value))
             || summary.correlation.is_some() == summary.correlation_reason_code.is_some()
             || summary
                 .paired_returns
