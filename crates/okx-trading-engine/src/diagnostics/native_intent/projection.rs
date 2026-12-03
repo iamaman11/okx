@@ -95,11 +95,7 @@ impl<'a> NativeIntentReport<'a> {
         }
     }
 
-    pub(super) fn unavailable(
-        &mut self,
-        reason: impl Into<String>,
-        missing: &'static str,
-    ) {
+    pub(super) fn unavailable(&mut self, reason: impl Into<String>, missing: &'static str) {
         self.reason_code = Some(reason.into());
         self.missing_evidence = Some(vec![missing]);
     }
@@ -227,7 +223,7 @@ enum EntryFailure {
     },
     StoredFirstFailure {
         quality: &'static str,
-        fact: NativeEntrySourceFailure,
+        fact: Box<NativeEntrySourceFailure>,
         actual_age_ms: i64,
         required_max_age_ms: i64,
         current_validity: &'static str,
@@ -244,7 +240,7 @@ impl EntryFailure {
                 quality: "HISTORICAL_NOT_CURRENT_HEALTH",
                 actual_age_ms: fact.checked_at_ms - fact.source_at_ms,
                 required_max_age_ms: fact.max_age_ms,
-                fact,
+                fact: Box::new(fact),
                 current_validity: "NOT_EVALUATED",
             },
         }
@@ -300,11 +296,9 @@ impl EntrySource {
                     conversion_receipt: quote.observed_at - quote.conversion_received_at,
                     maximum: crate::config::ACCOUNT_MAX_AGE_MS,
                 },
-                admission_quote_freshness_ms: admission.as_ref().map(|value| {
-                    AdmissionFreshness {
-                        actual: value.observed_at - quote.observed_at,
-                        maximum: 5000,
-                    }
+                admission_quote_freshness_ms: admission.as_ref().map(|value| AdmissionFreshness {
+                    actual: value.observed_at - quote.observed_at,
+                    maximum: 5000,
                 }),
                 quote: Box::new(quote),
                 admission: admission.map(Box::new),
@@ -326,7 +320,7 @@ enum BudgetDenial {
         quality: &'static str,
         current_budget: &'static str,
         account_policy_cap: &'static str,
-        fact: NativeBudgetDenial,
+        fact: Box<NativeBudgetDenial>,
     },
 }
 
@@ -340,7 +334,7 @@ impl BudgetDenial {
                 quality: "HISTORICAL_NOT_CURRENT_BUDGET",
                 current_budget: "NOT_EVALUATED",
                 account_policy_cap: "UNKNOWN",
-                fact,
+                fact: Box::new(fact),
             },
         }
     }
