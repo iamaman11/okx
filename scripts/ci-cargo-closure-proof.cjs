@@ -41,7 +41,10 @@ const protectedResearchSource = p => ['crates/okx-research-protocol/', 'crates/o
   .some(prefix => (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
 // Keep in sync with check_ci_native_scope.py. Reviewed additions only enter
 // the proof; the protected closure and changed-path checks still apply.
-const reviewedResearchSourceAdditions = new Set(['crates/okx-research-protocol/src/named_graph.rs']);
+const reviewedResearchSourceAdditions = new Set([
+  'crates/okx-research-protocol/src/named_graph.rs',
+  'crates/okx-research-protocol/src/named_historical.rs',
+]);
 const host = p => ['crates/okx-host-controller/src/', 'crates/okx-host-launcher/src/',
   'crates/okx-host-protocol/src/', 'crates/okx-host-controller/tests/',
   'crates/okx-host-launcher/tests/', 'crates/okx-host-protocol/tests/']
