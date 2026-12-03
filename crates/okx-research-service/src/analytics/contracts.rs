@@ -1,7 +1,7 @@
 //! Central operation contracts for Research validation and replay publication.
 //! Business data remains typed through the owner; no dependency on Engine.
 use okx_research::{economic_audit::ReplayEconomicAudit, strategy_registry as replay};
-use okx_research_protocol::analytics::RangeMode;
+use okx_research_protocol::analytics::{GraphBacktestInput, RangeMode};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +128,166 @@ pub(super) struct ValidationReadback {
     pub(super) job_created: bool,
 }
 
+/// Immutable replay inputs shared by ordinary replay and each GraphGrid leaf.
+/// The economic provenance block is migrated with its source/dataset readers,
+/// not redefined as a second economic model in this contract.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExperimentInputs {
+    pub(super) schema: ExperimentSchema,
+    pub(super) dataset_artifact: String,
+    pub(super) instrument: String,
+    pub(super) requested_range: EvidenceRange,
+    pub(super) effective_range: EvidenceRange,
+    pub(super) bar_count: usize,
+    pub(super) timeframe_ms: u64,
+    pub(super) code_version: String,
+    pub(super) producer: Option<crate::producer::Producer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) spec: Option<replay::ReplaySpec>,
+    pub(super) variants: Vec<okx_analysis::operators::StrategyParameters>,
+    pub(super) selection_policy: Option<replay::GridPolicy>,
+    pub(super) economic_basis: serde_json::Value,
+    pub(super) result_role: ExperimentRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) graph_input: Option<GraphBacktestInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) graph_spec: Option<replay::GraphReplaySpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) graph_warmup_bars: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) graph_oos_policy: Option<replay::GraphOosPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) named_graph_evidence: Option<super::named_graph::PinnedNamedGraphBacktestEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) graph_grid_input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) variant_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) variant_graph_hash: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum ExperimentSchema {
+    #[serde(rename = "okx.research.experiment-inputs/v1")]
+    V1,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ExperimentRole {
+    CounterfactualResearchOnly,
+}
+
+impl EvidenceRange {
+    pub(super) fn from_bars(bars: &[replay::Bar], timeframe_ms: u64) -> Result<Self, String> {
+        let start_ms = bars.first().ok_or("REPLAY_INPUTS_INVALID")?.time;
+        let end_ms = bars
+            .last()
+            .and_then(|bar| bar.time.checked_add(timeframe_ms))
+            .ok_or("REPLAY_INPUTS_INVALID")?;
+        Ok(Self { start_ms, end_ms })
+    }
+}
+
+impl ExperimentInputs {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let invalid = || "REPLAY_INPUTS_INVALID".to_owned();
+        if self.dataset_artifact.is_empty()
+            || self.instrument.is_empty()
+            || self.timeframe_ms == 0
+            || self.bar_count == 0
+            || self.requested_range.start_ms >= self.requested_range.end_ms
+            || self.effective_range.start_ms >= self.effective_range.end_ms
+            || self
+                .effective_range
+                .end_ms
+                .checked_sub(self.effective_range.start_ms)
+                != (self.bar_count as u64).checked_mul(self.timeframe_ms)
+            || !self.economic_basis.is_object()
+        {
+            return Err(invalid());
+        }
+        let pinned = match &self.graph_input {
+            Some(GraphBacktestInput::PinnedDataset { artifact_id }) => {
+                if artifact_id != &self.dataset_artifact {
+                    return Err(invalid());
+                }
+                true
+            }
+            _ => false,
+        };
+        let grid_leaf = match (
+            &self.graph_grid_input,
+            &self.variant_id,
+            &self.variant_graph_hash,
+        ) {
+            (None, None, None) => false,
+            (Some(recipe), Some(id), Some(hash))
+                if !recipe.is_empty() && !id.is_empty() && !hash.is_empty() && pinned =>
+            {
+                true
+            }
+            _ => return Err(invalid()),
+        };
+        match (&self.spec, &self.graph_spec) {
+            (Some(spec), None) => {
+                if self.variants.first() != Some(&spec.parameters)
+                    || spec.timeframe_ms != self.timeframe_ms
+                    || self.graph_warmup_bars.is_some()
+                    || self.graph_oos_policy.is_some()
+                    || self.named_graph_evidence.is_some()
+                    || grid_leaf
+                {
+                    return Err(invalid());
+                }
+                if let Some(policy) = &self.selection_policy {
+                    let expected =
+                        replay::grid_policy(self.bar_count, &spec.strategy_id, &self.variants)
+                            .map_err(|_| invalid())?;
+                    if policy != &expected {
+                        return Err(invalid());
+                    }
+                } else if self.variants.len() != 1 {
+                    return Err(invalid());
+                }
+            }
+            (None, Some(spec)) => {
+                let warmup = self.graph_warmup_bars.ok_or_else(invalid)?;
+                if spec.execution.timeframe_ms != self.timeframe_ms
+                    || !self.variants.is_empty()
+                    || self.selection_policy.is_some()
+                    || warmup >= self.bar_count
+                {
+                    return Err(invalid());
+                }
+                if let Some(policy) = self.graph_oos_policy {
+                    let expected = replay::graph_oos_policy(self.bar_count, warmup)
+                        .map_err(|_| invalid())?;
+                    if policy != expected {
+                        return Err(invalid());
+                    }
+                } else if grid_leaf || self.named_graph_evidence.is_some() {
+                    return Err(invalid());
+                }
+                if self.named_graph_evidence.is_some() && !pinned {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(&self, store: &okx_research::ResearchArtifactStore) -> Result<String, String> {
+        self.validate()?;
+        store
+            .publish_evidence(self)
+            .map(|(id, _)| id)
+            .map_err(|error| error.to_string())
+    }
+}
+
 // New evidence is published directly from its single typed contract.
 // The store hashes the serialized bytes; no legacy JSON reconstruction.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
@@ -164,6 +324,85 @@ pub(super) struct ReplayPublication<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experiment_inputs_roundtrip_and_reject_inconsistent_recipe() {
+        let parameters = okx_analysis::operators::StrategyParameters::Ema(
+            okx_analysis::operators::EmaParameters { fast: 3, slow: 9 },
+        );
+        let mut input = ExperimentInputs {
+            schema: ExperimentSchema::V1,
+            dataset_artifact: format!("sha256:{}", "a".repeat(64)),
+            instrument: "BTC-USDT".into(),
+            requested_range: EvidenceRange { start_ms: 0, end_ms: 120_000 },
+            effective_range: EvidenceRange { start_ms: 0, end_ms: 120_000 },
+            bar_count: 120,
+            timeframe_ms: 1000,
+            code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+            producer: None,
+            spec: Some(replay::ReplaySpec {
+                strategy_id: "ema_cross_v1".into(),
+                parameters,
+                mechanics: replay::Mechanics::Spot,
+                costs: replay::Costs {
+                    maker_fee_bps: 2.0,
+                    taker_fee_bps: 5.0,
+                    slippage_bps: 2.0,
+                    observed_funding: false,
+                },
+                timeframe_ms: 1000,
+                historical_observed: false,
+                historical_rules: false,
+                historical_fees: false,
+                seed: 1,
+                stop_fraction: None,
+                take_profit_fraction: None,
+            }),
+            variants: vec![parameters],
+            selection_policy: None,
+            economic_basis: serde_json::json!({"product":"spot","quote_currency":"USDT"}),
+            result_role: ExperimentRole::CounterfactualResearchOnly,
+            graph_input: None,
+            graph_spec: None,
+            graph_warmup_bars: None,
+            graph_oos_policy: None,
+            named_graph_evidence: None,
+            graph_grid_input: None,
+            variant_id: None,
+            variant_graph_hash: None,
+        };
+        input.validate().unwrap();
+        let wire = serde_json::to_value(&input).unwrap();
+        let decoded: ExperimentInputs = serde_json::from_value(wire.clone()).unwrap();
+        decoded.validate().unwrap();
+        assert_eq!(wire, serde_json::to_value(&decoded).unwrap());
+        for (field, value) in [
+            ("schema", serde_json::json!("unsupported")),
+            ("result_role", serde_json::json!("trading")),
+            ("bar_count", serde_json::json!("120")),
+            ("unexpected", serde_json::json!(true)),
+        ] {
+            let mut invalid = wire.clone();
+            invalid[field] = value;
+            assert!(serde_json::from_value::<ExperimentInputs>(invalid).is_err());
+        }
+        let mut missing = wire.clone();
+        missing.as_object_mut().unwrap().remove("dataset_artifact");
+        assert!(serde_json::from_value::<ExperimentInputs>(missing).is_err());
+        input.bar_count = 121;
+        assert!(input.validate().is_err());
+        input.bar_count = 120;
+        input.variant_id = Some("orphan-variant".into());
+        assert!(input.validate().is_err());
+        input.variant_id = None;
+        input.graph_input = Some(GraphBacktestInput::PinnedDataset {
+            artifact_id: format!("sha256:{}", "b".repeat(64)),
+        });
+        assert!(input.validate().is_err());
+        input.graph_input = None;
+        input.variants.clear();
+        assert!(input.validate().is_err());
+    }
 
     #[test]
     fn manifest_has_typed_evidence_and_deterministic_identity() {

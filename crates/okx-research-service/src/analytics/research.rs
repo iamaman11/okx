@@ -1644,35 +1644,35 @@ impl AnalyticsService {
                         .as_str()
                         .ok_or("REPLAY_CURRENCY_MISSING")?
                         .to_owned();
-                    let mut experiment_inputs = json!({
-                        "schema":"okx.research.experiment-inputs/v1",
-                        "dataset_artifact":dataset,"instrument":instruments[0],
-                        "requested_range":{"start_ms":start,"end_ms":end},
-                        "effective_range":{"start_ms":bars.first().map(|b|b.time),"end_ms":bars.last().map(|b|b.time+ms)},
-                        "bar_count":bars.len(),"timeframe_ms":ms,
-                        "code_version":replay::CAUSAL_REPLAY_VERSION,"producer":producer,"spec":&spec,
-                        "variants":variants,"selection_policy":policy,"economic_basis":economic_basis,
-                        "result_role":"counterfactual_research_only"
-                    });
-                    if pinned_dataset_id.is_some() {
-                        experiment_inputs["graph_input"] = json!({
-                            "kind":"pinned_dataset","artifact_id":dataset
-                        });
-                    }
-                    if let Some(graph) = &graph_spec {
-                        experiment_inputs
-                            .as_object_mut()
-                            .ok_or("REPLAY_INPUTS_INVALID")?
-                            .remove("spec");
-                        experiment_inputs["graph_spec"] = json!(graph);
-                        experiment_inputs["graph_warmup_bars"] =
-                            json!(graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?);
-                        experiment_inputs["graph_oos_policy"] = json!(graph_oos_policy);
-                    }
-                    // Legacy publication is byte-for-byte unchanged. The named
-                    // experiment also binds the final authored replay receipt.
+                    let mut experiment_inputs = ExperimentInputs {
+                        schema: ExperimentSchema::V1,
+                        dataset_artifact: dataset.clone(),
+                        instrument: instruments[0].clone(),
+                        requested_range: EvidenceRange { start_ms: start, end_ms: end },
+                        effective_range: EvidenceRange::from_bars(&bars, ms)?,
+                        bar_count: bars.len(),
+                        timeframe_ms: ms,
+                        code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+                        producer: producer.clone(),
+                        spec: spec.clone(),
+                        variants: variants.clone(),
+                        selection_policy: policy,
+                        economic_basis,
+                        result_role: ExperimentRole::CounterfactualResearchOnly,
+                        graph_input: pinned_dataset_id.as_ref().map(|_| GraphBacktestInput::PinnedDataset {
+                            artifact_id: dataset.clone(),
+                        }),
+                        graph_spec: graph_spec.clone(),
+                        graph_warmup_bars: graph_warmup,
+                        graph_oos_policy,
+                        named_graph_evidence: None,
+                        graph_grid_input: None,
+                        variant_id: None,
+                        variant_graph_hash: None,
+                    };
+                    // Named experiments bind the final authored receipt before publication.
                     let experiment = if named.is_none() {
-                        Some(store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0)
+                        Some(experiment_inputs.publish(&store)?)
                     } else {
                         None
                     };
@@ -1680,7 +1680,7 @@ impl AnalyticsService {
                         let warmup = graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?;
                         let oos = replay::graph_oos(&bars, graph, &cancelled)?;
                         if let Some(named) = &named {
-                            experiment_inputs["named_graph_evidence"] = json!(named.evidence(&oos)?);
+                            experiment_inputs.named_graph_evidence = Some(named.evidence(&oos)?);
                         }
                         let split = oos.policy.split_index;
                         let train_audit = okx_research::economic_audit::audit_graph_replay(
@@ -1778,7 +1778,7 @@ impl AnalyticsService {
                     )?;
                     let experiment = match experiment {
                         Some(id) => id,
-                        None => store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0,
+                        None => experiment_inputs.publish(&store)?,
                     };
                     publish_replay(&store,&result,&dataset,ReplayPublication {
                         grid, graph_oos, experiment:Some(&experiment), graph_signal:graph_spec.as_ref().map(|spec| &spec.graph), economic_audit:Some(audit),

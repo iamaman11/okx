@@ -536,7 +536,7 @@ impl CandidateEvaluation {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GridPolicy {
     pub split_index: usize,
     pub train_score_start_index: usize,

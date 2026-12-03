@@ -194,36 +194,36 @@ impl AnalyticsService {
                         selection: "predeclared_graph_no_optimization".into(),
                         historical_observed: false,
                     };
-                    let mut experiment_inputs = json!({
-                        "schema":"okx.research.experiment-inputs/v1",
-                        "dataset_artifact":dataset_id,
-                        "instrument":instrument,
-                        "requested_range":{"start_ms":start_ms,"end_ms":end_ms},
-                        "effective_range":{"start_ms":bars.first().map(|bar|bar.time),
-                            "end_ms":bars.last().map(|bar|bar.time+timeframe_ms)},
-                        "bar_count":bars.len(),"timeframe_ms":timeframe_ms,
-                        "code_version":replay::CAUSAL_REPLAY_VERSION,
-                        "producer":producer,
-                        "variants":[],
-                        "graph_spec":spec,
-                        "graph_warmup_bars":candidate.warmup,
-                        "graph_oos_policy":oos.policy,
-                        "economic_basis":economic_basis,
-                        "graph_grid_input":grid_input,
-                        "variant_id":candidate.id,
-                        "variant_graph_hash":candidate.graph_hash,
-                        "graph_input":{"kind":"pinned_dataset","artifact_id":dataset_id},
-                        "result_role":"counterfactual_research_only",
-                    });
-                    if let Some(named) = &named {
-                        experiment_inputs["named_graph_evidence"] = json!(
-                            named.candidate_evidence(&candidate.id, &graph_signal, &oos)?
-                        );
-                    }
-                    let experiment = store
-                        .publish_evidence(&experiment_inputs)
-                        .map_err(|error| error.to_string())?
-                        .0;
+                    let experiment_inputs = ExperimentInputs {
+                        schema: ExperimentSchema::V1,
+                        dataset_artifact: dataset_id.clone(),
+                        instrument: instrument.clone(),
+                        requested_range: EvidenceRange { start_ms, end_ms },
+                        effective_range: EvidenceRange::from_bars(&bars, timeframe_ms)?,
+                        bar_count: bars.len(),
+                        timeframe_ms,
+                        code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+                        producer: producer.clone(),
+                        spec: None,
+                        variants: vec![],
+                        selection_policy: None,
+                        economic_basis: economic_basis.clone(),
+                        result_role: ExperimentRole::CounterfactualResearchOnly,
+                        graph_input: Some(GraphBacktestInput::PinnedDataset {
+                            artifact_id: dataset_id.clone(),
+                        }),
+                        graph_spec: Some(spec),
+                        graph_warmup_bars: Some(candidate.warmup),
+                        graph_oos_policy: Some(oos.policy),
+                        named_graph_evidence: named
+                            .as_ref()
+                            .map(|named| named.candidate_evidence(&candidate.id, &graph_signal, &oos))
+                            .transpose()?,
+                        graph_grid_input: Some(grid_input.clone()),
+                        variant_id: Some(candidate.id.clone()),
+                        variant_graph_hash: Some(candidate.graph_hash.clone()),
+                    };
+                    let experiment = experiment_inputs.publish(&store)?;
                     let leaf = publish_replay(
                         &store,
                         &oos.test,
