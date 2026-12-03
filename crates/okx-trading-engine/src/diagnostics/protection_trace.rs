@@ -454,8 +454,7 @@ impl ProtectionOperationTrace {
     // Existing wire regression tests serialize the same typed production snapshot.
     #[cfg(test)]
     pub(crate) fn read(&self, reference: &str) -> Result<serde_json::Value, &'static str> {
-        serde_json::to_value(self.read_projection(reference)?)
-            .map_err(|_| "SERIALIZATION_FAILED")
+        serde_json::to_value(self.read_projection(reference)?).map_err(|_| "SERIALIZATION_FAILED")
     }
 
     pub(super) fn health(&self) -> TraceHealth {
@@ -494,7 +493,6 @@ impl ProtectionOperationTrace {
             },
         }
     }
-
 }
 
 fn restore_error_code(reason: &'static str) -> u8 {
