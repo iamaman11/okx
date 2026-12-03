@@ -221,9 +221,7 @@ impl ExperimentInputs {
             &self.variant_graph_hash,
         ) {
             (None, None, None) => false,
-            (Some(_), Some(id), Some(hash)) if !id.is_empty() && !hash.is_empty() && pinned => {
-                true
-            }
+            (Some(_), Some(id), Some(hash)) if !id.is_empty() && !hash.is_empty() && pinned => true,
             _ => return Err(invalid()),
         };
         match (&self.spec, &self.graph_spec) {

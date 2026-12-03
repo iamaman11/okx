@@ -3,8 +3,8 @@
 use super::{
     AnalyticsService, cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
-    graph_grid_anchor_transfer, graph_grid_cost_stress,
-    graph_grid_lineage, graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
+    graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
+    graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
@@ -735,18 +735,24 @@ pub(super) fn verify_export_manifest(
                     serde_json::from_slice(&bounded_evidence_bytes(store, &reference)?)
                         .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
                 if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
-                    || basis["reference_generation"].as_str() != Some(captured.reference_generation.as_str())
-                    || basis["reference_acquired_at_ms"].as_str() != Some(captured.acquired_at_ms.as_str())
-                    || basis["source_ct_val_ccy"].as_str() != captured.contract_value_currency.as_deref()
+                    || basis["reference_generation"].as_str()
+                        != Some(captured.reference_generation.as_str())
+                    || basis["reference_acquired_at_ms"].as_str()
+                        != Some(captured.acquired_at_ms.as_str())
+                    || basis["source_ct_val_ccy"].as_str()
+                        != captured.contract_value_currency.as_deref()
                     || basis["source_ct_type"].as_str() != captured.contract_type.as_deref()
-                    || basis["source_settle_currency"].as_str() != captured.settle_currency.as_deref()
+                    || basis["source_settle_currency"].as_str()
+                        != captured.settle_currency.as_deref()
                     || basis["source_ct_val"].as_str() != captured.contract_value.as_deref()
                 {
                     return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
                 }
-                let recomputed =
-                    okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &captured.raw_body))
-                        .map_err(|error| error.to_string())?;
+                let recomputed = okx_research::canonical_sha256(&(
+                    "okx.public.reference.raw/v1",
+                    &captured.raw_body,
+                ))
+                .map_err(|error| error.to_string())?;
                 if basis["reference_capture_hash"] != recomputed {
                     return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
                 }
