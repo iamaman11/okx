@@ -1,0 +1,436 @@
+//! Research-owned immutable economic provenance. Reuse the existing money
+//! model; these contracts describe its inputs, not a second ledger.
+use okx_research::economics::{FundingBarAllocation, LinearContract, SpotPair, MAX_FUNDING_EVENT_GAP_MS};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum QuantityUnit {
+    #[serde(rename = "base_asset")]
+    BaseAsset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum PriceUnit {
+    #[serde(rename = "quote_currency_per_base_asset")]
+    QuoteCurrencyPerBaseAsset,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ContractValueUnit {
+    #[serde(rename = "base_asset_per_contract")]
+    BaseAssetPerContract,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum SpotReferenceTime {
+    #[serde(rename = "pair_name_only_no_reference_capture")]
+    PairNameOnlyNoReferenceCapture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum LinearReferenceTime {
+    #[serde(rename = "current_at_replay_not_historical")]
+    CurrentAtReplayNotHistorical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ReplayArithmetic {
+    #[serde(rename = "f64_approximation")]
+    F64Approximation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum SpotFundingPolicy {
+    #[serde(rename = "not_applicable_spot")]
+    NotApplicableSpot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ReferenceCaptureSchema {
+    #[serde(rename = "okx.research.reference-capture/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingCaptureSchema {
+    #[serde(rename = "okx.research.funding-event-capture/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingSource {
+    #[serde(rename = "okx/funding-rate-history")]
+    OkxFundingHistory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingRateBasis {
+    #[serde(rename = "realized_settlement_rate")]
+    RealizedSettlementRate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingJoin {
+    #[serde(rename = "funding_event_at_preceding_closed_bar_end_no_forward_fill")]
+    PrecedingClosedBarEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingAllocationSchema {
+    #[serde(rename = "okx.research.funding-bar-observation/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingAbsence {
+    #[serde(rename = "no_observed_settlement_event_not_observed_zero_rate")]
+    NoObservedEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingProjection {
+    #[serde(rename = "unobserved_settlement_contributes_zero_cashflow_not_zero_rate_evidence")]
+    ZeroCashflowNotZeroEvidence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingValuation {
+    #[serde(rename = "candle_close_proxy_not_venue_mark_price")]
+    CandleCloseProxy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "product", rename_all = "snake_case")]
+pub(super) enum EconomicBasis {
+    Spot(SpotBasis),
+    LinearSwap(Box<LinearBasis>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SpotBasis {
+    instrument: String,
+    base_asset: String,
+    quote_currency: String,
+    quantity_unit: QuantityUnit,
+    price_unit: PriceUnit,
+    reference_time_basis: SpotReferenceTime,
+    replay_arithmetic: ReplayArithmetic,
+    historical_rules_verified: bool,
+    historical_fees_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    funding_policy: Option<SpotFundingPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LinearBasis {
+    instrument: String,
+    base_asset: String,
+    quote_currency: String,
+    contract_value: String,
+    contract_value_unit: ContractValueUnit,
+    source_ct_val: Option<String>,
+    source_ct_val_ccy: Option<String>,
+    source_ct_type: Option<String>,
+    source_settle_currency: Option<String>,
+    reference_generation: String,
+    reference_acquired_at_ms: String,
+    reference_capture_hash: String,
+    reference_time_basis: LinearReferenceTime,
+    replay_arithmetic: ReplayArithmetic,
+    historical_rules_verified: bool,
+    historical_fees_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_capture_artifact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    funding_event_alignment: Option<FundingAlignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    funding_capture_artifact: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReferenceCapture {
+    pub(super) schema: ReferenceCaptureSchema,
+    pub(super) instrument: String,
+    pub(super) raw_body: Vec<u8>,
+    pub(super) reference_generation: String,
+    pub(super) acquired_at_ms: String,
+    pub(super) contract_type: Option<String>,
+    pub(super) contract_value: Option<String>,
+    pub(super) contract_value_currency: Option<String>,
+    pub(super) settle_currency: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FundingCapture {
+    pub(super) schema: FundingCaptureSchema,
+    pub(super) instrument: String,
+    pub(super) source: FundingSource,
+    pub(super) start_ms: u64,
+    pub(super) end_exclusive_ms: u64,
+    pub(super) rate_basis: FundingRateBasis,
+    pub(super) events: Vec<(u64, f64)>,
+    pub(super) normalized_capture_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FundingAlignment {
+    source: FundingSource,
+    rate_basis: FundingRateBasis,
+    join_semantics: FundingJoin,
+    allocation_schema: FundingAllocationSchema,
+    absence_semantics: FundingAbsence,
+    arithmetic_projection: FundingProjection,
+    valuation_price: FundingValuation,
+    observed_events: usize,
+    attributed_events: usize,
+    pre_window_events_ignored: usize,
+    observed_zero_rate_events: usize,
+    bars_without_settlement: usize,
+    first_event_ms: Option<u64>,
+    last_event_ms: Option<u64>,
+    max_observed_event_gap_ms: Option<u64>,
+    max_allowed_gap_ms: u64,
+    expected_events: Option<usize>,
+    historical_cadence_verified: bool,
+    publication_time_verified: bool,
+    mark_price_verified: bool,
+    normalized_source_capture_hash: String,
+}
+
+impl FundingAlignment {
+    pub(super) fn from_allocation(allocation: &FundingBarAllocation, hash: String) -> Self {
+        Self {
+            source: FundingSource::OkxFundingHistory,
+            rate_basis: FundingRateBasis::RealizedSettlementRate,
+            join_semantics: FundingJoin::PrecedingClosedBarEnd,
+            allocation_schema: FundingAllocationSchema::V1,
+            absence_semantics: FundingAbsence::NoObservedEvent,
+            arithmetic_projection: FundingProjection::ZeroCashflowNotZeroEvidence,
+            valuation_price: FundingValuation::CandleCloseProxy,
+            observed_events: allocation.observed_events,
+            attributed_events: allocation.attributed_events,
+            pre_window_events_ignored: allocation.pre_window_events,
+            observed_zero_rate_events: allocation.observed_zero_rate_events,
+            bars_without_settlement: allocation.bars_without_settlement,
+            first_event_ms: allocation.first_event_ms,
+            last_event_ms: allocation.last_event_ms,
+            max_observed_event_gap_ms: allocation.max_observed_gap_ms,
+            max_allowed_gap_ms: MAX_FUNDING_EVENT_GAP_MS,
+            expected_events: None,
+            historical_cadence_verified: false,
+            publication_time_verified: false,
+            mark_price_verified: false,
+            normalized_source_capture_hash: hash,
+        }
+    }
+
+    fn validate(&self) -> bool {
+        self.expected_events.is_none()
+            && !self.historical_cadence_verified
+            && !self.publication_time_verified
+            && !self.mark_price_verified
+            && self.max_allowed_gap_ms == MAX_FUNDING_EVENT_GAP_MS
+            && self.attributed_events.checked_add(self.pre_window_events_ignored)
+                == Some(self.observed_events)
+            && self.observed_zero_rate_events <= self.attributed_events
+            && !self.normalized_source_capture_hash.is_empty()
+    }
+}
+
+impl EconomicBasis {
+    pub(super) fn spot(pair: SpotPair) -> Self {
+        Self::Spot(SpotBasis {
+            instrument: pair.instrument,
+            base_asset: pair.base_asset,
+            quote_currency: pair.quote_currency,
+            quantity_unit: QuantityUnit::BaseAsset,
+            price_unit: PriceUnit::QuoteCurrencyPerBaseAsset,
+            reference_time_basis: SpotReferenceTime::PairNameOnlyNoReferenceCapture,
+            replay_arithmetic: ReplayArithmetic::F64Approximation,
+            historical_rules_verified: false,
+            historical_fees_verified: false,
+            funding_policy: None,
+        })
+    }
+
+    pub(super) fn linear(contract: LinearContract, capture: &ReferenceCapture, hash: String) -> Self {
+        Self::LinearSwap(Box::new(LinearBasis {
+            instrument: contract.instrument,
+            base_asset: contract.base_asset,
+            quote_currency: contract.quote_currency,
+            contract_value: contract.base_per_contract.to_string(),
+            contract_value_unit: ContractValueUnit::BaseAssetPerContract,
+            source_ct_val: capture.contract_value.clone(),
+            source_ct_val_ccy: capture.contract_value_currency.clone(),
+            source_ct_type: capture.contract_type.clone(),
+            source_settle_currency: capture.settle_currency.clone(),
+            reference_generation: capture.reference_generation.clone(),
+            reference_acquired_at_ms: capture.acquired_at_ms.clone(),
+            reference_capture_hash: hash,
+            reference_time_basis: LinearReferenceTime::CurrentAtReplayNotHistorical,
+            replay_arithmetic: ReplayArithmetic::F64Approximation,
+            historical_rules_verified: false,
+            historical_fees_verified: false,
+            reference_capture_artifact: None,
+            funding_event_alignment: None,
+            funding_capture_artifact: None,
+        }))
+    }
+
+    pub(super) fn instrument(&self) -> &str {
+        match self {
+            Self::Spot(basis) => &basis.instrument,
+            Self::LinearSwap(basis) => &basis.instrument,
+        }
+    }
+
+    pub(super) fn quote_currency(&self) -> &str {
+        match self {
+            Self::Spot(basis) => &basis.quote_currency,
+            Self::LinearSwap(basis) => &basis.quote_currency,
+        }
+    }
+
+    pub(super) fn product(&self) -> &'static str {
+        match self {
+            Self::Spot(_) => "spot",
+            Self::LinearSwap(_) => "linear_swap",
+        }
+    }
+
+    pub(super) fn set_spot_funding_policy(&mut self) -> Result<(), String> {
+        match self {
+            Self::Spot(basis) => {
+                basis.funding_policy = Some(SpotFundingPolicy::NotApplicableSpot);
+                Ok(())
+            }
+            Self::LinearSwap(_) => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
+        }
+    }
+
+    pub(super) fn set_funding_alignment(&mut self, alignment: FundingAlignment) -> Result<(), String> {
+        match self {
+            Self::LinearSwap(basis) => {
+                basis.funding_event_alignment = Some(alignment);
+                Ok(())
+            }
+            Self::Spot(_) => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
+        }
+    }
+
+    pub(super) fn bind_reference_capture(&mut self, id: String) -> Result<(), String> {
+        match self {
+            Self::LinearSwap(basis) => {
+                basis.reference_capture_artifact = Some(id);
+                Ok(())
+            }
+            Self::Spot(_) => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
+        }
+    }
+
+    pub(super) fn bind_funding_capture(&mut self, id: String) -> Result<(), String> {
+        match self {
+            Self::LinearSwap(basis) if basis.funding_event_alignment.is_some() => {
+                basis.funding_capture_artifact = Some(id);
+                Ok(())
+            }
+            _ => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
+        }
+    }
+
+    /// Dataset publication deliberately precedes capture-link binding.
+    /// A replay experiment, unlike that dataset, must retain its source links.
+    pub(super) fn validate_experiment(&self, instrument: &str) -> Result<(), String> {
+        let invalid = || "REPLAY_ECONOMIC_BASIS_MISMATCH".to_owned();
+        if self.instrument() != instrument {
+            return Err(invalid());
+        }
+        let valid = match self {
+            Self::Spot(basis) => {
+                let pair = SpotPair::from_instrument(instrument).map_err(|_| invalid())?;
+                basis.base_asset == pair.base_asset
+                    && basis.quote_currency == pair.quote_currency
+                    && !basis.historical_rules_verified
+                    && !basis.historical_fees_verified
+            }
+            Self::LinearSwap(basis) => {
+                let contract = LinearContract::from_reference(
+                    instrument,
+                    basis.source_ct_type.as_deref(),
+                    basis.source_ct_val.as_deref(),
+                    basis.source_ct_val_ccy.as_deref(),
+                    basis.source_settle_currency.as_deref(),
+                )
+                .map_err(|_| invalid())?;
+                basis.base_asset == contract.base_asset
+                    && basis.quote_currency == contract.quote_currency
+                    && basis.contract_value == contract.base_per_contract.to_string()
+                    && !basis.reference_generation.is_empty()
+                    && basis.reference_acquired_at_ms.parse::<u64>().is_ok_and(|ms| ms > 0)
+                    && !basis.reference_capture_hash.is_empty()
+                    && basis.reference_capture_artifact.as_ref().is_some_and(|id| !id.is_empty())
+                    && basis.funding_event_alignment.is_some() == basis.funding_capture_artifact.is_some()
+                    && basis.funding_event_alignment.as_ref().is_none_or(FundingAlignment::validate)
+                    && basis.funding_capture_artifact.as_ref().is_none_or(|id| !id.is_empty())
+                    && !basis.historical_rules_verified
+                    && !basis.historical_fees_verified
+            }
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn economic_basis_distinguishes_products_and_requires_capture_links() {
+        let spot = EconomicBasis::spot(SpotPair::from_instrument("BTC-USDT").unwrap());
+        spot.validate_experiment("BTC-USDT").unwrap();
+        let value = serde_json::to_value(&spot).unwrap();
+        let decoded: EconomicBasis = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(decoded, spot);
+        let mut wrong = value.clone();
+        wrong["contract_value"] = json!("1");
+        assert!(serde_json::from_value::<EconomicBasis>(wrong).is_err());
+        let mut wrong = value;
+        wrong["quantity_unit"] = json!("contracts");
+        assert!(serde_json::from_value::<EconomicBasis>(wrong).is_err());
+
+        let capture = ReferenceCapture {
+            schema: ReferenceCaptureSchema::V1,
+            instrument: "BTC-USDT-SWAP".into(),
+            raw_body: vec![1, 2, 3],
+            reference_generation: "generation".into(),
+            acquired_at_ms: "1000".into(),
+            contract_type: Some("linear".into()),
+            contract_value: Some("0.01".into()),
+            contract_value_currency: Some("BTC".into()),
+            settle_currency: Some("USDT".into()),
+        };
+        let contract = LinearContract::from_reference(
+            &capture.instrument,
+            capture.contract_type.as_deref(),
+            capture.contract_value.as_deref(),
+            capture.contract_value_currency.as_deref(),
+            capture.settle_currency.as_deref(),
+        ).unwrap();
+        let mut basis = EconomicBasis::linear(contract, &capture, "reference-hash".into());
+        assert!(basis.validate_experiment(&capture.instrument).is_err());
+        basis.bind_reference_capture("reference-artifact".into()).unwrap();
+        basis.validate_experiment(&capture.instrument).unwrap();
+        let value = serde_json::to_value(&basis).unwrap();
+        assert_eq!(value["contract_value"], "0.01");
+        assert_eq!(serde_json::from_value::<EconomicBasis>(value).unwrap(), basis);
+    }
+}

@@ -8,6 +8,7 @@ use okx_research::{
     economics::SpotPair,
     strategy_registry::{Bar, ChunkedDataHash, Mechanics},
 };
+use super::economic_basis::EconomicBasis;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -30,7 +31,7 @@ pub(super) struct PinnedMetadata {
     pub dataset_id: String,
     pub dataset_hash: String,
     pub bar_count: usize,
-    pub economic_basis: Value,
+    pub economic_basis: EconomicBasis,
     pub mechanics: Mechanics,
 }
 
@@ -63,7 +64,7 @@ struct PinnedManifest {
     bar_time_basis: String,
     volume_unit: String,
     source: PinnedSource,
-    economic_basis: Value,
+    economic_basis: EconomicBasis,
 }
 
 /// Shared verifier for the historic export path and the strict pinned input.
@@ -262,6 +263,9 @@ fn checked_dataset_with_limit(
     if manifest["schema"] != DATASET_SCHEMA {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
+    if manifest["economic_basis"]["product"] != "spot" {
+        return Err("PINNED_DATASET_UNVERIFIED".into());
+    }
     let typed: PinnedManifest =
         serde_json::from_value(manifest.clone()).map_err(|_| "PINNED_DATASET_INVALID")?;
     if typed.schema != DATASET_SCHEMA
@@ -285,16 +289,7 @@ fn checked_dataset_with_limit(
         || source.availability != SOURCE_AVAILABILITY
         || typed.bar_time_basis != "utc_open_ms"
         || typed.volume_unit != "base_asset"
-        || basis["product"] != "spot"
-        || basis["instrument"] != expected.instrument
-        || basis["base_asset"].as_str() != Some(pair.base_asset.as_str())
-        || basis["quote_currency"].as_str() != Some(pair.quote_currency.as_str())
-        || basis["quantity_unit"] != "base_asset"
-        || basis["price_unit"] != "quote_currency_per_base_asset"
-        || basis["reference_time_basis"] != "pair_name_only_no_reference_capture"
-        || basis["replay_arithmetic"] != "f64_approximation"
-        || basis["historical_rules_verified"] != false
-        || basis["historical_fees_verified"] != false
+        || basis != &EconomicBasis::spot(pair)
     {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
@@ -552,7 +547,7 @@ mod tests {
         assert_eq!(graph.metadata.dataset_hash, original.metadata.dataset_hash);
         assert_eq!(graph.bars.len(), original.bars.len());
         assert!(matches!(graph.metadata.mechanics, Mechanics::Spot));
-        assert_eq!(graph.metadata.economic_basis["product"], "spot");
+        assert_eq!(graph.metadata.economic_basis.product(), "spot");
         assert_eq!(graph.bars[0].close, original.bars[0].close);
 
         let mut swap_manifest = manifest_for(&bars, chunk_id);

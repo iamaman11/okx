@@ -167,9 +167,7 @@ pub(super) fn verify(
             }
             let split = oos.policy.split_index;
             let stored = manifest.graph_oos.as_ref().ok_or_else(mismatch)?;
-            let currency = inputs.economic_basis["quote_currency"]
-                .as_str()
-                .ok_or_else(mismatch)?;
+            let currency = inputs.economic_basis.quote_currency();
             let train_audit = audit_graph_replay(
                 &bars[..split],
                 &spec.execution,
@@ -274,9 +272,7 @@ pub(super) fn verify(
     {
         return Err(mismatch());
     }
-    let currency = inputs.economic_basis["quote_currency"]
-        .as_str()
-        .ok_or_else(mismatch)?;
+    let currency = inputs.economic_basis.quote_currency();
     let recalculated = audit_graph_replay(
         &bars,
         &execution,

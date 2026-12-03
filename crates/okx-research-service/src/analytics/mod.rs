@@ -6,6 +6,7 @@ pub mod candidate_progress;
 pub mod cpu_executor;
 mod cursor;
 mod decision;
+mod economic_basis;
 mod economic_scenario;
 mod graph_compare;
 mod graph_grid;
@@ -58,6 +59,7 @@ pub mod sources;
 mod strategy_signal;
 
 use contracts::*;
+use economic_basis::*;
 use futures_util::{StreamExt, stream};
 use okx_research::{
     ResearchArtifactStore,

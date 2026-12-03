@@ -198,18 +198,7 @@ impl AnalyticsService {
                     "version":pinned_dataset::SOURCE_VERSION,
                     "availability":pinned_dataset::SOURCE_AVAILABILITY,
                 });
-                let economic_basis = json!({
-                    "product":"spot",
-                    "instrument":pair.instrument,
-                    "base_asset":pair.base_asset,
-                    "quote_currency":pair.quote_currency,
-                    "quantity_unit":"base_asset",
-                    "price_unit":"quote_currency_per_base_asset",
-                    "reference_time_basis":"pair_name_only_no_reference_capture",
-                    "replay_arithmetic":"f64_approximation",
-                    "historical_rules_verified":false,
-                    "historical_fees_verified":false,
-                });
+                let economic_basis = EconomicBasis::spot(pair);
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }

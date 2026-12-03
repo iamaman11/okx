@@ -2,6 +2,7 @@
 //! Business data remains typed through the owner; no dependency on Engine.
 use okx_research::{economic_audit::ReplayEconomicAudit, strategy_registry as replay};
 use okx_research_protocol::analytics::{GraphBacktestInput, RangeMode};
+use super::economic_basis::EconomicBasis;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,8 +130,6 @@ pub(super) struct ValidationReadback {
 }
 
 /// Immutable replay inputs shared by ordinary replay and each GraphGrid leaf.
-/// The economic provenance block is migrated with its source/dataset readers,
-/// not redefined as a second economic model in this contract.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExperimentInputs {
@@ -147,7 +146,7 @@ pub(super) struct ExperimentInputs {
     pub(super) spec: Option<replay::ReplaySpec>,
     pub(super) variants: Vec<okx_analysis::operators::StrategyParameters>,
     pub(super) selection_policy: Option<replay::GridPolicy>,
-    pub(super) economic_basis: serde_json::Value,
+    pub(super) economic_basis: EconomicBasis,
     pub(super) result_role: ExperimentRole,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) graph_input: Option<GraphBacktestInput>,
@@ -204,10 +203,10 @@ impl ExperimentInputs {
                 .end_ms
                 .checked_sub(self.effective_range.start_ms)
                 != (self.bar_count as u64).checked_mul(self.timeframe_ms)
-            || !self.economic_basis.is_object()
         {
             return Err(invalid());
         }
+        self.economic_basis.validate_experiment(&self.instrument)?;
         let pinned = match &self.graph_input {
             Some(GraphBacktestInput::PinnedDataset { artifact_id }) => {
                 if artifact_id != &self.dataset_artifact {
@@ -369,7 +368,7 @@ mod tests {
             }),
             variants: vec![parameters],
             selection_policy: None,
-            economic_basis: serde_json::json!({"product":"spot","quote_currency":"USDT"}),
+            economic_basis: EconomicBasis::spot(okx_research::economics::SpotPair::from_instrument("BTC-USDT").unwrap()),
             result_role: ExperimentRole::CounterfactualResearchOnly,
             graph_input: None,
             graph_spec: None,
