@@ -314,7 +314,8 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
         fixture.owner.installation_id(),
         &diagnostic_reference,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     let evidence = &explanation["budget_denial"];
     assert_eq!(explanation["reference"], diagnostic_reference);
     assert_eq!(explanation["stage"], "REJECTED");
@@ -522,7 +523,8 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             fixture.owner.installation_id(),
             &reference,
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         if observed["state"] != "NOT_EVALUATED" {
             break observed;
         }
