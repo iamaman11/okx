@@ -502,6 +502,8 @@ fn read_bounded_export_manifest(
 enum ResultKind {
     Replay,
     Wrapper,
+    Market,
+    MarketPages,
     PinnedDataset,
     GraphGrid,
     GraphGridCostStress,
@@ -530,6 +532,8 @@ impl ResultKind {
         let kind = match manifest.get("kind") {
             Some(Value::String(kind)) => match kind.as_str() {
                 "research_wrapper" => Self::Wrapper,
+                "market" => Self::Market,
+                "market_pages" => Self::MarketPages,
                 "pinned_dataset" => Self::PinnedDataset,
                 "graph_grid" => Self::GraphGrid,
                 "graph_grid_cost_stress" => Self::GraphGridCostStress,
@@ -557,7 +561,7 @@ impl ResultKind {
         };
         // A wrapper is only a single immutable reference, never an
         // alternative route for a tagged result or a replay with pages.
-        if kind == Self::Wrapper {
+        if matches!(kind, Self::Wrapper | Self::Market) {
             if manifest.get("trade_pages").is_some()
                 || manifest.get("row_pages").is_some()
                 || manifest.get("instruments").is_some()
@@ -570,6 +574,14 @@ impl ResultKind {
         }
         if kind == Self::Replay
             && (manifest.get("row_pages").is_some() || manifest.get("instruments").is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::MarketPages
+            && (!manifest["row_pages"].is_array()
+                || manifest["total_rows"].as_u64().is_none()
+                || manifest.get("trade_pages").is_some()
+                || manifest.get("instruments").is_some())
         {
             return Err("RESULT_MANIFEST_INVALID".into());
         }
@@ -600,7 +612,7 @@ fn read_result_root(
 ) -> Result<(String, Value, ResultKind), String> {
     let root = read_bounded_export_manifest(store, root_id)?;
     let kind = ResultKind::from_manifest(&root)?;
-    if kind != ResultKind::Wrapper {
+    if !matches!(kind, ResultKind::Wrapper | ResultKind::Market) {
         return Ok((root_id.to_owned(), root, kind));
     }
     let id = root["result_artifact"]
@@ -610,11 +622,14 @@ fn read_result_root(
         return Err("RESULT_MANIFEST_INVALID".into());
     }
     let leaf = read_bounded_export_manifest(store, id)?;
-    let kind = ResultKind::from_manifest(&leaf)?;
-    if kind == ResultKind::Wrapper {
+    let leaf_kind = ResultKind::from_manifest(&leaf)?;
+    if matches!(leaf_kind, ResultKind::Wrapper | ResultKind::Market)
+        || (kind == ResultKind::Market && leaf_kind != ResultKind::MarketPages)
+        || (kind == ResultKind::Wrapper && leaf_kind == ResultKind::MarketPages)
+    {
         return Err("RESULT_MANIFEST_INVALID".into());
     }
-    Ok((id.to_owned(), leaf, kind))
+    Ok((id.to_owned(), leaf, leaf_kind))
 }
 
 fn checked_batch(kind: ResultKind, root: &Value) -> Result<Option<BatchManifest>, String> {
@@ -1870,8 +1885,15 @@ impl AnalyticsService {
                     view,
                 );
             }
-            ResultKind::Replay | ResultKind::Batch => {}
-            ResultKind::Wrapper => return Err("RESULT_MANIFEST_INVALID".into()),
+            ResultKind::Replay | ResultKind::Batch | ResultKind::MarketPages => {}
+            ResultKind::Wrapper | ResultKind::Market => {
+                return Err("RESULT_MANIFEST_INVALID".into());
+            }
+        }
+        if kind == ResultKind::MarketPages
+            && matches!(view, ResearchResultView::Equity | ResearchResultView::Variants)
+        {
+            return Err("MARKET_RESULT_VIEW_UNAVAILABLE".into());
         }
         if failed_batch_diagnostic
             && batch_manifest
@@ -2469,6 +2491,15 @@ mod result_kind_tests {
             read_result_root(store, &wrapper).unwrap_err(),
             "RESULT_KIND_UNSUPPORTED"
         );
+        let market = store.publish_evidence(&json!({
+            "kind":"market","result_artifact":foreign
+        })).unwrap().0;
+        assert_eq!(read_result_root(store, &market).unwrap_err(), "RESULT_KIND_UNSUPPORTED");
+        let replay = store.publish_evidence(&json!({"trade_pages":[],"total_trades":0})).unwrap().0;
+        let market = store.publish_evidence(&json!({
+            "kind":"market","result_artifact":replay
+        })).unwrap().0;
+        assert_eq!(read_result_root(store, &market).unwrap_err(), "RESULT_MANIFEST_INVALID");
         let nested = store
             .publish_evidence(&json!({"result_artifact":wrapper}))
             .unwrap()

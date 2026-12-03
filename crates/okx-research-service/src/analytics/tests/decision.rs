@@ -561,13 +561,24 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
     // A legal, large typed graph, not an unknown padding field. Every
     // step contributes to the final boolean signal.
     let mut steps = Vec::new();
-    let mut previous = "close".to_owned();
-    for index in 0..31 {
-        let id = format!("scaled_price_component_{index:02}");
-        steps.push(json!({"id":id,"op":"add_series","input":previous,"other":"close"}));
-        previous = id;
+    let mut level = (0..16)
+        .map(|index| {
+            let id = format!("scaled_price_component_{index:02}");
+            steps.push(json!({"id":id,"op":"add_series","input":"close","other":"close"}));
+            id
+        })
+        .collect::<Vec<_>>();
+    // Balanced tree: 32 steps, depth six, within the compiler's native limit.
+    while level.len() > 1 {
+        level = level.chunks_exact(2)
+            .map(|pair| {
+                let id = format!("scaled_price_component_{:02}", steps.len());
+                steps.push(json!({"id":id,"op":"add_series","input":pair[0],"other":pair[1]}));
+                id
+            })
+            .collect();
     }
-    steps.push(json!({"id":"entry","op":"greater_than_series","input":previous,"other":"close"}));
+    steps.push(json!({"id":"entry","op":"greater_than_series","input":level[0],"other":"close"}));
     let graph = serde_json::from_value(json!({
         "version":"okx.graph-signal/v1",
         "graph":{"version":"okx.market.composition/v1","steps":steps,"result_steps":["entry"]},
