@@ -478,7 +478,9 @@ fn read_result_root(
     if kind != ResultKind::Wrapper {
         return Ok((root_id.to_owned(), root, kind));
     }
-    let id = root["result_artifact"].as_str().ok_or("RESULT_MANIFEST_INVALID")?;
+    let id = root["result_artifact"]
+        .as_str()
+        .ok_or("RESULT_MANIFEST_INVALID")?;
     if id == root_id {
         return Err("RESULT_MANIFEST_INVALID".into());
     }
@@ -2335,12 +2337,14 @@ mod result_kind_tests {
         );
         assert_eq!(
             ResultKind::from_manifest(&json!({"kind":"portfolio_validation"}))
-                .unwrap().export_mib(),
+                .unwrap()
+                .export_mib(),
             2304
         );
         assert_eq!(
             ResultKind::from_manifest(&json!({"kind":"portfolio_anchor_transfer"}))
-                .unwrap().export_mib(),
+                .unwrap()
+                .export_mib(),
             3072
         );
     }
@@ -2349,11 +2353,26 @@ mod result_kind_tests {
     fn rejects_unknown_and_nested_wrapper_leaves_at_sha_boundary() {
         let (root, service) = super::super::artifact_job_fixtures::service();
         let store = &service.artifacts;
-        let foreign = store.publish_evidence(&json!({"kind":"future","trade_pages":[]})).unwrap().0;
-        let wrapper = store.publish_evidence(&json!({"result_artifact":foreign})).unwrap().0;
-        assert_eq!(read_result_root(store, &wrapper).unwrap_err(), "RESULT_KIND_UNSUPPORTED");
-        let nested = store.publish_evidence(&json!({"result_artifact":wrapper})).unwrap().0;
-        assert_eq!(read_result_root(store, &nested).unwrap_err(), "RESULT_MANIFEST_INVALID");
+        let foreign = store
+            .publish_evidence(&json!({"kind":"future","trade_pages":[]}))
+            .unwrap()
+            .0;
+        let wrapper = store
+            .publish_evidence(&json!({"result_artifact":foreign}))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &wrapper).unwrap_err(),
+            "RESULT_KIND_UNSUPPORTED"
+        );
+        let nested = store
+            .publish_evidence(&json!({"result_artifact":wrapper}))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &nested).unwrap_err(),
+            "RESULT_MANIFEST_INVALID"
+        );
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

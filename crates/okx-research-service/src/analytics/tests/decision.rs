@@ -572,14 +572,12 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
         "version":"okx.graph-signal/v1",
         "graph":{"version":"okx.market.composition/v1","steps":steps,"result_steps":["entry"]},
         "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
-    })).unwrap();
+    }))
+    .unwrap();
     let warmup = okx_research::graph_signal::preflight_graph(&graph, 3).unwrap();
     inputs.spec = None;
     inputs.variants.clear();
-    inputs.graph_spec = Some(GraphReplaySpec {
-        graph,
-        execution,
-    });
+    inputs.graph_spec = Some(GraphReplaySpec { graph, execution });
     inputs.graph_warmup_bars = Some(warmup);
     let experiment = inputs.publish(&service.artifacts).unwrap();
     let mut manifest: ReplayManifest =
