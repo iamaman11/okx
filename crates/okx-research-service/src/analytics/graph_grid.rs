@@ -189,7 +189,7 @@ impl AnalyticsService {
                         },
                         holdout_range: EvidenceRange {
                             start_ms: bars[split].time,
-                            end_ms: end_ms,
+                            end_ms,
                         },
                         selection: "predeclared_graph_no_optimization",
                         historical_observed: false,
