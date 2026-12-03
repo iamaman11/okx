@@ -63,12 +63,12 @@ async fn operation_diagnostics(
         || reference.starts_with("close:")
         || reference.starts_with("replace:")
     {
-        return Ok(trade_subject::read(
+        return trade_subject::read(
             &account,
             ctx.finance.accounts()?.installation_id(),
             reference,
         )
-        .await);
+        .await;
     }
     if let Some(intent) = reference.strip_prefix("terminal_release:") {
         let state = account.terminal_release_trace.read(intent);
