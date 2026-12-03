@@ -1485,10 +1485,19 @@ impl AnalyticsService {
         {
             return Err("INVALID_CURSOR".into());
         }
-        if kind == ResultKind::PinnedDataset {
-            return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-        }
-        if kind == ResultKind::GraphGrid {
+        if matches!(
+            kind,
+            ResultKind::GraphGrid
+                | ResultKind::GraphGridCostStress
+                | ResultKind::GraphGridOosCostStress
+                | ResultKind::GraphGridOosTemporalAttribution
+                | ResultKind::GraphGridOosMultiPeriodRobustness
+                | ResultKind::GraphGridAnchorTransfer
+                | ResultKind::PortfolioValidation
+                | ResultKind::PortfolioAnchorTransfer
+                | ResultKind::PortfolioBacktest
+                | ResultKind::JointGatePortfolioBacktest
+        ) {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1498,298 +1507,226 @@ impl AnalyticsService {
                     return Err("INVALID_CURSOR".into());
                 }
             }
-            return graph_grid_page(
-                &self.artifacts,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
         }
-        if kind == ResultKind::GraphGridCostStress {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
+        match kind {
+            ResultKind::PinnedDataset => {
+                return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
             }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_cost_stress::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::GraphGridOosCostStress {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_cost_stress::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::GraphGridOosTemporalAttribution {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_temporal_attribution::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::GraphGridOosMultiPeriodRobustness {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_multi_period_robustness::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::GraphGridAnchorTransfer {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_anchor_transfer::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::JointSeries {
-            return joint_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if kind == ResultKind::JointGraph {
-            return joint_graph_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if kind == ResultKind::PortfolioValidation {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_validation_result::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::PortfolioAnchorTransfer {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_anchor_transfer_result::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::PortfolioBacktest {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_backtest::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::JointGatePortfolioBacktest {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_joint_gate::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if kind == ResultKind::PairReturnResidual {
-            return pair_residual_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if kind == ResultKind::PairReturnWalkForward {
-            return pair_walk_forward_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if kind == ResultKind::PairReturnSensitivity {
-            return pair_sensitivity_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if kind == ResultKind::PairReturnLaggedOls {
-            // This specialized projection returns before the common cursor
-            // check below. Authenticate the same job/root/leaf/view binding
-            // here, and never treat an unsigned selector as a page offset.
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &leaf_artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return pair_lagged_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                pair_lagged_result::Page {
-                    root_id: &artifact,
-                    cursor: signed.as_ref(),
+            ResultKind::GraphGrid => {
+                return graph_grid_page(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
                     limit,
-                    signing_key: &signing_key,
-                },
-                view,
-            );
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridCostStress => {
+                return graph_grid_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosCostStress => {
+                return graph_grid_oos_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosTemporalAttribution => {
+                return graph_grid_oos_temporal_attribution::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosMultiPeriodRobustness => {
+                return graph_grid_oos_multi_period_robustness::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridAnchorTransfer => {
+                return graph_grid_anchor_transfer::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::JointSeries => {
+                return joint_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::JointGraph => {
+                return joint_graph_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PortfolioValidation => {
+                return portfolio_validation_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PortfolioAnchorTransfer => {
+                return portfolio_anchor_transfer_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PortfolioBacktest => {
+                return portfolio_backtest::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::JointGatePortfolioBacktest => {
+                return portfolio_joint_gate::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PairReturnResidual => {
+                return pair_residual_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnWalkForward => {
+                return pair_walk_forward_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnSensitivity => {
+                return pair_sensitivity_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnLaggedOls => {
+                // This specialized projection returns before the common cursor
+                // check below. Authenticate the same job/root/leaf/view binding
+                // here, and never treat an unsigned selector as a page offset.
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return pair_lagged_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    pair_lagged_result::Page {
+                        root_id: &artifact,
+                        cursor: signed.as_ref(),
+                        limit,
+                        signing_key: &signing_key,
+                    },
+                    view,
+                );
+            }
+            ResultKind::Replay | ResultKind::Batch => {}
+            ResultKind::Wrapper => return Err("RESULT_MANIFEST_INVALID".into()),
         }
         if failed_batch_diagnostic
             && (kind != ResultKind::Batch
