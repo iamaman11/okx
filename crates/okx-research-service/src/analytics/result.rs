@@ -12,7 +12,9 @@ use super::{
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
-    joint_graph_result, joint_result, pair_lagged_result, pair_residual_result,
+    joint_graph_result, joint_result,
+    pair_contracts::{SensitivityRoot, WalkForwardRoot},
+    pair_lagged_result, pair_residual_result,
     pair_sensitivity_result, pair_walk_forward_result, pin_dataset, pinned_dataset,
     portfolio_anchor_transfer_result, portfolio_backtest, portfolio_joint_gate,
     portfolio_validation_result, result_reexecution,
@@ -990,6 +992,8 @@ pub(super) enum ResultBody {
     GraphGrid(Box<GraphGridManifest>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
+    PairWalkForward(Box<WalkForwardRoot>),
+    PairSensitivity(Box<SensitivityRoot>),
     Link {
         kind: ResultKind,
         target: ArtifactId,
@@ -1008,6 +1012,8 @@ impl ResultBody {
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
+            Self::PairWalkForward(_) => ResultKind::PairReturnWalkForward,
+            Self::PairSensitivity(_) => ResultKind::PairReturnSensitivity,
             Self::Link { kind, .. } | Self::Specialized { kind, .. } => *kind,
         }
     }
@@ -1052,6 +1058,16 @@ pub(super) fn read_result_document(
                 .map_err(|_| "JOINT_GRAPH_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::JointGraph(Box::new(root)))
+        }
+        ResultKind::PairReturnWalkForward => {
+            let root: WalkForwardRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
+            Ok(ResultBody::PairWalkForward(Box::new(root)))
+        }
+        ResultKind::PairReturnSensitivity => {
+            let root: SensitivityRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
+            Ok(ResultBody::PairSensitivity(Box::new(root)))
         }
         ResultKind::Wrapper | ResultKind::Market => {
             let target = header
@@ -2345,6 +2361,34 @@ impl AnalyticsService {
                     view,
                 );
             }
+            ResultBody::PairWalkForward(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return pair_walk_forward_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultBody::PairSensitivity(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return pair_sensitivity_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
             ResultBody::Specialized { .. } => {}
             ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
         }
@@ -2513,28 +2557,6 @@ impl AnalyticsService {
                     view,
                 );
             }
-            ResultKind::PairReturnWalkForward => {
-                return pair_walk_forward_result::project(
-                    &self.artifacts,
-                    &job_id,
-                    &leaf_artifact,
-                    j.expires_at_ms,
-                    &value,
-                    cursor.as_deref(),
-                    view,
-                );
-            }
-            ResultKind::PairReturnSensitivity => {
-                return pair_sensitivity_result::project(
-                    &self.artifacts,
-                    &job_id,
-                    &leaf_artifact,
-                    j.expires_at_ms,
-                    &value,
-                    cursor.as_deref(),
-                    view,
-                );
-            }
             ResultKind::PairReturnLaggedOls => {
                 // This specialized projection returns before the common cursor
                 // check below. Authenticate the same job/root/leaf/view binding
@@ -2569,6 +2591,8 @@ impl AnalyticsService {
             | ResultKind::GraphGrid
             | ResultKind::JointSeries
             | ResultKind::JointGraph
+            | ResultKind::PairReturnWalkForward
+            | ResultKind::PairReturnSensitivity
             | ResultKind::Wrapper
             | ResultKind::Market => {
                 return Err("RESULT_MANIFEST_INVALID".into());

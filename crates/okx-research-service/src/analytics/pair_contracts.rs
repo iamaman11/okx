@@ -1,0 +1,289 @@
+//! Research-owned immutable paired-return evidence. The Strategy Core remains
+//! the numerical owner; these DTOs are used for both publication and readback.
+use super::{joint_contracts::JointGap, pair_sources::PinnedPortEvidence};
+use okx_research::ArtifactId;
+use okx_research_protocol::analytics::PairResidualModel;
+use okx_strategy_core::{
+    joint_series::PairResidualGap,
+    pair_models::{
+        TrainPrefixOlsApplicabilityStatus, TrainPrefixOlsFitIssue, TrainPrefixOlsRowGap,
+    },
+};
+use serde::{Deserialize, Deserializer, Serialize};
+
+fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HoldoutSegment {
+    Holdout,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FitIssue {
+    #[serde(rename = "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS")]
+    InsufficientTrainPairs,
+    #[serde(rename = "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE")]
+    DegenerateSecondaryVariance,
+}
+
+impl From<TrainPrefixOlsFitIssue> for FitIssue {
+    fn from(issue: TrainPrefixOlsFitIssue) -> Self {
+        match issue {
+            TrainPrefixOlsFitIssue::InsufficientTrainPairs => Self::InsufficientTrainPairs,
+            TrainPrefixOlsFitIssue::DegenerateSecondaryVariance => Self::DegenerateSecondaryVariance,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum FitStatus {
+    Fitted,
+    Unavailable,
+}
+
+impl FitStatus {
+    pub(super) fn from_issue(issue: Option<FitIssue>) -> Self {
+        if issue.is_some() {
+            Self::Unavailable
+        } else {
+            Self::Fitted
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum HoldoutStatus {
+    Available,
+    ModelUnavailable,
+    InsufficientHoldoutPairs,
+    DegenerateBaseline,
+}
+
+impl From<TrainPrefixOlsApplicabilityStatus> for HoldoutStatus {
+    fn from(status: TrainPrefixOlsApplicabilityStatus) -> Self {
+        match status {
+            TrainPrefixOlsApplicabilityStatus::Available => Self::Available,
+            TrainPrefixOlsApplicabilityStatus::ModelUnavailable => Self::ModelUnavailable,
+            TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs => Self::InsufficientHoldoutPairs,
+            TrainPrefixOlsApplicabilityStatus::DegenerateBaseline => Self::DegenerateBaseline,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum RowGap {
+    #[serde(rename = "PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE")]
+    PreviousSourceUnavailable,
+    #[serde(rename = "PAIR_RESIDUAL_CURRENT_SOURCE_UNAVAILABLE")]
+    CurrentSourceUnavailable,
+    #[serde(rename = "PAIR_RESIDUAL_INSUFFICIENT_TRAIN_PAIRS")]
+    InsufficientTrainPairs,
+    #[serde(rename = "PAIR_RESIDUAL_SECONDARY_VARIANCE_DEGENERATE")]
+    DegenerateSecondaryVariance,
+}
+
+impl RowGap {
+    pub(super) fn fit_issue(self) -> Option<FitIssue> {
+        match self {
+            Self::InsufficientTrainPairs => Some(FitIssue::InsufficientTrainPairs),
+            Self::DegenerateSecondaryVariance => Some(FitIssue::DegenerateSecondaryVariance),
+            Self::PreviousSourceUnavailable | Self::CurrentSourceUnavailable => None,
+        }
+    }
+}
+
+impl TryFrom<TrainPrefixOlsRowGap> for RowGap {
+    type Error = &'static str;
+
+    fn try_from(gap: TrainPrefixOlsRowGap) -> Result<Self, Self::Error> {
+        match gap {
+            TrainPrefixOlsRowGap::Source(PairResidualGap::PreviousSecondary(_)) => Ok(Self::PreviousSourceUnavailable),
+            TrainPrefixOlsRowGap::Source(PairResidualGap::CurrentSecondary(_)) => Ok(Self::CurrentSourceUnavailable),
+            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::InsufficientTrainPairs) => Ok(Self::InsufficientTrainPairs),
+            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::DegenerateSecondaryVariance) => Ok(Self::DegenerateSecondaryVariance),
+            _ => Err("PAIR_HOLDOUT_GAP_INVALID"),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FoldApplicability {
+    #[serde(deserialize_with = "required_option")]
+    pub(super) train_r_squared: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) train_mean_primary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) holdout_baseline_rms: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) holdout_model_rms: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) holdout_r_squared_vs_train_mean: Option<f64>,
+    pub(super) holdout_scored_pairs: usize,
+    pub(super) holdout_status: HoldoutStatus,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FoldEvidence {
+    pub(super) fold_index: u8,
+    pub(super) train_end_index: usize,
+    pub(super) holdout_start_index: usize,
+    pub(super) holdout_end_index: usize,
+    pub(super) train_valid_pairs: usize,
+    pub(super) holdout_paired_returns: usize,
+    pub(super) holdout_unavailable_returns: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) mean_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) rms_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) max_abs_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_alpha: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_beta: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fit_issue: Option<FitIssue>,
+    pub(super) fit_status: FitStatus,
+    pub(super) sample_rows: usize,
+    pub(super) applicability: FoldApplicability,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FoldSample {
+    pub(super) fold_index: u8,
+    pub(super) source_index: usize,
+    pub(super) segment: HoldoutSegment,
+    pub(super) decision_closed_ms: u64,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) primary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) residual_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) unavailable_reason: Option<RowGap>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_source_gap: Option<JointGap>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WalkForwardSummary {
+    pub(super) semantics: String,
+    pub(super) quality: String,
+    pub(super) availability_proven: bool,
+    pub(super) forecast_verified: bool,
+    pub(super) stationarity: String,
+    pub(super) price_cointegration: String,
+    pub(super) trading_profitability: String,
+    pub(super) total_decisions: usize,
+    pub(super) total_bars: usize,
+    pub(super) exact_closed_observations: usize,
+    pub(super) missing_no_completed: usize,
+    pub(super) missing_no_exact: usize,
+    pub(super) missing_value: usize,
+    pub(super) stale: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_source_ms: Option<u64>,
+    pub(super) train_fraction_bps: u16,
+    pub(super) initial_split_index: usize,
+    pub(super) fold_count: u8,
+    pub(super) holdout_paired_returns: usize,
+    pub(super) holdout_unavailable_returns: usize,
+    pub(super) available_folds: usize,
+    pub(super) negative_skill_folds: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) min_oos_r_squared: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) max_oos_r_squared: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) oos_r_squared_spread: Option<f64>,
+    pub(super) primary_return_unit: String,
+    pub(super) secondary_return_unit: String,
+    pub(super) residual_unit: String,
+    pub(super) alpha_unit: String,
+    pub(super) beta_unit: String,
+    pub(super) strategy_signal: (),
+    pub(super) position_model: (),
+    pub(super) trade_count: (),
+undefined
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WalkForwardRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    pub(super) code_version: String,
+    pub(super) quality: String,
+    pub(super) data_mode: String,
+    pub(super) join: String,
+    pub(super) model: PairResidualModel,
+    pub(super) summary: WalkForwardSummary,
+    pub(super) folds: Vec<FoldEvidence>,
+    pub(super) source_proof: String,
+    pub(super) publication_time_verified: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) row_pages: [ArtifactId; 1],
+    pub(super) total_rows: usize,
+    pub(super) sample_rows: usize,
+    pub(super) sample_scope: String,
+    pub(super) side_effects: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SensitivityCaseReference {
+    pub(super) train_fraction_bps: u16,
+    pub(super) folds: u8,
+    pub(super) result_artifact: ArtifactId,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SensitivitySummary {
+    pub(super) semantics: String,
+    pub(super) configurations: usize,
+    pub(super) comparability: String,
+    pub(super) selection: String,
+    pub(super) forecast_verified: bool,
+    pub(super) stationarity: String,
+    pub(super) price_cointegration: String,
+    pub(super) trading_profitability: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SensitivityRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    pub(super) code_version: String,
+    pub(super) quality: String,
+    pub(super) data_mode: String,
+    pub(super) join: String,
+    pub(super) model: PairResidualModel,
+    pub(super) summary: SensitivitySummary,
+    pub(super) cases: Vec<SensitivityCaseReference>,
+    pub(super) source_proof: String,
+    pub(super) publication_time_verified: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) sample_scope: String,
+    pub(super) side_effects: String,
+}
+

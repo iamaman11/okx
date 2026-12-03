@@ -9,120 +9,11 @@ use super::{
     *,
 };
 use okx_strategy_core::pair_walk_forward::ExpandingWalkForwardReturnOls;
-use serde::Serialize;
+use super::pair_contracts::*;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-walk-forward-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-walk-forward-export/v1";
 pub(super) const CODE_VERSION: &str = "pair-walk-forward/1.expanding-return-ols";
-
-// Preserve the original v1 JSON shape while making publication fields compiler
-// checked. Convert these DTOs to serde_json::Value before hashing/publishing:
-// the artifact store must continue receiving the same canonical JSON ordering
-// as the previous json! representation, regardless of Rust field order.
-#[derive(Serialize)]
-struct FoldApplicability<'a> {
-    train_r_squared: Option<f64>,
-    train_mean_primary_return: Option<f64>,
-    holdout_baseline_rms: Option<f64>,
-    holdout_model_rms: Option<f64>,
-    holdout_r_squared_vs_train_mean: Option<f64>,
-    holdout_scored_pairs: usize,
-    holdout_status: &'a str,
-}
-
-#[derive(Serialize)]
-struct FoldEvidence<'a> {
-    fold_index: u8,
-    train_end_index: usize,
-    holdout_start_index: usize,
-    holdout_end_index: usize,
-    train_valid_pairs: usize,
-    holdout_paired_returns: usize,
-    holdout_unavailable_returns: usize,
-    mean_residual: Option<f64>,
-    rms_residual: Option<f64>,
-    max_abs_residual: Option<f64>,
-    fitted_alpha: Option<f64>,
-    fitted_beta: Option<f64>,
-    fit_issue: Option<&'a str>,
-    fit_status: &'a str,
-    sample_rows: usize,
-    applicability: FoldApplicability<'a>,
-}
-
-#[derive(Serialize)]
-struct FoldSample<'a> {
-    fold_index: u8,
-    source_index: usize,
-    segment: &'a str,
-    decision_closed_ms: u64,
-    primary_return: Option<f64>,
-    secondary_return: Option<f64>,
-    residual_return: Option<f64>,
-    unavailable_reason: Option<&'a str>,
-    secondary_source_gap: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct WalkForwardSummary<'a> {
-    semantics: &'a str,
-    quality: &'a str,
-    availability_proven: bool,
-    forecast_verified: bool,
-    stationarity: &'a str,
-    price_cointegration: &'a str,
-    trading_profitability: &'a str,
-    total_decisions: usize,
-    total_bars: usize,
-    exact_closed_observations: usize,
-    missing_no_completed: usize,
-    missing_no_exact: usize,
-    missing_value: usize,
-    stale: usize,
-    first_unavailable_source_ms: Option<u64>,
-    train_fraction_bps: u16,
-    initial_split_index: usize,
-    fold_count: u8,
-    holdout_paired_returns: usize,
-    holdout_unavailable_returns: usize,
-    available_folds: usize,
-    negative_skill_folds: usize,
-    min_oos_r_squared: Option<f64>,
-    max_oos_r_squared: Option<f64>,
-    oos_r_squared_spread: Option<f64>,
-    primary_return_unit: &'a str,
-    secondary_return_unit: &'a str,
-    residual_unit: &'a str,
-    alpha_unit: &'a str,
-    beta_unit: &'a str,
-    strategy_signal: Option<()>,
-    position_model: Option<()>,
-    trade_count: Option<()>,
-    portfolio_pnl: Option<()>,
-}
-
-#[derive(Serialize)]
-struct WalkForwardRoot<'a> {
-    kind: &'a str,
-    schema: &'a str,
-    code_version: &'a str,
-    quality: &'a str,
-    data_mode: &'a str,
-    join: &'a str,
-    model: PairResidualModel,
-    summary: WalkForwardSummary<'a>,
-    folds: Vec<FoldEvidence<'a>>,
-    source_proof: &'a str,
-    publication_time_verified: bool,
-    semantic_reexecution_verified: bool,
-    primary: PinnedPortEvidence,
-    secondary: PinnedPortEvidence,
-    row_pages: [&'a str; 1],
-    total_rows: usize,
-    sample_rows: usize,
-    sample_scope: &'a str,
-    side_effects: &'a str,
-}
 
 pub(super) fn publish(
     store: &ResearchArtifactStore,
@@ -163,7 +54,7 @@ pub(super) fn publish(
             .ok_or("PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
         let model_alpha = fold.fitted.map(|fit| fit.alpha);
         let model_beta = fold.fitted.map(|fit| fit.beta);
-        let fit_issue = fold.fit_issue.map(|issue| issue.reason_code());
+        let fit_issue = fold.fit_issue.map(FitIssue::from);
         fold_evidence.push(FoldEvidence {
             fold_index: fold.fold_index,
             train_end_index: fold.train_end_index,
@@ -178,11 +69,7 @@ pub(super) fn publish(
             fitted_alpha: model_alpha,
             fitted_beta: model_beta,
             fit_issue,
-            fit_status: if fit_issue.is_some() {
-                "unavailable"
-            } else {
-                "fitted"
-            },
+            fit_status: FitStatus::from_issue(fit_issue),
             sample_rows: fold.sample.len(),
             applicability: FoldApplicability {
                 train_r_squared: fold.applicability.train_r_squared,
@@ -191,33 +78,31 @@ pub(super) fn publish(
                 holdout_model_rms: fold.applicability.holdout_model_rms,
                 holdout_r_squared_vs_train_mean: fold.applicability.holdout_r_squared_vs_train_mean,
                 holdout_scored_pairs: scored,
-                holdout_status: fold.applicability.holdout_status.as_str(),
+                holdout_status: fold.applicability.holdout_status.into(),
             },
         });
         for row in &fold.sample {
             sample.push(FoldSample {
                 fold_index: fold.fold_index,
                 source_index: row.source_index,
-                segment: "holdout",
+                segment: HoldoutSegment::Holdout,
                 decision_closed_ms: row.closed_ms,
                 primary_return: row.primary_return,
                 secondary_return: row.secondary_return,
                 residual_return: row.residual_return,
-                unavailable_reason: row.unavailable.map(|gap| gap.reason_code()),
+                unavailable_reason: row.unavailable.map(RowGap::try_from).transpose()?,
                 secondary_source_gap: row
                     .unavailable
                     .and_then(|gap| gap.source_gap())
-                    .map(|gap| gap.reason_code()),
+                    .map(super::joint_contracts::JointGap::from),
             });
         }
     }
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let sample_value =
-        serde_json::to_value(&sample).map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
     let sample_id = store
-        .publish_evidence(&sample_value)
+        .publish_evidence(&sample)
         .map_err(|error| error.to_string())?
         .0;
     if cancelled() {
@@ -229,13 +114,13 @@ pub(super) fn publish(
         _ => None,
     };
     let summary = WalkForwardSummary {
-        semantics: "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades",
-        quality,
+        semantics: "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades".into(),
+        quality: quality.into(),
         availability_proven: false,
         forecast_verified: false,
-        stationarity: "not_tested",
-        price_cointegration: "not_applicable_to_return_ols",
-        trading_profitability: "not_tested",
+        stationarity: "not_tested".into(),
+        price_cointegration: "not_applicable_to_return_ols".into(),
+        trading_profitability: "not_tested".into(),
         total_decisions: evaluated.coverage.decisions,
         total_bars: evaluated.total_bars,
         exact_closed_observations: evaluated.coverage.matched,
@@ -254,53 +139,52 @@ pub(super) fn publish(
         min_oos_r_squared: evaluated.min_oos_r_squared,
         max_oos_r_squared: evaluated.max_oos_r_squared,
         oos_r_squared_spread: spread,
-        primary_return_unit: "ratio",
-        secondary_return_unit: "ratio",
-        residual_unit: "ratio",
-        alpha_unit: "ratio",
-        beta_unit: "coefficient",
-        strategy_signal: None,
-        position_model: None,
-        trade_count: None,
-        portfolio_pnl: None,
+        primary_return_unit: "ratio".into(),
+        secondary_return_unit: "ratio".into(),
+        residual_unit: "ratio".into(),
+        alpha_unit: "ratio".into(),
+        beta_unit: "coefficient".into(),
+        strategy_signal: (),
+        position_model: (),
+        trade_count: (),
+        portfolio_pnl: (),
     };
     let first = &sources.primary;
     let second = &sources.secondary;
     let root = WalkForwardRoot {
-        kind: "pair_return_walk_forward",
-        schema: RESULT_SCHEMA,
-        code_version: CODE_VERSION,
-        quality,
-        data_mode: "counterfactual",
-        join: "exact_closed",
+        kind: "pair_return_walk_forward".into(),
+        schema: RESULT_SCHEMA.into(),
+        code_version: CODE_VERSION.into(),
+        quality: quality.into(),
+        data_mode: "counterfactual".into(),
+        join: "exact_closed".into(),
         model,
         summary,
         folds: fold_evidence,
-        source_proof: "immutable_sha256_verified_not_publication_time",
+        source_proof: "immutable_sha256_verified_not_publication_time".into(),
         publication_time_verified: false,
         semantic_reexecution_verified: false,
         primary: PinnedPortEvidence::new(primary, first)?,
         secondary: PinnedPortEvidence::new(secondary, second)?,
-        row_pages: [&sample_id],
+        row_pages: [ArtifactId::try_from(sample_id).map_err(|error| error.to_string())?],
         total_rows: sample.len(),
         sample_rows: sample.len(),
-        sample_scope: "per_fold_head4_tail4",
-        side_effects: "none",
+        sample_scope: "per_fold_head4_tail4".into(),
+        side_effects: "none".into(),
     };
-    let root_value =
-        serde_json::to_value(&root).map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID")?;
     if cancelled() {
         return Err("CANCELLED".into());
     }
     Ok(store
-        .publish_evidence(&root_value)
+        .publish_evidence(&root)
         .map_err(|error| error.to_string())?
         .0)
 }
 
 #[cfg(test)]
 mod dto_tests {
-    use super::FoldSample;
+    use super::{FoldSample, HoldoutSegment, RowGap};
+    use crate::analytics::joint_contracts::JointGap;
     use serde_json::json;
 
     #[test]
@@ -308,13 +192,13 @@ mod dto_tests {
         let sample = [FoldSample {
             fold_index: 1,
             source_index: 120,
-            segment: "holdout",
+            segment: HoldoutSegment::Holdout,
             decision_closed_ms: 7_260_000,
             primary_return: Some(0.125),
             secondary_return: None,
             residual_return: None,
-            unavailable_reason: Some("PAIR_RESIDUAL_PREVIOUS_SOURCE_UNAVAILABLE"),
-            secondary_source_gap: Some("JOINT_NO_EXACT_CLOSE"),
+            unavailable_reason: Some(RowGap::PreviousSourceUnavailable),
+            secondary_source_gap: Some(JointGap::NoExactClose),
         }];
         let typed = serde_json::to_value(&sample).expect("serializable typed sample");
         let previous = json!([{
