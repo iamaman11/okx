@@ -799,8 +799,8 @@ fn verify_export_integrity(
             let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
             let experiment_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
             let inputs: ExperimentInputs = read_bounded_evidence(store, &experiment_id)?;
-            let replay: ReplayManifest =
-                serde_json::from_value(manifest.clone()).map_err(|_| "EXPORT_REEXECUTION_MISMATCH")?;
+            let replay: ReplayManifest = serde_json::from_value(manifest.clone())
+                .map_err(|_| "EXPORT_REEXECUTION_MISMATCH")?;
             if replay.dataset_artifact != inputs.dataset_artifact
                 || replay.code_version != inputs.code_version
                 || replay.experiment_artifact.as_ref() != Some(&experiment_id)
@@ -819,7 +819,9 @@ fn verify_export_integrity(
                 basis.verify_reference_capture(&captured)?;
             }
             let (funding_capture, expected_funding) = verify_experiment_funding(store, &inputs)?;
-            inputs.validate().map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+            inputs
+                .validate()
+                .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
             let graph = inputs.graph_spec.as_ref().map(|spec| &spec.graph);
             if replay.graph_signal.as_ref() != graph
                 || replay.graph_oos.as_ref().map(|oos| &oos.policy)
@@ -1004,7 +1006,10 @@ fn verify_experiment_funding(
 
 /// Verify the current dataset contract and its exact original pages. Only
 /// a bounded admitted replay collects bars; larger proofs stream one page.
-type VerifiedDataset = (DatasetProof, Option<Vec<okx_research::strategy_registry::Bar>>);
+type VerifiedDataset = (
+    DatasetProof,
+    Option<Vec<okx_research::strategy_registry::Bar>>,
+);
 
 fn verify_experiment_dataset(
     store: &ResearchArtifactStore,
@@ -1018,8 +1023,14 @@ fn verify_experiment_dataset(
     let invalid = || "EXPERIMENT_DATASET_MISMATCH".to_owned();
     let basis = &inputs.economic_basis;
     let expected = inputs.bar_count;
-    let observed_funding = inputs.spec.as_ref().is_some_and(|spec| spec.costs.observed_funding)
-        || inputs.graph_spec.as_ref().is_some_and(|spec| spec.execution.costs.observed_funding);
+    let observed_funding = inputs
+        .spec
+        .as_ref()
+        .is_some_and(|spec| spec.costs.observed_funding)
+        || inputs
+            .graph_spec
+            .as_ref()
+            .is_some_and(|spec| spec.execution.costs.observed_funding);
     let source_kind = if observed_funding {
         "closed_candles_with_observed_funding_projection"
     } else {
@@ -1034,7 +1045,12 @@ fn verify_experiment_dataset(
         || dataset.economic_basis != basis.dataset_basis()
         || result.dataset_hash != dataset.dataset_hash
         || dataset.bar_time_basis != "utc_open_ms"
-        || dataset.volume_unit != if basis.product() == "spot" { "base_asset" } else { "contracts" }
+        || dataset.volume_unit
+            != if basis.product() == "spot" {
+                "base_asset"
+            } else {
+                "contracts"
+            }
         || dataset.source.venue != "okx"
         || dataset.source.version != pinned_dataset::SOURCE_VERSION
         || dataset.source.availability != pinned_dataset::SOURCE_AVAILABILITY

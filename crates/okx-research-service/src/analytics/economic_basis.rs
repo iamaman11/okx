@@ -364,16 +364,17 @@ impl EconomicBasis {
         }
     }
 
-    pub(super) fn verify_reference_capture(&self, capture: &ReferenceCapture) -> Result<(), String> {
+    pub(super) fn verify_reference_capture(
+        &self,
+        capture: &ReferenceCapture,
+    ) -> Result<(), String> {
         let invalid = || "EXPERIMENT_PROVENANCE_MISMATCH".to_owned();
         let Self::LinearSwap(basis) = self else {
             return Err(invalid());
         };
-        let hash = okx_research::canonical_sha256(&(
-            "okx.public.reference.raw/v1",
-            &capture.raw_body,
-        ))
-        .map_err(|error| error.to_string())?;
+        let hash =
+            okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &capture.raw_body))
+                .map_err(|error| error.to_string())?;
         if basis.instrument != capture.instrument
             || basis.reference_generation != capture.reference_generation
             || basis.reference_acquired_at_ms != capture.acquired_at_ms
@@ -414,7 +415,12 @@ impl EconomicBasis {
             (Self::Spot(basis), Mechanics::Spot) => {
                 execution.costs.observed_funding == basis.funding_policy.is_some()
             }
-            (Self::LinearSwap(basis), Mechanics::Linear { contract_multiplier }) => {
+            (
+                Self::LinearSwap(basis),
+                Mechanics::Linear {
+                    contract_multiplier,
+                },
+            ) => {
                 let contract = LinearContract::from_reference(
                     &basis.instrument,
                     basis.source_ct_type.as_deref(),
