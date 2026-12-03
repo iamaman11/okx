@@ -991,7 +991,7 @@ impl AnalyticsService {
                                 Err(error) => BatchInstrument::Failed(BatchFailed {
                                     index,
                                     instrument,
-                                    reason_code: jobs::job_diagnostics::safe_reason(&error),
+                                    reason_code: jobs::job_diagnostics::safe_reason(&error).to_owned(),
                                 }),
                             };
                             rows.push(row);
