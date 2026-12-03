@@ -1687,22 +1687,31 @@ impl AnalyticsService {
                             &bars[..split], &execution, &oos.train,
                             &settlement_currency, warmup, split, &cancelled,
                         )?;
-                        let graph_oos = json!({
-                            "schema":"okx.research.graph-oos/v1",
-                            "policy":oos.policy,
-                            "train":{"summary":oos.train.summary,
-                                "result_hash":oos.train.hash,
-                                "dataset_hash":oos.train.dataset_hash,
-                                "economic_audit":train_audit},
-                            "holdout":{"summary":oos.test.summary,
-                                "result_hash":oos.test.hash,
-                                "dataset_hash":oos.test.dataset_hash},
-                            "train_range":{"start_ms":bars[warmup].time,
-                                "end_ms":bars[split].time},
-                            "holdout_range":{"start_ms":bars[split].time,"end_ms":end},
-                            "selection":"predeclared_graph_no_optimization",
-                            "historical_observed":false
-                        });
+                        let graph_oos = GraphOosEvidence {
+                            schema: "okx.research.graph-oos/v1",
+                            policy: oos.policy,
+                            train: OosTrainEvidence {
+                                summary: oos.train.summary.clone(),
+                                result_hash: oos.train.hash.clone(),
+                                dataset_hash: oos.train.dataset_hash.clone(),
+                                economic_audit: train_audit,
+                            },
+                            holdout: OosHoldoutEvidence {
+                                summary: oos.test.summary.clone(),
+                                result_hash: oos.test.hash.clone(),
+                                dataset_hash: oos.test.dataset_hash.clone(),
+                            },
+                            train_range: EvidenceRange {
+                                start_ms: bars[warmup].time,
+                                end_ms: bars[split].time,
+                            },
+                            holdout_range: EvidenceRange {
+                                start_ms: bars[split].time,
+                                end_ms: end,
+                            },
+                            selection: "predeclared_graph_no_optimization",
+                            historical_observed: false,
+                        };
                         (
                             oos.test,
                             None,
@@ -1726,7 +1735,25 @@ impl AnalyticsService {
                             let split = g.split_index;
                             (
                                 g.test,
-                                Some(json!({"selected":g.selected,"split_index":g.split_index,"train_dataset_hash":g.train_dataset_hash,"train_range":{"start_ms":bars[g.train_score_start_index].time,"end_ms":bars[g.split_index].time},"warmup_bars":g.train_score_start_index,"seed":named.seed,"strategy_id":named.strategy_id,"test_range":{"start_ms":bars[g.split_index].time,"end_ms":end},"train":g.train,"variants":g.variants,"selection_warning":g.selection_warning})),
+                                Some(NamedGridEvidence {
+                                    selected: g.selected,
+                                    split_index: g.split_index,
+                                    train_dataset_hash: g.train_dataset_hash,
+                                    train_range: EvidenceRange {
+                                        start_ms: bars[g.train_score_start_index].time,
+                                        end_ms: bars[g.split_index].time,
+                                    },
+                                    warmup_bars: g.train_score_start_index,
+                                    seed: named.seed,
+                                    strategy_id: named.strategy_id.clone(),
+                                    test_range: EvidenceRange {
+                                        start_ms: bars[g.split_index].time,
+                                        end_ms: end,
+                                    },
+                                    train: g.train,
+                                    variants: g.variants,
+                                    selection_warning: g.selection_warning,
+                                }),
                                 None,
                                 split,
                             )
@@ -1754,7 +1781,7 @@ impl AnalyticsService {
                         None => store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0,
                     };
                     publish_replay(&store,&result,&dataset,ReplayPublication {
-                        grid, graph_oos, experiment:Some(&experiment), graph_signal:graph_spec.as_ref().map(|spec| &spec.graph), economic_audit:Some(json!(audit)),
+                        grid, graph_oos, experiment:Some(&experiment), graph_signal:graph_spec.as_ref().map(|spec| &spec.graph), economic_audit:Some(audit),
                         producer:producer.as_ref(),
                     },&cancelled)
                 }).await?;

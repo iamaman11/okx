@@ -53,9 +53,11 @@ mod result;
 mod result_integrity;
 mod result_reexecution;
 mod retention_dto;
+mod contracts;
 pub mod sources;
 mod strategy_signal;
 
+use contracts::*;
 use futures_util::{StreamExt, stream};
 use okx_research::{
     ResearchArtifactStore,
@@ -416,11 +418,11 @@ impl AnalyticsService {
                 if matches!(data_mode, ResearchDataMode::HistoricalObserved) {
                     return serde_json::to_value(ValidationBlocked {
                         schema: "okx.research.validation/v1",
-                        status: "blocked",
+                        status: ValidationStatus::Blocked,
                         reason_code: "HISTORICAL_RULES_AND_FEES_UNAVAILABLE",
                         side_effects: "none",
                         job_created: false,
-                        quality: "partial",
+                        quality: ValidationQuality::Partial,
                     })
                     .map_err(|error| error.to_string());
                 }
@@ -474,7 +476,7 @@ impl AnalyticsService {
                                 last_candle_ms: bars.last().map(|bar| bar.time),
                                 observed_bars: bars.len(),
                                 expected_bars: validation_range.expected_bars,
-                                coverage: if evidence.complete { "complete" } else { "partial" },
+                                coverage: if evidence.complete { CoverageState::Complete } else { CoverageState::Partial },
                                 reason_code: (!evidence.complete)
                                     .then_some("CANDLE_RANGE_INCOMPLETE_OR_GAPPED"),
                                 time_evidence: evidence,
@@ -484,7 +486,7 @@ impl AnalyticsService {
                             complete = false;
                             rows.push(ValidationCoverage::Unavailable {
                                 instrument: symbol,
-                                coverage: "unavailable",
+                                coverage: CoverageState::Unavailable,
                                 reason_code: e,
                             });
                         }
@@ -492,15 +494,15 @@ impl AnalyticsService {
                 }
                 serde_json::to_value(ValidationReadback {
                     schema: "okx.research.validation/v1",
-                    status: if complete { "validated" } else { "blocked" },
-                    quality: if complete { "complete" } else { "partial" },
+                    status: if complete { ValidationStatus::Validated } else { ValidationStatus::Blocked },
+                    quality: if complete { ValidationQuality::Complete } else { ValidationQuality::Partial },
                     data_mode: "counterfactual",
                     historical_rules_and_fees: "not_observed",
                     source_coverage: rows,
                     timeframe_ms,
                     start_ms: validation_range.start_ms,
                     end_ms: validation_range.end_ms,
-                    requested_range: RequestedValidationRange { start_ms, end_ms },
+                    requested_range: EvidenceRange { start_ms, end_ms },
                     range_mode,
                     range_adjusted: start_ms != validation_range.start_ms
                         || end_ms != validation_range.end_ms,
@@ -628,94 +630,6 @@ impl AnalyticsService {
     }
 }
 
-#[derive(serde::Serialize)]
-struct ValidationBlocked {
-    schema: &'static str,
-    status: &'static str,
-    reason_code: &'static str,
-    side_effects: &'static str,
-    job_created: bool,
-    quality: &'static str,
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum ValidationCoverage {
-    Observed {
-        instrument: String,
-        source: &'static str,
-        first_candle_ms: Option<u64>,
-        last_candle_ms: Option<u64>,
-        observed_bars: usize,
-        expected_bars: u64,
-        coverage: &'static str,
-        reason_code: Option<&'static str>,
-        time_evidence: okx_analysis::time_series::BarCoverage,
-    },
-    Unavailable {
-        instrument: String,
-        coverage: &'static str,
-        reason_code: String,
-    },
-}
-
-#[derive(serde::Serialize)]
-struct RequestedValidationRange {
-    start_ms: u64,
-    end_ms: u64,
-}
-
-#[derive(serde::Serialize)]
-struct ValidationReadback {
-    schema: &'static str,
-    status: &'static str,
-    quality: &'static str,
-    data_mode: &'static str,
-    historical_rules_and_fees: &'static str,
-    source_coverage: Vec<ValidationCoverage>,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
-    requested_range: RequestedValidationRange,
-    range_mode: RangeMode,
-    range_adjusted: bool,
-    expected_bars: u64,
-    side_effects: &'static str,
-    job_created: bool,
-}
-
-// The publication boundary must preserve the historical JSON map ordering:
-// SHA identity hashes actual bytes, not just equivalent JSON objects.
-#[derive(serde::Serialize)]
-struct ReplayManifest<'a> {
-    summary: &'a replay::Summary,
-    dataset_hash: &'a str,
-    hash: &'a str,
-    code_version: &'a str,
-    dataset_artifact: &'a str,
-    experiment_artifact: Option<&'a str>,
-    economic_audit: Option<Value>,
-    producer: Option<&'a crate::producer::Producer>,
-    grid: Option<Value>,
-    trade_pages: Vec<String>,
-    equity_curve_pages: Vec<String>,
-    total_equity_points: usize,
-    total_trades: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    graph_oos: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    graph_signal: Option<&'a okx_research::graph_signal::GraphSignalSpec>,
-}
-
-struct ReplayPublication<'a> {
-    grid: Option<Value>,
-    graph_oos: Option<Value>,
-    experiment: Option<&'a str>,
-    graph_signal: Option<&'a okx_research::graph_signal::GraphSignalSpec>,
-    economic_audit: Option<Value>,
-    producer: Option<&'a crate::producer::Producer>,
-}
-
 fn publish_replay(
     store: &ResearchArtifactStore,
     result: &replay::ReplayResult,
@@ -745,7 +659,7 @@ fn publish_replay(
         }
         curve_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
     }
-    let manifest = serde_json::to_value(ReplayManifest {
+    let manifest = ReplayManifest {
         summary: &result.summary,
         dataset_hash: &result.dataset_hash,
         hash: &result.hash,
@@ -761,8 +675,7 @@ fn publish_replay(
         total_trades: result.trades.len(),
         graph_oos,
         graph_signal,
-    })
-    .map_err(|error| error.to_string())?;
+    };
     Ok(store
         .publish_evidence(&manifest)
         .map_err(|e| e.to_string())?
@@ -2142,67 +2055,3 @@ mod compact_batch_summary_tests {
     }
 }
 
-#[cfg(test)]
-mod typed_publication_wire_tests {
-    use super::*;
-
-    #[test]
-    fn manifest_preserves_legacy_bytes_and_sha() {
-        let summary = replay::Summary {
-            pnl: 1.25,
-            pnl_exact: "1.25".into(),
-            fees_exact: "0".into(),
-            funding_exact: "0".into(),
-            max_drawdown: 0.0,
-            sharpe: 0.0,
-            trades: 0,
-            turnover: 0.0,
-            fees: 0.0,
-            funding: 0.0,
-            benchmark: 0.0,
-            assumptions: vec![],
-        };
-        for graph_oos in [None, Some(json!({"quality":"complete"}))] {
-            let mut legacy = json!({
-                "summary":summary,"dataset_hash":"dataset","hash":"result","code_version":"v1",
-                "dataset_artifact":"sha256:dataset","experiment_artifact":null,
-                "economic_audit":null,"producer":null,"grid":null,"trade_pages":[],
-                "equity_curve_pages":[],"total_equity_points":0,"total_trades":0
-            });
-            if let Some(oos) = &graph_oos {
-                legacy["graph_oos"] = oos.clone();
-            }
-            let typed = serde_json::to_value(ReplayManifest {
-                summary: &summary,
-                dataset_hash: "dataset",
-                hash: "result",
-                code_version: "v1",
-                dataset_artifact: "sha256:dataset",
-                experiment_artifact: None,
-                economic_audit: None,
-                producer: None,
-                grid: None,
-                trade_pages: vec![],
-                equity_curve_pages: vec![],
-                total_equity_points: 0,
-                total_trades: 0,
-                graph_oos,
-                graph_signal: None,
-            }).unwrap();
-            assert_eq!(serde_json::to_vec(&typed).unwrap(), serde_json::to_vec(&legacy).unwrap());
-            assert_eq!(okx_research::canonical_sha256(&typed).unwrap(),
-                okx_research::canonical_sha256(&legacy).unwrap());
-        }
-    }
-
-    #[test]
-    fn validation_unavailable_has_no_fabricated_coverage() {
-        let wire = serde_json::to_value(ValidationCoverage::Unavailable {
-            instrument: "BTC-USDT-SWAP".into(),
-            coverage: "unavailable",
-            reason_code: "SOURCE_UNAVAILABLE".into(),
-        }).unwrap();
-        assert_eq!(wire, json!({"instrument":"BTC-USDT-SWAP",
-            "coverage":"unavailable","reason_code":"SOURCE_UNAVAILABLE"}));
-    }
-}

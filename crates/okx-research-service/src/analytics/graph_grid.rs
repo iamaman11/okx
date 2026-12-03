@@ -169,26 +169,31 @@ impl AnalyticsService {
                     if oos.test.dataset_hash != dataset_hash {
                         return Err("PINNED_DATASET_INVALID".into());
                     }
-                    let graph_oos = json!({
-                        "schema":"okx.research.graph-oos/v1",
-                        "policy":oos.policy,
-                        "train":{
-                            "summary":oos.train.summary,
-                            "result_hash":oos.train.hash,
-                            "dataset_hash":oos.train.dataset_hash,
-                            "economic_audit":train_audit,
+                    let graph_oos = GraphOosEvidence {
+                        schema: "okx.research.graph-oos/v1",
+                        policy: oos.policy,
+                        train: OosTrainEvidence {
+                            summary: oos.train.summary.clone(),
+                            result_hash: oos.train.hash.clone(),
+                            dataset_hash: oos.train.dataset_hash.clone(),
+                            economic_audit: train_audit,
                         },
-                        "holdout":{
-                            "summary":oos.test.summary,
-                            "result_hash":oos.test.hash,
-                            "dataset_hash":oos.test.dataset_hash,
+                        holdout: OosHoldoutEvidence {
+                            summary: oos.test.summary.clone(),
+                            result_hash: oos.test.hash.clone(),
+                            dataset_hash: oos.test.dataset_hash.clone(),
                         },
-                        "train_range":{"start_ms":bars[candidate.warmup].time,
-                            "end_ms":bars[split].time},
-                        "holdout_range":{"start_ms":bars[split].time,"end_ms":end_ms},
-                        "selection":"predeclared_graph_no_optimization",
-                        "historical_observed":false,
-                    });
+                        train_range: EvidenceRange {
+                            start_ms: bars[candidate.warmup].time,
+                            end_ms: bars[split].time,
+                        },
+                        holdout_range: EvidenceRange {
+                            start_ms: bars[split].time,
+                            end_ms: end_ms,
+                        },
+                        selection: "predeclared_graph_no_optimization",
+                        historical_observed: false,
+                    };
                     let mut experiment_inputs = json!({
                         "schema":"okx.research.experiment-inputs/v1",
                         "dataset_artifact":dataset_id,
@@ -228,7 +233,7 @@ impl AnalyticsService {
                             graph_oos: Some(graph_oos),
                             experiment: Some(&experiment),
                             graph_signal: Some(&candidate.graph),
-                            economic_audit: Some(json!(holdout_audit)),
+                            economic_audit: Some(holdout_audit),
                             producer: producer.as_ref(),
                         },
                         &cancelled,
