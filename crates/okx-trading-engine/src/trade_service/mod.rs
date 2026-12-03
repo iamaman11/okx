@@ -250,10 +250,10 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 #[derive(Serialize)]
-struct CompletedTradeReadback<'a> {
+struct CompletedTradeReadback<'a, T: Serialize> {
     status: &'static str,
     as_of_ms: i64,
-    data: &'a Value,
+    data: &'a T,
     quality: UnevaluatedQuality,
     warnings: [&'static str; 0],
 }
@@ -283,7 +283,7 @@ struct UnsentResolutionReadback<'a> {
     send_permission: &'static str,
 }
 
-fn completed(data: Value) -> Value {
+fn completed(data: impl Serialize) -> Value {
     // The operation result remains a Value only at the existing public wire boundary.
     json!(CompletedTradeReadback {
         status: "completed",

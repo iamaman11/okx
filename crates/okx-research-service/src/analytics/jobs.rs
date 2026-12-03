@@ -58,6 +58,26 @@ impl State {
         }
     }
 }
+#[derive(Serialize)]
+struct JobListRow {
+    job_id: String,
+    state: State,
+    created_ms: u64,
+    result_id: Option<String>,
+    decision_id: Option<String>,
+    pinned: bool,
+    expires_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct JobListPage<'a> {
+    schema: &'static str,
+    jobs: &'a [JobListRow],
+    next_cursor: Option<&'a str>,
+}
+
 pub(super) fn is_transient_rate_defer(error: Option<&str>) -> bool {
     error.is_some_and(okx_research_protocol::research_ipc::is_retryable_source_defer)
 }
@@ -791,10 +811,10 @@ impl Jobs {
                 .ok_or_else(|| "INVALID_CURSOR".to_string())
             })
             .transpose()?;
-        fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
+        fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobListRow> {
             let job_id: String = row.get(0)?;
             let state: String = row.get(1)?;
-            State::parse(&state)?;
+            let state = State::parse(&state)?;
             let created_ms =
                 u64::try_from(row.get::<_, i64>(2)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
             let result_id: Option<String> = row.get(3)?;
@@ -805,23 +825,24 @@ impl Jobs {
                 && error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION");
             let expires_at_ms = if result_id.is_some()
                 && !pinned
-                && !matches!(state.as_str(), "queued" | "running")
+                && !matches!(state, State::Queued | State::Running)
             {
-                Some(created_ms.saturating_add(7 * 86_400_000))
+                Some(created_ms.saturating_add(RESULT_RETENTION_MS))
             } else {
                 None
             };
-            let mut value = serde_json::json!({
-                "job_id":job_id,"state":state,"created_ms":created_ms,
-                "result_id":result_id,"decision_id":decision_id,
-                "pinned":pinned,"expires_at_ms":expires_at_ms
-            });
             // The durable terminal state remains completed. Identify an
             // expired result without exposing arbitrary native error strings.
-            if expired {
-                value["reason_code"] = serde_json::json!("RESULT_EXPIRED");
-            }
-            Ok(value)
+            Ok(JobListRow {
+                job_id,
+                state,
+                created_ms,
+                result_id,
+                decision_id,
+                pinned,
+                expires_at_ms,
+                reason_code: expired.then_some("RESULT_EXPIRED"),
+            })
         }
         let size = i64::from(limit) + 1;
         let mut rows = if let Some(at) = boundary {
@@ -859,16 +880,19 @@ impl Jobs {
             let has_more = extra_row || count < rows.len();
             let next_cursor = if has_more {
                 rows.get(count.saturating_sub(1))
-                    .and_then(|item| item["job_id"].as_str())
+                    .map(|item| item.job_id.as_str())
             } else {
                 None
             };
             // Keep the exact final returned ID as the continuation point.
             // Cutting a full page without adjusting its cursor loses jobs.
-            let page = serde_json::json!({"schema":"okx.research.jobs/v1",
-                "jobs":&rows[..count],"next_cursor":next_cursor});
+            let page = JobListPage {
+                schema: "okx.research.jobs/v1",
+                jobs: &rows[..count],
+                next_cursor,
+            };
             if serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() <= MAX_LIST_JSON_BYTES {
-                return Ok(page);
+                return serde_json::to_value(page).map_err(|e| e.to_string());
             }
             if count <= 1 {
                 return Err("RESEARCH_LIST_RESPONSE_LIMIT".into());
@@ -1498,3 +1522,41 @@ impl Jobs {
 #[cfg(test)]
 #[path = "tests/jobs.rs"]
 mod tests;
+
+#[cfg(test)]
+mod list_wire_tests {
+    use super::*;
+
+    #[test]
+    fn typed_list_keeps_nulls_omission_and_expiry_reason() {
+        let mut row = JobListRow {
+            job_id: "job".into(),
+            state: State::Completed,
+            created_ms: 10,
+            result_id: None,
+            decision_id: None,
+            pinned: false,
+            expires_at_ms: None,
+            reason_code: None,
+        };
+        let expected = serde_json::json!({
+            "job_id":"job","state":"completed","created_ms":10,
+            "result_id":null,"decision_id":null,"pinned":false,"expires_at_ms":null
+        });
+        assert_eq!(serde_json::to_value(&row).unwrap(), expected);
+        row.reason_code = Some("RESULT_EXPIRED");
+        let page = JobListPage {
+            schema: "okx.research.jobs/v1",
+            jobs: &[row],
+            next_cursor: None,
+        };
+        let mut expired = expected;
+        expired["reason_code"] = serde_json::json!("RESULT_EXPIRED");
+        assert_eq!(
+            serde_json::to_value(page).unwrap(),
+            serde_json::json!({
+                "schema":"okx.research.jobs/v1","jobs":[expired],"next_cursor":null
+            })
+        );
+    }
+}

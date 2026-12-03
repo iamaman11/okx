@@ -77,6 +77,79 @@ struct WorkspaceStatusDetails {
     changes_truncated: bool,
 }
 
+// Lifecycle receipts represent only effects already performed by CONTROL.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ReconcileDetails {
+    Degraded {
+        disposition: String,
+        desired: AgentDesired,
+        error: String,
+    },
+    Observed {
+        disposition: String,
+        desired: AgentDesired,
+        running: bool,
+        restart_attempt: usize,
+        retry_in_ms: Option<u128>,
+    },
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+enum AgentLifecycleDetails {
+    AlreadyRunning,
+    Started {
+        pid: u32,
+        runtime_root: &'static str,
+    },
+    Stopped {
+        auto_close: bool,
+    },
+    Restarted {
+        pid: u32,
+    },
+}
+
+#[derive(serde::Serialize)]
+struct SyncDetails {
+    head: String,
+    branch: String,
+    clean: bool,
+}
+
+#[derive(serde::Serialize)]
+struct WorkspaceTestDetails {
+    head: String,
+    workspace_tests: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct CredentialReceipt {
+    stored: bool,
+    destination: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeCredentialReceipt {
+    stored: bool,
+    destination: &'static str,
+    runtime_id: &'static str,
+    runtime_token_sha256: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+enum AcceptanceKillDetails {
+    NoOwnedAgent {
+        desired: AgentDesired,
+    },
+    OwnedAgentTerminated {
+        desired: AgentDesired,
+        retry_in_ms: Option<u128>,
+    },
+}
+
 /// Native identity is an operation-specific immutable public projection.
 /// Strict native validation precedes the JSON `HostControlResult.details` boundary.
 #[derive(Debug, serde::Serialize)]
@@ -852,11 +925,11 @@ impl HostExecutor {
             // Corrupt desired state cannot certify a safe exit. Leave any
             // already owned live process supervising its venue protection.
             self.last_reconcile = "DEGRADED_DESIRED_STATE".to_owned();
-            return Ok(json!({
-                "disposition": self.last_reconcile.clone(),
-                "desired": AgentDesired::Stopped,
-                "error": error
-            }));
+            return Ok(serde_json::to_value(ReconcileDetails::Degraded {
+                disposition: self.last_reconcile.clone(),
+                desired: AgentDesired::Stopped,
+                error,
+            })?);
         }
 
         match self.desired_agent {
@@ -894,13 +967,13 @@ impl HostExecutor {
             }
         }
 
-        Ok(json!({
-            "disposition": self.last_reconcile,
-            "desired": self.desired_agent,
-            "running": self.agent_is_running()?,
-            "restart_attempt": self.restart_attempt,
-            "retry_in_ms": self.retry_in_ms()
-        }))
+        Ok(serde_json::to_value(ReconcileDetails::Observed {
+            disposition: self.last_reconcile.clone(),
+            desired: self.desired_agent,
+            running: self.agent_is_running()?,
+            restart_attempt: self.restart_attempt,
+            retry_in_ms: self.retry_in_ms(),
+        })?)
     }
 
     fn status(&mut self) -> HostControlResult<Value> {
@@ -1058,11 +1131,11 @@ impl HostExecutor {
         }
         self.git(&["merge", "--ff-only", "origin/main"])?;
 
-        Ok(json!({
-            "head": self.git(&["rev-parse", "HEAD"])?,
-            "branch": self.git(&["rev-parse", "--abbrev-ref", "HEAD"])?,
-            "clean": self.git(&["status", "--porcelain"])?.trim().is_empty()
-        }))
+        Ok(serde_json::to_value(SyncDetails {
+            head: self.git(&["rev-parse", "HEAD"])?,
+            branch: self.git(&["rev-parse", "--abbrev-ref", "HEAD"])?,
+            clean: self.git(&["status", "--porcelain"])?.trim().is_empty(),
+        })?)
     }
 
     fn test_workspace(&mut self) -> HostControlResult<Value> {
@@ -1075,10 +1148,10 @@ impl HostExecutor {
             "cargo test",
         )?;
 
-        Ok(json!({
-            "head": self.git(&["rev-parse", "HEAD"])?,
-            "workspace_tests": "PASS"
-        }))
+        Ok(serde_json::to_value(WorkspaceTestDetails {
+            head: self.git(&["rev-parse", "HEAD"])?,
+            workspace_tests: "PASS",
+        })?)
     }
 
     fn init_agent_identity(&mut self) -> HostControlResult<Value> {
@@ -1128,10 +1201,10 @@ impl HostExecutor {
             NATIVE_CREDENTIAL_TIMEOUT,
         )?;
 
-        Ok(json!({
-            "stored": true,
-            "destination": "Windows Credential Manager"
-        }))
+        Ok(serde_json::to_value(CredentialReceipt {
+            stored: true,
+            destination: "Windows Credential Manager",
+        })?)
     }
 
     fn provision_cloudflare_runtime_token(&mut self) -> HostControlResult<Value> {
@@ -1158,12 +1231,12 @@ impl HostExecutor {
         token.zeroize();
         write_result?;
 
-        Ok(json!({
-            "stored": true,
-            "destination": "Windows Credential Manager",
-            "runtime_id": AGENT_CLOUDFLARE_RUNTIME_ID,
-            "runtime_token_sha256": token_sha256
-        }))
+        Ok(serde_json::to_value(RuntimeCredentialReceipt {
+            stored: true,
+            destination: "Windows Credential Manager",
+            runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
+            runtime_token_sha256: token_sha256,
+        })?)
     }
 
     /// Research has a distinct CredMan target and never sees the Engine bearer.
@@ -1258,19 +1331,19 @@ impl HostExecutor {
             })();
             bearer.zeroize();
             result?;
-            Ok(json!({
-                "stored": true,
-                "destination": "Windows Credential Manager (Research-only target)",
-                "runtime_id": AGENT_CLOUDFLARE_RUNTIME_ID,
-                "runtime_token_sha256": token_sha256
-            }))
+            Ok(serde_json::to_value(RuntimeCredentialReceipt {
+                stored: true,
+                destination: "Windows Credential Manager (Research-only target)",
+                runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
+                runtime_token_sha256: token_sha256,
+            })?)
         }
     }
 
     fn start_agent(&mut self) -> HostControlResult<Value> {
         if self.agent_is_running()? {
             self.persist_desired(AgentDesiredState::running())?;
-            return Ok(json!({"disposition":"ALREADY_RUNNING"}));
+            return Ok(serde_json::to_value(AgentLifecycleDetails::AlreadyRunning)?);
         }
         self.require_independent_agent()?;
         self.persist_desired(AgentDesiredState::running())?;
@@ -1283,7 +1356,10 @@ impl HostExecutor {
         };
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(json!({"disposition":"STARTED","pid":pid,"runtime_root":RUNTIME_ROOT}))
+        Ok(serde_json::to_value(AgentLifecycleDetails::Started {
+            pid,
+            runtime_root: RUNTIME_ROOT,
+        })?)
     }
 
     /// Stop decisions and drain the owned process before terminating its Job.
@@ -1292,7 +1368,9 @@ impl HostExecutor {
         self.terminate_agent_owned()?;
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(json!({"disposition":"STOPPED","auto_close":false}))
+        Ok(serde_json::to_value(AgentLifecycleDetails::Stopped {
+            auto_close: false,
+        })?)
     }
 
     fn restart_agent(&mut self) -> HostControlResult<Value> {
@@ -1300,7 +1378,9 @@ impl HostExecutor {
         self.persist_desired(AgentDesiredState::running())?;
         self.terminate_agent_owned()?;
         let pid = self.start_agent_process_inner()?;
-        Ok(json!({"disposition":"RESTARTED","pid":pid}))
+        Ok(serde_json::to_value(AgentLifecycleDetails::Restarted {
+            pid,
+        })?)
     }
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
@@ -1421,10 +1501,9 @@ impl HostExecutor {
     fn acceptance_kill_agent(&mut self) -> HostControlResult<Value> {
         self.lifecycle_gate(&HostControlOperation::AcceptanceKillAgent)?;
         if !self.agent_is_running()? {
-            return Ok(json!({
-                "disposition": "NO_OWNED_AGENT",
-                "desired": self.desired_agent
-            }));
+            return Ok(serde_json::to_value(AcceptanceKillDetails::NoOwnedAgent {
+                desired: self.desired_agent,
+            })?);
         }
 
         self.terminate_agent_owned()?;
@@ -1433,11 +1512,12 @@ impl HostExecutor {
             self.next_restart_at = Some(Instant::now() + Duration::from_secs(1));
         }
 
-        Ok(json!({
-            "disposition": "OWNED_AGENT_TERMINATED",
-            "desired": self.desired_agent,
-            "retry_in_ms": self.retry_in_ms()
-        }))
+        Ok(serde_json::to_value(
+            AcceptanceKillDetails::OwnedAgentTerminated {
+                desired: self.desired_agent,
+                retry_in_ms: self.retry_in_ms(),
+            },
+        )?)
     }
 
     fn transport_status(&mut self) -> HostControlResult<Value> {
@@ -2648,6 +2728,52 @@ fn direct_git_command(repo_root: &Path, args: &[&str]) -> std::process::Command 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_receipts_preserve_disposition_and_omission() {
+        assert_eq!(
+            serde_json::to_value(AgentLifecycleDetails::AlreadyRunning).unwrap(),
+            json!({"disposition":"ALREADY_RUNNING"})
+        );
+        assert_eq!(
+            serde_json::to_value(AgentLifecycleDetails::Started {
+                pid: 7,
+                runtime_root: RUNTIME_ROOT,
+            })
+            .unwrap(),
+            json!({"disposition":"STARTED","pid":7,"runtime_root":RUNTIME_ROOT})
+        );
+        assert_eq!(
+            serde_json::to_value(AgentLifecycleDetails::Stopped { auto_close: false }).unwrap(),
+            json!({"disposition":"STOPPED","auto_close":false})
+        );
+    }
+
+    #[test]
+    fn reconcile_receipts_distinguish_unknown_from_degraded() {
+        let desired = serde_json::to_value(AgentDesired::Stopped).unwrap();
+        assert_eq!(
+            serde_json::to_value(ReconcileDetails::Degraded {
+                disposition: "DEGRADED_DESIRED_STATE".into(),
+                desired: AgentDesired::Stopped,
+                error: "bad state".into(),
+            })
+            .unwrap(),
+            json!({"disposition":"DEGRADED_DESIRED_STATE","desired":desired,"error":"bad state"})
+        );
+        assert_eq!(
+            serde_json::to_value(ReconcileDetails::Observed {
+                disposition: "NOOP_STOPPED".into(),
+                desired: AgentDesired::Stopped,
+                running: false,
+                restart_attempt: 0,
+                retry_in_ms: None,
+            })
+            .unwrap(),
+            json!({"disposition":"NOOP_STOPPED","desired":desired,"running":false,
+                "restart_attempt":0,"retry_in_ms":null})
+        );
+    }
 
     #[test]
     fn identity_operation_receipts_preserve_exact_public_wire() {
