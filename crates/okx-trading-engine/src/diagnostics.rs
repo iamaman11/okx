@@ -17,6 +17,74 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Operation diagnostics carry the original observation until the IPC boundary.
+#[derive(serde::Serialize)]
+struct OperationTraceReport<'a, T> {
+    schema: &'static str,
+    account: String,
+    reference: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    family: Option<&'static str>,
+    state: &'static str,
+    operation: T,
+    quality: &'static str,
+    read_only: bool,
+    central_budget: DiagnosticBudget,
+}
+
+#[derive(serde::Serialize)]
+struct DiagnosticBudget {
+    state: &'static str,
+    reason_code: &'static str,
+}
+
+impl<'a, T: serde::Serialize> OperationTraceReport<'a, T> {
+    fn into_wire(
+        account: String,
+        reference: &'a str,
+        family: Option<&'static str>,
+        state: &'static str,
+        operation: T,
+    ) -> Result<Value, String> {
+        serde_json::to_value(Self {
+            schema: "okx.operation-diagnostics/v1",
+            account,
+            reference,
+            family,
+            state,
+            operation,
+            quality: "partial",
+            read_only: true,
+            central_budget: DiagnosticBudget {
+                state: "NOT_EVALUATED",
+                reason_code: "DIAGNOSTICS_ONLY",
+            },
+        })
+        .map_err(|_| "SERIALIZATION_FAILED".into())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct UnavailableProtectionReport<'a> {
+    schema: &'static str,
+    account: String,
+    reference: &'a str,
+    state: &'static str,
+    reason_code: &'static str,
+    quality: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    send_and_ack_history: Option<&'static str>,
+    trace_health: protection_trace::TraceHealth,
+    next_action: &'static str,
+    read_only: bool,
+}
+
+impl UnavailableProtectionReport<'_> {
+    fn into_wire(self) -> Result<Value, String> {
+        serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
+    }
+}
+
 async fn operation_diagnostics(
     ctx: &DispatchContext,
     request: &DiagnosticsRequest,
@@ -70,42 +138,51 @@ async fn operation_diagnostics(
         )
         .await;
     }
+    let account_key = account.configuration.account_key.wire();
     if let Some(intent) = reference.strip_prefix("terminal_release:") {
-        let state = account.terminal_release_trace.read(intent);
-        return Ok(json!({
-            "schema":"okx.operation-diagnostics/v1",
-            "account":account.configuration.account_key.wire(),
-            "reference":reference,"family":"terminal_release",
-            "state":state["state"],"operation":state,"quality":"partial",
-            "read_only":true,"central_budget":{"state":"NOT_EVALUATED","reason_code":"DIAGNOSTICS_ONLY"}
-        }));
+        let operation = account.terminal_release_trace.read_projection(intent);
+        return OperationTraceReport::into_wire(
+            account_key,
+            reference,
+            Some("terminal_release"),
+            operation.state(),
+            operation,
+        );
     }
-    match account.protection_operation_trace.read(reference) {
-        Ok(state) if state["state"] == "NOT_OBSERVED" => Ok(json!({
-            "schema":"okx.operation-diagnostics/v1",
-            "account":account.configuration.account_key.wire(),
-            "reference":reference,"state":"NOT_OBSERVED",
-            "reason_code":"VOLATILE_PROJECTION_UNAVAILABLE",
-            "quality":"partial",
-            "send_and_ack_history":"UNKNOWN_AFTER_RESTART_OR_EVICTION",
-            "trace_health":state["trace_health"],
-            "next_action":"trade.status","read_only":true
-        })),
-        Ok(state) => Ok(json!({
-            "schema":"okx.operation-diagnostics/v1",
-            "account":account.configuration.account_key.wire(),
-            "reference":reference,"state":"OBSERVED","operation":state,
-            "quality":"partial",
-            "read_only":true,"central_budget":{"state":"NOT_EVALUATED","reason_code":"DIAGNOSTICS_ONLY"}
-        })),
-        Err(code) => Ok(json!({
-            "schema":"okx.operation-diagnostics/v1",
-            "account":account.configuration.account_key.wire(),
-            "reference":reference,"state":"NOT_EVALUATED",
-            "reason_code":code,"next_action":"retry_read_only_diagnostic","read_only":true,
-            "trace_health":account.protection_operation_trace.health_report(),
-            "quality":"partial"
-        })),
+    match account.protection_operation_trace.read_projection(reference) {
+        Ok(operation) if operation.is_observed() => OperationTraceReport::into_wire(
+            account_key,
+            reference,
+            None,
+            "OBSERVED",
+            operation,
+        ),
+        Ok(operation) => UnavailableProtectionReport {
+            schema: "okx.operation-diagnostics/v1",
+            account: account_key,
+            reference,
+            state: "NOT_OBSERVED",
+            reason_code: "VOLATILE_PROJECTION_UNAVAILABLE",
+            quality: "partial",
+            send_and_ack_history: Some("UNKNOWN_AFTER_RESTART_OR_EVICTION"),
+            trace_health: operation.into_health(),
+            next_action: "trade.status",
+            read_only: true,
+        }
+        .into_wire(),
+        Err(code) => UnavailableProtectionReport {
+            schema: "okx.operation-diagnostics/v1",
+            account: account_key,
+            reference,
+            state: "NOT_EVALUATED",
+            reason_code: code,
+            quality: "partial",
+            send_and_ack_history: None,
+            trace_health: account.protection_operation_trace.health(),
+            next_action: "retry_read_only_diagnostic",
+            read_only: true,
+        }
+        .into_wire(),
     }
 }
 
