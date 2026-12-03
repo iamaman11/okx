@@ -1,4 +1,5 @@
 //! Read-only diagnostics project actual owners; they never change access or replay an intent.
+mod aggregate;
 pub(crate) mod native_intent;
 mod protection_trace;
 mod trade_subject;
@@ -7,9 +8,7 @@ pub(crate) use protection_trace::{
 };
 
 use crate::query::DispatchContext;
-mod aggregate;
 use aggregate::{default_report, diagnostics_inner, finance_diagnostics, storage_diagnostics};
-use jiff::Timestamp;
 use okx_ipc_contracts::trading::{DiagnosticsRequest, DiagnosticsView};
 use serde_json::{Value, json};
 
@@ -291,7 +290,10 @@ mod tests {
         AgentOperation, AgentRequest,
         trading::{DiagnosticsRequest, DiagnosticsView},
     };
-    use std::{str::FromStr, sync::Arc, time::{Duration, Instant}};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     #[tokio::test]
     async fn public_operation_diagnostic_survives_busy_sources_and_unknown_history() {
