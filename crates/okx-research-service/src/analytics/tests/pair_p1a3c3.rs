@@ -177,12 +177,14 @@ fn project_lagged_root_for_test(
     root: &Value,
 ) -> Result<Value, String> {
     let signing_key = service.jobs.cursor_signing_key().unwrap();
+    let typed = serde_json::from_value::<pair_contracts::LaggedRoot>(root.clone())
+        .map_err(|_| "PAIR_LAGGED_RESULT_MANIFEST_INVALID")?;
     pair_lagged_result::project(
         &service.artifacts,
         job_id,
         result_id,
         None,
-        root,
+        &typed,
         pair_lagged_result::Page {
             root_id: result_id,
             cursor: None,

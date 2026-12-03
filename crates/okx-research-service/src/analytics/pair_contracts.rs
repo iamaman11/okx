@@ -298,3 +298,103 @@ pub(super) struct SensitivityRoot {
     pub(super) side_effects: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LaggedSample {
+    pub(super) source_index: usize,
+    pub(super) segment: HoldoutSegment,
+    pub(super) decision_closed_ms: u64,
+    pub(super) predictor_closed_ms: u64,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) primary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) lagged_secondary_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) residual_return: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) unavailable_reason: Option<RowGap>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) secondary_source_gap: Option<JointGap>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LaggedPredictorCoverage {
+    pub(super) total_target_bars: usize,
+    pub(super) warmup_bars: usize,
+    pub(super) matched_predictors: usize,
+    pub(super) unavailable_predictors: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) first_unavailable_target_ms: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LaggedSummary {
+    pub(super) semantics: String,
+    pub(super) availability_basis: String,
+    pub(super) forecast_structure_causal: bool,
+    pub(super) historical_publication_verified: bool,
+    pub(super) live_forecast_verified: bool,
+    pub(super) stationarity: String,
+    pub(super) price_cointegration: String,
+    pub(super) trading_profitability: String,
+    pub(super) train_fraction_bps: u16,
+    pub(super) predictor_lag_bars: u8,
+    pub(super) split_index: usize,
+    pub(super) split_closed_ms: u64,
+    pub(super) total_decisions: usize,
+    pub(super) raw_source_exact_closed_observations: usize,
+    pub(super) predictor_coverage: LaggedPredictorCoverage,
+    pub(super) train_valid_pairs: usize,
+    pub(super) holdout_decisions: usize,
+    pub(super) holdout_paired_returns: usize,
+    pub(super) holdout_unavailable_returns: usize,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) mean_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) rms_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) max_abs_residual: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_alpha: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fitted_beta: Option<f64>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) fit_issue: Option<FitIssue>,
+    pub(super) fit_status: FitStatus,
+    pub(super) applicability: FoldApplicability,
+    pub(super) primary_return_unit: String,
+    pub(super) lagged_secondary_return_unit: String,
+    pub(super) residual_unit: String,
+    pub(super) alpha_unit: String,
+    pub(super) beta_unit: String,
+    pub(super) strategy_signal: (),
+    pub(super) position_model: (),
+    pub(super) trade_count: (),
+    pub(super) portfolio_pnl: (),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LaggedRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    pub(super) code_version: String,
+    pub(super) quality: String,
+    pub(super) data_mode: String,
+    pub(super) join: String,
+    pub(super) model: PairResidualModel,
+    pub(super) summary: LaggedSummary,
+    pub(super) source_proof: String,
+    pub(super) publication_time_verified: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) row_pages: [ArtifactId; 1],
+    pub(super) sample_rows: usize,
+    pub(super) total_rows: usize,
+    pub(super) holdout_rows: usize,
+    pub(super) sample_scope: String,
+    pub(super) side_effects: String,
+}

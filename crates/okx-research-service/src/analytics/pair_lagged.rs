@@ -2,111 +2,15 @@
 //! The value observed at bar t-1 is used to explain bar t. Exchange
 //! publication time, trade execution and economic utility are unproven.
 use super::{
+    pair_contracts::*,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
     *,
 };
 use okx_strategy_core::{pair_lagged::LaggedReturnOls, pair_models::TrainPrefixOlsSegment};
-use serde::Serialize;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-lagged-return-ols-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-lagged-return-ols-export/v1";
 pub(super) const CODE_VERSION: &str = "pair-lagged/1.one-prior-closed-return-ols";
-
-#[derive(Serialize)]
-struct LaggedSample<'a> {
-    source_index: usize,
-    segment: &'a str,
-    decision_closed_ms: u64,
-    predictor_closed_ms: u64,
-    primary_return: Option<f64>,
-    lagged_secondary_return: Option<f64>,
-    residual_return: Option<f64>,
-    unavailable_reason: Option<&'a str>,
-    secondary_source_gap: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct LaggedPredictorCoverage {
-    total_target_bars: usize,
-    warmup_bars: usize,
-    matched_predictors: usize,
-    unavailable_predictors: usize,
-    first_unavailable_target_ms: Option<u64>,
-}
-
-#[derive(Serialize)]
-struct LaggedApplicability<'a> {
-    train_r_squared: Option<f64>,
-    train_mean_primary_return: Option<f64>,
-    holdout_baseline_rms: Option<f64>,
-    holdout_model_rms: Option<f64>,
-    holdout_r_squared_vs_train_mean: Option<f64>,
-    holdout_scored_pairs: usize,
-    holdout_status: &'a str,
-}
-
-#[derive(Serialize)]
-struct LaggedSummary<'a> {
-    semantics: &'a str,
-    availability_basis: &'a str,
-    forecast_structure_causal: bool,
-    historical_publication_verified: bool,
-    live_forecast_verified: bool,
-    stationarity: &'a str,
-    price_cointegration: &'a str,
-    trading_profitability: &'a str,
-    train_fraction_bps: u16,
-    predictor_lag_bars: u8,
-    split_index: usize,
-    split_closed_ms: u64,
-    total_decisions: usize,
-    raw_source_exact_closed_observations: usize,
-    predictor_coverage: LaggedPredictorCoverage,
-    train_valid_pairs: usize,
-    holdout_decisions: usize,
-    holdout_paired_returns: usize,
-    holdout_unavailable_returns: usize,
-    mean_residual: Option<f64>,
-    rms_residual: Option<f64>,
-    max_abs_residual: Option<f64>,
-    fitted_alpha: Option<f64>,
-    fitted_beta: Option<f64>,
-    fit_issue: Option<&'a str>,
-    fit_status: &'a str,
-    applicability: LaggedApplicability<'a>,
-    primary_return_unit: &'a str,
-    lagged_secondary_return_unit: &'a str,
-    residual_unit: &'a str,
-    alpha_unit: &'a str,
-    beta_unit: &'a str,
-    strategy_signal: Option<()>,
-    position_model: Option<()>,
-    trade_count: Option<()>,
-    portfolio_pnl: Option<()>,
-}
-
-#[derive(Serialize)]
-struct LaggedRoot<'a> {
-    kind: &'a str,
-    schema: &'a str,
-    code_version: &'a str,
-    quality: &'a str,
-    data_mode: &'a str,
-    join: &'a str,
-    model: PairResidualModel,
-    summary: LaggedSummary<'a>,
-    source_proof: &'a str,
-    publication_time_verified: bool,
-    semantic_reexecution_verified: bool,
-    primary: PinnedPortEvidence,
-    secondary: PinnedPortEvidence,
-    row_pages: [&'a str; 1],
-    sample_rows: usize,
-    total_rows: usize,
-    holdout_rows: usize,
-    sample_scope: &'a str,
-    side_effects: &'a str,
-}
 
 pub(super) fn publish(
     store: &ResearchArtifactStore,
@@ -172,17 +76,17 @@ pub(super) fn publish(
         }
         sample.push(LaggedSample {
             source_index: row.source_index,
-            segment: "holdout",
+            segment: HoldoutSegment::Holdout,
             decision_closed_ms: row.closed_ms,
             predictor_closed_ms,
             primary_return: row.primary_return,
             lagged_secondary_return: row.secondary_return,
             residual_return: row.residual_return,
-            unavailable_reason: row.unavailable.map(|gap| gap.reason_code()),
+            unavailable_reason: row.unavailable.map(RowGap::try_from).transpose()?,
             secondary_source_gap: row
                 .unavailable
                 .and_then(|gap| gap.source_gap())
-                .map(|gap| gap.reason_code()),
+                .map(super::joint_contracts::JointGap::from),
         });
     }
     let page_id = store
@@ -194,16 +98,16 @@ pub(super) fn publish(
     }
     let fitted_alpha = result.fitted.map(|fit| fit.alpha);
     let fitted_beta = result.fitted.map(|fit| fit.beta);
-    let fit_issue = result.fit_issue.map(|issue| issue.reason_code());
+    let fit_issue = result.fit_issue.map(FitIssue::from);
     let summary = LaggedSummary {
-        semantics: "one_prior_closed_bar_return_ols_oos_no_live_publication_proof_or_trades",
-        availability_basis: "closed_bar_order_assumption_not_venue_publication_time",
+        semantics: "one_prior_closed_bar_return_ols_oos_no_live_publication_proof_or_trades".into(),
+        availability_basis: "closed_bar_order_assumption_not_venue_publication_time".into(),
         forecast_structure_causal: true,
         historical_publication_verified: false,
         live_forecast_verified: false,
-        stationarity: "not_tested",
-        price_cointegration: "not_applicable_to_return_ols",
-        trading_profitability: "not_tested",
+        stationarity: "not_tested".into(),
+        price_cointegration: "not_applicable_to_return_ols".into(),
+        trading_profitability: "not_tested".into(),
         train_fraction_bps,
         predictor_lag_bars: 1,
         split_index: result.split_index,
@@ -227,56 +131,52 @@ pub(super) fn publish(
         fitted_alpha,
         fitted_beta,
         fit_issue,
-        fit_status: if fit_issue.is_some() {
-            "unavailable"
-        } else {
-            "fitted"
-        },
-        applicability: LaggedApplicability {
+        fit_status: FitStatus::from_issue(fit_issue),
+        applicability: FoldApplicability {
             train_r_squared: applicability.train_r_squared,
             train_mean_primary_return: applicability.train_mean_primary_return,
             holdout_baseline_rms: applicability.holdout_baseline_rms,
             holdout_model_rms: applicability.holdout_model_rms,
             holdout_r_squared_vs_train_mean: applicability.holdout_r_squared_vs_train_mean,
             holdout_scored_pairs: applicability.holdout_scored_pairs,
-            holdout_status: applicability.holdout_status.as_str(),
+            holdout_status: applicability.holdout_status.into(),
         },
-        primary_return_unit: "ratio",
-        lagged_secondary_return_unit: "ratio",
-        residual_unit: "ratio",
-        alpha_unit: "ratio",
-        beta_unit: "coefficient",
-        strategy_signal: None,
-        position_model: None,
-        trade_count: None,
-        portfolio_pnl: None,
+        primary_return_unit: "ratio".into(),
+        lagged_secondary_return_unit: "ratio".into(),
+        residual_unit: "ratio".into(),
+        alpha_unit: "ratio".into(),
+        beta_unit: "coefficient".into(),
+        strategy_signal: (),
+        position_model: (),
+        trade_count: (),
+        portfolio_pnl: (),
     };
     let first = &sources.primary;
     let second = &sources.secondary;
     let root = LaggedRoot {
-        kind: "pair_return_lagged_ols",
-        schema: RESULT_SCHEMA,
-        code_version: CODE_VERSION,
-        quality: "counterfactual_close_order_only_publication_time_unverified",
-        data_mode: "counterfactual",
-        join: "exact_closed",
+        kind: "pair_return_lagged_ols".into(),
+        schema: RESULT_SCHEMA.into(),
+        code_version: CODE_VERSION.into(),
+        quality: "counterfactual_close_order_only_publication_time_unverified".into(),
+        data_mode: "counterfactual".into(),
+        join: "exact_closed".into(),
         model,
         summary,
-        source_proof: "immutable_sha256_verified_not_publication_time",
+        source_proof: "immutable_sha256_verified_not_publication_time".into(),
         publication_time_verified: false,
         semantic_reexecution_verified: false,
         primary: PinnedPortEvidence::new(primary, first)?,
         secondary: PinnedPortEvidence::new(secondary, second)?,
-        row_pages: [&page_id],
+        row_pages: [ArtifactId::try_from(page_id).map_err(|error| error.to_string())?],
         sample_rows: sample.len(),
         total_rows: sample.len(),
         holdout_rows: holdout.len(),
-        sample_scope: "holdout_head_25_tail_25_lagged_predictor",
-        side_effects: "none",
+        sample_scope: "holdout_head_25_tail_25_lagged_predictor".into(),
+        side_effects: "none".into(),
     };
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let root = serde_json::to_value(root).map_err(|_| "PAIR_LAGGED_RESULT_MANIFEST_INVALID")?;
+    super::pair_lagged_result::validate(&root)?;
     Ok(store.publish_evidence(&root).map_err(|e| e.to_string())?.0)
 }
