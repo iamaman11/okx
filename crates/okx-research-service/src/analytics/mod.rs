@@ -20,6 +20,7 @@ mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
 pub use graph_signal::CapturedGraphRequest;
+mod contracts;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;
@@ -53,7 +54,6 @@ mod result;
 mod result_integrity;
 mod result_reexecution;
 mod retention_dto;
-mod contracts;
 pub mod sources;
 mod strategy_signal;
 
@@ -476,7 +476,11 @@ impl AnalyticsService {
                                 last_candle_ms: bars.last().map(|bar| bar.time),
                                 observed_bars: bars.len(),
                                 expected_bars: validation_range.expected_bars,
-                                coverage: if evidence.complete { CoverageState::Complete } else { CoverageState::Partial },
+                                coverage: if evidence.complete {
+                                    CoverageState::Complete
+                                } else {
+                                    CoverageState::Partial
+                                },
                                 reason_code: (!evidence.complete)
                                     .then_some("CANDLE_RANGE_INCOMPLETE_OR_GAPPED"),
                                 time_evidence: evidence,
@@ -494,8 +498,16 @@ impl AnalyticsService {
                 }
                 serde_json::to_value(ValidationReadback {
                     schema: "okx.research.validation/v1",
-                    status: if complete { ValidationStatus::Validated } else { ValidationStatus::Blocked },
-                    quality: if complete { ValidationQuality::Complete } else { ValidationQuality::Partial },
+                    status: if complete {
+                        ValidationStatus::Validated
+                    } else {
+                        ValidationStatus::Blocked
+                    },
+                    quality: if complete {
+                        ValidationQuality::Complete
+                    } else {
+                        ValidationQuality::Partial
+                    },
                     data_mode: "counterfactual",
                     historical_rules_and_fees: "not_observed",
                     source_coverage: rows,
@@ -2054,4 +2066,3 @@ mod compact_batch_summary_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
-

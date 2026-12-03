@@ -1,9 +1,6 @@
 //! Central operation contracts for Research validation and replay publication.
 //! Business data remains typed through the owner; no dependency on Engine.
-use okx_research::{
-    economic_audit::ReplayEconomicAudit,
-    strategy_registry as replay,
-};
+use okx_research::{economic_audit::ReplayEconomicAudit, strategy_registry as replay};
 use okx_research_protocol::analytics::RangeMode;
 
 #[derive(serde::Serialize)]
@@ -158,7 +155,6 @@ pub(super) struct ReplayPublication<'a> {
     pub(super) producer: Option<&'a crate::producer::Producer>,
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,10 +198,18 @@ mod tests {
         assert!(value["economic_audit"].is_null());
         assert!(value.get("graph_oos").is_none());
         assert_eq!(bytes, serde_json::to_vec(&manifest).unwrap());
-        assert_eq!(
-            okx_research::canonical_sha256(&manifest).unwrap(),
-            okx_research::canonical_sha256(&manifest).unwrap()
-        );
+        let root = std::env::temp_dir().join(format!(
+            "okx-typed-replay-contract-{}",
+            std::process::id()
+        ));
+        let store = okx_research::ResearchArtifactStore::at(&root);
+        let (id, path) = store.publish_evidence(&manifest).unwrap();
+        assert_eq!(id, okx_research::canonical_sha256(&manifest).unwrap());
+        assert_eq!(store.read_evidence(&id).unwrap(), bytes);
+        std::fs::write(path, b"corrupt").unwrap();
+        assert!(store.read_evidence(&id).is_err());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -214,7 +218,8 @@ mod tests {
             instrument: "BTC-USDT-SWAP".into(),
             coverage: CoverageState::Unavailable,
             reason_code: "SOURCE_UNAVAILABLE".into(),
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(wire["coverage"], "unavailable");
         assert!(wire.get("time_evidence").is_none());
         assert!(wire.get("observed_bars").is_none());
