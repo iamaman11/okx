@@ -34,6 +34,96 @@ enum ExportEvidenceScope {
     PartialSources,
 }
 
+#[derive(Serialize)]
+struct PageProof {
+    rows: u64,
+    pages: usize,
+    page_refs_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "quality", rename_all = "snake_case")]
+enum DatasetProof {
+    UnverifiedLegacy {
+        artifact: ArtifactId,
+        reason_code: &'static str,
+    },
+    Verified {
+        artifact: ArtifactId,
+        bar_count: usize,
+        pages: usize,
+        first_bar_ms: Option<u64>,
+        last_closed_ms: Option<u64>,
+        dataset_hash: String,
+        hash_algorithm: &'static str,
+        funding_bar_projection_verified: bool,
+    },
+}
+
+impl DatasetProof {
+    fn verified(&self) -> bool {
+        matches!(self, Self::Verified { .. })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "quality", rename_all = "snake_case")]
+enum FundingProof {
+    NotApplicable,
+    UnverifiedLegacy {
+        reason_code: &'static str,
+    },
+    Verified {
+        artifact: ArtifactId,
+        observed_events: usize,
+        normalized_capture_hash: String,
+        replay_attribution_verified: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        attributed_events: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        observed_zero_rate_events: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bars_without_settlement: Option<usize>,
+        publication_time_verified: bool,
+        mark_price_verified: bool,
+    },
+}
+
+impl FundingProof {
+    fn verified(&self) -> bool {
+        matches!(self, Self::Verified { .. } | Self::NotApplicable)
+    }
+}
+
+#[derive(Serialize)]
+struct ExperimentProof {
+    artifact: ArtifactId,
+    checksum_verified: bool,
+    references_match: bool,
+    reference_capture_verified: bool,
+    funding_replay_attribution_verified: bool,
+    dataset: DatasetProof,
+    funding_capture: FundingProof,
+}
+
+#[derive(Serialize)]
+struct ExportIntegrity {
+    quality: ExportIntegrityQuality,
+    evidence_scope: ExportEvidenceScope,
+    counts_verified: bool,
+    checksums_verified: bool,
+    dataset_verified: bool,
+    funding_capture_verified: bool,
+    sources_verified: bool,
+    summary_trades_reconciled: bool,
+    semantic_reexecution_verified: bool,
+    trades: Option<PageProof>,
+    rows: Option<PageProof>,
+    equity: Option<PageProof>,
+    experiment: Option<ExperimentProof>,
+    reexecution: result_reexecution::ReexecutionProof,
+}
+
 // The immutable artifact is deliberately still read as JSON: different
 // versioned producers have different result bodies. Presentation, however,
 // has a finite owner-owned shape and must not be assembled by indexing a
@@ -178,7 +268,7 @@ struct ExportPage<'a> {
     result_id: &'a str,
     leaf_id: &'a str,
     expires_at_ms: Option<u64>,
-    integrity: Value,
+    integrity: ExportIntegrity,
     dataset_hash: Option<&'a Value>,
     result_hash: Option<&'a Value>,
     economic_audit: Option<&'a Value>,
@@ -605,7 +695,7 @@ fn verify_export_pages(
     refs_key: &str,
     count_key: &str,
     capacity: usize,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<PageProof>, String> {
     let Some(ids) = manifest.get(refs_key) else {
         return Ok(None);
     };
@@ -614,13 +704,14 @@ fn verify_export_pages(
         .get(count_key)
         .and_then(Value::as_u64)
         .ok_or("EXPORT_MANIFEST_INVALID")?;
-    if pages.len() as u64 > declared.div_ceil(capacity as u64) {
+    if pages.len() as u64 != declared.div_ceil(capacity as u64) {
         return Err("EXPORT_ROW_COUNT_MISMATCH".into());
     }
     let mut count = 0u64;
     for (index, reference) in pages.iter().enumerate() {
         let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
-        let rows: Vec<Value> = read_verified_result(store, id)?;
+        let id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
+        let rows: Vec<serde::de::IgnoredAny> = read_bounded_evidence(store, &id)?;
         if rows.is_empty()
             || rows.len() > capacity
             || (index + 1 < pages.len() && rows.len() != capacity)
@@ -637,11 +728,11 @@ fn verify_export_pages(
     if count != declared {
         return Err("EXPORT_ROW_COUNT_MISMATCH".into());
     }
-    Ok(Some(json!({
-        "rows":count,
-        "pages":pages.len(),
-        "page_refs_sha256":okx_research::canonical_sha256(ids).map_err(|e| e.to_string())?
-    })))
+    Ok(Some(PageProof {
+        rows: count,
+        pages: pages.len(),
+        page_refs_sha256: okx_research::canonical_sha256(ids).map_err(|e| e.to_string())?,
+    }))
 }
 
 /// The catalog, not the result producer, says whether an authored recipe is
@@ -696,10 +787,18 @@ pub(super) fn require_named_lineage(
     }
 }
 
+#[cfg(test)]
 pub(super) fn verify_export_manifest(
     store: &ResearchArtifactStore,
     manifest: &Value,
 ) -> Result<Value, String> {
+    serialize_result_page(verify_export_integrity(store, manifest)?)
+}
+
+fn verify_export_integrity(
+    store: &ResearchArtifactStore,
+    manifest: &Value,
+) -> Result<ExportIntegrity, String> {
     let (experiment, replay_inputs) = match manifest
         .get("experiment_artifact")
         .filter(|value| !value.is_null())
@@ -756,12 +855,15 @@ pub(super) fn verify_export_manifest(
             let dataset =
                 verify_experiment_dataset(store, &inputs, manifest, expected_funding.as_deref())?;
             (
-                Some(
-                    json!({"artifact":id,"checksum_verified":true,"references_match":true,
-                "reference_capture_verified":reference_id.is_some(),
-                "funding_replay_attribution_verified":expected_funding.is_some(),
-                "dataset":dataset,"funding_capture":funding_capture}),
-                ),
+                Some(ExperimentProof {
+                    artifact: experiment_id,
+                    checksum_verified: true,
+                    references_match: true,
+                    reference_capture_verified: reference_id.is_some(),
+                    funding_replay_attribution_verified: expected_funding.is_some(),
+                    dataset,
+                    funding_capture,
+                }),
                 Some(inputs),
             )
         }
@@ -781,23 +883,17 @@ pub(super) fn verify_export_manifest(
     }
     let summary_trades_reconciled =
         verify_replay_manifest_links(replay_inputs.as_ref(), manifest, trades.is_some())?;
-    let dataset_verified = experiment
+    let dataset_verified = experiment.as_ref().is_some_and(|e| e.dataset.verified());
+    let funding_verified = experiment
         .as_ref()
-        .is_some_and(|e| e["dataset"]["quality"] == "verified");
-    let funding_verified = experiment.as_ref().is_some_and(|e| {
-        matches!(
-            e["funding_capture"]["quality"].as_str(),
-            Some("verified" | "not_applicable")
-        )
-    });
+        .is_some_and(|e| e.funding_capture.verified());
     let reexecution = if let Some(inputs) = &replay_inputs {
         result_reexecution::verify(store, inputs, manifest)?
     } else {
-        json!({"schema":"okx.research.immutable-reexecution/v1", "quality":"not_verified",
-            "reason_code":"LEGACY_EXPERIMENT_INPUTS_NOT_RETAINED"})
+        result_reexecution::ReexecutionProof::missing_inputs()
     };
     let sources_verified = dataset_verified && funding_verified;
-    let reexecution_verified = reexecution["quality"] == "verified_reexecution";
+    let reexecution_verified = reexecution.verified();
     let complete = sources_verified && reexecution_verified && summary_trades_reconciled;
     let quality = if complete {
         ExportIntegrityQuality::Complete
@@ -811,29 +907,33 @@ pub(super) fn verify_export_manifest(
     } else {
         ExportEvidenceScope::PartialSources
     };
-    Ok(json!({
-        "quality":quality,
-        "evidence_scope":scope,
-        "counts_verified":true,
-        "checksums_verified":true,"dataset_verified":dataset_verified,
-        "funding_capture_verified":funding_verified,
-        "sources_verified":sources_verified,
-        "summary_trades_reconciled":summary_trades_reconciled,
-        "semantic_reexecution_verified":reexecution_verified,
-        "trades":trades,"rows":rows,"equity":equity,"experiment":experiment,
-        "reexecution":reexecution
-    }))
+    Ok(ExportIntegrity {
+        quality,
+        evidence_scope: scope,
+        counts_verified: true,
+        checksums_verified: true,
+        dataset_verified,
+        funding_capture_verified: funding_verified,
+        sources_verified,
+        summary_trades_reconciled,
+        semantic_reexecution_verified: reexecution_verified,
+        trades,
+        rows,
+        equity,
+        experiment,
+        reexecution,
+    })
 }
 
 /// A replay's historical funding is a retrospective settlement input, not a
 /// publication-time-certified signal. Verify its normalized capture against
 /// the experiment while keeping availability and mark-price caveats explicit.
-type FundingVerification = Result<(Value, Option<Vec<Option<f64>>>), String>;
+type FundingVerification = Result<(FundingProof, Option<Vec<Option<f64>>>), String>;
 
 fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> FundingVerification {
     let basis = &inputs["economic_basis"];
     if !basis["funding_event_alignment"].is_object() {
-        return Ok((json!({"quality":"not_applicable"}), None));
+        return Ok((FundingProof::NotApplicable, None));
     }
     let alignment = &basis["funding_event_alignment"];
     let attribution_v1 =
@@ -846,8 +946,9 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
             return Err("EXPERIMENT_FUNDING_MISMATCH".into());
         }
         return Ok((
-            json!({"quality":"unverified_legacy",
-            "reason_code":"FUNDING_CAPTURE_NOT_RETAINED"}),
+            FundingProof::UnverifiedLegacy {
+                reason_code: "FUNDING_CAPTURE_NOT_RETAINED",
+            },
             None,
         ));
     };
@@ -898,10 +999,17 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
         // Older immutable experiments can prove event capture only, never
         // claim to have passed the newer bar-by-bar attribution check.
         return Ok((
-            json!({"artifact":id,"quality":"verified",
-            "observed_events":events.len(),"normalized_capture_hash":hash,
-            "replay_attribution_verified":false,
-            "publication_time_verified":false,"mark_price_verified":false}),
+            FundingProof::Verified {
+                artifact: capture_id,
+                observed_events: events.len(),
+                normalized_capture_hash: hash,
+                replay_attribution_verified: false,
+                attributed_events: None,
+                observed_zero_rate_events: None,
+                bars_without_settlement: None,
+                publication_time_verified: false,
+                mark_price_verified: false,
+            },
             None,
         ));
     }
@@ -932,13 +1040,17 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
         return Err(reason.into());
     }
     Ok((
-        json!({"artifact":id,"quality":"verified",
-        "observed_events":events.len(),"normalized_capture_hash":hash,
-        "replay_attribution_verified":true,
-        "attributed_events":allocation.attributed_events,
-        "observed_zero_rate_events":allocation.observed_zero_rate_events,
-        "bars_without_settlement":allocation.bars_without_settlement,
-        "publication_time_verified":false,"mark_price_verified":false}),
+        FundingProof::Verified {
+            artifact: capture_id,
+            observed_events: events.len(),
+            normalized_capture_hash: hash,
+            replay_attribution_verified: true,
+            attributed_events: Some(allocation.attributed_events),
+            observed_zero_rate_events: Some(allocation.observed_zero_rate_events),
+            bars_without_settlement: Some(allocation.bars_without_settlement),
+            publication_time_verified: false,
+            mark_price_verified: false,
+        },
         Some(allocation.observed_bar_rates),
     ))
 }
@@ -952,7 +1064,7 @@ fn verify_experiment_dataset(
     inputs: &Value,
     result: &Value,
     expected_funding: Option<&[Option<f64>]>,
-) -> Result<Value, String> {
+) -> Result<DatasetProof, String> {
     let id = inputs["dataset_artifact"]
         .as_str()
         .ok_or("EXPERIMENT_PROVENANCE_MISMATCH")?;
@@ -964,8 +1076,10 @@ fn verify_experiment_dataset(
         if expected_funding.is_some() {
             return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
         }
-        return Ok(json!({"artifact":id,"quality":"unverified_legacy",
-            "reason_code":"DATASET_SCHEMA_NOT_VERIFIABLE"}));
+        return Ok(DatasetProof::UnverifiedLegacy {
+            artifact: dataset_id,
+            reason_code: "DATASET_SCHEMA_NOT_VERIFIABLE",
+        });
     }
     let invalid = || "EXPERIMENT_DATASET_MISMATCH".to_owned();
     let timeframe = dataset["timeframe_ms"].as_u64().ok_or_else(invalid)?;
@@ -1052,13 +1166,16 @@ fn verify_experiment_dataset(
     {
         return Err("EXPERIMENT_DATASET_MISMATCH".into());
     }
-    Ok(
-        json!({"artifact":id,"quality":"verified","bar_count":expected,
-        "pages":pages.pages,"first_bar_ms":pages.first_bar_ms,
-        "last_closed_ms":pages.last_closed_ms,
-        "dataset_hash":pages.dataset_hash,"hash_algorithm":"okx.typed.chunks/4096/v1",
-        "funding_bar_projection_verified":expected_funding.is_some()}),
-    )
+    Ok(DatasetProof::Verified {
+        artifact: dataset_id,
+        bar_count: expected,
+        pages: pages.pages,
+        first_bar_ms: pages.first_bar_ms,
+        last_closed_ms: pages.last_closed_ms,
+        dataset_hash: pages.dataset_hash,
+        hash_algorithm: "okx.typed.chunks/4096/v1",
+        funding_bar_projection_verified: expected_funding.is_some(),
+    })
 }
 
 impl AnalyticsService {
@@ -1654,7 +1771,7 @@ impl AnalyticsService {
                 result_id: &artifact,
                 leaf_id: &leaf_artifact,
                 expires_at_ms: j.expires_at_ms,
-                integrity: verify_export_manifest(&self.artifacts, &value)?,
+                integrity: verify_export_integrity(&self.artifacts, &value)?,
                 dataset_hash: value.get("dataset_hash"),
                 result_hash: value.get("hash"),
                 economic_audit: value.get("economic_audit"),
@@ -1934,7 +2051,22 @@ mod presentation_wire_tests {
                 result_id: "sha256:result",
                 leaf_id: "sha256:leaf",
                 expires_at_ms: Some(123),
-                integrity: json!({"quality":"complete"}),
+                integrity: ExportIntegrity {
+                    quality: ExportIntegrityQuality::Partial,
+                    evidence_scope: ExportEvidenceScope::PartialSources,
+                    counts_verified: true,
+                    checksums_verified: true,
+                    dataset_verified: false,
+                    funding_capture_verified: false,
+                    sources_verified: false,
+                    summary_trades_reconciled: false,
+                    semantic_reexecution_verified: false,
+                    trades: None,
+                    rows: None,
+                    equity: None,
+                    experiment: None,
+                    reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
+                },
                 dataset_hash: manifest.get("dataset_hash"),
                 result_hash: None,
                 economic_audit: None,
@@ -1955,7 +2087,16 @@ mod presentation_wire_tests {
             json!({
                 "view":"export","schema":"okx.research.export/448.1",
                 "job_id":"job","result_id":"sha256:result","leaf_id":"sha256:leaf",
-                "expires_at_ms":123,"integrity":{"quality":"complete"},
+                "expires_at_ms":123,
+                "integrity":{
+                    "quality":"partial","evidence_scope":"result_pages_or_partial_sources",
+                    "counts_verified":true,"checksums_verified":true,"dataset_verified":false,
+                    "funding_capture_verified":false,"sources_verified":false,
+                    "summary_trades_reconciled":false,"semantic_reexecution_verified":false,
+                    "trades":null,"rows":null,"equity":null,"experiment":null,
+                    "reexecution":{"schema":"okx.research.immutable-reexecution/v1",
+                        "quality":"not_verified","reason_code":"LEGACY_EXPERIMENT_INPUTS_NOT_RETAINED"}
+                },
                 "dataset_hash":"sha256:data","result_hash":null,
                 "economic_audit":null,"code_version":null,"producer":null,
                 "experiment_artifact":null,"batch_summary":{"failed":2},

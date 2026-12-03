@@ -460,6 +460,7 @@ fn t13_reexecution_budget_rejects_large_grids_before_loading_pages() {
         "code_version":replay::CAUSAL_REPLAY_VERSION
     });
     let proof = super::result_reexecution::verify(&service.artifacts, &input, &result).unwrap();
+    let proof = serde_json::to_value(proof).unwrap();
     assert_eq!(proof["quality"], "not_verified");
     assert_eq!(proof["reason_code"], "REEXECUTION_BUDGET_EXCEEDED");
     assert_eq!(proof["max_work_units"], 65_536);
