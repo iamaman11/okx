@@ -405,6 +405,7 @@ impl ResultKind {
         }
         let kind = match manifest.get("kind") {
             Some(Value::String(kind)) => match kind.as_str() {
+                "research_wrapper" => Self::Wrapper,
                 "pinned_dataset" => Self::PinnedDataset,
                 "graph_grid" => Self::GraphGrid,
                 "graph_grid_cost_stress" => Self::GraphGridCostStress,
