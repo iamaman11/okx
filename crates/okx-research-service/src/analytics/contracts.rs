@@ -348,6 +348,286 @@ pub(super) struct ReplayManifest {
     pub(super) graph_signal: Option<okx_research::graph_signal::GraphSignalSpec>,
 }
 
+/// An independent batch never shares cash, position or risk accounting.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BatchProduct {
+    Spot,
+    LinearSwap,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchCompleted {
+    pub(super) index: usize,
+    pub(super) instrument: String,
+    pub(super) artifact: ArtifactId,
+    pub(super) quote_currency: String,
+    pub(super) product: BatchProduct,
+    pub(super) summary: replay::Summary,
+    pub(super) economic_audit: ReplayEconomicAudit,
+    pub(super) dataset_hash: String,
+    pub(super) grid: Option<NamedGridEvidence>,
+    pub(super) trades_cursor: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchFailed {
+    pub(super) index: usize,
+    pub(super) instrument: String,
+    pub(super) reason_code: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum BatchInstrument {
+    Completed(Box<BatchCompleted>),
+    Failed(BatchFailed),
+}
+
+impl BatchInstrument {
+    pub(super) fn index(&self) -> usize {
+        match self {
+            Self::Completed(row) => row.index,
+            Self::Failed(row) => row.index,
+        }
+    }
+
+    pub(super) fn completed(&self) -> Option<&BatchCompleted> {
+        match self {
+            Self::Completed(row) => Some(row),
+            Self::Failed(_) => None,
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BatchQuality {
+    Complete,
+    Partial,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum BatchCashflowQuality {
+    ReconciledFromReplayLedger,
+    LegacyOrIncompleteAudit,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BatchCurrencyTotal {
+    currency: String,
+    net_pnl_exact: String,
+    independent_replay_count: usize,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct BatchCashflowTotal {
+    currency: String,
+    contributors: usize,
+    gross_exact: String,
+    fees_exact: String,
+    funding_cost_exact: String,
+    net_exact: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchEconomicTotals {
+    basis: String,
+    by_quote_currency: Vec<BatchCurrencyTotal>,
+    cashflow_by_settlement_currency: Option<Vec<BatchCashflowTotal>>,
+    cashflow_quality: BatchCashflowQuality,
+    completed_contributors: usize,
+    fx_conversion: String,
+    cross_currency_total: Option<()>,
+    portfolio_sharpe: Option<()>,
+    portfolio_drawdown: Option<()>,
+    portfolio_risk_reason: String,
+}
+
+impl BatchEconomicTotals {
+    pub(super) fn from_rows(rows: &[BatchInstrument]) -> Result<Self, String> {
+        use okx_research::economics::{
+            QuoteAmount, SettlementCashflow, group_quote_by_currency, group_settlement_cashflows,
+        };
+        let mut values = Vec::new();
+        let mut cashflows = Vec::new();
+        for row in rows.iter().filter_map(BatchInstrument::completed) {
+            let currency = &row.quote_currency;
+            let pnl = &row.summary.pnl_exact;
+            let audit = &row.economic_audit;
+            values.push(QuoteAmount::parse_exact(currency, pnl)?);
+            if audit.schema != okx_research::economic_audit::REPLAY_ECONOMIC_AUDIT_VERSION
+                || audit.settlement_currency != *currency
+                || audit.net_exact != *pnl
+                || audit.dataset_hash != row.dataset_hash
+            {
+                return Err("REPLAY_ECONOMIC_AUDIT_MISMATCH".into());
+            }
+            let amount = |value: &str| QuoteAmount::parse_exact(currency, value);
+            let flow = SettlementCashflow::checked(
+                amount(&audit.gross_exact)?,
+                amount(&audit.fees_exact)?,
+                amount(&audit.funding_cost_exact)?,
+                amount(&audit.net_exact)?,
+            )?;
+            if amount(&audit.funding_income_exact)?.value
+                != rust_decimal::Decimal::ZERO
+                    .checked_sub(flow.funding().value)
+                    .ok_or("MONEY_OVERFLOW")?
+            {
+                return Err("REPLAY_ECONOMIC_AUDIT_FUNDING_SIGN_MISMATCH".into());
+            }
+            cashflows.push(flow);
+        }
+        let currencies = group_quote_by_currency(&values)?
+            .into_iter()
+            .map(|total| BatchCurrencyTotal {
+                currency: total.currency,
+                net_pnl_exact: total.amount.normalize().to_string(),
+                independent_replay_count: total.contributors,
+            })
+            .collect();
+        let flows = if values.is_empty() {
+            None
+        } else {
+            Some(
+                group_settlement_cashflows(&cashflows)?
+                    .into_iter()
+                    .map(|total| BatchCashflowTotal {
+                        currency: total.currency,
+                        contributors: total.contributors,
+                        gross_exact: total.gross.normalize().to_string(),
+                        fees_exact: total.fees.normalize().to_string(),
+                        funding_cost_exact: total.funding.normalize().to_string(),
+                        net_exact: total.net.normalize().to_string(),
+                    })
+                    .collect(),
+            )
+        };
+        Ok(Self {
+            basis: "independent_counterfactual_replay_net_pnl".into(),
+            by_quote_currency: currencies,
+            cashflow_quality: if flows.is_some() {
+                BatchCashflowQuality::ReconciledFromReplayLedger
+            } else {
+                BatchCashflowQuality::LegacyOrIncompleteAudit
+            },
+            cashflow_by_settlement_currency: flows,
+            completed_contributors: values.len(),
+            fx_conversion: "not_performed".into(),
+            cross_currency_total: None,
+            portfolio_sharpe: None,
+            portfolio_drawdown: None,
+            portfolio_risk_reason: "JOINT_VALUATION_AND_FX_NOT_AVAILABLE".into(),
+        })
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchSummary {
+    pub(super) semantics: String,
+    pub(super) quality: BatchQuality,
+    pub(super) completed: usize,
+    pub(super) failed: usize,
+    pub(super) economic_totals: BatchEconomicTotals,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum BatchKind {
+    #[serde(rename = "research_batch")]
+    ResearchBatch,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum BatchSchema {
+    #[serde(rename = "okx.research.batch/518.1")]
+    V1,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BatchManifest {
+    kind: BatchKind,
+    schema: BatchSchema,
+    pub(super) producer: Option<crate::producer::Producer>,
+    pub(super) summary: BatchSummary,
+    pub(super) row_pages: Vec<ArtifactId>,
+    pub(super) total_rows: usize,
+    pub(super) instrument_artifacts: Vec<ArtifactId>,
+    pub(super) instruments: Vec<BatchInstrument>,
+}
+
+impl BatchManifest {
+    pub(super) fn publish(
+        store: &okx_research::ResearchArtifactStore,
+        producer: Option<crate::producer::Producer>,
+        instruments: Vec<BatchInstrument>,
+    ) -> Result<(Vec<BatchInstrument>, String), String> {
+        let summary = Self::summarize(&instruments)?;
+        let instrument_artifacts = Self::references(&instruments);
+        let page = store
+            .publish_evidence(&instruments)
+            .map_err(|error| error.to_string())?.0;
+        let manifest = Self {
+            kind: BatchKind::ResearchBatch,
+            schema: BatchSchema::V1,
+            producer,
+            summary,
+            row_pages: vec![ArtifactId::try_from(page).map_err(|error| error.to_string())?],
+            total_rows: instruments.len(),
+            instrument_artifacts,
+            instruments,
+        };
+        manifest.validate()?;
+        let id = store.publish_evidence(&manifest).map_err(|error| error.to_string())?.0;
+        Ok((manifest.instruments, id))
+    }
+
+    fn references(rows: &[BatchInstrument]) -> Vec<ArtifactId> {
+        rows.iter().filter_map(BatchInstrument::completed)
+            .map(|row| row.artifact.clone()).collect()
+    }
+
+    fn summarize(rows: &[BatchInstrument]) -> Result<BatchSummary, String> {
+        let completed = rows.iter().filter_map(BatchInstrument::completed).count();
+        Ok(BatchSummary {
+            semantics: "independent_instruments".into(),
+            quality: if completed == rows.len() {
+                BatchQuality::Complete
+            } else {
+                BatchQuality::Partial
+            },
+            completed,
+            failed: rows.len() - completed,
+            economic_totals: BatchEconomicTotals::from_rows(rows)?,
+        })
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let rows = &self.instruments;
+        if !(1..=8).contains(&rows.len())
+            || self.total_rows != rows.len()
+            || self.row_pages.len() != 1
+            || rows.iter().any(|row| row.index() >= 8)
+            || rows.windows(2).any(|pair| pair[0].index() >= pair[1].index())
+            || self.instrument_artifacts != Self::references(rows)
+            || self.summary != Self::summarize(rows)?
+            || rows.iter().filter_map(BatchInstrument::completed)
+                .any(|row| row.trades_cursor != format!("instrument:{}:0", row.index))
+        {
+            return Err("BATCH_MANIFEST_MISMATCH".into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct ReplayPublication<'a> {
     pub(super) grid: Option<NamedGridEvidence>,
     pub(super) graph_oos: Option<GraphOosEvidence>,
