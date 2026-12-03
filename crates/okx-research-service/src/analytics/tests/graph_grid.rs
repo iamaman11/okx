@@ -281,7 +281,10 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     let typed = super::result::read_graph_grid_manifest(&service.artifacts, &result_id).unwrap();
     let across = super::result::graph_grid_rows(&service.artifacts, &typed, 7, 3).unwrap();
     assert_eq!(
-        across.iter().map(|row| row.variant_id.as_str()).collect::<Vec<_>>(),
+        across
+            .iter()
+            .map(|row| row.variant_id.as_str())
+            .collect::<Vec<_>>(),
         vec!["v007", "v008", "v009"]
     );
     let tail = super::result::graph_grid_rows(&service.artifacts, &typed, 98, 2).unwrap();

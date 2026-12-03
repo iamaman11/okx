@@ -1154,7 +1154,9 @@ pub(super) fn graph_grid_rows(
 ) -> Result<Vec<super::contracts::GraphGridRow>, String> {
     manifest.validate()?;
     let total = manifest.total_rows;
-    let end = offset.checked_add(count).filter(|end| *end <= total)
+    let end = offset
+        .checked_add(count)
+        .filter(|end| *end <= total)
         .ok_or("RESULT_CURSOR_OUT_OF_RANGE")?;
     if count == 0 || offset >= total {
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -1307,8 +1309,13 @@ fn graph_grid_page(
     // A page contains at most eight rows; overlong rows shrink the response
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
-    let count = usize::from(limit).min(GRAPH_GRID_PAGE_CAPACITY).min(total - offset);
-    for (within, row) in graph_grid_rows(store, manifest, offset, count)?.into_iter().enumerate() {
+    let count = usize::from(limit)
+        .min(GRAPH_GRID_PAGE_CAPACITY)
+        .min(total - offset);
+    for (within, row) in graph_grid_rows(store, manifest, offset, count)?
+        .into_iter()
+        .enumerate()
+    {
         let index = offset + within;
         // A descriptive comparison of already recorded, SHA-bound scores.
         // The common train score is from the train-only selection report, not
