@@ -727,6 +727,40 @@ fn verify_export_pages(
     }))
 }
 
+/// Semantic replay has already read and compared every typed output page.
+/// For a budget-skipped replay, stream the same typed pages without retaining
+/// rows. No separate untyped page pass follows a successful replay.
+fn replay_page_proof<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    refs: &[ArtifactId],
+    expected: usize,
+    capacity: usize,
+    reexecution_verified: bool,
+) -> Result<PageProof, String> {
+    if refs.len() != expected.div_ceil(capacity) {
+        return Err("EXPORT_ROW_COUNT_MISMATCH".into());
+    }
+    if !reexecution_verified {
+        let mut count = 0usize;
+        for id in refs {
+            let rows: Vec<T> = read_bounded_evidence(store, id)?;
+            let remaining = expected.saturating_sub(count);
+            if rows.len() != remaining.min(capacity) || rows.is_empty() {
+                return Err("EXPORT_PAGE_SIZE_INVALID".into());
+            }
+            count += rows.len();
+        }
+        if count != expected {
+            return Err("EXPORT_ROW_COUNT_MISMATCH".into());
+        }
+    }
+    Ok(PageProof {
+        rows: expected as u64,
+        pages: refs.len(),
+        page_refs_sha256: okx_research::canonical_sha256(&refs).map_err(|e| e.to_string())?,
+    })
+}
+
 /// The catalog, not the result producer, says whether an authored recipe is
 /// mandatory. A new valid SHA alone cannot silently downgrade a named job
 /// into a legacy flat experiment or substitute an equivalent named recipe.
@@ -791,7 +825,7 @@ pub(super) fn verify_export_integrity(
     store: &ResearchArtifactStore,
     manifest: &Value,
 ) -> Result<ExportIntegrity, String> {
-    let (experiment, reexecution, summary_trades_reconciled) = match manifest
+    let (experiment, reexecution, summary_trades_reconciled, trades, rows, equity) = match manifest
         .get("experiment_artifact")
         .filter(|value| !value.is_null())
     {
@@ -853,6 +887,20 @@ pub(super) fn verify_export_integrity(
                     work,
                 )?,
             };
+            let trades = replay_page_proof::<okx_research::strategy_registry::Trade>(
+                store,
+                &replay.trade_pages,
+                replay.total_trades,
+                50,
+                reexecution.verified(),
+            )?;
+            let equity = replay_page_proof::<(u64, f64)>(
+                store,
+                &replay.equity_curve_pages,
+                replay.total_equity_points,
+                4096,
+                reexecution.verified(),
+            )?;
             (
                 Some(ExperimentProof {
                     artifact: experiment_id,
@@ -865,23 +913,32 @@ pub(super) fn verify_export_integrity(
                 }),
                 reexecution,
                 true,
+                Some(trades),
+                None,
+                Some(equity),
             )
         }
-        None => (
-            None,
-            result_reexecution::ReexecutionProof::missing_inputs(),
-            verify_replay_manifest_links(None, manifest, manifest.get("trade_pages").is_some())?,
-        ),
+        None => {
+            let trades = verify_export_pages(store, manifest, "trade_pages", "total_trades", 50)?;
+            let rows = verify_export_pages(store, manifest, "row_pages", "total_rows", 50)?;
+            let equity = verify_export_pages(
+                store,
+                manifest,
+                "equity_curve_pages",
+                "total_equity_points",
+                4096,
+            )?;
+            let reconciled = verify_replay_manifest_links(None, manifest, trades.is_some())?;
+            (
+                None,
+                result_reexecution::ReexecutionProof::missing_inputs(),
+                reconciled,
+                trades,
+                rows,
+                equity,
+            )
+        }
     };
-    let trades = verify_export_pages(store, manifest, "trade_pages", "total_trades", 50)?;
-    let rows = verify_export_pages(store, manifest, "row_pages", "total_rows", 50)?;
-    let equity = verify_export_pages(
-        store,
-        manifest,
-        "equity_curve_pages",
-        "total_equity_points",
-        4096,
-    )?;
     if trades.is_none() && rows.is_none() {
         return Err("EXPORT_MANIFEST_INVALID".into());
     }
