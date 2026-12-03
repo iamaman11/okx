@@ -326,7 +326,8 @@ impl AnalyticsService {
         for candidate in &candidates {
             let evidence = if can_reexecute {
                 let integrity = verify_export_integrity(&self.artifacts, &candidate.manifest)?;
-                let verified = integrity.semantic_reexecution_verified && integrity.sources_verified;
+                let verified =
+                    integrity.semantic_reexecution_verified && integrity.sources_verified;
                 if verified {
                     json!({"quality":"verified_reexecution"})
                 } else {
