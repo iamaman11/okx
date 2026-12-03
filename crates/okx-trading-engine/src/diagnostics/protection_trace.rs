@@ -1,7 +1,6 @@
 //! Volatile, non-authoritative trace for the protection-cleanup operation.
 use jiff::Timestamp;
 use okx_trade_execution::ProtectionCleanupOperationReceipt;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
@@ -79,7 +78,7 @@ pub(crate) struct ProtectionOperationTrace {
 }
 
 #[derive(serde::Serialize)]
-struct TraceHealth {
+pub(super) struct TraceHealth {
     scope: &'static str,
     volatile_since_process_start: bool,
     history_complete: &'static str,
@@ -103,6 +102,41 @@ struct TraceRestoration {
     restored_operation_count: usize,
     limit_reached: bool,
     skipped_invalid_receipt_count: usize,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ObservationState {
+    Observed,
+    NotObserved,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ProtectionRead {
+    state: ObservationState,
+    snapshot: Option<Row>,
+    quality: &'static str,
+    trace_health: TraceHealth,
+    trading_side_effects: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    observation: Option<ProtectionObservation>,
+}
+
+#[derive(serde::Serialize)]
+struct ProtectionObservation {
+    current_boundary: Option<&'static str>,
+    snapshot_age_ms: i64,
+    risk_release: &'static str,
+}
+
+impl ProtectionRead {
+    pub(super) fn is_observed(&self) -> bool {
+        matches!(self.state, ObservationState::Observed)
+    }
+
+    pub(super) fn into_health(self) -> TraceHealth {
+        self.trace_health
+    }
 }
 
 impl ProtectionOperationTrace {
@@ -384,45 +418,46 @@ impl ProtectionOperationTrace {
         entry.recorded_at_ms = Timestamp::now().as_millisecond();
     }
 
-    pub(crate) fn read(&self, reference: &str) -> Result<Value, &'static str> {
+    pub(super) fn read_projection(&self, reference: &str) -> Result<ProtectionRead, &'static str> {
         let rows = self
             .recent
             .try_read()
             .map_err(|_| "PROTECTION_TRACE_BUSY")?;
         let health = self.health();
-        Ok(rows
-            .get(reference)
-            .or_else(|| {
-                rows.values()
-                    .find(|row| {
-                        row.intent_id.as_deref() == Some(reference)
-                            || row.client_order_id.as_deref() == Some(reference)
-                    })
+        let entry = rows.get(reference).or_else(|| {
+            rows.values().find(|row| {
+                row.intent_id.as_deref() == Some(reference)
+                    || row.client_order_id.as_deref() == Some(reference)
             })
-            .map(|entry| {
-                json!({
-                    "state": "OBSERVED",
-                    "snapshot": entry,
-                    "current_boundary": entry.first_unproven_boundary,
-                    "snapshot_age_ms": Timestamp::now().as_millisecond().saturating_sub(entry.recorded_at_ms),
-                    "quality": "partial",
-                    "trace_health": health,
-                    "risk_release": "NOT_EVALUATED",
-                    "trading_side_effects": false
-                })
-            })
-            .unwrap_or_else(|| {
-                json!({
-                    "snapshot": Value::Null,
-                    "state": "NOT_OBSERVED",
-                    "quality": "partial",
-                    "trace_health": health,
-                    "trading_side_effects": false
-                })
-            }))
+        });
+        let observation = entry.map(|row| ProtectionObservation {
+            current_boundary: row.first_unproven_boundary,
+            snapshot_age_ms: Timestamp::now()
+                .as_millisecond()
+                .saturating_sub(row.recorded_at_ms),
+            risk_release: "NOT_EVALUATED",
+        });
+        Ok(ProtectionRead {
+            state: if entry.is_some() {
+                ObservationState::Observed
+            } else {
+                ObservationState::NotObserved
+            },
+            snapshot: entry.cloned(),
+            quality: "partial",
+            trace_health: health,
+            trading_side_effects: false,
+            observation,
+        })
     }
 
-    fn health(&self) -> TraceHealth {
+    // Existing wire regression tests serialize the same typed production snapshot.
+    #[cfg(test)]
+    pub(crate) fn read(&self, reference: &str) -> Result<serde_json::Value, &'static str> {
+        serde_json::to_value(self.read_projection(reference)?).map_err(|_| "SERIALIZATION_FAILED")
+    }
+
+    pub(super) fn health(&self) -> TraceHealth {
         let dropped = self.dropped_events.load(Ordering::Relaxed);
         let evicted = self.evicted_operations.load(Ordering::Relaxed);
         TraceHealth {
@@ -457,10 +492,6 @@ impl ProtectionOperationTrace {
                     .load(Ordering::Relaxed),
             },
         }
-    }
-
-    pub(crate) fn health_report(&self) -> Value {
-        json!(self.health())
     }
 }
 

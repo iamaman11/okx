@@ -2,8 +2,11 @@
 //! verified stopped finance import. This is NOT TradeService/Risk authority.
 //! A missing or mismatched source is an error, never an empty budget.
 use crate::{AgentError, AgentResult};
-use okx_trade_execution::account_worker::UnifiedFinanceHandle;
-use serde_json::{Value, json};
+use okx_trade_execution::account_worker::{
+    UnifiedFinanceAccountReadback, UnifiedFinanceCampaignSummary, UnifiedFinanceHandle,
+    UnifiedFinanceInventory, UnifiedFinanceReservationReadback,
+};
+use serde_json::Value;
 use std::{path::Path, time::Duration};
 
 #[derive(Debug, Clone)]
@@ -34,6 +37,39 @@ impl StoppedFinanceInspectionRequest {
             ));
         }
         Ok(())
+    }
+}
+
+// The report is assembled from original owner readbacks, not JSON projections.
+#[derive(serde::Serialize)]
+struct StoppedFinanceInspection {
+    schema: &'static str,
+    authority: &'static str,
+    trade_authorized: bool,
+    inventory: UnifiedFinanceInventory,
+    campaign: UnifiedFinanceCampaignSummary,
+    account: Option<UnifiedFinanceAccountReadback>,
+    reservation: Option<UnifiedFinanceReservationReadback>,
+    reservation_missing_is_safe_to_post: bool,
+}
+
+impl StoppedFinanceInspection {
+    fn new(
+        inventory: UnifiedFinanceInventory,
+        campaign: UnifiedFinanceCampaignSummary,
+        account: Option<UnifiedFinanceAccountReadback>,
+        reservation: Option<UnifiedFinanceReservationReadback>,
+    ) -> Self {
+        Self {
+            schema: "okx.finance-stopped-inspection/v1",
+            authority: "OFFLINE_NOT_AUTHORIZED",
+            trade_authorized: false,
+            inventory,
+            campaign,
+            account,
+            reservation,
+            reservation_missing_is_safe_to_post: false,
+        }
     }
 }
 
@@ -79,16 +115,12 @@ pub async fn inspect(root: &Path, request: StoppedFinanceInspectionRequest) -> A
             _ => None,
         };
         // None means no matching durable reservation, NOT safe to POST.
-        Ok(json!({
-            "schema": "okx.finance-stopped-inspection/v1",
-            "authority": "OFFLINE_NOT_AUTHORIZED",
-            "trade_authorized": false,
-            "inventory": inventory,
-            "campaign": campaign,
-            "account": account,
-            "reservation": reservation,
-            "reservation_missing_is_safe_to_post": false
-        }))
+        Ok(StoppedFinanceInspection::new(
+            inventory,
+            campaign,
+            account,
+            reservation,
+        ))
     }
     .await;
     // Do not leave an installation-wide exclusive finance lock behind after
@@ -106,7 +138,7 @@ pub async fn inspect(root: &Path, request: StoppedFinanceInspectionRequest) -> A
     .await
     .map_err(|_| AgentError::FinancialCaptureTask("FINANCE_INSPECTION_SHUTDOWN_TIMEOUT".into()))?;
     released?;
-    result
+    Ok(serde_json::to_value(result?)?)
 }
 
 fn finance_error(error: okx_trade_execution::StoreError) -> AgentError {
@@ -127,6 +159,56 @@ mod tests {
             reservation_key: None,
             plan_sha256: None,
         }
+    }
+
+    #[test]
+    fn stopped_report_preserves_nulls_and_never_grants_trade_authority() {
+        let inventory = UnifiedFinanceInventory {
+            accounts: 1,
+            campaigns: 1,
+            state: "OFFLINE_NOT_AUTHORIZED".into(),
+        };
+        let campaign = UnifiedFinanceCampaignSummary {
+            campaign_started_at_ms: None,
+            opening: None,
+            campaign: "campaign".into(),
+            book_sequence: 4,
+            policy_revision: 2,
+            global_reserved_usdt: "0".into(),
+            loss_limit_usd: "100".into(),
+            consumed_loss_usd: "1".into(),
+            reserved_loss_usd: "0".into(),
+            remaining_loss_usd: "99".into(),
+            entry_limit_usd: "200".into(),
+            consumed_entry_usd: "0".into(),
+            reserved_entry_usd: "0".into(),
+            entry_bound_breach_usd: "0".into(),
+            remaining_entry_usd: "200".into(),
+        };
+        let wire = serde_json::to_value(StoppedFinanceInspection::new(
+            inventory, campaign, None, None,
+        ))
+        .unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "schema": "okx.finance-stopped-inspection/v1",
+                "authority": "OFFLINE_NOT_AUTHORIZED",
+                "trade_authorized": false,
+                "inventory": {"accounts": 1, "campaigns": 1, "state": "OFFLINE_NOT_AUTHORIZED"},
+                "campaign": {
+                    "campaign_started_at_ms": null, "opening": null, "campaign": "campaign",
+                    "book_sequence": 4, "policy_revision": 2, "global_reserved_usdt": "0",
+                    "loss_limit_usd": "100", "consumed_loss_usd": "1", "reserved_loss_usd": "0",
+                    "remaining_loss_usd": "99", "entry_limit_usd": "200",
+                    "consumed_entry_usd": "0", "reserved_entry_usd": "0",
+                    "entry_bound_breach_usd": "0", "remaining_entry_usd": "200"
+                },
+                "account": null,
+                "reservation": null,
+                "reservation_missing_is_safe_to_post": false
+            })
+        );
     }
 
     #[test]

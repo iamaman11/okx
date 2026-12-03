@@ -6,7 +6,9 @@ use okx_ipc_contracts::{
     AgentResponseStatus, DataQuality, account_governance::CentralGovernanceSnapshot,
     trading::DiagnosticsView,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::str::FromStr;
 use tracing::Instrument;
 #[derive(Clone)]
@@ -34,6 +36,20 @@ struct AccountSummaryResult<'a> {
     position_count: usize,
     pending_order_count: usize,
     currencies: Vec<AccountSummaryCurrency<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct MailboxTelemetryResult<'a> {
+    contract: &'static str,
+    installation_id: &'a str,
+}
+
+fn mailbox_telemetry(installation_id: &str) -> Result<Value, String> {
+    serde_json::to_value(MailboxTelemetryResult {
+        contract: "okx.product/v1",
+        installation_id,
+    })
+    .map_err(|_| "SERIALIZATION_FAILED".into())
 }
 
 #[cfg(test)]
@@ -544,9 +560,9 @@ async fn execute(
             };
             serde_json::to_value(result).map_err(|_| "SERIALIZATION_FAILED".into())
         }
-        AgentOperation::MailboxTelemetry => Ok(
-            json!({"contract":"okx.product/v1","installation_id":ctx.finance.accounts()?.installation_id()}),
-        ),
+        AgentOperation::MailboxTelemetry => {
+            mailbox_telemetry(ctx.finance.accounts()?.installation_id())
+        }
         // In `cargo check --all-targets`, Cargo can unify the test-only IPC
         // feature into an ordinary library build even though `cfg(test)` is
         // false for that target. Reject only the retired Research variants;
