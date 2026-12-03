@@ -574,7 +574,8 @@ impl BatchManifest {
         let instrument_artifacts = Self::references(&instruments);
         let page = store
             .publish_evidence(&instruments)
-            .map_err(|error| error.to_string())?.0;
+            .map_err(|error| error.to_string())?
+            .0;
         let manifest = Self {
             kind: BatchKind::ResearchBatch,
             schema: BatchSchema::V1,
@@ -586,13 +587,18 @@ impl BatchManifest {
             instruments,
         };
         manifest.validate()?;
-        let id = store.publish_evidence(&manifest).map_err(|error| error.to_string())?.0;
+        let id = store
+            .publish_evidence(&manifest)
+            .map_err(|error| error.to_string())?
+            .0;
         Ok((manifest.instruments, id))
     }
 
     fn references(rows: &[BatchInstrument]) -> Vec<ArtifactId> {
-        rows.iter().filter_map(BatchInstrument::completed)
-            .map(|row| row.artifact.clone()).collect()
+        rows.iter()
+            .filter_map(BatchInstrument::completed)
+            .map(|row| row.artifact.clone())
+            .collect()
     }
 
     fn summarize(rows: &[BatchInstrument]) -> Result<BatchSummary, String> {
@@ -616,10 +622,14 @@ impl BatchManifest {
             || self.total_rows != rows.len()
             || self.row_pages.len() != 1
             || rows.iter().any(|row| row.index() >= 8)
-            || rows.windows(2).any(|pair| pair[0].index() >= pair[1].index())
+            || rows
+                .windows(2)
+                .any(|pair| pair[0].index() >= pair[1].index())
             || self.instrument_artifacts != Self::references(rows)
             || self.summary != Self::summarize(rows)?
-            || rows.iter().filter_map(BatchInstrument::completed)
+            || rows
+                .iter()
+                .filter_map(BatchInstrument::completed)
                 .any(|row| row.trades_cursor != format!("instrument:{}:0", row.index))
         {
             return Err("BATCH_MANIFEST_MISMATCH".into());

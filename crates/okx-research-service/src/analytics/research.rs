@@ -1787,7 +1787,7 @@ mod t09_currency_batch_tests {
         income: &str,
         net: &str,
     ) -> BatchInstrument {
-        use okx_research::economic_audit::{ReplayEconomicAudit, REPLAY_ECONOMIC_AUDIT_VERSION};
+        use okx_research::economic_audit::{REPLAY_ECONOMIC_AUDIT_VERSION, ReplayEconomicAudit};
         BatchInstrument::Completed(Box::new(BatchCompleted {
             index,
             instrument: format!("BTC-{currency}"),
@@ -1795,9 +1795,18 @@ mod t09_currency_batch_tests {
             quote_currency: currency.into(),
             product: BatchProduct::Spot,
             summary: replay::Summary {
-                pnl: 0.0, pnl_exact: net.into(), fees_exact: fees.into(), funding_exact: income.into(),
-                max_drawdown: 0.0, sharpe: 0.0, trades: 0, turnover: 0.0,
-                fees: 0.0, funding: 0.0, benchmark: 0.0, assumptions: vec![],
+                pnl: 0.0,
+                pnl_exact: net.into(),
+                fees_exact: fees.into(),
+                funding_exact: income.into(),
+                max_drawdown: 0.0,
+                sharpe: 0.0,
+                trades: 0,
+                turnover: 0.0,
+                fees: 0.0,
+                funding: 0.0,
+                benchmark: 0.0,
+                assumptions: vec![],
             },
             economic_audit: ReplayEconomicAudit {
                 schema: REPLAY_ECONOMIC_AUDIT_VERSION.into(),
@@ -1809,8 +1818,10 @@ mod t09_currency_batch_tests {
                 funding_cost_exact: funding_cost.into(),
                 funding_income_exact: income.into(),
                 net_exact: net.into(),
-                trade_entries_checked: 0, equity_points_checked: 0,
-                score_start_index: 0, score_end_index: 1,
+                trade_entries_checked: 0,
+                equity_points_checked: 0,
+                score_start_index: 0,
+                score_end_index: 1,
                 accounting_identity: "fixture".into(),
                 trade_price_basis: "fixture".into(),
                 funding_price_basis: "fixture".into(),
@@ -1829,7 +1840,8 @@ mod t09_currency_batch_tests {
         let mut rows = vec![
             audited_batch_row(0, "USDT", "1.25", "0", "0", "0", "1.25"),
             BatchInstrument::Failed(BatchFailed {
-                index: 1, instrument: "BTC-USD-SWAP".into(),
+                index: 1,
+                instrument: "BTC-USD-SWAP".into(),
                 reason_code: "UNSUPPORTED_INVERSE_CONTRACT".into(),
             }),
             audited_batch_row(2, "USDT", "-0.25", "0", "0", "0", "-0.25"),
