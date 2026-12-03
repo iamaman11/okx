@@ -371,45 +371,123 @@ fn read_bounded_export_manifest(
     read_bounded_evidence(store, &id)
 }
 
-/// The replay's memory requirement is determined by the verified immutable
-/// result kind, not by repeated speculative catalog/SHA probes. A wrapper
-/// may name a separate leaf; conservatively use the larger requirement from
-/// either manifest so an indirect heavy replay cannot bypass admission.
+/// Closed owner result routes. Unknown tags must never fall through to
+/// replay, even when a foreign manifest also declares trade or row pages.
+/// Specialized projectors retain their own versioned schema validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ResultKind {
-    Other,
+enum ResultKind {
+    Replay,
+    Wrapper,
+    PinnedDataset,
+    GraphGrid,
+    GraphGridCostStress,
+    GraphGridOosCostStress,
+    GraphGridOosTemporalAttribution,
+    GraphGridOosMultiPeriodRobustness,
+    GraphGridAnchorTransfer,
+    JointSeries,
+    JointGraph,
     PortfolioBacktest,
     JointGatePortfolioBacktest,
     PortfolioValidation,
     PortfolioAnchorTransfer,
+    PairReturnResidual,
+    PairReturnWalkForward,
+    PairReturnSensitivity,
+    PairReturnLaggedOls,
+    Batch,
 }
 
 impl ResultKind {
-    pub(super) fn from_manifest(manifest: &Value) -> Self {
-        match manifest["kind"].as_str() {
-            Some("portfolio_backtest") => Self::PortfolioBacktest,
-            Some("joint_gate_portfolio_backtest") => Self::JointGatePortfolioBacktest,
-            Some("portfolio_validation") => Self::PortfolioValidation,
-            Some("portfolio_anchor_transfer") => Self::PortfolioAnchorTransfer,
-            _ => Self::Other,
+    fn from_manifest(manifest: &Value) -> Result<Self, String> {
+        if !manifest.is_object() {
+            return Err("RESULT_MANIFEST_INVALID".into());
         }
+        let kind = match manifest.get("kind") {
+            Some(Value::String(kind)) => match kind.as_str() {
+                "pinned_dataset" => Self::PinnedDataset,
+                "graph_grid" => Self::GraphGrid,
+                "graph_grid_cost_stress" => Self::GraphGridCostStress,
+                "graph_grid_oos_cost_stress" => Self::GraphGridOosCostStress,
+                "graph_grid_oos_temporal_attribution" => Self::GraphGridOosTemporalAttribution,
+                "graph_grid_oos_multi_period_robustness" => Self::GraphGridOosMultiPeriodRobustness,
+                "graph_grid_anchor_transfer" => Self::GraphGridAnchorTransfer,
+                "joint_series" => Self::JointSeries,
+                "joint_graph" => Self::JointGraph,
+                "portfolio_backtest" => Self::PortfolioBacktest,
+                "joint_gate_portfolio_backtest" => Self::JointGatePortfolioBacktest,
+                "portfolio_validation" => Self::PortfolioValidation,
+                "portfolio_anchor_transfer" => Self::PortfolioAnchorTransfer,
+                "pair_return_residual" => Self::PairReturnResidual,
+                "pair_return_walk_forward" => Self::PairReturnWalkForward,
+                "pair_return_sensitivity" => Self::PairReturnSensitivity,
+                "pair_return_lagged_ols" => Self::PairReturnLaggedOls,
+                "research_batch" => Self::Batch,
+                _ => return Err("RESULT_KIND_UNSUPPORTED".into()),
+            },
+            Some(_) => return Err("RESULT_KIND_UNSUPPORTED".into()),
+            None if manifest.get("result_artifact").is_some() => Self::Wrapper,
+            None if manifest.get("trade_pages").is_some() => Self::Replay,
+            None => return Err("RESULT_MANIFEST_INVALID".into()),
+        };
+        // A wrapper is only a single immutable reference, never an
+        // alternative route for a tagged result or a replay with pages.
+        if kind == Self::Wrapper {
+            if manifest.get("trade_pages").is_some()
+                || manifest.get("row_pages").is_some()
+                || manifest.get("instruments").is_some()
+                || manifest["result_artifact"].as_str().is_none()
+            {
+                return Err("RESULT_MANIFEST_INVALID".into());
+            }
+        } else if manifest.get("result_artifact").is_some() {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::Replay
+            && (manifest.get("row_pages").is_some() || manifest.get("instruments").is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::Batch
+            && (manifest["schema"] != "okx.research.batch/518.1"
+                || !manifest["instruments"].is_array()
+                || manifest.get("trade_pages").is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        Ok(kind)
     }
 
-    pub(super) fn export_mib(self) -> u32 {
+    fn export_mib(self) -> u32 {
         match self {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
-            Self::Other | Self::PortfolioBacktest | Self::JointGatePortfolioBacktest => 256,
+            _ => 256,
         }
     }
+}
 
-    fn larger(self, other: Self) -> Self {
-        if other.export_mib() > self.export_mib() || (self == Self::Other && other != Self::Other) {
-            other
-        } else {
-            self
-        }
+/// One bounded root resolution for both ordinary reads and Export admission.
+/// Do not chase arbitrary links, nested wrappers or self-references.
+fn read_result_root(
+    store: &ResearchArtifactStore,
+    root_id: &str,
+) -> Result<(String, Value, ResultKind), String> {
+    let root = read_bounded_export_manifest(store, root_id)?;
+    let kind = ResultKind::from_manifest(&root)?;
+    if kind != ResultKind::Wrapper {
+        return Ok((root_id.to_owned(), root, kind));
     }
+    let id = root["result_artifact"].as_str().ok_or("RESULT_MANIFEST_INVALID")?;
+    if id == root_id {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    let leaf = read_bounded_export_manifest(store, id)?;
+    let kind = ResultKind::from_manifest(&leaf)?;
+    if kind == ResultKind::Wrapper {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    Ok((id.to_owned(), leaf, kind))
 }
 
 /// One SQL job row, immutable root identity and its (optional) verified leaf.
@@ -421,7 +499,8 @@ pub(super) struct PreparedResult {
     pub(super) leaf_id: String,
     pub(super) value: Value,
     selected_instrument: Option<(u64, String, Value)>,
-    pub(super) kind: ResultKind,
+    kind: ResultKind,
+    pub(super) export_mib: u32,
 }
 
 // GraphGrid stores exactly eight compact variant rows per artifact. Unlike
@@ -1218,26 +1297,19 @@ impl AnalyticsService {
             return Err("RESULT_NOT_READY".into());
         }
 
-        let root = read_bounded_export_manifest(&self.artifacts, &root_id)?;
-        let root_kind = ResultKind::from_manifest(&root);
-        let (leaf_id, value) = if let Some(id) = root
-            .get("result_artifact")
-            .and_then(Value::as_str)
-            .filter(|id| *id != root_id.as_str())
-        {
-            (
-                id.to_owned(),
-                read_bounded_export_manifest(&self.artifacts, id)?,
-            )
-        } else {
-            (root_id.clone(), root)
-        };
-        let mut kind = root_kind.larger(ResultKind::from_manifest(&value));
+        let (leaf_id, value, kind) = read_result_root(&self.artifacts, &root_id)?;
+        if failed_batch_diagnostic && kind != ResultKind::Batch {
+            return Err("RESULT_NOT_READY".into());
+        }
+        let export_mib = kind.export_mib();
         // The existing public instrument:INDEX:0 selector permits a batch
         // Export of exactly one leaf. Verify that leaf under the same RAM
         // reservation now, rather than reading it a second time in projection.
         let selected_instrument = match cursor.filter(|s| s.starts_with("instrument:")) {
             Some(token) => {
+                if kind != ResultKind::Batch {
+                    return Err("INVALID_CURSOR".into());
+                }
                 let parts = token.split(':').collect::<Vec<_>>();
                 if parts.len() != 3 || parts[2] != "0" {
                     return Err("INVALID_CURSOR".into());
@@ -1252,7 +1324,9 @@ impl AnalyticsService {
                     .as_str()
                     .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
                 let child = read_bounded_export_manifest(&self.artifacts, id)?;
-                kind = kind.larger(ResultKind::from_manifest(&child));
+                if ResultKind::from_manifest(&child)? != ResultKind::Replay {
+                    return Err("RESULT_MANIFEST_INVALID".into());
+                }
                 Some((index, id.to_owned(), child))
             }
             None => None,
@@ -1264,6 +1338,7 @@ impl AnalyticsService {
             value,
             selected_instrument,
             kind,
+            export_mib,
         })
     }
 
@@ -1333,6 +1408,7 @@ impl AnalyticsService {
                         prepared.leaf_id,
                         prepared.value,
                         prepared.selected_instrument,
+                        prepared.kind,
                     )),
                 )
             }
@@ -1381,35 +1457,36 @@ impl AnalyticsService {
             Some(_) => return Err("INVALID_CURSOR".into()),
             None => None,
         };
-        let (mut leaf_artifact, mut value, mut selected_cache) = match cached {
-            Some((root_id, leaf_id, value, selected)) => {
+        let (mut leaf_artifact, mut value, mut selected_cache, kind) = match cached {
+            Some((root_id, leaf_id, value, selected, kind)) => {
                 if root_id != artifact {
                     return Err("RESULT_NOT_READY".into());
                 }
-                (leaf_id, value, selected)
+                (leaf_id, value, selected, kind)
             }
             None => {
-                let mut leaf_artifact = artifact.clone();
-                let mut value: Value = read_verified_result(&self.artifacts, &artifact)?;
-                if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
-                    leaf_artifact = id.to_owned();
-                    value = read_verified_result(&self.artifacts, id)?;
-                }
-                (leaf_artifact, value, None)
+                let (leaf_id, value, kind) = read_result_root(&self.artifacts, &artifact)?;
+                (leaf_id, value, None, kind)
             }
         };
+        if failed_batch_diagnostic && kind != ResultKind::Batch {
+            return Err("RESULT_NOT_READY".into());
+        }
+        if selector.is_some() && kind != ResultKind::Batch {
+            return Err("INVALID_CURSOR".into());
+        }
         require_named_lineage(&self.artifacts, &j, &value)?;
         if cursor
             .as_deref()
             .is_some_and(|token| token.starts_with("case:"))
-            && value["kind"] != "pair_return_sensitivity"
+            && kind != ResultKind::PairReturnSensitivity
         {
             return Err("INVALID_CURSOR".into());
         }
-        if value["kind"] == "pinned_dataset" {
+        if kind == ResultKind::PinnedDataset {
             return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
         }
-        if value["kind"] == "graph_grid" {
+        if kind == ResultKind::GraphGrid {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1431,7 +1508,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "graph_grid_cost_stress" {
+        if kind == ResultKind::GraphGridCostStress {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1453,7 +1530,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "graph_grid_oos_cost_stress" {
+        if kind == ResultKind::GraphGridOosCostStress {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1475,7 +1552,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "graph_grid_oos_temporal_attribution" {
+        if kind == ResultKind::GraphGridOosTemporalAttribution {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1497,7 +1574,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "graph_grid_oos_multi_period_robustness" {
+        if kind == ResultKind::GraphGridOosMultiPeriodRobustness {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1519,7 +1596,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "graph_grid_anchor_transfer" {
+        if kind == ResultKind::GraphGridAnchorTransfer {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1541,7 +1618,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "joint_series" {
+        if kind == ResultKind::JointSeries {
             return joint_result::project(
                 &self.artifacts,
                 &job_id,
@@ -1552,7 +1629,7 @@ impl AnalyticsService {
                 view,
             );
         }
-        if value["kind"] == "joint_graph" {
+        if kind == ResultKind::JointGraph {
             return joint_graph_result::project(
                 &self.artifacts,
                 &job_id,
@@ -1563,7 +1640,7 @@ impl AnalyticsService {
                 view,
             );
         }
-        if value["kind"] == "portfolio_validation" {
+        if kind == ResultKind::PortfolioValidation {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1585,7 +1662,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "portfolio_anchor_transfer" {
+        if kind == ResultKind::PortfolioAnchorTransfer {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1607,7 +1684,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "portfolio_backtest" {
+        if kind == ResultKind::PortfolioBacktest {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1629,7 +1706,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "joint_gate_portfolio_backtest" {
+        if kind == ResultKind::JointGatePortfolioBacktest {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1651,7 +1728,7 @@ impl AnalyticsService {
                 &signing_key,
             );
         }
-        if value["kind"] == "pair_return_residual" {
+        if kind == ResultKind::PairReturnResidual {
             return pair_residual_result::project(
                 &self.artifacts,
                 &job_id,
@@ -1662,7 +1739,7 @@ impl AnalyticsService {
                 view,
             );
         }
-        if value["kind"] == "pair_return_walk_forward" {
+        if kind == ResultKind::PairReturnWalkForward {
             return pair_walk_forward_result::project(
                 &self.artifacts,
                 &job_id,
@@ -1673,7 +1750,7 @@ impl AnalyticsService {
                 view,
             );
         }
-        if value["kind"] == "pair_return_sensitivity" {
+        if kind == ResultKind::PairReturnSensitivity {
             return pair_sensitivity_result::project(
                 &self.artifacts,
                 &job_id,
@@ -1684,7 +1761,7 @@ impl AnalyticsService {
                 view,
             );
         }
-        if value["kind"] == "pair_return_lagged_ols" {
+        if kind == ResultKind::PairReturnLaggedOls {
             // This specialized projection returns before the common cursor
             // check below. Authenticate the same job/root/leaf/view binding
             // here, and never treat an unsigned selector as a page offset.
@@ -1713,7 +1790,7 @@ impl AnalyticsService {
             );
         }
         if failed_batch_diagnostic
-            && (value["kind"] != "research_batch"
+            && (kind != ResultKind::Batch
                 || value["summary"]["completed"] != 0
                 || value["total_rows"].as_u64().is_none_or(|n| n == 0 || n > 8)
                 || value["summary"]["failed"] != value["total_rows"]
@@ -1728,9 +1805,12 @@ impl AnalyticsService {
         if view == ResearchResultView::Export && signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        let batch = value.get("instruments").and_then(Value::as_array).is_some();
+        let batch = kind == ResultKind::Batch;
         let instrument_index = signed.as_ref().and_then(|s| s.instrument).or(selector);
         if let Some(index) = instrument_index {
+            if !batch {
+                return Err("INVALID_CURSOR".into());
+            }
             let row = value
                 .get("instruments")
                 .and_then(Value::as_array)
@@ -1746,7 +1826,11 @@ impl AnalyticsService {
                 }
                 cached_value
             } else {
-                read_verified_result(&self.artifacts, id)?
+                let child = read_bounded_export_manifest(&self.artifacts, id)?;
+                if ResultKind::from_manifest(&child)? != ResultKind::Replay {
+                    return Err("RESULT_MANIFEST_INVALID".into());
+                }
+                child
             };
         }
         if let Some(signed) = &signed {
@@ -1803,7 +1887,7 @@ impl AnalyticsService {
         let metadata = ResultMetadata::new(&job_id, &artifact, j.expires_at_ms, &value);
         // A batch summary is a compact overview, NOT a trade-page of bulky
         // per-instrument grid payloads. Drill down via an instrument cursor.
-        if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_some() {
+        if matches!(view, ResearchResultView::Summary) && batch && instrument_index.is_none() {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1823,7 +1907,7 @@ impl AnalyticsService {
                 next_cursor: None,
             });
         }
-        if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_none() {
+        if matches!(view, ResearchResultView::Summary) {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -2217,6 +2301,61 @@ mod presentation_wire_tests {
         assert_eq!(wire["next_cursor"], "signed-cursor");
         assert_eq!(wire["metadata"]["grid"], Value::Null);
         assert!(wire["metadata"].get("graph_signal").is_none());
+    }
+}
+
+#[cfg(test)]
+mod result_kind_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_tags_and_mixed_manifest_routes() {
+        for tag in [json!("future_result"), json!(null), json!(false), json!({})] {
+            let manifest = json!({"kind":tag,"trade_pages":[],"total_trades":0});
+            assert_eq!(
+                ResultKind::from_manifest(&manifest).unwrap_err(),
+                "RESULT_KIND_UNSUPPORTED"
+            );
+        }
+        for manifest in [
+            json!({"kind":"portfolio_backtest","result_artifact":"sha256:leaf"}),
+            json!({"result_artifact":"sha256:leaf","trade_pages":[]}),
+            json!({"trade_pages":[],"row_pages":[]}),
+            json!({"kind":"research_batch","schema":"future","instruments":[]}),
+            json!({"unrelated":true}),
+        ] {
+            assert_eq!(
+                ResultKind::from_manifest(&manifest).unwrap_err(),
+                "RESULT_MANIFEST_INVALID"
+            );
+        }
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"trade_pages":[],"total_trades":0})),
+            Ok(ResultKind::Replay)
+        );
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"kind":"portfolio_validation"}))
+                .unwrap().export_mib(),
+            2304
+        );
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"kind":"portfolio_anchor_transfer"}))
+                .unwrap().export_mib(),
+            3072
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_and_nested_wrapper_leaves_at_sha_boundary() {
+        let (root, service) = super::super::artifact_job_fixtures::service();
+        let store = &service.artifacts;
+        let foreign = store.publish_evidence(&json!({"kind":"future","trade_pages":[]})).unwrap().0;
+        let wrapper = store.publish_evidence(&json!({"result_artifact":foreign})).unwrap().0;
+        assert_eq!(read_result_root(store, &wrapper).unwrap_err(), "RESULT_KIND_UNSUPPORTED");
+        let nested = store.publish_evidence(&json!({"result_artifact":wrapper})).unwrap().0;
+        assert_eq!(read_result_root(store, &nested).unwrap_err(), "RESULT_MANIFEST_INVALID");
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

@@ -617,7 +617,7 @@ impl AnalyticsService {
                         })
                         .await?;
                     lease
-                        .extend_memory(&self.research_memory, prepared.kind.export_mib(), &cancel)
+                        .extend_memory(&self.research_memory, prepared.export_mib, &cancel)
                         .await?;
                     let _lease = lease;
                     let service = self.clone();
