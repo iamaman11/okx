@@ -679,7 +679,8 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     assert_eq!(
         super::graph_grid_selection::verify_grid_train_selection(
             &service.artifacts,
-            &contaminated_root
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(contaminated_root.clone())
+                .unwrap(),
         )
         .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
@@ -697,7 +698,8 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
         assert_eq!(
             super::graph_grid_selection::verify_grid_train_selection(
                 &service.artifacts,
-                &changed_root
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(changed_root.clone())
+                    .unwrap(),
             )
             .unwrap_err(),
             "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"

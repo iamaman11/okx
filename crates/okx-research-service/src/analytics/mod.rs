@@ -1884,7 +1884,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         json!({
             "action":"graph_grid_cost_stress",
             "version":graph_grid_cost_stress::ROOT_SCHEMA,
-            "source":{"kind":"graph_grid","schema":graph_grid_cost_stress::SOURCE_SCHEMA},
+            "source":{"kind":"graph_grid","schema":GraphGridSchema::V2},
             "reference_fields":["job_id","result_id"],
             "scenarios":{"min":1,"max":4,
                 "fields":["id","taker_fee_delta_bps","slippage_delta_bps"],
