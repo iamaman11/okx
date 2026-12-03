@@ -1170,8 +1170,11 @@ pub(super) fn graph_grid_row(
     }
     let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
     let id = ArtifactId::try_from(
-        pages[page_index].as_str().ok_or("GRAPH_GRID_MANIFEST_INVALID")?,
-    ).map_err(artifact_read_error)?;
+        pages[page_index]
+            .as_str()
+            .ok_or("GRAPH_GRID_MANIFEST_INVALID")?,
+    )
+    .map_err(artifact_read_error)?;
     let rows: Vec<super::contracts::GraphGridRow> = read_bounded_evidence(store, &id)?;
     let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
     if rows.len() != expected {
@@ -1180,13 +1183,16 @@ pub(super) fn graph_grid_row(
     // Validate all rows in the selected page, not just the requested offset.
     for (within, row) in rows.iter().enumerate() {
         row.validate()?;
-        if artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within].as_str() != Some(row.result_id.as_str())
+        if artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within].as_str()
+            != Some(row.result_id.as_str())
             || manifest["dataset_hash"].as_str() != Some(row.dataset_hash.as_str())
         {
             return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
         }
     }
-    let row = rows.into_iter().nth(index % GRAPH_GRID_PAGE_CAPACITY)
+    let row = rows
+        .into_iter()
+        .nth(index % GRAPH_GRID_PAGE_CAPACITY)
         .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?;
     Ok(row)
 }
@@ -1320,10 +1326,18 @@ fn graph_grid_page(
         // The common train score is from the train-only selection report, not
         // the variant-specific warmup window in row.train.summary. No result
         // artifact is rewritten and no heavy replay runs on this paged route.
-        let comparison = selection_report.as_ref().map(|report| {
-            super::graph_grid_oos_diagnostics::describe_grid_row(store, manifest, index, &row, report)
-        }).transpose()?;
-        rows.push(GraphGridProjectedRow { row, oos_comparison: comparison });
+        let comparison = selection_report
+            .as_ref()
+            .map(|report| {
+                super::graph_grid_oos_diagnostics::describe_grid_row(
+                    store, manifest, index, &row, report,
+                )
+            })
+            .transpose()?;
+        rows.push(GraphGridProjectedRow {
+            row,
+            oos_comparison: comparison,
+        });
     }
     let metadata = json!({
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,

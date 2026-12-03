@@ -82,7 +82,8 @@ pub(super) fn describe_grid_row(
     // leaf's original typed experiment and its fixed 70/30 OOS policy.
     let experiment_id = root["experiment_artifact"].as_str().ok_or_else(mismatch)?;
     let experiment_id = ArtifactId::try_from(experiment_id).map_err(|_| mismatch())?;
-    let input: GraphGridInputs = read_bounded_evidence(store, &experiment_id).map_err(|_| mismatch())?;
+    let input: GraphGridInputs =
+        read_bounded_evidence(store, &experiment_id).map_err(|_| mismatch())?;
     let timeframe_ms = input.timeframe_ms;
     if timeframe_ms == 0 {
         return Err(mismatch());

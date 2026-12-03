@@ -354,7 +354,8 @@ pub(super) struct GraphGridRow {
 
 impl GraphGridRow {
     pub(super) fn validate(&self) -> Result<(), String> {
-        if self.variant_id.is_empty() || self.semantic_reexecution_verified
+        if self.variant_id.is_empty()
+            || self.semantic_reexecution_verified
             || self.train.range.start_ms >= self.train.range.end_ms
             || self.holdout.range.start_ms >= self.holdout.range.end_ms
             || self.train.range.end_ms != self.holdout.range.start_ms

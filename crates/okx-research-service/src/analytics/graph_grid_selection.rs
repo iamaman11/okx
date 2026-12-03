@@ -48,7 +48,9 @@ fn mismatch() -> String {
 }
 
 fn digest(value: &Value) -> bool {
-    value.as_str().is_some_and(|id| ArtifactId::try_from(id).is_ok())
+    value
+        .as_str()
+        .is_some_and(|id| ArtifactId::try_from(id).is_ok())
 }
 
 fn required_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -125,11 +127,13 @@ pub(super) fn verify_grid_train_selection(
     {
         return Err(mismatch());
     }
-    let input_id = ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
+    let input_id =
+        ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
     let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
     if root["dataset_artifact"].as_str() != Some(input.dataset_artifact.as_str())
         || root["dataset_hash"].as_str() != Some(input.dataset_hash.as_str())
-        || input.trading_authority || input.historical_publication_time_verified
+        || input.trading_authority
+        || input.historical_publication_time_verified
     {
         return Err(mismatch());
     }
@@ -137,14 +141,19 @@ pub(super) fn verify_grid_train_selection(
     let times = &report["common_train"];
     let first = times["start_index"].as_u64().ok_or_else(mismatch)?;
     let split = times["split_index"].as_u64().ok_or_else(mismatch)?;
-    let elapsed = input.range.end_ms.checked_sub(input.range.start_ms).ok_or_else(mismatch)?;
+    let elapsed = input
+        .range
+        .end_ms
+        .checked_sub(input.range.start_ms)
+        .ok_or_else(mismatch)?;
     let start_ms = input.range.start_ms;
     let step = input.timeframe_ms;
     if step == 0 {
         return Err(mismatch());
     }
     let total = elapsed / step;
-    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, &input.dataset_artifact)?;
+    let dataset: pinned_dataset::DatasetManifest =
+        read_bounded_evidence(store, &input.dataset_artifact)?;
     let expected_first_ms = first
         .checked_mul(step)
         .and_then(|ms| ms.checked_add(start_ms));
@@ -176,7 +185,8 @@ pub(super) fn verify_grid_train_selection(
     // Reconstruct *admitted* warmups from the typed grid declaration, not from
     // the self-reported common-start or scored rows. A self-consistent forged
     // row page must not be able to move the common train horizon earlier.
-    let admission = preflight_graph_grid(&input.graph_signal, &input.variants, total).map_err(|_| mismatch())?;
+    let admission = preflight_graph_grid(&input.graph_signal, &input.variants, total)
+        .map_err(|_| mismatch())?;
     let actual_max_warmup = admission
         .candidates()
         .iter()
@@ -241,7 +251,9 @@ pub(super) fn verify_grid_train_selection(
             || !digest(&candidate["leaf_result"])
             || !digest(&candidate["train_result_hash"])
             || !rows.iter().any(|row| {
-                row.variant_id == id && row.graph_hash.as_str() == hash && row.result_id.as_str() == leaf
+                row.variant_id == id
+                    && row.graph_hash.as_str() == hash
+                    && row.result_id.as_str() == leaf
             })
         {
             return Err(mismatch());
@@ -339,7 +351,8 @@ pub(super) fn verify_grid_train_selection_semantics(
     // Structural verification is mandatory even when the source is too large
     // to replay. It proves the identity and strict shape of every score row.
     let report = verify_grid_train_selection(store, root)?;
-    let input_id = ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
+    let input_id =
+        ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
     let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
     let start_ms = input.range.start_ms;
     let end_ms = input.range.end_ms;
@@ -352,7 +365,8 @@ pub(super) fn verify_grid_train_selection_semantics(
     if timeframe_ms == 0 || bars == 0 {
         return Err(mismatch());
     }
-    let admission = preflight_graph_grid(&input.graph_signal, &input.variants, bars).map_err(|_| mismatch())?;
+    let admission =
+        preflight_graph_grid(&input.graph_signal, &input.variants, bars).map_err(|_| mismatch())?;
     let execution = &input.execution;
     if !matches!(&execution.mechanics, Mechanics::Spot)
         || execution.timeframe_ms != timeframe_ms

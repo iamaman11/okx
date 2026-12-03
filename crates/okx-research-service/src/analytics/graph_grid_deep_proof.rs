@@ -77,7 +77,8 @@ pub(super) fn verify_grid_semantics(
         .map(|n| n / step)
         .ok_or_else(mismatch)?;
     let variants = &input.variants;
-    let admission = preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
+    let admission =
+        preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
     if root["total_rows"].as_u64() != Some(variants.len() as u64)
         || root["declared_graph_cells"].as_u64() != Some(admission.declared_cells())
     {
@@ -103,7 +104,8 @@ pub(super) fn verify_grid_semantics(
             .as_str()
             .ok_or_else(mismatch)?;
         let experiment_id = ArtifactId::try_from(experiment_id).map_err(|_| mismatch())?;
-        let experiment: super::contracts::ExperimentInputs = read_bounded_evidence(store, &experiment_id)?;
+        let experiment: super::contracts::ExperimentInputs =
+            read_bounded_evidence(store, &experiment_id)?;
         if lineage.leaf["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
             || experiment.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
         {
