@@ -905,7 +905,7 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         assert_eq!(prepared.export_mib, mib);
         assert_eq!(prepared.root_id, root_id);
         assert_eq!(prepared.leaf_id, leaf_id);
-        assert_eq!(prepared.value["kind"], leaf_kind);
+        assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
         // A tagged specialist cannot also act as a wrapper.
         let mixed = service
             .artifacts
