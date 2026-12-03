@@ -189,34 +189,33 @@ impl AnalyticsService {
                         return Err("CANCELLED".into());
                     }
                     digest.update(part)?;
-                    chunks.push(store.publish_evidence(&part).map_err(|e| e.to_string())?.0);
+                    chunks.push(
+                        ArtifactId::try_from(
+                            store.publish_evidence(&part).map_err(|e| e.to_string())?.0,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    );
                 }
                 let dataset_hash = digest.finish()?;
-                let source = json!({
-                    "venue":"okx",
-                    "kind":pinned_dataset::SOURCE_KIND,
-                    "version":pinned_dataset::SOURCE_VERSION,
-                    "availability":pinned_dataset::SOURCE_AVAILABILITY,
-                });
                 let economic_basis = EconomicBasis::spot(pair);
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
                 let (dataset_artifact, _) = store
-                    .publish_evidence(&json!({
-                        "schema":pinned_dataset::DATASET_SCHEMA,
-                        "instrument":instrument,
-                        "timeframe_ms":timeframe_ms,
-                        "start_ms":start_ms,
-                        "end_ms":end_ms,
-                        "bar_count":bars.len(),
-                        "dataset_hash":dataset_hash,
-                        "chunks":chunks,
-                        "bar_time_basis":"utc_open_ms",
-                        "volume_unit":"base_asset",
-                        "source":source,
-                        "economic_basis":economic_basis,
-                    }))
+                    .publish_evidence(&pinned_dataset::DatasetManifest {
+                        schema: pinned_dataset::DATASET_SCHEMA.into(),
+                        instrument: instrument.clone(),
+                        timeframe_ms,
+                        start_ms,
+                        end_ms,
+                        bar_count: bars.len(),
+                        dataset_hash: dataset_hash.clone(),
+                        chunks,
+                        bar_time_basis: "utc_open_ms".into(),
+                        volume_unit: "base_asset".into(),
+                        source: pinned_dataset::DatasetSource::candles(false),
+                        economic_basis,
+                    })
                     .map_err(|e| e.to_string())?;
                 // A second independent reader must accept the physically
                 // published pages before the idempotent job can COMPLETE.
@@ -248,7 +247,7 @@ impl AnalyticsService {
                         "timeframe_ms":timeframe_ms,
                         "start_ms":start_ms,
                         "end_ms":end_ms,
-                        "source":source,
+                        "source":pinned_dataset::DatasetSource::candles(false),
                         "producer":producer,
                         "historical_publication_verified":false,
                         "quality":"partial",

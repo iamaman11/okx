@@ -383,14 +383,21 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     assert!(first_report["selected"]["leaf_result"].as_str().is_some());
     assert_eq!(first_report["candidates"].as_array().unwrap().len(), 2);
     assert_eq!(
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &first)
-            .unwrap(),
+        serde_json::to_value(
+            super::graph_grid_selection::verify_grid_train_selection(
+                &service.artifacts,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(first.clone())
+                    .unwrap()
+            )
+            .unwrap()
+        )
+        .unwrap(),
         first_report
     );
     assert!(matches!(
         super::graph_grid_selection::verify_grid_train_selection_semantics(
             &service.artifacts,
-            &first,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(first.clone()).unwrap(),
         )
         .unwrap(),
         super::graph_grid_selection::TrainSelectionSemanticProof::Verified
@@ -510,7 +517,7 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
     assert!(matches!(
         super::graph_grid_selection::verify_grid_train_selection_semantics(
             &a_service.artifacts,
-            &a_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(a_root.clone()).unwrap(),
         )
         .unwrap(),
         super::graph_grid_selection::TrainSelectionSemanticProof::Verified
@@ -518,7 +525,7 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
     assert!(matches!(
         super::graph_grid_selection::verify_grid_train_selection_semantics(
             &b_service.artifacts,
-            &b_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(b_root.clone()).unwrap(),
         )
         .unwrap(),
         super::graph_grid_selection::TrainSelectionSemanticProof::Verified
@@ -527,7 +534,8 @@ async fn holdout_mutations_cannot_change_train_fingerprint_scores_or_winner() {
         assert!(matches!(
             super::graph_grid_deep_proof::verify_grid_semantics(
                 &service.artifacts,
-                root,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(root.clone())
+                    .unwrap(),
                 super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
             )
             .unwrap(),
@@ -653,8 +661,12 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     let mut forged_root = original.clone();
     forged_root["selection_artifact"] = json!(forged_report_id);
     assert_eq!(
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &forged_root)
-            .unwrap_err(),
+        super::graph_grid_selection::verify_grid_train_selection(
+            &service.artifacts,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap()
+        )
+        .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
     );
     // Even a correctly linked report must refuse a smuggled holdout metric:
@@ -667,7 +679,49 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     assert_eq!(
         super::graph_grid_selection::verify_grid_train_selection(
             &service.artifacts,
-            &contaminated_root
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(
+                contaminated_root.clone()
+            )
+            .unwrap(),
+        )
+        .unwrap_err(),
+        "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
+    );
+    for field in ["common_train", "candidates"] {
+        let (_, mut contaminated) = report(&service, &original);
+        if field == "common_train" {
+            contaminated[field]["holdout_sharpe"] = json!(999.0);
+        } else {
+            contaminated[field][0]["holdout_sharpe"] = json!(999.0);
+        }
+        let id = service.artifacts.publish_evidence(&contaminated).unwrap().0;
+        let mut changed_root = original.clone();
+        changed_root["selection_artifact"] = json!(id);
+        assert_eq!(
+            super::graph_grid_selection::verify_grid_train_selection(
+                &service.artifacts,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(
+                    changed_root.clone()
+                )
+                .unwrap(),
+            )
+            .unwrap_err(),
+            "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
+        );
+    }
+    let (_, mut missing_rank) = report(&service, &original);
+    missing_rank["candidates"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("rank");
+    let id = service.artifacts.publish_evidence(&missing_rank).unwrap().0;
+    let mut changed_root = original.clone();
+    changed_root["selection_artifact"] = json!(id);
+    assert_eq!(
+        super::graph_grid_selection::verify_grid_train_selection(
+            &service.artifacts,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(changed_root.clone())
+                .unwrap()
         )
         .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
@@ -681,8 +735,12 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     let mut shifted_root = original.clone();
     shifted_root["selection_artifact"] = json!(shifted_id);
     assert_eq!(
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &shifted_root)
-            .unwrap_err(),
+        super::graph_grid_selection::verify_grid_train_selection(
+            &service.artifacts,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(shifted_root.clone())
+                .unwrap()
+        )
+        .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
     );
     // Candidate identity is unique within a grid even when duplicated JSON
@@ -695,7 +753,8 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
     assert_eq!(
         super::graph_grid_selection::verify_grid_train_selection(
             &service.artifacts,
-            &duplicated_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(duplicated_root.clone())
+                .unwrap(),
         )
         .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
@@ -759,7 +818,8 @@ async fn independently_replayed_train_scores_reject_sha_valid_self_consistent_fo
         assert!(
             super::graph_grid_selection::verify_grid_train_selection_semantics(
                 &service.artifacts,
-                &forged_root,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                    .unwrap(),
             )
             .is_err(),
             "independent train replay accepted modified {field}"
@@ -786,20 +846,30 @@ async fn deep_grid_proof_rejects_sha_valid_holdout_metrics_with_intact_train_win
     assert!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged.clone()).unwrap(),
             0,
         )
         .is_ok()
     );
     let original_choice = report(&service, &original).1["selected"]["variant_id"].clone();
-    let forged_choice =
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &forged)
-            .unwrap();
-    assert_eq!(forged_choice["selected"]["variant_id"], original_choice);
+    let forged_choice = super::graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(forged.clone()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(
+            forged_choice
+                .selected
+                .as_ref()
+                .map(|selected| &selected.variant_id)
+        ),
+        original_choice
+    );
     assert_eq!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,
-            &forged,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged.clone()).unwrap(),
             super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
         )
         .unwrap_err(),
@@ -845,7 +915,7 @@ async fn deep_grid_proof_rejects_sha_valid_modified_trade_page() {
     assert!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged.clone()).unwrap(),
             index,
         )
         .is_ok()
@@ -853,7 +923,7 @@ async fn deep_grid_proof_rejects_sha_valid_modified_trade_page() {
     assert_eq!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,
-            &forged,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged.clone()).unwrap(),
             super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
         )
         .unwrap_err(),
@@ -881,7 +951,8 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
     assert!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &archived,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(archived.clone())
+                .unwrap(),
             0,
         )
         .is_ok()
@@ -889,7 +960,8 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
     assert!(matches!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,
-            &archived,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(archived.clone())
+                .unwrap(),
             super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
         )
         .unwrap(),
@@ -899,13 +971,20 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
     ));
     // An old replay version cannot gain semantic Verified, but its immutable
     // train/OOS summaries remain inspectable as descriptive evidence.
-    let selection =
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &archived)
-            .unwrap();
-    let row = super::result::graph_grid_row(&service.artifacts, &archived, 0).unwrap();
+    let selection = super::graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(archived.clone()).unwrap(),
+    )
+    .unwrap();
+    let row = super::result::graph_grid_row(
+        &service.artifacts,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(archived.clone()).unwrap(),
+        0,
+    )
+    .unwrap();
     let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
         &service.artifacts,
-        &archived,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(archived.clone()).unwrap(),
         0,
         &row,
         &selection,

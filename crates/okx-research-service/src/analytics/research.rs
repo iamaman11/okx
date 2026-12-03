@@ -1,98 +1,6 @@
 use super::*;
 use tracing::Instrument;
 
-// A batch consists of independent counterfactual replays. Only net PnL in
-// exactly the same quote currency may be added; Sharpe, drawdown, equity and
-// cross-currency totals have no defensible aggregate without synchronized
-// positions, historical conversion and an explicit portfolio model.
-fn independent_replay_currency_totals(rows: &[Value]) -> Result<Value, String> {
-    let mut values = Vec::new();
-    let mut cashflows = Vec::new();
-    for row in rows {
-        if row["state"] != "completed" {
-            continue;
-        }
-        let currency = row["quote_currency"]
-            .as_str()
-            .ok_or("REPLAY_CURRENCY_MISSING")?;
-        let pnl = row["summary"]["pnl_exact"]
-            .as_str()
-            .ok_or("REPLAY_EXACT_PNL_MISSING")?;
-        values.push(okx_research::economics::QuoteAmount::parse_exact(
-            currency, pnl,
-        )?);
-        if let Some(audit) = row.get("economic_audit").filter(|value| !value.is_null()) {
-            let amount = |field: &str| -> Result<okx_research::economics::QuoteAmount, String> {
-                okx_research::economics::QuoteAmount::parse_exact(
-                    currency,
-                    audit[field]
-                        .as_str()
-                        .ok_or("REPLAY_ECONOMIC_AUDIT_INCOMPLETE")?,
-                )
-            };
-            if audit["settlement_currency"] != currency || audit["net_exact"] != pnl {
-                return Err("REPLAY_ECONOMIC_AUDIT_MISMATCH".into());
-            }
-            let flow = okx_research::economics::SettlementCashflow::checked(
-                amount("gross_exact")?,
-                amount("fees_exact")?,
-                amount("funding_cost_exact")?,
-                amount("net_exact")?,
-            )?;
-            if amount("funding_income_exact")?.value
-                != rust_decimal::Decimal::ZERO
-                    .checked_sub(flow.funding().value)
-                    .ok_or("MONEY_OVERFLOW")?
-            {
-                return Err("REPLAY_ECONOMIC_AUDIT_FUNDING_SIGN_MISMATCH".into());
-            }
-            cashflows.push(flow);
-        }
-    }
-    let grouped = okx_research::economics::group_quote_by_currency(&values)?;
-    let currencies = grouped
-        .iter()
-        .map(|total| {
-            json!({
-                "currency":total.currency,
-                "net_pnl_exact":total.amount.normalize().to_string(),
-                "independent_replay_count":total.contributors
-            })
-        })
-        .collect::<Vec<_>>();
-    let complete_audit = cashflows.len() == values.len() && !values.is_empty();
-    let flows = if complete_audit {
-        Some(
-            okx_research::economics::group_settlement_cashflows(&cashflows)?
-                .into_iter()
-                .map(|total| {
-                    json!({
-                        "currency":total.currency,"contributors":total.contributors,
-                        "gross_exact":total.gross.normalize().to_string(),
-                        "fees_exact":total.fees.normalize().to_string(),
-                        "funding_cost_exact":total.funding.normalize().to_string(),
-                        "net_exact":total.net.normalize().to_string()
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        None
-    };
-    Ok(json!({
-        "basis":"independent_counterfactual_replay_net_pnl",
-        "by_quote_currency":currencies,
-        "cashflow_by_settlement_currency":flows,
-        "cashflow_quality":if complete_audit{"reconciled_from_replay_ledger"}else{"legacy_or_incomplete_audit"},
-        "completed_contributors":values.len(),
-        "fx_conversion":"not_performed",
-        "cross_currency_total":null,
-        "portfolio_sharpe":null,
-        "portfolio_drawdown":null,
-        "portfolio_risk_reason":"JOINT_VALUATION_AND_FX_NOT_AVAILABLE"
-    }))
-}
-
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
         ResearchRequest::PinDataset { .. } => (
@@ -1022,7 +930,6 @@ impl AnalyticsService {
                     ))
                     .buffer_unordered(4);
                     let mut rows = Vec::new();
-                    let mut artifacts = Vec::new();
                     while let Some((index, instrument, outcome)) = work.next().await {
                         if cancel.load(Ordering::Acquire) {
                             return Err("CANCELLED".into());
@@ -1030,53 +937,68 @@ impl AnalyticsService {
                         let store = this.artifacts.clone();
                         let producer = this.producer.clone();
                         let previous_rows = rows;
-                        let previous_artifacts = artifacts;
-                        let (next_rows,next_artifacts,manifest)=this.cpu.run(cancel.clone(),move |_|{
-                            let mut rows=previous_rows;let mut artifacts=previous_artifacts;
-                        let row=match outcome {Ok(artifact)=>{
-                            let result:Value=store.read_evidence_json(&artifact).map_err(|e|e.to_string())?;
-                            let experiment_id=result["experiment_artifact"].as_str().ok_or("REPLAY_EXPERIMENT_MISSING")?;
-                            let experiment:ExperimentInputs=store.read_evidence_json(experiment_id).map_err(|e|e.to_string())?;
-                            if experiment.instrument!=instrument || experiment.economic_basis.instrument_id()!=instrument {
-                                return Err("REPLAY_ECONOMIC_INSTRUMENT_MISMATCH".into());
-                            }
-                            experiment.validate()?;
-                            let quote=experiment.economic_basis.quote_currency();
-                            let product=experiment.economic_basis.product();
-                            // Verify exact money before acknowledging this successful
-                            // instrument; malformed evidence must not enter a total.
-                            okx_research::economics::QuoteAmount::parse_exact(quote,result["summary"]["pnl_exact"].as_str().ok_or("REPLAY_EXACT_PNL_MISSING")?)?;
-                            let audit = result.get("economic_audit")
-                                .filter(|value| value.is_object())
-                                .ok_or("REPLAY_ECONOMIC_AUDIT_MISSING")?;
-                            if audit["schema"] != okx_research::economic_audit::REPLAY_ECONOMIC_AUDIT_VERSION
-                                || audit["settlement_currency"] != quote
-                                || audit["result_hash"] != result["hash"]
-                                || audit["dataset_hash"] != result["dataset_hash"]
-                                || audit["net_exact"] != result["summary"]["pnl_exact"]
-                            {
-                                return Err("REPLAY_ECONOMIC_AUDIT_MISMATCH".into());
-                            }
-                            artifacts.push(artifact.clone());
-                            json!({"index":index,"instrument":instrument,"state":"completed","artifact":artifact,
-                                "quote_currency":quote,"product":product,"summary":result["summary"],
-                                "economic_audit":audit,
-                                "dataset_hash":result["dataset_hash"],"grid":result["grid"],
-                                "trades_cursor":format!("instrument:{index}:0")})
-                        },Err(error)=>json!({"index":index,"instrument":instrument,"state":"failed",
-                            "reason_code":jobs::job_diagnostics::safe_reason(&error)})};
-                        rows.push(row);rows.sort_by_key(|r|r["index"].as_u64().unwrap_or(0));
-                        let economics=independent_replay_currency_totals(&rows)?;
-                        let page=store.publish_evidence(&rows).map_err(|e|e.to_string())?.0;
-                        let manifest=store.publish_evidence(&json!({"kind":"research_batch","schema":"okx.research.batch/518.1","producer":producer,
-                            "summary":{"semantics":"independent_instruments","quality":if artifacts.len()==rows.len(){"complete"}else{"partial"},
-                            "completed":artifacts.len(),"failed":rows.len()-artifacts.len(),"economic_totals":economics},
-                            "row_pages":[page],"total_rows":rows.len(),"instrument_artifacts":artifacts,"instruments":rows})).map_err(|e|e.to_string())?.0;
-
-                            Ok((rows,artifacts,manifest))
+                        let (next_rows, manifest) = this.cpu.run(cancel.clone(), move |_| {
+                            let mut rows = previous_rows;
+                            let row = match outcome {
+                                Ok(artifact) => {
+                                    let id = ArtifactId::try_from(artifact)
+                                        .map_err(|error| error.to_string())?;
+                                    let result: ReplayManifest =
+                                        super::result::read_bounded_evidence(&store, &id)?;
+                                    let experiment_id = result.experiment_artifact.as_ref()
+                                        .ok_or("REPLAY_EXPERIMENT_MISSING")?;
+                                    let experiment: ExperimentInputs =
+                                        super::result::read_bounded_evidence(&store, experiment_id)?;
+                                    if experiment.instrument != instrument
+                                        || experiment.economic_basis.instrument_id() != instrument
+                                    {
+                                        return Err("REPLAY_ECONOMIC_INSTRUMENT_MISMATCH".into());
+                                    }
+                                    experiment.validate()?;
+                                    let quote = experiment.economic_basis.quote_currency();
+                                    let product = match &experiment.economic_basis {
+                                        EconomicBasis::Spot(_) => BatchProduct::Spot,
+                                        EconomicBasis::LinearSwap(_) => BatchProduct::LinearSwap,
+                                    };
+                                    okx_research::economics::QuoteAmount::parse_exact(
+                                        quote, &result.summary.pnl_exact,
+                                    )?;
+                                    let audit = result.economic_audit
+                                        .ok_or("REPLAY_ECONOMIC_AUDIT_MISSING")?;
+                                    if audit.schema != okx_research::economic_audit::REPLAY_ECONOMIC_AUDIT_VERSION
+                                        || audit.settlement_currency != quote
+                                        || audit.result_hash != result.hash
+                                        || audit.dataset_hash != result.dataset_hash
+                                        || audit.net_exact != result.summary.pnl_exact
+                                        || experiment.dataset_artifact != result.dataset_artifact
+                                        || experiment.code_version != result.code_version
+                                    {
+                                        return Err("REPLAY_ECONOMIC_AUDIT_MISMATCH".into());
+                                    }
+                                    BatchInstrument::Completed(Box::new(BatchCompleted {
+                                        index,
+                                        instrument,
+                                        artifact: id,
+                                        quote_currency: quote.into(),
+                                        product,
+                                        summary: result.summary,
+                                        economic_audit: audit,
+                                        dataset_hash: result.dataset_hash,
+                                        grid: result.grid,
+                                        trades_cursor: format!("instrument:{index}:0"),
+                                    }))
+                                }
+                                Err(error) => BatchInstrument::Failed(BatchFailed {
+                                    index,
+                                    instrument,
+                                    reason_code: jobs::job_diagnostics::safe_reason(&error).to_owned(),
+                                }),
+                            };
+                            rows.push(row);
+                            rows.sort_by_key(BatchInstrument::index);
+                            BatchManifest::publish(&store, producer, rows)
                         }).await?;
                         rows = next_rows;
-                        artifacts = next_artifacts;
                         this.jobs
                             .update_async(hash.clone(), jobs::State::Running, Some(manifest), None)
                             .await?;
@@ -1085,9 +1007,10 @@ impl AnalyticsService {
                     // not a successful research result. Preserve its last
                     // immutable root in the FAILED job for bounded summary
                     // and export, while never reporting completed/100%.
-                    if artifacts.is_empty() {
+                    if rows.iter().all(|row| row.completed().is_none()) {
                         let retryable = rows.iter().all(|row| {
-                            row["reason_code"] == "MARKET_SOURCE_RETRYABLE"
+                            matches!(row, BatchInstrument::Failed(failure)
+                                if failure.reason_code == "MARKET_SOURCE_RETRYABLE")
                         });
                         return Err(if retryable {
                             "RESEARCH_BATCH_SOURCE_RETRYABLE"
@@ -1550,7 +1473,12 @@ impl AnalyticsService {
                             return Err("CANCELLED".into());
                         }
                         digest.update(chunk)?;
-                        chunks.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+                        chunks.push(
+                            ArtifactId::try_from(
+                                store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0,
+                            )
+                            .map_err(|e| e.to_string())?,
+                        );
                     }
                     let dataset_hash = digest.finish()?;
                     let volume_unit = if economic_basis.product() == "spot" {
@@ -1558,23 +1486,23 @@ impl AnalyticsService {
                     } else {
                         "contracts"
                     };
-                    let source_kind = if execution.costs.observed_funding {
-                        "closed_candles_with_observed_funding_projection"
-                    } else {
-                        pinned_dataset::SOURCE_KIND
-                    };
                     store
-                        .publish_evidence(&json!({
-                            "schema":"okx.research.dataset/398.2",
-                            "instrument":instruments[0],"timeframe_ms":ms,
-                            "start_ms":start,"end_ms":end,"chunks":chunks,
-                            "bar_count":bars.len(),"dataset_hash":dataset_hash,
-                            "bar_time_basis":"utc_open_ms","volume_unit":volume_unit,
-                            "source":{"venue":"okx","kind":source_kind,
-                                "version":pinned_dataset::SOURCE_VERSION,
-                                "availability":pinned_dataset::SOURCE_AVAILABILITY},
-                            "economic_basis":economic_basis,
-                        }))
+                        .publish_evidence(&pinned_dataset::DatasetManifest {
+                            schema: pinned_dataset::DATASET_SCHEMA.into(),
+                            instrument: instruments[0].clone(),
+                            timeframe_ms: ms,
+                            start_ms: start,
+                            end_ms: end,
+                            chunks,
+                            bar_count: bars.len(),
+                            dataset_hash,
+                            bar_time_basis: "utc_open_ms".into(),
+                            volume_unit: volume_unit.into(),
+                            source: pinned_dataset::DatasetSource::candles(
+                                execution.costs.observed_funding,
+                            ),
+                            economic_basis: economic_basis.clone(),
+                        })
                         .map_err(|e| e.to_string())?
                         .0
                 };
@@ -1612,7 +1540,8 @@ impl AnalyticsService {
                 let settlement_currency = economic_basis.quote_currency().to_owned();
                 let mut experiment_inputs = ExperimentInputs {
                     schema: ExperimentSchema::V1,
-                    dataset_artifact: dataset.clone(),
+                    dataset_artifact: ArtifactId::try_from(dataset.clone())
+                        .map_err(|e| e.to_string())?,
                     instrument: instruments[0].clone(),
                     requested_range: EvidenceRange {
                         start_ms: start,
@@ -1849,14 +1778,20 @@ mod t09_currency_batch_tests {
         );
     }
 
+    use super::super::artifact_job_fixtures::audited_batch_row;
+
     #[test]
     fn partial_batch_aggregates_only_completed_exact_same_currency_pnl() {
-        let rows = vec![
-            json!({"state":"completed","quote_currency":"USDT","summary":{"pnl_exact":"1.25"}}),
-            json!({"state":"failed","reason_code":"UNSUPPORTED_INVERSE_CONTRACT"}),
-            json!({"state":"completed","quote_currency":"USDT","summary":{"pnl_exact":"-0.25"}}),
+        let mut rows = vec![
+            audited_batch_row(0, "USDT", "1.25", "0", "0", "0", "1.25"),
+            BatchInstrument::Failed(BatchFailed {
+                index: 1,
+                instrument: "BTC-USD-SWAP".into(),
+                reason_code: "UNSUPPORTED_INVERSE_CONTRACT".into(),
+            }),
+            audited_batch_row(2, "USDT", "-0.25", "0", "0", "0", "-0.25"),
         ];
-        let result = independent_replay_currency_totals(&rows).unwrap();
+        let result = json!(BatchEconomicTotals::from_rows(&rows).unwrap());
         assert_eq!(result["completed_contributors"], 2);
         assert_eq!(result["by_quote_currency"][0]["currency"], "USDT");
         assert_eq!(result["by_quote_currency"][0]["net_pnl_exact"], "1");
@@ -1866,41 +1801,31 @@ mod t09_currency_batch_tests {
         );
         assert!(result["portfolio_drawdown"].is_null());
         assert!(result["cross_currency_total"].is_null());
-        let mut invalid = rows;
-        invalid[0]["quote_currency"] = Value::Null;
+        if let BatchInstrument::Completed(row) = &mut rows[0] {
+            row.quote_currency.clear();
+        }
         assert_eq!(
-            independent_replay_currency_totals(&invalid).unwrap_err(),
-            "REPLAY_CURRENCY_MISSING"
+            BatchEconomicTotals::from_rows(&rows).err().as_deref(),
+            Some("INVALID_CURRENCY")
         );
-        invalid[0]["quote_currency"] = json!("USDT");
-        invalid[0]["summary"]["pnl_exact"] = json!("invalid");
+        if let BatchInstrument::Completed(row) = &mut rows[0] {
+            row.quote_currency = "USDT".into();
+            row.summary.pnl_exact = "invalid".into();
+        }
         assert_eq!(
-            independent_replay_currency_totals(&invalid).unwrap_err(),
-            "INVALID_EXACT_AMOUNT"
+            BatchEconomicTotals::from_rows(&rows).err().as_deref(),
+            Some("INVALID_EXACT_AMOUNT")
         );
     }
 
     #[test]
     fn t09_t13_audited_batch_reconciles_gross_fees_funding_and_currency() {
-        let audited = |currency: &str,
-                       gross: &str,
-                       fees: &str,
-                       funding_cost: &str,
-                       income: &str,
-                       net: &str| {
-            json!({"state":"completed","quote_currency":currency,
-                "summary":{"pnl_exact":net},
-                "economic_audit":{"settlement_currency":currency,
-                    "gross_exact":gross,"fees_exact":fees,
-                    "funding_cost_exact":funding_cost,
-                    "funding_income_exact":income,"net_exact":net}})
-        };
-        let rows = vec![
-            audited("USDT", "3", "0.1", "0.2", "-0.2", "2.7"),
-            audited("USD", "1", "0", "0", "0", "1"),
-            audited("USDT", "-1", "0.1", "-0.2", "0.2", "-0.9"),
+        let mut rows = vec![
+            audited_batch_row(0, "USDT", "3", "0.1", "0.2", "-0.2", "2.7"),
+            audited_batch_row(1, "USD", "1", "0", "0", "0", "1"),
+            audited_batch_row(2, "USDT", "-1", "0.1", "-0.2", "0.2", "-0.9"),
         ];
-        let result = independent_replay_currency_totals(&rows).unwrap();
+        let result = json!(BatchEconomicTotals::from_rows(&rows).unwrap());
         assert_eq!(result["cashflow_quality"], "reconciled_from_replay_ledger");
         assert_eq!(result["by_quote_currency"].as_array().unwrap().len(), 2);
         assert_eq!(result["cross_currency_total"], Value::Null);
@@ -1912,11 +1837,12 @@ mod t09_currency_batch_tests {
                 "funding_cost_exact":"0","net_exact":"1.8"
             })
         );
-        let mut forged = rows;
-        forged[0]["economic_audit"]["funding_income_exact"] = json!("0.2");
+        if let BatchInstrument::Completed(row) = &mut rows[0] {
+            row.economic_audit.funding_income_exact = "0.2".into();
+        }
         assert_eq!(
-            independent_replay_currency_totals(&forged).unwrap_err(),
-            "REPLAY_ECONOMIC_AUDIT_FUNDING_SIGN_MISMATCH"
+            BatchEconomicTotals::from_rows(&rows).err().as_deref(),
+            Some("REPLAY_ECONOMIC_AUDIT_FUNDING_SIGN_MISMATCH")
         );
     }
 

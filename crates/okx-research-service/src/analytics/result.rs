@@ -1,17 +1,24 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, graph_grid_anchor_transfer, graph_grid_cost_stress,
-    graph_grid_lineage, graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
+    AnalyticsService,
+    contracts::{
+        BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
+        GRAPH_GRID_PAGE_CAPACITY, GraphGridManifest, ReplayManifest,
+    },
+    cursor,
+    economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
+    graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
+    graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
-use okx_research::ResearchArtifactStore;
+use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as replay};
 use okx_research_protocol::analytics::ResearchResultView;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Export quality is a claim about all proof layers, not just valid SHA pages.
@@ -30,6 +37,92 @@ enum ExportEvidenceScope {
     ReplaySources,
     #[serde(rename = "result_pages_or_partial_sources")]
     PartialSources,
+}
+
+#[derive(Serialize)]
+struct PageProof {
+    rows: u64,
+    pages: usize,
+    page_refs_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "quality", rename_all = "snake_case")]
+enum DatasetProof {
+    Verified {
+        artifact: ArtifactId,
+        bar_count: usize,
+        pages: usize,
+        first_bar_ms: Option<u64>,
+        last_closed_ms: Option<u64>,
+        dataset_hash: String,
+        hash_algorithm: &'static str,
+        funding_bar_projection_verified: bool,
+    },
+}
+
+impl DatasetProof {
+    fn verified(&self) -> bool {
+        matches!(self, Self::Verified { .. })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "quality", rename_all = "snake_case")]
+enum FundingProof {
+    NotApplicable,
+    Verified {
+        artifact: ArtifactId,
+        observed_events: usize,
+        normalized_capture_hash: String,
+        replay_attribution_verified: bool,
+        attributed_events: usize,
+        observed_zero_rate_events: usize,
+        bars_without_settlement: usize,
+        publication_time_verified: bool,
+        mark_price_verified: bool,
+    },
+}
+
+impl FundingProof {
+    fn verified(&self) -> bool {
+        matches!(self, Self::Verified { .. } | Self::NotApplicable)
+    }
+}
+
+#[derive(Serialize)]
+struct ExperimentProof {
+    artifact: ArtifactId,
+    checksum_verified: bool,
+    references_match: bool,
+    reference_capture_verified: bool,
+    funding_replay_attribution_verified: bool,
+    dataset: DatasetProof,
+    funding_capture: FundingProof,
+}
+
+#[derive(Serialize)]
+pub(super) struct ExportIntegrity {
+    quality: ExportIntegrityQuality,
+    evidence_scope: ExportEvidenceScope,
+    pub(super) counts_verified: bool,
+    checksums_verified: bool,
+    dataset_verified: bool,
+    funding_capture_verified: bool,
+    pub(super) sources_verified: bool,
+    pub(super) summary_trades_reconciled: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    trades: Option<PageProof>,
+    rows: Option<PageProof>,
+    equity: Option<PageProof>,
+    experiment: Option<ExperimentProof>,
+    pub(super) reexecution: result_reexecution::ReexecutionProof,
+}
+
+impl ExportIntegrity {
+    pub(super) fn complete(&self) -> bool {
+        matches!(self.quality, ExportIntegrityQuality::Complete)
+    }
 }
 
 // The immutable artifact is deliberately still read as JSON: different
@@ -113,41 +206,71 @@ impl<'a> ResultMetadata<'a> {
 
 #[derive(Serialize)]
 struct BatchSummaryRow<'a> {
-    index: Option<&'a Value>,
-    instrument: Option<&'a Value>,
-    product: Option<&'a Value>,
-    quote_currency: Option<&'a Value>,
-    net_pnl_exact: Option<&'a Value>,
-    economic_audit: Option<&'a Value>,
-    state: Option<&'a Value>,
-    reason_code: Option<&'a Value>,
-    artifact: Option<&'a Value>,
-    dataset_hash: Option<&'a Value>,
-    trades_cursor: Option<&'a Value>,
+    index: usize,
+    instrument: &'a str,
+    product: Option<&'a BatchProduct>,
+    quote_currency: Option<&'a str>,
+    net_pnl_exact: Option<&'a str>,
+    economic_audit: Option<&'a okx_research::economic_audit::ReplayEconomicAudit>,
+    state: &'static str,
+    reason_code: Option<&'a str>,
+    artifact: Option<&'a ArtifactId>,
+    dataset_hash: Option<&'a str>,
+    trades_cursor: Option<&'a str>,
 }
 
 impl<'a> BatchSummaryRow<'a> {
-    fn from_manifest(row: &'a Value) -> Self {
-        Self {
-            index: row.get("index"),
-            instrument: row.get("instrument"),
-            product: row.get("product"),
-            quote_currency: row.get("quote_currency"),
-            net_pnl_exact: row.pointer("/summary/pnl_exact"),
-            economic_audit: row.get("economic_audit"),
-            state: row.get("state"),
-            reason_code: row.get("reason_code"),
-            artifact: row.get("artifact"),
-            dataset_hash: row.get("dataset_hash"),
-            trades_cursor: row.get("trades_cursor"),
+    fn from_row(row: &'a BatchInstrument) -> Self {
+        match row {
+            BatchInstrument::Completed(row) => Self {
+                index: row.index,
+                instrument: &row.instrument,
+                product: Some(&row.product),
+                quote_currency: Some(&row.quote_currency),
+                net_pnl_exact: Some(&row.summary.pnl_exact),
+                economic_audit: Some(&row.economic_audit),
+                state: "completed",
+                reason_code: None,
+                artifact: Some(&row.artifact),
+                dataset_hash: Some(&row.dataset_hash),
+                trades_cursor: Some(&row.trades_cursor),
+            },
+            BatchInstrument::Failed(row) => Self {
+                index: row.index,
+                instrument: &row.instrument,
+                product: None,
+                quote_currency: None,
+                net_pnl_exact: None,
+                economic_audit: None,
+                state: "failed",
+                reason_code: Some(&row.reason_code),
+                artifact: None,
+                dataset_hash: None,
+                trades_cursor: None,
+            },
         }
     }
 }
 
 #[derive(Serialize)]
-struct ResultPage<'a, R: Serialize> {
+struct BatchResultMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: &'a BatchSummary,
+    producer: Option<&'a crate::producer::Producer>,
+    economic_audit: (),
+    grid: (),
+    dataset_hash: (),
+    code_version: (),
+    result_hash: (),
+    experiment_artifact: (),
+}
+
+#[derive(Serialize)]
+struct ResultPage<R: Serialize, M: Serialize> {
     view: &'static str,
-    metadata: ResultMetadata<'a>,
+    metadata: M,
     rows: R,
     total_rows: usize,
     returned_rows: usize,
@@ -169,25 +292,457 @@ struct TradesPage<'a> {
 }
 
 #[derive(Serialize)]
-struct ExportPage<'a> {
+struct ExportPage<'a, P: Serialize, S: Serialize> {
     view: &'static str,
     schema: &'static str,
     job_id: &'a str,
     result_id: &'a str,
     leaf_id: &'a str,
     expires_at_ms: Option<u64>,
-    integrity: Value,
+    integrity: ExportIntegrity,
     dataset_hash: Option<&'a Value>,
     result_hash: Option<&'a Value>,
     economic_audit: Option<&'a Value>,
     code_version: Option<&'a Value>,
-    producer: Option<&'a Value>,
+    producer: Option<&'a P>,
     experiment_artifact: Option<&'a Value>,
-    batch_summary: Option<&'a Value>,
+    batch_summary: Option<&'a S>,
     read_data_via: &'static [&'static str],
     side_effects: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     graph_oos: Option<&'a Value>,
+}
+
+struct BatchProjection<'a> {
+    job_id: &'a str,
+    root_id: &'a str,
+    leaf_id: &'a str,
+    expires_at_ms: Option<u64>,
+    cursor: Option<&'a str>,
+    view: ResearchResultView,
+}
+
+fn project_batch(
+    store: &ResearchArtifactStore,
+    batch: &BatchManifest,
+    projection: BatchProjection<'_>,
+) -> Result<Value, String> {
+    let BatchProjection {
+        job_id,
+        root_id,
+        leaf_id,
+        expires_at_ms,
+        cursor,
+        view,
+    } = projection;
+    if cursor.is_some() {
+        return Err("INVALID_CURSOR".into());
+    }
+    let rows: Vec<BatchInstrument> = read_bounded_evidence(store, &batch.row_pages[0])?;
+    if rows != batch.instruments {
+        return Err("BATCH_PAGE_CONTENT_MISMATCH".into());
+    }
+    match view {
+        ResearchResultView::Summary => {
+            let metadata = BatchResultMetadata {
+                job_id,
+                artifact: root_id,
+                expires_at_ms,
+                summary: &batch.summary,
+                producer: batch.producer.as_ref(),
+                economic_audit: (),
+                grid: (),
+                dataset_hash: (),
+                code_version: (),
+                result_hash: (),
+                experiment_artifact: (),
+            };
+            let rows = batch
+                .instruments
+                .iter()
+                .map(BatchSummaryRow::from_row)
+                .collect::<Vec<_>>();
+            serialize_result_page(ResultPage {
+                view: "summary",
+                metadata,
+                total_rows: rows.len(),
+                returned_rows: rows.len(),
+                rows,
+                next_cursor: None,
+            })
+        }
+        ResearchResultView::Export => {
+            serialize_result_page(ExportPage::<crate::producer::Producer, BatchSummary> {
+                view: "export",
+                schema: "okx.research.export/448.1",
+                job_id,
+                result_id: root_id,
+                leaf_id,
+                expires_at_ms,
+                integrity: ExportIntegrity {
+                    quality: ExportIntegrityQuality::Partial,
+                    evidence_scope: ExportEvidenceScope::PartialSources,
+                    counts_verified: true,
+                    checksums_verified: true,
+                    dataset_verified: false,
+                    funding_capture_verified: false,
+                    sources_verified: false,
+                    summary_trades_reconciled: false,
+                    semantic_reexecution_verified: false,
+                    trades: None,
+                    rows: Some(PageProof {
+                        rows: batch.total_rows as u64,
+                        pages: batch.row_pages.len(),
+                        page_refs_sha256: okx_research::canonical_sha256(&batch.row_pages)
+                            .map_err(|error| error.to_string())?,
+                    }),
+                    equity: None,
+                    experiment: None,
+                    reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
+                },
+                dataset_hash: None,
+                result_hash: None,
+                economic_audit: None,
+                code_version: None,
+                producer: batch.producer.as_ref(),
+                experiment_artifact: None,
+                batch_summary: Some(&batch.summary),
+                read_data_via: &["summary"],
+                side_effects: "none",
+                graph_oos: None,
+            })
+        }
+        _ => Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into()),
+    }
+}
+
+fn require_replay_lineage(
+    store: &ResearchArtifactStore,
+    job: &jobs::Job,
+    replay: &ReplayManifest,
+) -> Result<(), String> {
+    if job.named_lineage.is_none() {
+        return Ok(());
+    }
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    let input: ExperimentInputs = read_bounded_evidence(
+        store,
+        replay.experiment_artifact.as_ref().ok_or_else(missing)?,
+    )?;
+    require_replay_input_lineage(job, replay, &input)
+}
+
+pub(super) fn require_replay_input_lineage(
+    job: &jobs::Job,
+    replay: &ReplayManifest,
+    input: &ExperimentInputs,
+) -> Result<(), String> {
+    let Some(lineage) = &job.named_lineage else {
+        return Ok(());
+    };
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    if lineage.kind != jobs::NamedHistoricalKind::GraphBacktest || replay.graph_oos.is_none() {
+        return Err(missing());
+    }
+    let evidence = input.named_graph_evidence.as_ref().ok_or_else(missing)?;
+    if evidence.schema != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA {
+        return Err(missing());
+    }
+    lineage.verify(&evidence.request)
+}
+
+#[derive(Serialize)]
+struct ReplayGridMetadata<'a> {
+    selected: &'a okx_analysis::operators::StrategyParameters,
+    train: &'a replay::Summary,
+    test: &'a replay::Summary,
+    split_index: usize,
+    train_dataset_hash: &'a str,
+    train_range: &'a super::contracts::EvidenceRange,
+    test_range: &'a super::contracts::EvidenceRange,
+    warmup_bars: usize,
+    seed: u64,
+    strategy_id: &'a str,
+    selection_warning: &'a str,
+}
+
+#[derive(Serialize)]
+struct ReplayMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: &'a replay::Summary,
+    economic_audit: Option<&'a okx_research::economic_audit::ReplayEconomicAudit>,
+    grid: Option<ReplayGridMetadata<'a>>,
+    dataset_hash: &'a str,
+    code_version: &'a str,
+    producer: Option<&'a crate::producer::Producer>,
+    result_hash: &'a str,
+    experiment_artifact: Option<&'a ArtifactId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_signal: Option<&'a okx_research::graph_signal::GraphSignalSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_oos: Option<&'a super::contracts::GraphOosEvidence>,
+}
+
+#[derive(Serialize)]
+struct ReplayTradesPage<'a> {
+    view: &'static str,
+    metadata: ReplayMetadata<'a>,
+    assumptions: &'a [String],
+    job_id: &'a str,
+    artifact: &'a str,
+    summary: &'a replay::Summary,
+    rows: Vec<replay::Trade>,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReplayExportPage<'a> {
+    view: &'static str,
+    schema: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    leaf_id: &'a str,
+    expires_at_ms: Option<u64>,
+    integrity: ExportIntegrity,
+    dataset_hash: &'a str,
+    result_hash: &'a str,
+    economic_audit: Option<&'a okx_research::economic_audit::ReplayEconomicAudit>,
+    code_version: &'a str,
+    producer: Option<&'a crate::producer::Producer>,
+    experiment_artifact: Option<&'a ArtifactId>,
+    batch_summary: (),
+    read_data_via: &'static [&'static str],
+    side_effects: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_oos: Option<&'a super::contracts::GraphOosEvidence>,
+}
+
+struct ReplayProjection<'a> {
+    job_id: &'a str,
+    root: &'a str,
+    leaf: &'a str,
+    expires_at_ms: Option<u64>,
+    cursor: Option<&'a str>,
+    signed: Option<&'a cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    instrument: Option<u64>,
+    signing_key: &'a [u8],
+}
+
+impl ReplayProjection<'_> {
+    fn next(&self, offset: usize, total: usize, count: usize) -> Result<Option<String>, String> {
+        if offset + count >= total {
+            return Ok(None);
+        }
+        if count == 0 {
+            return Err("RESULT_PAGE_TRUNCATED".into());
+        }
+        cursor::Cursor::new(
+            self.job_id,
+            self.root,
+            self.leaf,
+            self.view,
+            offset + count,
+            self.instrument,
+        )
+        .encode(self.signing_key)
+        .map(Some)
+    }
+}
+
+/// A page is a bounded, typed slice of one immutable result. Verify the
+/// manifest layout and the exact size of every page that is actually read.
+fn read_page_window<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    refs: &[ArtifactId],
+    total: usize,
+    capacity: usize,
+    offset: usize,
+    limit: u16,
+    continuation: bool,
+) -> Result<Vec<T>, String> {
+    if continuation && offset >= total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+    }
+    if refs.len() != total.div_ceil(capacity) || limit == 0 {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    let mut output = Vec::new();
+    let mut position = offset;
+    while output.len() < limit as usize && position < total {
+        let index = position / capacity;
+        let id = refs.get(index).ok_or("RESULT_PAGE_MISSING")?;
+        let rows: Vec<T> = read_bounded_evidence(store, id)?;
+        let expected = (total - index * capacity).min(capacity);
+        if rows.len() != expected {
+            return Err("RESULT_PAGE_TRUNCATED".into());
+        }
+        let within = position % capacity;
+        let take = (limit as usize - output.len()).min(rows.len() - within);
+        output.extend(rows.into_iter().skip(within).take(take));
+        position += take;
+    }
+    Ok(output)
+}
+
+fn trim_result_rows<T: Serialize>(rows: &mut Vec<T>) -> Result<(), String> {
+    while rows.len() > 1 && serde_json::to_vec(rows).map_err(|e| e.to_string())?.len() > 6500 {
+        rows.pop();
+    }
+    if rows.len() == 1 && serde_json::to_vec(rows).map_err(|e| e.to_string())?.len() > 6500 {
+        return Err("RESULT_ROW_TOO_LARGE".into());
+    }
+    Ok(())
+}
+
+fn project_replay(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+    projection: ReplayProjection<'_>,
+) -> Result<Value, String> {
+    if replay.summary.trades != replay.total_trades {
+        return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
+    }
+    let metadata = ReplayMetadata {
+        job_id: projection.job_id,
+        artifact: projection.root,
+        expires_at_ms: projection.expires_at_ms,
+        summary: &replay.summary,
+        economic_audit: replay.economic_audit.as_ref(),
+        grid: replay.grid.as_ref().map(|grid| ReplayGridMetadata {
+            selected: &grid.selected,
+            train: &grid.train,
+            test: &replay.summary,
+            split_index: grid.split_index,
+            train_dataset_hash: &grid.train_dataset_hash,
+            train_range: &grid.train_range,
+            test_range: &grid.test_range,
+            warmup_bars: grid.warmup_bars,
+            seed: grid.seed,
+            strategy_id: &grid.strategy_id,
+            selection_warning: &grid.selection_warning,
+        }),
+        dataset_hash: &replay.dataset_hash,
+        code_version: &replay.code_version,
+        producer: replay.producer.as_ref(),
+        result_hash: &replay.hash,
+        experiment_artifact: replay.experiment_artifact.as_ref(),
+        graph_signal: replay.graph_signal.as_ref(),
+        graph_oos: replay.graph_oos.as_ref(),
+    };
+    let offset = projection.signed.map_or(0, |token| token.offset);
+    let continuation = projection.signed.is_some();
+    match projection.view {
+        ResearchResultView::Summary => {
+            if projection.cursor.is_some() {
+                return Err("INVALID_CURSOR".into());
+            }
+            serialize_result_page(ResultPage {
+                view: "summary",
+                metadata,
+                rows: Vec::<()>::new(),
+                total_rows: 0,
+                returned_rows: 0,
+                next_cursor: None,
+            })
+        }
+        ResearchResultView::Trades => {
+            let mut rows: Vec<replay::Trade> = read_page_window(
+                store,
+                &replay.trade_pages,
+                replay.total_trades,
+                50,
+                offset,
+                projection.limit,
+                continuation,
+            )?;
+            trim_result_rows(&mut rows)?;
+            let next_cursor = projection.next(offset, replay.total_trades, rows.len())?;
+            serialize_result_page(ReplayTradesPage {
+                view: "trades",
+                metadata,
+                assumptions: &replay.summary.assumptions,
+                job_id: projection.job_id,
+                artifact: projection.root,
+                summary: &replay.summary,
+                total_rows: replay.total_trades,
+                returned_rows: rows.len(),
+                rows,
+                next_cursor,
+            })
+        }
+        ResearchResultView::Equity => {
+            let mut rows: Vec<(u64, f64)> = read_page_window(
+                store,
+                &replay.equity_curve_pages,
+                replay.total_equity_points,
+                4096,
+                offset,
+                projection.limit,
+                continuation,
+            )?;
+            trim_result_rows(&mut rows)?;
+            let next_cursor = projection.next(offset, replay.total_equity_points, rows.len())?;
+            serialize_result_page(ResultPage {
+                view: "equity",
+                metadata,
+                total_rows: replay.total_equity_points,
+                returned_rows: rows.len(),
+                rows,
+                next_cursor,
+            })
+        }
+        ResearchResultView::Variants => {
+            let variants = &replay.grid.as_ref().ok_or("VARIANTS_UNAVAILABLE")?.variants;
+            if continuation && offset >= variants.len() {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            let mut rows = variants
+                .iter()
+                .skip(offset)
+                .take(projection.limit as usize)
+                .collect::<Vec<_>>();
+            trim_result_rows(&mut rows)?;
+            let next_cursor = projection.next(offset, variants.len(), rows.len())?;
+            serialize_result_page(ResultPage {
+                view: "variants",
+                metadata,
+                total_rows: variants.len(),
+                returned_rows: rows.len(),
+                rows,
+                next_cursor,
+            })
+        }
+        ResearchResultView::Export => {
+            if continuation {
+                return Err("INVALID_CURSOR".into());
+            }
+            serialize_result_page(ReplayExportPage {
+                view: "export",
+                schema: "okx.research.export/448.1",
+                job_id: projection.job_id,
+                result_id: projection.root,
+                leaf_id: projection.leaf,
+                expires_at_ms: projection.expires_at_ms,
+                integrity: verify_native_replay(store, replay)?,
+                dataset_hash: &replay.dataset_hash,
+                result_hash: &replay.hash,
+                economic_audit: replay.economic_audit.as_ref(),
+                code_version: &replay.code_version,
+                producer: replay.producer.as_ref(),
+                experiment_artifact: replay.experiment_artifact.as_ref(),
+                batch_summary: (),
+                read_data_via: &["trades", "equity"],
+                side_effects: "none",
+                graph_oos: replay.graph_oos.as_ref(),
+            })
+        }
+    }
 }
 
 fn serialize_result_page(payload: impl Serialize) -> Result<Value, String> {
@@ -244,6 +799,7 @@ fn artifact_read_error(error: okx_research::ResearchError) -> String {
     match error {
         okx_research::ResearchError::ArtifactIdentityMismatch
         | okx_research::ResearchError::InvalidArtifactId
+        | okx_research::ResearchError::StorageUnsafeEntry
         | okx_research::ResearchError::Serialization(_) => "ARTIFACT_CORRUPT".into(),
         okx_research::ResearchError::Io(ref source)
             if source.kind() == std::io::ErrorKind::NotFound =>
@@ -258,73 +814,306 @@ fn artifact_read_error(error: okx_research::ResearchError) -> String {
 // to any larger semantic replay. Bound each verified JSON allocation before
 // parsing; the full immutable SHA digest is still checked by the store.
 const MAX_EXPORT_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
-fn read_bounded_export_manifest(
+pub(super) fn read_bounded_evidence<T: DeserializeOwned>(
     store: &ResearchArtifactStore,
-    artifact: &str,
-) -> Result<Value, String> {
-    let hex = artifact
-        .strip_prefix("sha256:")
-        .filter(|hex| {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        })
-        .ok_or("ARTIFACT_CORRUPT")?;
-    let path = store.evidence_dir().join(format!("{hex}.json"));
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| "ARTIFACT_CORRUPT")?;
-    if !metadata.file_type().is_file() {
-        return Err("ARTIFACT_CORRUPT".into());
-    }
-    if metadata.len() > MAX_EXPORT_MANIFEST_BYTES {
-        return Err("RESULT_MANIFEST_TOO_LARGE".into());
-    }
-    let bytes = store.read_evidence(artifact).map_err(artifact_read_error)?;
-    if bytes.len() as u64 > MAX_EXPORT_MANIFEST_BYTES {
-        return Err("RESULT_MANIFEST_TOO_LARGE".into());
-    }
+    artifact: &ArtifactId,
+) -> Result<T, String> {
+    let bytes = bounded_evidence_bytes(store, artifact)?;
     serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
 }
 
-/// The replay's memory requirement is determined by the verified immutable
-/// result kind, not by repeated speculative catalog/SHA probes. A wrapper
-/// may name a separate leaf; conservatively use the larger requirement from
-/// either manifest so an indirect heavy replay cannot bypass admission.
+fn bounded_evidence_bytes(
+    store: &ResearchArtifactStore,
+    artifact: &ArtifactId,
+) -> Result<Vec<u8>, String> {
+    store
+        .read_evidence_bounded(artifact, MAX_EXPORT_MANIFEST_BYTES)
+        .map_err(|error| match error {
+            okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
+            other => artifact_read_error(other),
+        })
+}
+
+// Inspect only routing fields. Large rows, graphs and pages are skipped by
+// serde, not allocated as a second generic JSON document.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+struct ResultHeader {
+    #[serde(default, deserialize_with = "present")]
+    kind: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    schema: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    result_artifact: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    trade_pages: Option<serde::de::IgnoredAny>,
+    #[serde(default, deserialize_with = "present")]
+    row_pages: Option<serde::de::IgnoredAny>,
+    #[serde(default, deserialize_with = "present")]
+    instruments: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    total_rows: Option<Value>,
+}
+
+/// Closed owner result routes. Unknown tags must never fall through to
+/// replay, even when a foreign manifest also declares trade or row pages.
+/// Specialized projectors retain their own versioned schema validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResultKind {
-    Other,
+    Replay,
+    Wrapper,
+    Market,
+    MarketPages,
+    PinnedDataset,
+    GraphGrid,
+    GraphGridCostStress,
+    GraphGridOosCostStress,
+    GraphGridOosTemporalAttribution,
+    GraphGridOosMultiPeriodRobustness,
+    GraphGridAnchorTransfer,
+    JointSeries,
+    JointGraph,
     PortfolioBacktest,
     JointGatePortfolioBacktest,
     PortfolioValidation,
     PortfolioAnchorTransfer,
+    PairReturnResidual,
+    PairReturnWalkForward,
+    PairReturnSensitivity,
+    PairReturnLaggedOls,
+    Batch,
 }
 
 impl ResultKind {
-    pub(super) fn from_manifest(manifest: &Value) -> Self {
-        match manifest["kind"].as_str() {
-            Some("portfolio_backtest") => Self::PortfolioBacktest,
-            Some("joint_gate_portfolio_backtest") => Self::JointGatePortfolioBacktest,
-            Some("portfolio_validation") => Self::PortfolioValidation,
-            Some("portfolio_anchor_transfer") => Self::PortfolioAnchorTransfer,
-            _ => Self::Other,
+    #[cfg(test)]
+    fn from_manifest(manifest: &Value) -> Result<Self, String> {
+        if !manifest.is_object() {
+            return Err("RESULT_MANIFEST_INVALID".into());
         }
+        let header: ResultHeader =
+            serde_json::from_value(manifest.clone()).map_err(|_| "RESULT_MANIFEST_INVALID")?;
+        Self::from_header(&header)
     }
 
-    pub(super) fn export_mib(self) -> u32 {
+    fn from_header(header: &ResultHeader) -> Result<Self, String> {
+        let kind = match header.kind.as_ref() {
+            Some(Value::String(kind)) => match kind.as_str() {
+                "research_wrapper" => Self::Wrapper,
+                "market" => Self::Market,
+                "market_pages" => Self::MarketPages,
+                "pinned_dataset" => Self::PinnedDataset,
+                "graph_grid" => Self::GraphGrid,
+                "graph_grid_cost_stress" => Self::GraphGridCostStress,
+                "graph_grid_oos_cost_stress" => Self::GraphGridOosCostStress,
+                "graph_grid_oos_temporal_attribution" => Self::GraphGridOosTemporalAttribution,
+                "graph_grid_oos_multi_period_robustness" => Self::GraphGridOosMultiPeriodRobustness,
+                "graph_grid_anchor_transfer" => Self::GraphGridAnchorTransfer,
+                "joint_series" => Self::JointSeries,
+                "joint_graph" => Self::JointGraph,
+                "portfolio_backtest" => Self::PortfolioBacktest,
+                "joint_gate_portfolio_backtest" => Self::JointGatePortfolioBacktest,
+                "portfolio_validation" => Self::PortfolioValidation,
+                "portfolio_anchor_transfer" => Self::PortfolioAnchorTransfer,
+                "pair_return_residual" => Self::PairReturnResidual,
+                "pair_return_walk_forward" => Self::PairReturnWalkForward,
+                "pair_return_sensitivity" => Self::PairReturnSensitivity,
+                "pair_return_lagged_ols" => Self::PairReturnLaggedOls,
+                "research_batch" => Self::Batch,
+                _ => return Err("RESULT_KIND_UNSUPPORTED".into()),
+            },
+            Some(_) => return Err("RESULT_KIND_UNSUPPORTED".into()),
+            None if header.result_artifact.as_ref().is_some() => Self::Wrapper,
+            None if header.trade_pages.as_ref().is_some() => Self::Replay,
+            None => return Err("RESULT_MANIFEST_INVALID".into()),
+        };
+        // A wrapper is only a single immutable reference, never an
+        // alternative route for a tagged result or a replay with pages.
+        if matches!(kind, Self::Wrapper | Self::Market) {
+            if header.trade_pages.as_ref().is_some()
+                || header.row_pages.as_ref().is_some()
+                || header.instruments.as_ref().is_some()
+                || header
+                    .result_artifact
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_none()
+            {
+                return Err("RESULT_MANIFEST_INVALID".into());
+            }
+        } else if header.result_artifact.as_ref().is_some() {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::Replay
+            && (header.row_pages.as_ref().is_some() || header.instruments.as_ref().is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::MarketPages
+            && (header.row_pages.is_none()
+                || header.total_rows.as_ref().and_then(Value::as_u64).is_none()
+                || header.trade_pages.as_ref().is_some()
+                || header.instruments.as_ref().is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        if kind == Self::Batch
+            && (header.schema.as_ref().and_then(Value::as_str) != Some("okx.research.batch/518.1")
+                || header.instruments.is_none()
+                || header.trade_pages.as_ref().is_some())
+        {
+            return Err("RESULT_MANIFEST_INVALID".into());
+        }
+        Ok(kind)
+    }
+
+    fn export_mib(self) -> u32 {
         match self {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
-            Self::Other | Self::PortfolioBacktest | Self::JointGatePortfolioBacktest => 256,
+            _ => 256,
         }
     }
+}
 
-    fn larger(self, other: Self) -> Self {
-        if other.export_mib() > self.export_mib() || (self == Self::Other && other != Self::Other) {
-            other
-        } else {
-            self
+pub(super) enum ResultBody {
+    Replay(Box<ReplayManifest>),
+    Batch(Box<BatchManifest>),
+    GraphGrid(Box<GraphGridManifest>),
+    Link {
+        kind: ResultKind,
+        target: ArtifactId,
+    },
+    Specialized {
+        kind: ResultKind,
+        value: Value,
+    },
+}
+
+impl ResultBody {
+    fn kind(&self) -> ResultKind {
+        match self {
+            Self::Replay(_) => ResultKind::Replay,
+            Self::Batch(_) => ResultKind::Batch,
+            Self::GraphGrid(_) => ResultKind::GraphGrid,
+            Self::Link { kind, .. } | Self::Specialized { kind, .. } => *kind,
         }
     }
+}
+
+pub(super) fn read_result_document(
+    store: &ResearchArtifactStore,
+    artifact: &str,
+) -> Result<ResultBody, String> {
+    let id = ArtifactId::try_from(artifact).map_err(artifact_read_error)?;
+    let bytes = bounded_evidence_bytes(store, &id)?;
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    let header: ResultHeader = serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT")?;
+    let kind = ResultKind::from_header(&header)?;
+    match kind {
+        ResultKind::Replay => {
+            let replay = serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
+            Ok(ResultBody::Replay(Box::new(replay)))
+        }
+        ResultKind::Batch => {
+            let batch: BatchManifest =
+                serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
+            batch.validate()?;
+            Ok(ResultBody::Batch(Box::new(batch)))
+        }
+        ResultKind::GraphGrid => {
+            let grid: GraphGridManifest =
+                serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
+            grid.validate()?;
+            Ok(ResultBody::GraphGrid(Box::new(grid)))
+        }
+        ResultKind::Wrapper | ResultKind::Market => {
+            let target = header
+                .result_artifact
+                .as_ref()
+                .and_then(Value::as_str)
+                .ok_or("RESULT_MANIFEST_INVALID")?;
+            Ok(ResultBody::Link {
+                kind,
+                target: ArtifactId::try_from(target).map_err(artifact_read_error)?,
+            })
+        }
+        _ => {
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT")?;
+            if kind == ResultKind::MarketPages && !value["row_pages"].is_array() {
+                return Err("RESULT_MANIFEST_INVALID".into());
+            }
+            Ok(ResultBody::Specialized { kind, value })
+        }
+    }
+}
+
+/// One bounded root resolution for both ordinary reads and Export admission.
+/// Do not chase arbitrary links, nested wrappers or self-references.
+fn read_result_root(
+    store: &ResearchArtifactStore,
+    root_id: &str,
+) -> Result<(String, ResultBody), String> {
+    let root = read_result_document(store, root_id)?;
+    let ResultBody::Link { kind, target } = root else {
+        return Ok((root_id.to_owned(), root));
+    };
+    if target.as_str() == root_id {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    let leaf = read_result_document(store, target.as_str())?;
+    let leaf_kind = leaf.kind();
+    if matches!(leaf_kind, ResultKind::Wrapper | ResultKind::Market)
+        || (kind == ResultKind::Market && leaf_kind != ResultKind::MarketPages)
+        || (kind == ResultKind::Wrapper && leaf_kind == ResultKind::MarketPages)
+    {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    }
+    Ok((target.as_str().to_owned(), leaf))
+}
+
+pub(super) fn read_batch_leaf(
+    store: &ResearchArtifactStore,
+    batch: &BatchManifest,
+    index: u64,
+) -> Result<(String, Box<ReplayManifest>), String> {
+    let id = batch_artifact(batch, index)?;
+    let ResultBody::Replay(replay) = read_result_document(store, id.as_str())? else {
+        return Err("RESULT_MANIFEST_INVALID".into());
+    };
+    let completed = batch
+        .instruments
+        .iter()
+        .find(|row| row.index() as u64 == index)
+        .and_then(BatchInstrument::completed)
+        .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
+    if replay.summary != completed.summary
+        || replay.economic_audit.as_ref() != Some(&completed.economic_audit)
+        || replay.dataset_hash != completed.dataset_hash
+        || replay.grid != completed.grid
+    {
+        return Err("BATCH_LEAF_CONTENT_MISMATCH".into());
+    }
+    Ok((id.as_str().to_owned(), replay))
+}
+
+fn batch_artifact(batch: &BatchManifest, index: u64) -> Result<&ArtifactId, String> {
+    batch
+        .instruments
+        .iter()
+        .find(|row| row.index() as u64 == index)
+        .ok_or("INVALID_CURSOR")?
+        .completed()
+        .map(|row| &row.artifact)
+        .ok_or_else(|| "INSTRUMENT_RESULT_UNAVAILABLE".into())
 }
 
 /// One SQL job row, immutable root identity and its (optional) verified leaf.
@@ -334,87 +1123,97 @@ pub(super) struct PreparedResult {
     pub(super) job: jobs::Job,
     pub(super) root_id: String,
     pub(super) leaf_id: String,
-    pub(super) value: Value,
-    selected_instrument: Option<(u64, String, Value)>,
-    pub(super) kind: ResultKind,
+    body: ResultBody,
+    selected_instrument: Option<(u64, String, Box<ReplayManifest>)>,
+    pub(super) export_mib: u32,
+}
+
+#[cfg(test)]
+impl PreparedResult {
+    pub(super) fn specialist_value(&self) -> Option<&Value> {
+        match &self.body {
+            ResultBody::Specialized { value, .. } => Some(value),
+            _ => None,
+        }
+    }
 }
 
 // GraphGrid stores exactly eight compact variant rows per artifact. Unlike
 // historical replay pages (capacity fifty), its offset and manifest shape
 // require a dedicated paginator. No grid result can fall through into the
 // ordinary trade-page or one-shot batch-summary presentation.
-const GRAPH_GRID_PAGE_CAPACITY: usize = 8;
-const GRAPH_GRID_MAX_VARIANTS: usize = 100;
 const GRAPH_GRID_MAX_RESPONSE_BYTES: usize = 10_240;
 
-fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), String> {
-    if !matches!(
-        manifest["schema"].as_str(),
-        Some("okx.research.graph-grid/v1" | "okx.research.graph-grid/v2")
-    ) || manifest["kind"] != "graph_grid"
-        || manifest["trading_authority"] != false
-    {
-        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
+/// A derived Research operation may read only a native Grid v2 manifest.
+/// Never accept an arbitrary specialist result or a wrapper as a grid.
+pub(super) fn read_graph_grid_manifest(
+    store: &ResearchArtifactStore,
+    artifact: &str,
+) -> Result<GraphGridManifest, String> {
+    let id = ArtifactId::try_from(artifact).map_err(artifact_read_error)?;
+    let manifest: GraphGridManifest = read_bounded_evidence(store, &id)?;
+    manifest.validate()?;
+    Ok(manifest)
+}
+
+/// Read each intersecting page exactly once. Validate every stored row in
+/// those pages, including rows outside the requested window.
+pub(super) fn graph_grid_rows(
+    store: &ResearchArtifactStore,
+    manifest: &GraphGridManifest,
+    offset: usize,
+    count: usize,
+) -> Result<Vec<super::contracts::GraphGridRow>, String> {
+    manifest.validate()?;
+    let total = manifest.total_rows;
+    let end = offset
+        .checked_add(count)
+        .filter(|end| *end <= total)
+        .ok_or("RESULT_CURSOR_OUT_OF_RANGE")?;
+    if count == 0 || offset >= total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
-    let total = manifest["total_rows"]
-        .as_u64()
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let pages = manifest["row_pages"]
-        .as_array()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let variants = manifest["variant_artifacts"]
-        .as_array()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    if total == 0
-        || total > GRAPH_GRID_MAX_VARIANTS
-        || variants.len() != total
-        || pages.len() != total.div_ceil(GRAPH_GRID_PAGE_CAPACITY)
-        || pages.iter().any(|page| page.as_str().is_none())
-        || variants.iter().any(|variant| variant.as_str().is_none())
-        || manifest["dataset_artifact"].as_str().is_none()
-        || manifest["experiment_artifact"].as_str().is_none()
-        || manifest["dataset_hash"].as_str().is_none()
-        || (manifest["schema"] == "okx.research.graph-grid/v2"
-            && manifest["selection_artifact"].as_str().is_none())
-        || (manifest["schema"] == "okx.research.graph-grid/v1"
-            && !manifest["selection_artifact"].is_null())
-    {
-        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
+    let mut result = Vec::with_capacity(count);
+    for page_index in offset / GRAPH_GRID_PAGE_CAPACITY..=(end - 1) / GRAPH_GRID_PAGE_CAPACITY {
+        let start = page_index * GRAPH_GRID_PAGE_CAPACITY;
+        let rows: Vec<super::contracts::GraphGridRow> =
+            read_bounded_evidence(store, &manifest.row_pages[page_index])?;
+        let expected = (total - start).min(GRAPH_GRID_PAGE_CAPACITY);
+        if rows.len() != expected {
+            return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
+        }
+        for (within, row) in rows.into_iter().enumerate() {
+            row.validate()?;
+            let index = start + within;
+            if manifest.variant_artifacts[index] != row.result_id
+                || manifest.dataset_hash != row.dataset_hash
+            {
+                return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+            }
+            if (offset..end).contains(&index) {
+                result.push(row);
+            }
+        }
     }
-    Ok((pages, variants, total))
+    Ok(result)
 }
 
 pub(super) fn graph_grid_row(
     store: &ResearchArtifactStore,
-    manifest: &Value,
+    manifest: &GraphGridManifest,
     index: usize,
-) -> Result<Value, String> {
-    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
-    if index >= total {
-        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
-    }
-    let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
-    let id = pages[page_index]
-        .as_str()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let rows: Vec<Value> = read_verified_result(store, id)?;
-    let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
-    if rows.len() != expected {
-        return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
-    }
-    let row = rows[index % GRAPH_GRID_PAGE_CAPACITY].clone();
-    if row["result_id"] != artifacts[index]
-        || row["dataset_hash"] != manifest["dataset_hash"]
-        || row["graph_hash"].as_str().is_none()
-        || row["variant_id"].as_str().is_none()
-        || row["holdout"]["summary"].is_null()
-        || row["holdout"]["range"].is_null()
-        || row["train"]["summary"].is_null()
-    {
-        return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
-    }
-    Ok(row)
+) -> Result<super::contracts::GraphGridRow, String> {
+    graph_grid_rows(store, manifest, index, 1)?
+        .pop()
+        .ok_or_else(|| "GRAPH_GRID_ROW_PAGE_INVALID".into())
+}
+
+#[derive(Serialize)]
+struct GraphGridProjectedRow {
+    #[serde(flatten)]
+    row: super::contracts::GraphGridRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oos_comparison: Option<Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -423,13 +1222,14 @@ fn graph_grid_page(
     job_id: &str,
     root: &str,
     expires_at_ms: Option<u64>,
-    manifest: &Value,
+    manifest: &GraphGridManifest,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
-    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
+    manifest.validate()?;
+    let total = manifest.total_rows;
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
@@ -440,17 +1240,8 @@ fn graph_grid_page(
         for index in 0..total {
             graph_grid_lineage::verify_graph_grid_variant_lineage(store, manifest, index)?;
         }
-        let selection_verified = manifest["schema"] == "okx.research.graph-grid/v2";
-        let train_selection_semantic_reexecution = if selection_verified {
-            // A bounded, fresh replay of the *common train window*, separate
-            // from the fast structural proof required by Decision/v3.
-            // Descriptive holdout ledgers are NOT semantically reexecuted.
-            super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?
-        } else {
-            super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(
-                "TRAIN_SELECTION_REEXECUTION_NOT_APPLICABLE",
-            )
-        };
+        let train_selection_semantic_reexecution =
+            super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?;
         let (train_selection_semantic_reexecution_verified, train_selection_reason) =
             match train_selection_semantic_reexecution {
                 super::graph_grid_selection::TrainSelectionSemanticProof::Verified => {
@@ -477,17 +1268,17 @@ fn graph_grid_page(
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
             "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
-            "dataset_hash":manifest["dataset_hash"],
-            "dataset_artifact":manifest["dataset_artifact"],
-            "experiment_artifact":manifest["experiment_artifact"],
-            "selection_artifact":manifest["selection_artifact"],
+            "dataset_hash":manifest.dataset_hash,
+            "dataset_artifact":manifest.dataset_artifact,
+            "experiment_artifact":manifest.experiment_artifact,
+            "selection_artifact":manifest.selection_artifact,
             "total_rows":total,
             "integrity":{
                 "quality":"partial","checksums_verified":true,
                 "row_references_verified":true,
                 "referenced_replay_roots_verified":true,
                 "variant_lineage_verified":true,
-                "train_selection_lineage_verified":selection_verified,
+                "train_selection_lineage_verified":true,
                 "source_manifest_verified":true,
                 "train_selection_semantic_reexecution_verified":train_selection_semantic_reexecution_verified,
                 "train_selection_semantic_reexecution_reason_code":train_selection_reason,
@@ -497,9 +1288,9 @@ fn graph_grid_page(
                 "semantic_reexecution_variants_verified":grid_variants_reexecuted,
                 "reason_code":grid_reexecution_reason,
                 "historical_publication_verified":false,
-                "page_refs_sha256":okx_research::canonical_sha256(&pages)
+                "page_refs_sha256":okx_research::canonical_sha256(&manifest.row_pages)
                     .map_err(|e|e.to_string())?,
-                "variant_refs_sha256":okx_research::canonical_sha256(&artifacts)
+                "variant_refs_sha256":okx_research::canonical_sha256(&manifest.variant_artifacts)
                     .map_err(|e|e.to_string())?
             },
             "read_data_via":["summary","variants"],
@@ -520,9 +1311,7 @@ fn graph_grid_page(
     // Verify the common train ranking once per page (not once per row), so a
     // 100-candidate grid remains bounded and the source-free view has O(N)
     // immutable metadata reads per request rather than O(N^2).
-    let selection_report = if matches!(view, ResearchResultView::Variants)
-        && manifest["schema"] == "okx.research.graph-grid/v2"
-    {
+    let selection_report = if matches!(view, ResearchResultView::Variants) {
         Some(super::graph_grid_selection::verify_grid_train_selection(
             store, manifest,
         )?)
@@ -532,28 +1321,37 @@ fn graph_grid_page(
     // A page contains at most eight rows; overlong rows shrink the response
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
-    for index in offset..(offset + usize::from(limit).min(8)).min(total) {
-        let mut row = graph_grid_row(store, manifest, index)?;
+    let count = usize::from(limit)
+        .min(GRAPH_GRID_PAGE_CAPACITY)
+        .min(total - offset);
+    for (within, row) in graph_grid_rows(store, manifest, offset, count)?
+        .into_iter()
+        .enumerate()
+    {
+        let index = offset + within;
         // A descriptive comparison of already recorded, SHA-bound scores.
         // The common train score is from the train-only selection report, not
         // the variant-specific warmup window in row.train.summary. No result
         // artifact is rewritten and no heavy replay runs on this paged route.
-        if let Some(report) = &selection_report {
-            let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
-                store, manifest, index, &row, report,
-            )?;
-            row.as_object_mut()
-                .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?
-                .insert("oos_comparison".into(), comparison);
-        }
-        rows.push(row);
+        let comparison = selection_report
+            .as_ref()
+            .map(|report| {
+                super::graph_grid_oos_diagnostics::describe_grid_row(
+                    store, manifest, index, &row, report,
+                )
+            })
+            .transpose()?;
+        rows.push(GraphGridProjectedRow {
+            row,
+            oos_comparison: comparison,
+        });
     }
     let metadata = json!({
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
-        "summary":manifest["summary"],"dataset_hash":manifest["dataset_hash"],
-        "experiment_artifact":manifest["experiment_artifact"],
-        "selection":manifest["summary"]["selection"],
-        "selection_artifact":manifest["selection_artifact"],
+        "summary":manifest.summary,"dataset_hash":manifest.dataset_hash,
+        "experiment_artifact":manifest.experiment_artifact,
+        "selection":manifest.summary.selection,
+        "selection_artifact":manifest.selection_artifact,
         "semantic_reexecution_verified":false,"trading_authority":false
     });
     while rows.len() > 1
@@ -602,7 +1400,7 @@ fn verify_export_pages(
     refs_key: &str,
     count_key: &str,
     capacity: usize,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<PageProof>, String> {
     let Some(ids) = manifest.get(refs_key) else {
         return Ok(None);
     };
@@ -611,13 +1409,14 @@ fn verify_export_pages(
         .get(count_key)
         .and_then(Value::as_u64)
         .ok_or("EXPORT_MANIFEST_INVALID")?;
-    if pages.len() as u64 > declared.div_ceil(capacity as u64) {
+    if pages.len() as u64 != declared.div_ceil(capacity as u64) {
         return Err("EXPORT_ROW_COUNT_MISMATCH".into());
     }
     let mut count = 0u64;
     for (index, reference) in pages.iter().enumerate() {
         let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
-        let rows: Vec<Value> = read_verified_result(store, id)?;
+        let id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
+        let rows: Vec<serde::de::IgnoredAny> = read_bounded_evidence(store, &id)?;
         if rows.is_empty()
             || rows.len() > capacity
             || (index + 1 < pages.len() && rows.len() != capacity)
@@ -634,57 +1433,99 @@ fn verify_export_pages(
     if count != declared {
         return Err("EXPORT_ROW_COUNT_MISMATCH".into());
     }
-    Ok(Some(json!({
-        "rows":count,
-        "pages":pages.len(),
-        "page_refs_sha256":okx_research::canonical_sha256(ids).map_err(|e| e.to_string())?
-    })))
+    Ok(Some(PageProof {
+        rows: count,
+        pages: pages.len(),
+        page_refs_sha256: okx_research::canonical_sha256(ids).map_err(|e| e.to_string())?,
+    }))
+}
+
+/// Semantic replay has already read and compared every typed output page.
+/// For a budget-skipped replay, stream the same typed pages without retaining
+/// rows. No separate untyped page pass follows a successful replay.
+fn replay_page_proof<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    refs: &[ArtifactId],
+    expected: usize,
+    capacity: usize,
+    reexecution_verified: bool,
+) -> Result<PageProof, String> {
+    if refs.len() != expected.div_ceil(capacity) {
+        return Err("EXPORT_ROW_COUNT_MISMATCH".into());
+    }
+    if !reexecution_verified {
+        let mut count = 0usize;
+        for id in refs {
+            let rows: Vec<T> = read_bounded_evidence(store, id)?;
+            let remaining = expected.saturating_sub(count);
+            if rows.len() != remaining.min(capacity) || rows.is_empty() {
+                return Err("EXPORT_PAGE_SIZE_INVALID".into());
+            }
+            count += rows.len();
+        }
+        if count != expected {
+            return Err("EXPORT_ROW_COUNT_MISMATCH".into());
+        }
+    }
+    Ok(PageProof {
+        rows: expected as u64,
+        pages: refs.len(),
+        page_refs_sha256: okx_research::canonical_sha256(&refs).map_err(|e| e.to_string())?,
+    })
 }
 
 /// The catalog, not the result producer, says whether an authored recipe is
 /// mandatory. A new valid SHA alone cannot silently downgrade a named job
 /// into a legacy flat experiment or substitute an equivalent named recipe.
+pub(super) fn require_grid_lineage(
+    store: &ResearchArtifactStore,
+    job: &jobs::Job,
+    root: &GraphGridManifest,
+) -> Result<(), String> {
+    let Some(lineage) = &job.named_lineage else {
+        return Ok(());
+    };
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    if lineage.kind != jobs::NamedHistoricalKind::GraphGrid {
+        return Err(missing());
+    }
+    let input: super::contracts::GraphGridInputs =
+        read_bounded_evidence(store, &root.experiment_artifact)?;
+    lineage.verify(input.named_grid_recipe.as_ref().ok_or_else(missing)?)
+}
+
 pub(super) fn require_named_lineage(
     store: &ResearchArtifactStore,
     job: &jobs::Job,
     root: &Value,
 ) -> Result<(), String> {
+    use super::contracts::{ExperimentInputs, GraphGridInputs};
     use jobs::NamedHistoricalKind as Kind;
-    use okx_research_protocol::named_historical::{
-        PinnedNamedGraphBacktestSpec, PinnedNamedGraphGridSpec, PinnedNamedPortfolioSpec,
-    };
+    use okx_research_protocol::named_historical::PinnedNamedPortfolioSpec;
     let Some(lineage) = &job.named_lineage else {
         return Ok(());
     };
     let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
     match lineage.kind {
         Kind::GraphBacktest | Kind::GraphGrid => {
-            let input: Value = read_verified_result(
-                store,
-                root["experiment_artifact"].as_str().ok_or_else(missing)?,
-            )?;
+            let id = root["experiment_artifact"].as_str().ok_or_else(missing)?;
+            let id = ArtifactId::try_from(id).map_err(|_| missing())?;
             if lineage.kind == Kind::GraphGrid {
-                if root["kind"] != "graph_grid"
-                    || input["schema"] != "okx.research.graph-grid-input/v2"
-                {
+                if root["kind"] != "graph_grid" {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphGridSpec =
-                    serde_json::from_value(input["named_grid_recipe"].clone())
-                        .map_err(|_| missing())?;
-                lineage.verify(&recipe)
+                let input: GraphGridInputs = read_bounded_evidence(store, &id)?;
+                lineage.verify(input.named_grid_recipe.as_ref().ok_or_else(missing)?)
             } else {
-                if !root["graph_oos"].is_object()
-                    || input["schema"] != "okx.research.experiment-inputs/v1"
-                    || input["named_graph_evidence"]["schema"]
-                        != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA
-                {
+                if !root["graph_oos"].is_object() {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphBacktestSpec =
-                    serde_json::from_value(input["named_graph_evidence"]["request"].clone())
-                        .map_err(|_| missing())?;
-                lineage.verify(&recipe)
+                let input: ExperimentInputs = read_bounded_evidence(store, &id)?;
+                let evidence = input.named_graph_evidence.as_ref().ok_or_else(missing)?;
+                if evidence.schema != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA {
+                    return Err(missing());
+                }
+                lineage.verify(&evidence.request)
             }
         }
         Kind::PortfolioBacktest => {
@@ -702,70 +1543,32 @@ pub(super) fn require_named_lineage(
     }
 }
 
+#[cfg(test)]
 pub(super) fn verify_export_manifest(
     store: &ResearchArtifactStore,
     manifest: &Value,
 ) -> Result<Value, String> {
-    let (experiment, replay_inputs) = match manifest
+    serialize_result_page(verify_export_integrity(store, manifest)?)
+}
+
+pub(super) fn verify_export_integrity(
+    store: &ResearchArtifactStore,
+    manifest: &Value,
+) -> Result<ExportIntegrity, String> {
+    if manifest
         .get("experiment_artifact")
-        .filter(|value| !value.is_null())
+        .is_some_and(|value| !value.is_null())
     {
-        Some(reference) => {
-            let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
-            let inputs: Value = read_verified_result(store, id)?;
-            if inputs["schema"] != "okx.research.experiment-inputs/v1"
-                || inputs["dataset_artifact"].as_str().is_none()
-                || inputs["dataset_artifact"] != manifest["dataset_artifact"]
-                || inputs["code_version"].as_str().is_none()
-                || inputs["code_version"] != manifest["code_version"]
-            {
-                return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-            }
-            let basis = &inputs["economic_basis"];
-            let reference_id = basis["reference_capture_artifact"].as_str();
-            if basis["product"] == "linear_swap" && reference_id.is_none() {
-                return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-            }
-            if let Some(reference_id) = reference_id {
-                let captured: Value = read_verified_result(store, reference_id)?;
-                if captured["schema"] != "okx.research.reference-capture/v1"
-                    || captured["instrument"] != inputs["instrument"]
-                    || captured["reference_generation"] != basis["reference_generation"]
-                    || captured["acquired_at_ms"] != basis["reference_acquired_at_ms"]
-                    || captured["contract_value_currency"] != basis["source_ct_val_ccy"]
-                    || captured["contract_type"] != basis["source_ct_type"]
-                    || captured["settle_currency"] != basis["source_settle_currency"]
-                    || captured["contract_value"] != basis["source_ct_val"]
-                {
-                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-                }
-                let raw: Vec<u8> = serde_json::from_value(captured["raw_body"].clone())
-                    .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
-                let recomputed =
-                    okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &raw))
-                        .map_err(|error| error.to_string())?;
-                if basis["reference_capture_hash"] != recomputed {
-                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-                }
-            }
-            // Rebuild the event-to-bar projection from the captured source,
-            // then compare it to every replay input bar as it is streamed and
-            // hash-verified. A valid capture alone is not proof of attribution.
-            let (funding_capture, expected_funding) = verify_experiment_funding(store, &inputs)?;
-            let dataset =
-                verify_experiment_dataset(store, &inputs, manifest, expected_funding.as_deref())?;
-            (
-                Some(
-                    json!({"artifact":id,"checksum_verified":true,"references_match":true,
-                "reference_capture_verified":reference_id.is_some(),
-                "funding_replay_attribution_verified":expected_funding.is_some(),
-                "dataset":dataset,"funding_capture":funding_capture}),
-                ),
-                Some(inputs),
-            )
-        }
-        None => (None, None),
-    };
+        // This entry point is used by existing Decision evidence projection.
+        // Result readback passes the already decoded native manifest directly.
+        let id = manifest["experiment_artifact"]
+            .as_str()
+            .ok_or("EXPORT_MANIFEST_INVALID")?;
+        ArtifactId::try_from(id).map_err(artifact_read_error)?;
+        let replay: ReplayManifest =
+            serde_json::from_value(manifest.clone()).map_err(|_| "EXPORT_REEXECUTION_MISMATCH")?;
+        return verify_native_replay(store, &replay);
+    }
     let trades = verify_export_pages(store, manifest, "trade_pages", "total_trades", 50)?;
     let rows = verify_export_pages(store, manifest, "row_pages", "total_rows", 50)?;
     let equity = verify_export_pages(
@@ -775,28 +1578,168 @@ pub(super) fn verify_export_manifest(
         "total_equity_points",
         4096,
     )?;
+    let reconciled = verify_replay_manifest_links(None, manifest, trades.is_some())?;
+    finish_export_integrity(
+        None,
+        result_reexecution::ReexecutionProof::missing_inputs(),
+        reconciled,
+        trades,
+        rows,
+        equity,
+    )
+}
+
+fn verify_native_replay(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+) -> Result<ExportIntegrity, String> {
+    let input = replay
+        .experiment_artifact
+        .as_ref()
+        .map(|id| read_bounded_evidence::<ExperimentInputs>(store, id))
+        .transpose()?;
+    verify_replay_with_input(store, replay, input.as_ref())
+}
+
+// The input is the typed decode of replay.experiment_artifact from the same
+// verified snapshot. Callers must never substitute an unrelated experiment.
+pub(super) fn verify_replay_with_input(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+    input: Option<&ExperimentInputs>,
+) -> Result<ExportIntegrity, String> {
+    if replay.total_trades != replay.summary.trades {
+        return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
+    }
+    let (experiment, reexecution, reconciled, trades, rows, equity) =
+        match (replay.experiment_artifact.as_ref(), input) {
+            (Some(experiment_id), Some(inputs)) => {
+                if replay.dataset_artifact != inputs.dataset_artifact
+                    || replay.code_version != inputs.code_version
+                {
+                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
+                }
+                let basis = &inputs.economic_basis;
+                let reference_id = basis.reference_capture_id();
+                if basis.product() == "linear_swap" && reference_id.is_none() {
+                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
+                }
+                if let Some(id) = reference_id {
+                    let captured: ReferenceCapture =
+                        serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
+                            .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                    basis.verify_reference_capture(&captured)?;
+                }
+                let (funding_capture, expected_funding) = verify_experiment_funding(store, inputs)?;
+                inputs
+                    .validate()
+                    .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                let graph = inputs.graph_spec.as_ref().map(|spec| &spec.graph);
+                if replay.graph_signal.as_ref() != graph
+                    || replay.graph_oos.as_ref().map(|oos| &oos.policy)
+                        != inputs.graph_oos_policy.as_ref()
+                    || replay.grid.is_some() != inputs.selection_policy.is_some()
+                {
+                    return Err("EXPORT_REPLAY_REFERENCE_MISMATCH".into());
+                }
+                if replay.total_trades != replay.summary.trades {
+                    return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
+                }
+                let plan = result_reexecution::plan(inputs, replay)?;
+                let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
+                let (dataset, bars, pinned) = verify_experiment_dataset(
+                    store,
+                    inputs,
+                    replay,
+                    expected_funding.as_deref(),
+                    collect,
+                )?;
+                let reexecution = match plan {
+                    result_reexecution::ReexecutionPlan::Skip(proof) => proof,
+                    result_reexecution::ReexecutionPlan::Run { work } => {
+                        result_reexecution::verify(
+                            store,
+                            inputs,
+                            replay,
+                            bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
+                            pinned.as_ref(),
+                            work,
+                        )?
+                    }
+                };
+                let trades = replay_page_proof::<okx_research::strategy_registry::Trade>(
+                    store,
+                    &replay.trade_pages,
+                    replay.total_trades,
+                    50,
+                    reexecution.verified(),
+                )?;
+                let equity = replay_page_proof::<(u64, f64)>(
+                    store,
+                    &replay.equity_curve_pages,
+                    replay.total_equity_points,
+                    4096,
+                    reexecution.verified(),
+                )?;
+                (
+                    Some(ExperimentProof {
+                        artifact: experiment_id.clone(),
+                        checksum_verified: true,
+                        references_match: true,
+                        reference_capture_verified: reference_id.is_some(),
+                        funding_replay_attribution_verified: expected_funding.is_some(),
+                        dataset,
+                        funding_capture,
+                    }),
+                    reexecution,
+                    true,
+                    Some(trades),
+                    None,
+                    Some(equity),
+                )
+            }
+            (None, None) => (
+                None,
+                result_reexecution::ReexecutionProof::missing_inputs(),
+                true,
+                Some(replay_page_proof::<replay::Trade>(
+                    store,
+                    &replay.trade_pages,
+                    replay.total_trades,
+                    50,
+                    false,
+                )?),
+                None,
+                Some(replay_page_proof::<(u64, f64)>(
+                    store,
+                    &replay.equity_curve_pages,
+                    replay.total_equity_points,
+                    4096,
+                    false,
+                )?),
+            ),
+            _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
+        };
+    finish_export_integrity(experiment, reexecution, reconciled, trades, rows, equity)
+}
+
+fn finish_export_integrity(
+    experiment: Option<ExperimentProof>,
+    reexecution: result_reexecution::ReexecutionProof,
+    summary_trades_reconciled: bool,
+    trades: Option<PageProof>,
+    rows: Option<PageProof>,
+    equity: Option<PageProof>,
+) -> Result<ExportIntegrity, String> {
     if trades.is_none() && rows.is_none() {
         return Err("EXPORT_MANIFEST_INVALID".into());
     }
-    let summary_trades_reconciled =
-        verify_replay_manifest_links(replay_inputs.as_ref(), manifest, trades.is_some())?;
-    let dataset_verified = experiment
+    let dataset_verified = experiment.as_ref().is_some_and(|e| e.dataset.verified());
+    let funding_verified = experiment
         .as_ref()
-        .is_some_and(|e| e["dataset"]["quality"] == "verified");
-    let funding_verified = experiment.as_ref().is_some_and(|e| {
-        matches!(
-            e["funding_capture"]["quality"].as_str(),
-            Some("verified" | "not_applicable")
-        )
-    });
-    let reexecution = if let Some(inputs) = &replay_inputs {
-        result_reexecution::verify(store, inputs, manifest)?
-    } else {
-        json!({"schema":"okx.research.immutable-reexecution/v1", "quality":"not_verified",
-            "reason_code":"LEGACY_EXPERIMENT_INPUTS_NOT_RETAINED"})
-    };
+        .is_some_and(|e| e.funding_capture.verified());
     let sources_verified = dataset_verified && funding_verified;
-    let reexecution_verified = reexecution["quality"] == "verified_reexecution";
+    let reexecution_verified = reexecution.verified();
     let complete = sources_verified && reexecution_verified && summary_trades_reconciled;
     let quality = if complete {
         ExportIntegrityQuality::Complete
@@ -810,66 +1753,48 @@ pub(super) fn verify_export_manifest(
     } else {
         ExportEvidenceScope::PartialSources
     };
-    Ok(json!({
-        "quality":quality,
-        "evidence_scope":scope,
-        "counts_verified":true,
-        "checksums_verified":true,"dataset_verified":dataset_verified,
-        "funding_capture_verified":funding_verified,
-        "sources_verified":sources_verified,
-        "summary_trades_reconciled":summary_trades_reconciled,
-        "semantic_reexecution_verified":reexecution_verified,
-        "trades":trades,"rows":rows,"equity":equity,"experiment":experiment,
-        "reexecution":reexecution
-    }))
+    Ok(ExportIntegrity {
+        quality,
+        evidence_scope: scope,
+        counts_verified: true,
+        checksums_verified: true,
+        dataset_verified,
+        funding_capture_verified: funding_verified,
+        sources_verified,
+        summary_trades_reconciled,
+        semantic_reexecution_verified: reexecution_verified,
+        trades,
+        rows,
+        equity,
+        experiment,
+        reexecution,
+    })
 }
 
 /// A replay's historical funding is a retrospective settlement input, not a
 /// publication-time-certified signal. Verify its normalized capture against
 /// the experiment while keeping availability and mark-price caveats explicit.
-type FundingVerification = Result<(Value, Option<Vec<Option<f64>>>), String>;
+type FundingVerification = Result<(FundingProof, Option<Vec<Option<f64>>>), String>;
 
-fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> FundingVerification {
-    let basis = &inputs["economic_basis"];
-    if !basis["funding_event_alignment"].is_object() {
-        return Ok((json!({"quality":"not_applicable"}), None));
-    }
-    let alignment = &basis["funding_event_alignment"];
-    let attribution_v1 =
-        alignment["allocation_schema"] == "okx.research.funding-bar-observation/v1";
-    if !alignment["allocation_schema"].is_null() && !attribution_v1 {
-        return Err("EXPERIMENT_FUNDING_MISMATCH".into());
-    }
-    let Some(id) = basis["funding_capture_artifact"].as_str() else {
-        if attribution_v1 {
-            return Err("EXPERIMENT_FUNDING_MISMATCH".into());
-        }
-        return Ok((
-            json!({"quality":"unverified_legacy",
-            "reason_code":"FUNDING_CAPTURE_NOT_RETAINED"}),
-            None,
-        ));
+fn verify_experiment_funding(
+    store: &ResearchArtifactStore,
+    inputs: &ExperimentInputs,
+) -> FundingVerification {
+    let Some((id, alignment)) = inputs.economic_basis.funding_evidence()? else {
+        return Ok((FundingProof::NotApplicable, None));
     };
-    let captured: Value = read_verified_result(store, id)?;
     let reason = "EXPERIMENT_FUNDING_MISMATCH";
-    let end = inputs["effective_range"]["end_ms"]
-        .as_u64()
-        .and_then(|value| value.checked_add(1))
-        .ok_or(reason)?;
-    let start = inputs["requested_range"]["start_ms"]
-        .as_u64()
-        .ok_or(reason)?;
-    if captured["schema"] != "okx.research.funding-event-capture/v1"
-        || captured["instrument"] != inputs["instrument"]
-        || captured["source"] != "okx/funding-rate-history"
-        || captured["rate_basis"] != "realized_settlement_rate"
-        || captured["start_ms"] != start
-        || captured["end_exclusive_ms"] != end
+    let captured: FundingCapture =
+        serde_json::from_slice(&bounded_evidence_bytes(store, id)?).map_err(|_| reason)?;
+    let end = inputs.effective_range.end_ms.checked_add(1).ok_or(reason)?;
+    let start = inputs.requested_range.start_ms;
+    if inputs.instrument != captured.instrument
+        || captured.start_ms != start
+        || captured.end_exclusive_ms != end
     {
         return Err(reason.into());
     }
-    let events: Vec<(u64, f64)> =
-        serde_json::from_value(captured["events"].clone()).map_err(|_| reason)?;
+    let events = captured.events;
     let mut previous = None;
     for &(time, rate) in &events {
         if time < start
@@ -883,53 +1808,24 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     }
     let hash = okx_research::canonical_sha256(&(
         "okx.research.realized-funding-events/v1",
-        inputs["instrument"].as_str().ok_or(reason)?,
+        &inputs.instrument,
         start,
         end,
         &events,
     ))
     .map_err(|error| error.to_string())?;
-    if captured["normalized_capture_hash"] != hash
-        || alignment["normalized_source_capture_hash"] != hash
-        || alignment["observed_events"] != events.len()
-    {
+    if captured.normalized_capture_hash != hash {
         return Err(reason.into());
     }
-    if !attribution_v1 {
-        // Older immutable experiments can prove event capture only, never
-        // claim to have passed the newer bar-by-bar attribution check.
-        return Ok((
-            json!({"artifact":id,"quality":"verified",
-            "observed_events":events.len(),"normalized_capture_hash":hash,
-            "replay_attribution_verified":false,
-            "publication_time_verified":false,"mark_price_verified":false}),
-            None,
-        ));
-    }
-    let bar_count = inputs["bar_count"].as_u64().ok_or(reason)?;
-    let bar_count = usize::try_from(bar_count).map_err(|_| reason)?;
-    let timeframe = inputs["timeframe_ms"].as_u64().ok_or(reason)?;
-    let first_bar = inputs["effective_range"]["start_ms"]
-        .as_u64()
-        .ok_or(reason)?;
-    let last_close = inputs["effective_range"]["end_ms"].as_u64().ok_or(reason)?;
+    let bar_count = inputs.bar_count;
+    let timeframe = inputs.timeframe_ms;
+    let first_bar = inputs.effective_range.start_ms;
+    let last_close = inputs.effective_range.end_ms;
     if bar_count == 0
         || bar_count > okx_research::economics::MAX_FUNDING_ALLOCATION_BARS
         || timeframe == 0
         || first_bar.checked_add((bar_count as u64).checked_mul(timeframe).ok_or(reason)?)
             != Some(last_close)
-        || alignment["join_semantics"]
-            != "funding_event_at_preceding_closed_bar_end_no_forward_fill"
-        || alignment["source"] != "okx/funding-rate-history"
-        || alignment["rate_basis"] != "realized_settlement_rate"
-        || alignment["valuation_price"] != "candle_close_proxy_not_venue_mark_price"
-        || alignment["absence_semantics"] != "no_observed_settlement_event_not_observed_zero_rate"
-        || alignment["arithmetic_projection"]
-            != "unobserved_settlement_contributes_zero_cashflow_not_zero_rate_evidence"
-        || !alignment["expected_events"].is_null()
-        || alignment["publication_time_verified"] != false
-        || alignment["mark_price_verified"] != false
-        || alignment["historical_cadence_verified"] != false
     {
         return Err(reason.into());
     }
@@ -939,106 +1835,147 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     let allocation =
         okx_research::economics::allocate_funding_at_bar_close(&bar_opens, timeframe, &events)
             .map_err(|_| reason)?;
-    if alignment["attributed_events"] != allocation.attributed_events
-        || alignment["pre_window_events_ignored"] != allocation.pre_window_events
-        || alignment["observed_zero_rate_events"] != allocation.observed_zero_rate_events
-        || alignment["bars_without_settlement"] != allocation.bars_without_settlement
-        || alignment["first_event_ms"] != json!(allocation.first_event_ms)
-        || alignment["last_event_ms"] != json!(allocation.last_event_ms)
-        || alignment["max_observed_event_gap_ms"] != json!(allocation.max_observed_gap_ms)
-        || alignment["max_allowed_gap_ms"] != okx_research::economics::MAX_FUNDING_EVENT_GAP_MS
-    {
+    if alignment != &FundingAlignment::from_allocation(&allocation, hash.clone()) {
         return Err(reason.into());
     }
     Ok((
-        json!({"artifact":id,"quality":"verified",
-        "observed_events":events.len(),"normalized_capture_hash":hash,
-        "replay_attribution_verified":true,
-        "attributed_events":allocation.attributed_events,
-        "observed_zero_rate_events":allocation.observed_zero_rate_events,
-        "bars_without_settlement":allocation.bars_without_settlement,
-        "publication_time_verified":false,"mark_price_verified":false}),
+        FundingProof::Verified {
+            artifact: id.clone(),
+            observed_events: events.len(),
+            normalized_capture_hash: hash,
+            replay_attribution_verified: true,
+            attributed_events: allocation.attributed_events,
+            observed_zero_rate_events: allocation.observed_zero_rate_events,
+            bars_without_settlement: allocation.bars_without_settlement,
+            publication_time_verified: false,
+            mark_price_verified: false,
+        },
         Some(allocation.observed_bar_rates),
     ))
 }
 
-/// Verify the exact input bars used by replay from the original immutable
-/// pages. Never materialize the entire dataset; the same 4096-row hashing
-/// implementation that computed ReplayResult.dataset_hash is used here.
-/// Older experiment formats stay readable but never claim verified inputs.
+/// Verify the current dataset contract and its exact original pages. Only
+/// a bounded admitted replay collects bars; larger proofs stream one page.
+type VerifiedDataset = (
+    DatasetProof,
+    Option<Vec<okx_research::strategy_registry::Bar>>,
+    Option<pinned_dataset::PinnedMetadata>,
+);
+
 fn verify_experiment_dataset(
     store: &ResearchArtifactStore,
-    inputs: &Value,
-    result: &Value,
+    inputs: &ExperimentInputs,
+    result: &ReplayManifest,
     expected_funding: Option<&[Option<f64>]>,
-) -> Result<Value, String> {
-    let id = inputs["dataset_artifact"]
-        .as_str()
-        .ok_or("EXPERIMENT_PROVENANCE_MISMATCH")?;
-    let dataset: Value = read_verified_result(store, id)?;
-    if dataset["schema"] != "okx.research.dataset/398.1"
-        && dataset["schema"] != pinned_dataset::DATASET_SCHEMA
-    {
-        if expected_funding.is_some() {
-            return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-        }
-        return Ok(json!({"artifact":id,"quality":"unverified_legacy",
-            "reason_code":"DATASET_SCHEMA_NOT_VERIFIABLE"}));
-    }
+    collect: bool,
+) -> Result<VerifiedDataset, String> {
+    let id = &inputs.dataset_artifact;
+    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, id)?;
     let invalid = || "EXPERIMENT_DATASET_MISMATCH".to_owned();
-    let timeframe = dataset["timeframe_ms"].as_u64().ok_or_else(invalid)?;
-    let start = dataset["start_ms"].as_u64().ok_or_else(invalid)?;
-    let end = dataset["end_ms"].as_u64().ok_or_else(invalid)?;
-    let expected = inputs["bar_count"].as_u64().ok_or_else(invalid)?;
-    if timeframe == 0
-        || end <= start
-        || expected == 0
-        || expected > 1_000_000
-        || dataset["instrument"] != inputs["instrument"]
-        || dataset["timeframe_ms"] != inputs["timeframe_ms"]
-        || dataset["start_ms"] != inputs["requested_range"]["start_ms"]
-        || dataset["end_ms"] != inputs["requested_range"]["end_ms"]
+    let basis = &inputs.economic_basis;
+    let expected = inputs.bar_count;
+    let observed_funding = inputs
+        .spec
+        .as_ref()
+        .is_some_and(|spec| spec.costs.observed_funding)
+        || inputs
+            .graph_spec
+            .as_ref()
+            .is_some_and(|spec| spec.execution.costs.observed_funding);
+    let source_kind = if observed_funding {
+        "closed_candles_with_observed_funding_projection"
+    } else {
+        pinned_dataset::SOURCE_KIND
+    };
+    if dataset.schema != pinned_dataset::DATASET_SCHEMA
+        || dataset.instrument != inputs.instrument
+        || dataset.timeframe_ms != inputs.timeframe_ms
+        || dataset.start_ms != inputs.requested_range.start_ms
+        || dataset.end_ms != inputs.requested_range.end_ms
+        || dataset.bar_count != expected
+        || dataset.economic_basis != basis.dataset_basis()
+        || result.dataset_hash != dataset.dataset_hash
+        || dataset.bar_time_basis != "utc_open_ms"
+        || dataset.volume_unit
+            != if basis.product() == "spot" {
+                "base_asset"
+            } else {
+                "contracts"
+            }
+        || dataset.source.venue != "okx"
+        || dataset.source.version != pinned_dataset::SOURCE_VERSION
+        || dataset.source.availability != pinned_dataset::SOURCE_AVAILABILITY
+        || dataset.source.kind != source_kind
     {
         return Err(invalid());
     }
-    let expected = usize::try_from(expected).map_err(|_| invalid())?;
-    if expected_funding.is_some_and(|rates| rates.len() != expected) {
-        return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-    }
     let pages = pinned_dataset::read_dataset_pages(
         store,
-        &dataset,
+        &dataset.chunks,
         expected,
         &pinned_dataset::PinnedExpected {
-            instrument: inputs["instrument"].as_str().ok_or_else(invalid)?,
-            timeframe_ms: timeframe,
-            start_ms: start,
-            end_ms: end,
+            instrument: &inputs.instrument,
+            timeframe_ms: dataset.timeframe_ms,
+            start_ms: dataset.start_ms,
+            end_ms: dataset.end_ms,
         },
         expected_funding,
-        false,
-        false,
+        collect,
+        basis.product() == "spot" && !observed_funding,
     )
     .map_err(|error| match error.as_str() {
         "DATASET_ARTIFACT_NOT_FOUND" | "DATASET_ARTIFACT_CORRUPT" => "ARTIFACT_CORRUPT".into(),
         _ => error,
     })?;
-    if inputs["effective_range"]["start_ms"].as_u64() != pages.first_bar_ms
-        || inputs["effective_range"]["end_ms"].as_u64() != pages.last_closed_ms
-        || result["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())
-        || (dataset["schema"] == pinned_dataset::DATASET_SCHEMA
-            && (dataset["bar_count"].as_u64() != Some(expected as u64)
-                || dataset["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())))
+    if Some(inputs.effective_range.start_ms) != pages.first_bar_ms
+        || Some(inputs.effective_range.end_ms) != pages.last_closed_ms
+        || dataset.dataset_hash != pages.dataset_hash
     {
-        return Err("EXPERIMENT_DATASET_MISMATCH".into());
+        return Err(invalid());
     }
-    Ok(
-        json!({"artifact":id,"quality":"verified","bar_count":expected,
-        "pages":pages.pages,"first_bar_ms":pages.first_bar_ms,
-        "last_closed_ms":pages.last_closed_ms,
-        "dataset_hash":pages.dataset_hash,"hash_algorithm":"okx.typed.chunks/4096/v1",
-        "funding_bar_projection_verified":expected_funding.is_some()}),
-    )
+    let pinned = if inputs.named_graph_evidence.is_some() {
+        let pair = okx_research::economics::SpotPair::from_instrument(&inputs.instrument)
+            .map_err(|_| invalid())?;
+        let first = dataset
+            .start_ms
+            .div_ceil(dataset.timeframe_ms)
+            .checked_mul(dataset.timeframe_ms)
+            .ok_or_else(invalid)?;
+        let last = (dataset.end_ms / dataset.timeframe_ms)
+            .checked_mul(dataset.timeframe_ms)
+            .ok_or_else(invalid)?;
+        if *basis != super::economic_basis::EconomicBasis::spot(pair)
+            || observed_funding
+            || pages.bar_count > 10_000
+            || pages.first_bar_ms != Some(first)
+            || pages.last_closed_ms.is_none_or(|close| close < last)
+        {
+            return Err(invalid());
+        }
+        Some(pinned_dataset::PinnedMetadata {
+            dataset_id: id.as_str().into(),
+            dataset_hash: pages.dataset_hash.clone(),
+            bar_count: pages.bar_count,
+            economic_basis: basis.clone(),
+            mechanics: okx_research::strategy_registry::Mechanics::Spot,
+        })
+    } else {
+        None
+    };
+    Ok((
+        DatasetProof::Verified {
+            artifact: id.clone(),
+            bar_count: expected,
+            pages: pages.pages,
+            first_bar_ms: pages.first_bar_ms,
+            last_closed_ms: pages.last_closed_ms,
+            dataset_hash: pages.dataset_hash,
+            hash_algorithm: "okx.typed.chunks/4096/v1",
+            funding_bar_projection_verified: expected_funding.is_some(),
+        },
+        pages.bars,
+        pinned,
+    ))
 }
 
 impl AnalyticsService {
@@ -1073,42 +2010,30 @@ impl AnalyticsService {
             return Err("RESULT_NOT_READY".into());
         }
 
-        let root = read_bounded_export_manifest(&self.artifacts, &root_id)?;
-        let root_kind = ResultKind::from_manifest(&root);
-        let (leaf_id, value) = if let Some(id) = root
-            .get("result_artifact")
-            .and_then(Value::as_str)
-            .filter(|id| *id != root_id.as_str())
-        {
-            (
-                id.to_owned(),
-                read_bounded_export_manifest(&self.artifacts, id)?,
-            )
-        } else {
-            (root_id.clone(), root)
-        };
-        let mut kind = root_kind.larger(ResultKind::from_manifest(&value));
+        let (leaf_id, body) = read_result_root(&self.artifacts, &root_id)?;
+        let kind = body.kind();
+        if failed_batch_diagnostic && kind != ResultKind::Batch {
+            return Err("RESULT_NOT_READY".into());
+        }
+        let export_mib = kind.export_mib();
         // The existing public instrument:INDEX:0 selector permits a batch
         // Export of exactly one leaf. Verify that leaf under the same RAM
         // reservation now, rather than reading it a second time in projection.
         let selected_instrument = match cursor.filter(|s| s.starts_with("instrument:")) {
             Some(token) => {
+                if kind != ResultKind::Batch {
+                    return Err("INVALID_CURSOR".into());
+                }
                 let parts = token.split(':').collect::<Vec<_>>();
                 if parts.len() != 3 || parts[2] != "0" {
                     return Err("INVALID_CURSOR".into());
                 }
                 let index = parts[1].parse::<u64>().map_err(|_| "INVALID_CURSOR")?;
-                let row = value
-                    .get("instruments")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| rows.iter().find(|row| row["index"].as_u64() == Some(index)))
-                    .ok_or("INVALID_CURSOR")?;
-                let id = row["artifact"]
-                    .as_str()
-                    .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
-                let child = read_bounded_export_manifest(&self.artifacts, id)?;
-                kind = kind.larger(ResultKind::from_manifest(&child));
-                Some((index, id.to_owned(), child))
+                let ResultBody::Batch(batch) = &body else {
+                    return Err("INVALID_CURSOR".into());
+                };
+                let (id, child) = read_batch_leaf(&self.artifacts, batch, index)?;
+                Some((index, id, child))
             }
             None => None,
         };
@@ -1116,9 +2041,9 @@ impl AnalyticsService {
             job,
             root_id,
             leaf_id,
-            value,
+            body,
             selected_instrument,
-            kind,
+            export_mib,
         })
     }
 
@@ -1186,7 +2111,7 @@ impl AnalyticsService {
                     Some((
                         prepared.root_id,
                         prepared.leaf_id,
-                        prepared.value,
+                        prepared.body,
                         prepared.selected_instrument,
                     )),
                 )
@@ -1236,35 +2161,170 @@ impl AnalyticsService {
             Some(_) => return Err("INVALID_CURSOR".into()),
             None => None,
         };
-        let (mut leaf_artifact, mut value, mut selected_cache) = match cached {
-            Some((root_id, leaf_id, value, selected)) => {
+        let (leaf_artifact, body, selected_cache) = match cached {
+            Some((root_id, leaf_id, body, selected)) => {
                 if root_id != artifact {
                     return Err("RESULT_NOT_READY".into());
                 }
-                (leaf_id, value, selected)
+                (leaf_id, body, selected)
             }
             None => {
-                let mut leaf_artifact = artifact.clone();
-                let mut value: Value = read_verified_result(&self.artifacts, &artifact)?;
-                if let Some(id) = value.get("result_artifact").and_then(Value::as_str) {
-                    leaf_artifact = id.to_owned();
-                    value = read_verified_result(&self.artifacts, id)?;
-                }
-                (leaf_artifact, value, None)
+                let (leaf_id, body) = read_result_root(&self.artifacts, &artifact)?;
+                (leaf_id, body, None)
             }
+        };
+        let kind = body.kind();
+        if failed_batch_diagnostic && kind != ResultKind::Batch {
+            return Err("RESULT_NOT_READY".into());
+        }
+        if selector.is_some() && kind != ResultKind::Batch {
+            return Err("INVALID_CURSOR".into());
+        }
+        match &body {
+            ResultBody::Replay(replay) => {
+                require_replay_lineage(&self.artifacts, &j, replay)?;
+                if cursor
+                    .as_deref()
+                    .is_some_and(|token| token.starts_with("case:"))
+                    || signed
+                        .as_ref()
+                        .is_some_and(|token| token.instrument.is_some())
+                {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                }
+                return project_replay(
+                    &self.artifacts,
+                    replay,
+                    ReplayProjection {
+                        job_id: &job_id,
+                        root: &artifact,
+                        leaf: &leaf_artifact,
+                        expires_at_ms: j.expires_at_ms,
+                        cursor: cursor.as_deref(),
+                        signed: signed.as_ref(),
+                        limit,
+                        view,
+                        instrument: None,
+                        signing_key: &signing_key,
+                    },
+                );
+            }
+            ResultBody::Batch(batch) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if failed_batch_diagnostic && batch.summary.completed != 0 {
+                    return Err("RESULT_NOT_READY".into());
+                }
+                if cursor
+                    .as_deref()
+                    .is_some_and(|token| token.starts_with("case:"))
+                    || (view == ResearchResultView::Export && signed.is_some())
+                {
+                    return Err("INVALID_CURSOR".into());
+                }
+                let index = signed
+                    .as_ref()
+                    .and_then(|token| token.instrument)
+                    .or(selector);
+                if let Some(index) = index {
+                    let (id, child) = match selected_cache {
+                        Some((cached_index, id, child)) => {
+                            if cached_index != index {
+                                return Err("INVALID_CURSOR".into());
+                            }
+                            (id, child)
+                        }
+                        None => read_batch_leaf(&self.artifacts, batch, index)?,
+                    };
+                    if let Some(token) = &signed {
+                        token.matches(&job_id, &artifact, &id, view)?;
+                    }
+                    return project_replay(
+                        &self.artifacts,
+                        &child,
+                        ReplayProjection {
+                            job_id: &job_id,
+                            root: &artifact,
+                            leaf: &id,
+                            expires_at_ms: j.expires_at_ms,
+                            cursor: cursor.as_deref(),
+                            signed: signed.as_ref(),
+                            limit,
+                            view,
+                            instrument: Some(index),
+                            signing_key: &signing_key,
+                        },
+                    );
+                }
+                if signed.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                return project_batch(
+                    &self.artifacts,
+                    batch,
+                    BatchProjection {
+                        job_id: &job_id,
+                        root_id: &artifact,
+                        leaf_id: &leaf_artifact,
+                        expires_at_ms: j.expires_at_ms,
+                        cursor: cursor.as_deref(),
+                        view,
+                    },
+                );
+            }
+            ResultBody::GraphGrid(grid) => {
+                require_grid_lineage(&self.artifacts, &j, grid)?;
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_page(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    grid,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::Specialized { .. } => {}
+            ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
+        }
+        let ResultBody::Specialized { value, .. } = body else {
+            return Err("RESULT_MANIFEST_INVALID".into());
         };
         require_named_lineage(&self.artifacts, &j, &value)?;
         if cursor
             .as_deref()
             .is_some_and(|token| token.starts_with("case:"))
-            && value["kind"] != "pair_return_sensitivity"
+            && kind != ResultKind::PairReturnSensitivity
         {
             return Err("INVALID_CURSOR".into());
         }
-        if value["kind"] == "pinned_dataset" {
-            return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-        }
-        if value["kind"] == "graph_grid" {
+        if matches!(
+            kind,
+            ResultKind::GraphGridCostStress
+                | ResultKind::GraphGridOosCostStress
+                | ResultKind::GraphGridOosTemporalAttribution
+                | ResultKind::GraphGridOosMultiPeriodRobustness
+                | ResultKind::GraphGridAnchorTransfer
+                | ResultKind::PortfolioValidation
+                | ResultKind::PortfolioAnchorTransfer
+                | ResultKind::PortfolioBacktest
+                | ResultKind::JointGatePortfolioBacktest
+        ) {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1274,381 +2334,253 @@ impl AnalyticsService {
                     return Err("INVALID_CURSOR".into());
                 }
             }
-            return graph_grid_page(
-                &self.artifacts,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
         }
-        if value["kind"] == "graph_grid_cost_stress" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
+        match kind {
+            ResultKind::PinnedDataset => {
+                return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
             }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_cost_stress::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "graph_grid_oos_cost_stress" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_cost_stress::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "graph_grid_oos_temporal_attribution" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_temporal_attribution::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "graph_grid_oos_multi_period_robustness" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_oos_multi_period_robustness::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "graph_grid_anchor_transfer" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return graph_grid_anchor_transfer::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "joint_series" {
-            return joint_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if value["kind"] == "joint_graph" {
-            return joint_graph_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if value["kind"] == "portfolio_validation" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_validation_result::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "portfolio_anchor_transfer" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_anchor_transfer_result::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "portfolio_backtest" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_backtest::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "joint_gate_portfolio_backtest" {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return portfolio_joint_gate::project(
-                self,
-                &job_id,
-                &artifact,
-                j.expires_at_ms,
-                &value,
-                signed.as_ref(),
-                limit,
-                view,
-                &signing_key,
-            );
-        }
-        if value["kind"] == "pair_return_residual" {
-            return pair_residual_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if value["kind"] == "pair_return_walk_forward" {
-            return pair_walk_forward_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if value["kind"] == "pair_return_sensitivity" {
-            return pair_sensitivity_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                cursor.as_deref(),
-                view,
-            );
-        }
-        if value["kind"] == "pair_return_lagged_ols" {
-            // This specialized projection returns before the common cursor
-            // check below. Authenticate the same job/root/leaf/view binding
-            // here, and never treat an unsigned selector as a page offset.
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &leaf_artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-            return pair_lagged_result::project(
-                &self.artifacts,
-                &job_id,
-                &leaf_artifact,
-                j.expires_at_ms,
-                &value,
-                pair_lagged_result::Page {
-                    root_id: &artifact,
-                    cursor: signed.as_ref(),
+            ResultKind::GraphGridCostStress => {
+                return graph_grid_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
                     limit,
-                    signing_key: &signing_key,
-                },
-                view,
-            );
-        }
-        if failed_batch_diagnostic
-            && (value["kind"] != "research_batch"
-                || value["summary"]["completed"] != 0
-                || value["total_rows"].as_u64().is_none_or(|n| n == 0 || n > 8)
-                || value["summary"]["failed"] != value["total_rows"]
-                || value["instruments"].as_array().map_or(0, Vec::len) as u64
-                    != value["total_rows"].as_u64().unwrap_or(0))
-        {
-            return Err("RESULT_NOT_READY".into());
-        }
-        // Specialized projectors above retain their established cursor
-        // contracts. The generic Export below rejects authenticated page
-        // cursors; reject before loading an unbounded batch instrument leaf.
-        if view == ResearchResultView::Export && signed.is_some() {
-            return Err("INVALID_CURSOR".into());
-        }
-        let batch = value.get("instruments").and_then(Value::as_array).is_some();
-        let instrument_index = signed.as_ref().and_then(|s| s.instrument).or(selector);
-        if let Some(index) = instrument_index {
-            let row = value
-                .get("instruments")
-                .and_then(Value::as_array)
-                .and_then(|rows| rows.iter().find(|r| r["index"].as_u64() == Some(index)))
-                .ok_or("INVALID_CURSOR")?;
-            let id = row["artifact"]
-                .as_str()
-                .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
-            leaf_artifact = id.to_owned();
-            value = if let Some((cached_index, cached_id, cached_value)) = selected_cache.take() {
-                if cached_index != index || cached_id != id {
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosCostStress => {
+                return graph_grid_oos_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosTemporalAttribution => {
+                return graph_grid_oos_temporal_attribution::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridOosMultiPeriodRobustness => {
+                return graph_grid_oos_multi_period_robustness::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::GraphGridAnchorTransfer => {
+                return graph_grid_anchor_transfer::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::JointSeries => {
+                return joint_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::JointGraph => {
+                return joint_graph_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PortfolioValidation => {
+                return portfolio_validation_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PortfolioAnchorTransfer => {
+                return portfolio_anchor_transfer_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PortfolioBacktest => {
+                return portfolio_backtest::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::JointGatePortfolioBacktest => {
+                return portfolio_joint_gate::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    &value,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultKind::PairReturnResidual => {
+                return pair_residual_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnWalkForward => {
+                return pair_walk_forward_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnSensitivity => {
+                return pair_sensitivity_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultKind::PairReturnLaggedOls => {
+                // This specialized projection returns before the common cursor
+                // check below. Authenticate the same job/root/leaf/view binding
+                // here, and never treat an unsigned selector as a page offset.
+                if cursor.is_some() && signed.is_none() {
                     return Err("INVALID_CURSOR".into());
                 }
-                cached_value
-            } else {
-                read_verified_result(&self.artifacts, id)?
-            };
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return pair_lagged_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    &value,
+                    pair_lagged_result::Page {
+                        root_id: &artifact,
+                        cursor: signed.as_ref(),
+                        limit,
+                        signing_key: &signing_key,
+                    },
+                    view,
+                );
+            }
+            ResultKind::MarketPages => {}
+            ResultKind::Replay
+            | ResultKind::Batch
+            | ResultKind::GraphGrid
+            | ResultKind::Wrapper
+            | ResultKind::Market => {
+                return Err("RESULT_MANIFEST_INVALID".into());
+            }
         }
-        if let Some(signed) = &signed {
-            signed.matches(&job_id, &artifact, &leaf_artifact, view)?;
+        if matches!(
+            view,
+            ResearchResultView::Equity | ResearchResultView::Variants
+        ) {
+            return Err("MARKET_RESULT_VIEW_UNAVAILABLE".into());
         }
-        // A batch is an index of independent instrument results, not a single
-        // trades/equity/variants artifact. Read summary and select its explicit
-        // instrument:<index>:0 cursor. Unselected export remains a truthful
-        // aggregate/root diagnostic; signed cursors still validate first.
-        if batch
-            && matches!(
-                view,
-                ResearchResultView::Trades
-                    | ResearchResultView::Variants
-                    | ResearchResultView::Equity
-            )
-            && instrument_index.is_none()
-        {
-            return Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into());
+        if let Some(token) = &signed {
+            token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+            if token.instrument.is_some() || view == ResearchResultView::Export {
+                return Err("INVALID_CURSOR".into());
+            }
         }
         let offset = signed.as_ref().map_or(0, |s| s.offset);
         if matches!(view, ResearchResultView::Export) {
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            return serialize_result_page(ExportPage {
+            return serialize_result_page(ExportPage::<Value, Value> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: &job_id,
                 result_id: &artifact,
                 leaf_id: &leaf_artifact,
                 expires_at_ms: j.expires_at_ms,
-                integrity: verify_export_manifest(&self.artifacts, &value)?,
+                integrity: verify_export_integrity(&self.artifacts, &value)?,
                 dataset_hash: value.get("dataset_hash"),
                 result_hash: value.get("hash"),
                 economic_audit: value.get("economic_audit"),
                 code_version: value.get("code_version"),
                 producer: value.get("producer"),
                 experiment_artifact: value.get("experiment_artifact"),
-                batch_summary: failed_batch_diagnostic
-                    .then(|| value.get("summary"))
-                    .flatten(),
-                read_data_via: if failed_batch_diagnostic {
-                    &["summary"]
-                } else {
-                    &["trades", "equity"]
-                },
+                batch_summary: None,
+                read_data_via: &["trades"],
                 side_effects: "none",
                 graph_oos: value.get("graph_oos").filter(|entry| !entry.is_null()),
             });
@@ -1656,29 +2588,7 @@ impl AnalyticsService {
         // The metadata and page shapes are fixed owner-owned DTOs; the
         // immutable, versioned result body remains verified artifact JSON.
         let metadata = ResultMetadata::new(&job_id, &artifact, j.expires_at_ms, &value);
-        // A batch summary is a compact overview, NOT a trade-page of bulky
-        // per-instrument grid payloads. Drill down via an instrument cursor.
-        if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_some() {
-            if cursor.is_some() {
-                return Err("INVALID_CURSOR".into());
-            }
-            let items = value["instruments"]
-                .as_array()
-                .ok_or("RESULT_MANIFEST_INVALID")?;
-            let rows = items
-                .iter()
-                .map(BatchSummaryRow::from_manifest)
-                .collect::<Vec<_>>();
-            return serialize_result_page(ResultPage {
-                view: "summary",
-                metadata,
-                total_rows: rows.len(),
-                returned_rows: rows.len(),
-                rows,
-                next_cursor: None,
-            });
-        }
-        if matches!(view, ResearchResultView::Summary) && value.get("instruments").is_none() {
+        if matches!(view, ResearchResultView::Summary) {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -1691,126 +2601,22 @@ impl AnalyticsService {
                 next_cursor: None,
             });
         }
-        if matches!(
-            view,
-            ResearchResultView::Variants | ResearchResultView::Equity
-        ) {
-            let mut output = Vec::new();
-            let total;
-            if matches!(view, ResearchResultView::Variants) {
-                let variants = value
-                    .pointer("/grid/variants")
-                    .and_then(Value::as_array)
-                    .ok_or("VARIANTS_UNAVAILABLE")?;
-                total = variants.len();
-                output.extend(variants.iter().skip(offset).take(limit as usize).cloned());
-            } else {
-                let pages = value
-                    .get("equity_curve_pages")
-                    .and_then(Value::as_array)
-                    .ok_or("EQUITY_RESULT_UNAVAILABLE")?;
-                total = value
-                    .get("total_equity_points")
-                    .and_then(Value::as_u64)
-                    .ok_or("EQUITY_RESULT_UNAVAILABLE")? as usize;
-                let mut position = offset;
-                while output.len() < limit as usize && position < total {
-                    let id = pages
-                        .get(position / 4096)
-                        .and_then(Value::as_str)
-                        .ok_or("EQUITY_PAGE_MISSING")?;
-                    let points: Vec<Value> = read_verified_result(&self.artifacts, id)?;
-                    if position % 4096 >= points.len() {
-                        return Err("EQUITY_PAGE_MISSING".into());
-                    }
-                    let take = (limit as usize - output.len()).min(points.len() - position % 4096);
-                    output.extend(points.into_iter().skip(position % 4096).take(take));
-                    position += take;
-                }
-            }
-            if cursor.is_some() && offset >= total {
-                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
-            }
-            while output.len() > 1
-                && serde_json::to_vec(&output)
-                    .map_err(|e| e.to_string())?
-                    .len()
-                    > 6500
-            {
-                output.pop();
-            }
-            if output.len() == 1
-                && serde_json::to_vec(&output)
-                    .map_err(|e| e.to_string())?
-                    .len()
-                    > 6500
-            {
-                return Err("RESULT_ROW_TOO_LARGE".into());
-            }
-            let next = if offset + output.len() < total {
-                Some(
-                    cursor::Cursor::new(
-                        &job_id,
-                        &artifact,
-                        &leaf_artifact,
-                        view,
-                        offset + output.len(),
-                        instrument_index,
-                    )
-                    .encode(&signing_key)?,
-                )
-            } else {
-                None
-            };
-            return serialize_result_page(ResultPage {
-                view: if matches!(view, ResearchResultView::Equity) {
-                    "equity"
-                } else {
-                    "variants"
-                },
-                metadata,
-                returned_rows: output.len(),
-                rows: output,
-                total_rows: total,
-                next_cursor: next,
-            });
-        }
-        let pages = value
-            .get("trade_pages")
-            .or_else(|| value.get("row_pages"))
-            .and_then(Value::as_array)
+        let refs: Vec<ArtifactId> = serde_json::from_value(value["row_pages"].clone())
+            .map_err(|_| "RESULT_MANIFEST_INVALID")?;
+        let total = value["total_rows"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
             .ok_or("RESULT_MANIFEST_INVALID")?;
-        let total = value
-            .get("total_trades")
-            .or_else(|| value.get("total_rows"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        if cursor.is_some() && offset >= total {
-            return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
-        }
-        let mut page = Vec::new();
-        let mut position = offset;
-        while page.len() < limit as usize && position < total {
-            let id = pages
-                .get(position / 50)
-                .and_then(Value::as_str)
-                .ok_or("RESULT_PAGE_MISSING")?;
-            let rows: Vec<Value> = read_verified_result(&self.artifacts, id)?;
-            if rows.len() <= position % 50 {
-                // A missing, empty or prematurely short page must never
-                // spin at the same cursor or pretend the result is complete.
-                return Err("RESULT_PAGE_TRUNCATED".into());
-            }
-            let take = (limit as usize - page.len()).min(rows.len() - position % 50);
-            page.extend(rows.into_iter().skip(position % 50).take(take));
-            position += take;
-        }
-        while page.len() > 1 && serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() > 6500 {
-            page.pop();
-        }
-        if page.len() == 1 && serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() > 6500 {
-            return Err("RESULT_ROW_TOO_LARGE".into());
-        }
+        let mut page: Vec<Value> = read_page_window(
+            &self.artifacts,
+            &refs,
+            total,
+            50,
+            offset,
+            limit,
+            cursor.is_some(),
+        )?;
+        trim_result_rows(&mut page)?;
         let next = if offset + page.len() < total {
             Some(
                 cursor::Cursor::new(
@@ -1819,7 +2625,7 @@ impl AnalyticsService {
                     &leaf_artifact,
                     view,
                     offset + page.len(),
-                    instrument_index,
+                    None,
                 )
                 .encode(&signing_key)?,
             )
@@ -1857,14 +2663,15 @@ mod presentation_wire_tests {
             "graph_signal":{"signal_step":"enter"},
             "graph_oos":null
         });
-        let row = json!({
-            "index":1,"instrument":"BTC-USDT-SWAP",
-            "summary":{"pnl_exact":"5"},"state":"completed"
+        let row = BatchInstrument::Failed(super::super::contracts::BatchFailed {
+            index: 1,
+            instrument: "BTC-USDT-SWAP".into(),
+            reason_code: "SOURCE_UNAVAILABLE".into(),
         });
         let wire = serialize_result_page(ResultPage {
             view: "summary",
             metadata: ResultMetadata::new("j", "sha256:root", None, &manifest),
-            rows: vec![BatchSummaryRow::from_manifest(&row)],
+            rows: vec![BatchSummaryRow::from_row(&row)],
             total_rows: 1,
             returned_rows: 1,
             next_cursor: None,
@@ -1890,8 +2697,8 @@ mod presentation_wire_tests {
                 },
                 "rows":[{
                     "index":1,"instrument":"BTC-USDT-SWAP",
-                    "product":null,"quote_currency":null,"net_pnl_exact":"5",
-                    "economic_audit":null,"state":"completed","reason_code":null,
+                    "product":null,"quote_currency":null,"net_pnl_exact":null,
+                    "economic_audit":null,"state":"failed","reason_code":"SOURCE_UNAVAILABLE",
                     "artifact":null,"dataset_hash":null,"trades_cursor":null
                 }],
                 "total_rows":1,"returned_rows":1,"next_cursor":null
@@ -1907,14 +2714,29 @@ mod presentation_wire_tests {
             "graph_oos":{"policy":{"split_index":7}}
         });
         let render = |graph_oos: Option<&Value>| {
-            serialize_result_page(ExportPage {
+            serialize_result_page(ExportPage::<Value, Value> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: "job",
                 result_id: "sha256:result",
                 leaf_id: "sha256:leaf",
                 expires_at_ms: Some(123),
-                integrity: json!({"quality":"complete"}),
+                integrity: ExportIntegrity {
+                    quality: ExportIntegrityQuality::Partial,
+                    evidence_scope: ExportEvidenceScope::PartialSources,
+                    counts_verified: true,
+                    checksums_verified: true,
+                    dataset_verified: false,
+                    funding_capture_verified: false,
+                    sources_verified: false,
+                    summary_trades_reconciled: false,
+                    semantic_reexecution_verified: false,
+                    trades: None,
+                    rows: None,
+                    equity: None,
+                    experiment: None,
+                    reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
+                },
                 dataset_hash: manifest.get("dataset_hash"),
                 result_hash: None,
                 economic_audit: None,
@@ -1935,7 +2757,16 @@ mod presentation_wire_tests {
             json!({
                 "view":"export","schema":"okx.research.export/448.1",
                 "job_id":"job","result_id":"sha256:result","leaf_id":"sha256:leaf",
-                "expires_at_ms":123,"integrity":{"quality":"complete"},
+                "expires_at_ms":123,
+                "integrity":{
+                    "quality":"partial","evidence_scope":"result_pages_or_partial_sources",
+                    "counts_verified":true,"checksums_verified":true,"dataset_verified":false,
+                    "funding_capture_verified":false,"sources_verified":false,
+                    "summary_trades_reconciled":false,"semantic_reexecution_verified":false,
+                    "trades":null,"rows":null,"equity":null,"experiment":null,
+                    "reexecution":{"schema":"okx.research.immutable-reexecution/v1",
+                        "quality":"not_verified","reason_code":"LEGACY_EXPERIMENT_INPUTS_NOT_RETAINED"}
+                },
                 "dataset_hash":"sha256:data","result_hash":null,
                 "economic_audit":null,"code_version":null,"producer":null,
                 "experiment_artifact":null,"batch_summary":{"failed":2},
@@ -2048,6 +2879,141 @@ mod presentation_wire_tests {
         assert_eq!(wire["next_cursor"], "signed-cursor");
         assert_eq!(wire["metadata"]["grid"], Value::Null);
         assert!(wire["metadata"].get("graph_signal").is_none());
+    }
+}
+
+#[cfg(test)]
+mod result_kind_tests {
+    use super::*;
+
+    #[test]
+    fn batch_rejects_forged_totals_and_different_sha_page() {
+        let (root, service) = super::super::artifact_job_fixtures::service();
+        let store = &service.artifacts;
+        let row = super::super::artifact_job_fixtures::audited_batch_row(
+            0, "USDT", "1", "0", "0", "0", "1",
+        );
+        let (_, id) = BatchManifest::publish(store, None, vec![row]).unwrap();
+        let address = ArtifactId::try_from(id).unwrap();
+        let mut batch: BatchManifest = read_bounded_evidence(store, &address).unwrap();
+        batch.summary.completed = 0;
+        assert_eq!(batch.validate().unwrap_err(), "BATCH_MANIFEST_MISMATCH");
+        batch.summary.completed = 1;
+        let different = super::super::artifact_job_fixtures::audited_batch_row(
+            0, "USDT", "2", "0", "0", "0", "2",
+        );
+        batch.row_pages[0] =
+            ArtifactId::try_from(store.publish_evidence(&vec![different]).unwrap().0).unwrap();
+        batch.validate().unwrap();
+        assert_eq!(
+            project_batch(
+                store,
+                &batch,
+                BatchProjection {
+                    job_id: "job",
+                    root_id: "root",
+                    leaf_id: "leaf",
+                    expires_at_ms: None,
+                    cursor: None,
+                    view: ResearchResultView::Export,
+                }
+            )
+            .unwrap_err(),
+            "BATCH_PAGE_CONTENT_MISMATCH"
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_unknown_tags_and_mixed_manifest_routes() {
+        for tag in [json!("future_result"), json!(null), json!(false), json!({})] {
+            let manifest = json!({"kind":tag,"trade_pages":[],"total_trades":0});
+            assert_eq!(
+                ResultKind::from_manifest(&manifest).unwrap_err(),
+                "RESULT_KIND_UNSUPPORTED"
+            );
+        }
+        for manifest in [
+            json!({"kind":"portfolio_backtest","result_artifact":"sha256:leaf"}),
+            json!({"result_artifact":"sha256:leaf","trade_pages":[]}),
+            json!({"trade_pages":[],"row_pages":[]}),
+            json!({"kind":"research_batch","schema":"future","instruments":[]}),
+            json!({"unrelated":true}),
+        ] {
+            assert_eq!(
+                ResultKind::from_manifest(&manifest).unwrap_err(),
+                "RESULT_MANIFEST_INVALID"
+            );
+        }
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"trade_pages":[],"total_trades":0})),
+            Ok(ResultKind::Replay)
+        );
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"kind":"portfolio_validation"}))
+                .unwrap()
+                .export_mib(),
+            2304
+        );
+        assert_eq!(
+            ResultKind::from_manifest(&json!({"kind":"portfolio_anchor_transfer"}))
+                .unwrap()
+                .export_mib(),
+            3072
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_and_nested_wrapper_leaves_at_sha_boundary() {
+        let (root, service) = super::super::artifact_job_fixtures::service();
+        let store = &service.artifacts;
+        let foreign = store
+            .publish_evidence(&json!({"kind":"future","trade_pages":[]}))
+            .unwrap()
+            .0;
+        let wrapper = store
+            .publish_evidence(&json!({"result_artifact":foreign}))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &wrapper).err().unwrap(),
+            "RESULT_KIND_UNSUPPORTED"
+        );
+        let market = store
+            .publish_evidence(&json!({
+                "kind":"market","result_artifact":foreign
+            }))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &market).err().unwrap(),
+            "RESULT_KIND_UNSUPPORTED"
+        );
+        let replay = store
+            .publish_evidence(&json!({"trade_pages":[],"total_trades":0}))
+            .unwrap()
+            .0;
+        let market = store
+            .publish_evidence(&json!({
+                "kind":"market","result_artifact":replay
+            }))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &market).err().unwrap(),
+            "RESULT_MANIFEST_INVALID"
+        );
+        let nested = store
+            .publish_evidence(&json!({"result_artifact":wrapper}))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &nested).err().unwrap(),
+            "RESULT_MANIFEST_INVALID"
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

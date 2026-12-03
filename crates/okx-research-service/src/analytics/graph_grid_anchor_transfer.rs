@@ -28,23 +28,11 @@ fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(invalid)
 }
 
-fn number(value: &Value, field: &str) -> Result<u64, String> {
-    value[field].as_u64().ok_or_else(invalid)
-}
-
-fn money(value: &Value, field: &str) -> Result<f64, String> {
-    value[field]
-        .as_f64()
-        .filter(|v| v.is_finite())
-        .ok_or_else(invalid)
-}
-
-#[derive(Clone)]
 struct VerifiedGrid {
-    root: Value,
-    selected: Value,
-    input: Value,
-    dataset: Value,
+    root: GraphGridManifest,
+    selected: GraphGridTrainReport,
+    input: GraphGridInputs,
+    dataset: pinned_dataset::DatasetManifest,
     reference: CompareResultRef,
     selection_id: String,
 }
@@ -57,34 +45,26 @@ impl AnalyticsService {
         {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
-        let root: Value = result::read_verified_result(&self.artifacts, &reference.result_id)?;
-        result::require_named_lineage(&self.artifacts, &job, &root)?;
-        if root["schema"] != SOURCE_SCHEMA
-            || root["kind"] != "graph_grid"
-            || root["trading_authority"] != false
-            || root["summary"]["selection"] != "train_only_common_window_sharpe_v1"
-        {
-            return Err(invalid());
-        }
-        let count = number(&root, "total_rows")?;
+        let root = result::read_graph_grid_manifest(&self.artifacts, &reference.result_id)?;
+        result::require_grid_lineage(&self.artifacts, &job, &root)?;
+        let count = root.total_rows as u64;
         if !(1..=MAX_SOURCE_VARIANTS).contains(&count) {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_LIMIT_EXCEEDED".into());
         }
         let selected = graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
-        let selection_id = required(&root, "selection_artifact")?.to_owned();
-        let input: Value =
-            result::read_verified_result(&self.artifacts, required(&root, "experiment_artifact")?)?;
-        let dataset: Value =
-            result::read_verified_result(&self.artifacts, required(&root, "dataset_artifact")?)?;
-        if input["schema"] != "okx.research.graph-grid-input/v2"
-            || input["dataset_artifact"] != root["dataset_artifact"]
-            || dataset["dataset_hash"] != root["dataset_hash"]
-            || input["instrument"] != dataset["instrument"]
-            || input["timeframe_ms"] != dataset["timeframe_ms"]
-            || input["range"]["start_ms"] != dataset["start_ms"]
-            || input["range"]["end_ms"] != dataset["end_ms"]
-            || input["historical_publication_time_verified"] != false
-            || input["trading_authority"] != false
+        let selection_id = root.selection_artifact.as_str().to_owned();
+        let input: GraphGridInputs =
+            result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
+        let dataset: pinned_dataset::DatasetManifest =
+            result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
+        if input.dataset_artifact != root.dataset_artifact
+            || dataset.dataset_hash != root.dataset_hash.as_str()
+            || input.instrument != dataset.instrument
+            || input.timeframe_ms != dataset.timeframe_ms
+            || input.range.start_ms != dataset.start_ms
+            || input.range.end_ms != dataset.end_ms
+            || input.historical_publication_time_verified
+            || input.trading_authority
         {
             return Err(invalid());
         }
@@ -104,21 +84,23 @@ impl AnalyticsService {
         anchor_variant_id: &str,
         anchor_graph_hash: &str,
     ) -> Result<GraphGridAnchorTransferSource, String> {
-        let candidates = grid.selected["candidates"].as_array().ok_or_else(invalid)?;
+        let candidates = &grid.selected.candidates;
         let rank_index = candidates
             .iter()
-            .position(|row| row["variant_id"] == anchor_variant_id)
+            .position(|row| row.variant_id == anchor_variant_id)
             .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_CANDIDATE_MISSING")?;
-        if candidates[rank_index]["graph_hash"] != anchor_graph_hash {
+        if candidates[rank_index].graph_hash.as_str() != anchor_graph_hash {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_ANCHOR_GRAPH_MISMATCH".into());
         }
         // Ranked selection order differs from the original Grid row order.
         // Lineage indexes the ORIGINAL row; map by the SHA-bound leaf identity,
         // never by the train rank to avoid silently evaluating another graph.
-        let selected_leaf = required(&candidates[rank_index], "leaf_result")?;
-        let index = grid.root["variant_artifacts"]
-            .as_array()
-            .and_then(|items| items.iter().position(|id| id == selected_leaf))
+        let selected_leaf = candidates[rank_index].leaf_result.as_str();
+        let index = grid
+            .root
+            .variant_artifacts
+            .iter()
+            .position(|id| id.as_str() == selected_leaf)
             .ok_or_else(invalid)?;
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &self.artifacts,
@@ -127,21 +109,22 @@ impl AnalyticsService {
         )?;
         if lineage.variant_id != anchor_variant_id
             || lineage.graph_hash != anchor_graph_hash
-            || candidates[rank_index]["leaf_result"] != lineage.leaf_id
+            || candidates[rank_index].leaf_result.as_str() != lineage.leaf_id
         {
             return Err(invalid());
         }
-        let metrics = &lineage.leaf["graph_oos"]["holdout"]["summary"];
-        let pnl = money(metrics, "pnl")?;
-        let fees = money(metrics, "fees")?;
-        let trades = usize::try_from(number(metrics, "trades")?).map_err(|_| invalid())?;
-        if fees < 0.0 || lineage.leaf["summary"] != *metrics {
+        let oos = lineage.leaf.graph_oos.as_ref().ok_or_else(invalid)?;
+        let metrics = &oos.holdout.summary;
+        let pnl = metrics.pnl;
+        let fees = metrics.fees;
+        let trades = metrics.trades;
+        if !pnl.is_finite() || !fees.is_finite() || fees < 0.0 || lineage.leaf.summary != *metrics {
             return Err(invalid());
         }
-        let start = number(&grid.dataset, "start_ms")?;
-        let end = number(&grid.dataset, "end_ms")?;
-        let timeframe = number(&grid.dataset, "timeframe_ms")?;
-        let total = number(&grid.dataset, "bar_count")?;
+        let start = grid.dataset.start_ms;
+        let end = grid.dataset.end_ms;
+        let timeframe = grid.dataset.timeframe_ms;
+        let total = grid.dataset.bar_count as u64;
         let split = total
             .checked_mul(7)
             .and_then(|v| v.checked_div(10))
@@ -154,37 +137,32 @@ impl AnalyticsService {
             || end <= start
             || (end - start) / timeframe != total
             || !(end - start).is_multiple_of(timeframe)
-            || lineage.leaf["graph_oos"]["holdout_range"]
-                != json!({"start_ms":oos_start,"end_ms":end})
-            || lineage.leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION
+            || oos.holdout_range.start_ms != oos_start
+            || oos.holdout_range.end_ms != end
+            || lineage.leaf.code_version != replay::CAUSAL_REPLAY_VERSION
         {
             return Err(invalid());
         }
-        let local = &grid.selected["selected"];
-        let (local_selected_variant_id, local_selected_graph_hash) = if local.is_null() {
-            (None, None)
-        } else {
-            (
-                Some(required(local, "variant_id")?.to_owned()),
-                Some(required(local, "graph_hash")?.to_owned()),
-            )
-        };
+        let local = grid.selected.selected.as_ref();
+        let local_selected_variant_id = local.map(|selected| selected.variant_id.clone());
+        let local_selected_graph_hash =
+            local.map(|selected| selected.graph_hash.as_str().to_owned());
         Ok(GraphGridAnchorTransferSource {
             source_job_id: grid.reference.job_id.clone(),
             source_artifact: grid.reference.result_id.clone(),
-            dataset_artifact: required(&grid.root, "dataset_artifact")?.to_owned(),
+            dataset_artifact: grid.root.dataset_artifact.as_str().to_owned(),
             selection_artifact: grid.selection_id.clone(),
-            instrument: required(&grid.dataset, "instrument")?.to_owned(),
+            instrument: grid.dataset.instrument.clone(),
             timeframe_ms: timeframe,
             dataset_start_ms: start,
             dataset_end_ms: end,
             oos_start_ms: oos_start,
             oos_end_ms: end,
             holdout_bar_count: usize::try_from(total - split).map_err(|_| invalid())?,
-            replay_code_version: required(&lineage.leaf, "code_version")?.to_owned(),
+            replay_code_version: lineage.leaf.code_version.clone(),
             anchor_variant_id: anchor_variant_id.to_owned(),
             anchor_graph_hash: anchor_graph_hash.to_owned(),
-            baseline_execution_hash: okx_research::canonical_sha256(&grid.input["execution"])
+            baseline_execution_hash: okx_research::canonical_sha256(&grid.input.execution)
                 .map_err(|_| invalid())?,
             local_selected_variant_id,
             local_selected_graph_hash,
@@ -214,33 +192,35 @@ impl AnalyticsService {
             }
             let grid = self.verified_anchor_grid(reference)?;
             rows = rows
-                .checked_add(number(&grid.root, "total_rows")?)
+                .checked_add(grid.root.total_rows as u64)
                 .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_LIMIT_EXCEEDED")?;
             if rows > MAX_TOTAL_VARIANTS {
                 return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_LIMIT_EXCEEDED".into());
             }
             grids.push(grid);
         }
-        let selected = &grids[0].selected["selected"];
-        let anchor_variant_id = required(selected, "variant_id")
-            .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
-        let anchor_graph_hash = required(selected, "graph_hash")
-            .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
+        let selected = grids[0]
+            .selected
+            .selected
+            .as_ref()
+            .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
+        let anchor_variant_id = selected.variant_id.as_str();
+        let anchor_graph_hash = selected.graph_hash.as_str();
         // The original training decision predates ALL target source windows.
-        let anchor_end = number(&grids[0].dataset, "end_ms")?;
+        let anchor_end = grids[0].dataset.end_ms;
         let earliest_target = grids
             .iter()
             .skip(1)
-            .map(|grid| number(&grid.dataset, "start_ms"))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|grid| grid.dataset.start_ms)
+            .collect::<Vec<_>>();
         if earliest_target.iter().any(|start| *start < anchor_end) {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_TARGET_PRECEDES_ANCHOR".into());
         }
-        let economics = &grids[0].dataset["economic_basis"];
+        let economics = &grids[0].dataset.economic_basis;
         if grids
             .iter()
             .skip(1)
-            .any(|g| g.dataset["economic_basis"] != *economics)
+            .any(|g| g.dataset.economic_basis != *economics)
         {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_ECONOMICS_MISMATCH".into());
         }

@@ -92,29 +92,28 @@ pub(super) fn verify_archived_oos_source(
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
-    let grid: Value = result::read_verified_result(&service.artifacts, &grid_ref.result_id)?;
-    result::require_named_lineage(&service.artifacts, &grid_job, &grid)?;
-    if grid["schema"] != "okx.research.graph-grid/v2"
-        || grid["kind"] != "graph_grid"
-        || grid["trading_authority"] != false
-        || grid["selection_artifact"] != root["selection_artifact"]
-        || grid["experiment_artifact"] != stress["grid_input_artifact"]
-        || grid["dataset_artifact"] != root["dataset_artifact"]
-        || grid["dataset_hash"] != report["baseline_holdout_dataset_hash"]
+    let grid = result::read_graph_grid_manifest(&service.artifacts, &grid_ref.result_id)?;
+    result::require_grid_lineage(&service.artifacts, &grid_job, &grid)?;
+    if Some(grid.selection_artifact.as_str()) != root["selection_artifact"].as_str()
+        || Some(grid.experiment_artifact.as_str()) != stress["grid_input_artifact"].as_str()
+        || Some(grid.dataset_artifact.as_str()) != root["dataset_artifact"].as_str()
+        || Some(grid.dataset_hash.as_str()) != report["baseline_holdout_dataset_hash"].as_str()
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
-    if selection["selected"]["variant_id"] != report["frozen_selected_variant_id"]
-        || selection["common_train"]["split_index"] != report["split_index"]
-        || selection["common_train"]["train_dataset_hash"] != stress["report"]["train_dataset_hash"]
+    if selection
+        .selected
+        .as_ref()
+        .map(|selected| selected.variant_id.as_str())
+        != report["frozen_selected_variant_id"].as_str()
+        || Some(selection.common_train.split_index as u64) != report["split_index"].as_u64()
+        || Some(selection.common_train.train_dataset_hash.as_str())
+            != stress["report"]["train_dataset_hash"].as_str()
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
-    let count = selection["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .len();
+    let count = selection.candidates.len();
     let mut found_selected = false;
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
@@ -122,17 +121,26 @@ pub(super) fn verify_archived_oos_source(
             &grid,
             index,
         )?;
-        if lineage.leaf["code_version"] != recorded_version {
+        if lineage.leaf.code_version != recorded_version {
             return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
         }
         if report["frozen_selected_variant_id"].as_str() == Some(lineage.variant_id.as_str()) {
             if found_selected
-                || selection["selected"]["leaf_result"].as_str() != Some(lineage.leaf_id.as_str())
+                || selection
+                    .selected
+                    .as_ref()
+                    .map(|selected| selected.leaf_result.as_str())
+                    != Some(lineage.leaf_id.as_str())
                 || report["frozen_selected_graph_hash"].as_str()
                     != Some(lineage.graph_hash.as_str())
-                || lineage.leaf["hash"] != report["baseline_holdout_result_hash"]
-                || lineage.leaf["graph_oos"]["holdout"]["result_hash"]
-                    != report["baseline_holdout_result_hash"]
+                || Some(lineage.leaf.hash.as_str())
+                    != report["baseline_holdout_result_hash"].as_str()
+                || lineage
+                    .leaf
+                    .graph_oos
+                    .as_ref()
+                    .map(|oos| oos.holdout.result_hash.as_str())
+                    != report["baseline_holdout_result_hash"].as_str()
             {
                 return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
             }
@@ -213,17 +221,23 @@ impl AnalyticsService {
             .position(|candidate| candidate.variant_id() == selected_id)
             .ok_or_else(invalid)?;
         preflight_graph_grid_oos_cost_stress(&grid.admission, &grid.frozen, input_scenarios.len())?;
-        let grid_root: Value = result::read_verified_result(&self.artifacts, &grid.source_root_id)?;
+        let grid_root = result::read_graph_grid_manifest(&self.artifacts, &grid.source_root_id)?;
         let selected_leaf = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &self.artifacts,
             &grid_root,
             selected_index,
         )?;
-        let original_selected_holdout_hash =
-            required(&selected_leaf.leaf["graph_oos"]["holdout"], "result_hash")?.to_owned();
+        let original_selected_holdout_hash = selected_leaf
+            .leaf
+            .graph_oos
+            .as_ref()
+            .ok_or_else(invalid)?
+            .holdout
+            .result_hash
+            .clone();
         if selected_leaf.variant_id != selected_id
             || selected_leaf.graph_hash != grid.admission.candidates()[selected_index].graph_hash()
-            || selected_leaf.leaf["hash"] != original_selected_holdout_hash
+            || selected_leaf.leaf.hash != original_selected_holdout_hash
         {
             return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
         }

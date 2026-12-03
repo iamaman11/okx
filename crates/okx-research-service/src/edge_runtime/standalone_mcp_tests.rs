@@ -32,6 +32,38 @@ async fn call(client: &reqwest::Client, url: &str, tool: &str, args: Value) -> V
     wire["result"]["structuredContent"].clone()
 }
 
+// JSON has one number type. JavaScript serializes integral doubles as
+// integers (for example 0.0 as 0). Normalize only that exact representation
+// in the expected native response, never strings, fields, or stored bytes.
+fn mcp_wire_expected(value: Value) -> Value {
+    match value {
+        Value::Array(values) => Value::Array(values.into_iter().map(mcp_wire_expected).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, mcp_wire_expected(value)))
+                .collect(),
+        ),
+        Value::Number(number) if number.is_f64() => {
+            let n = number.as_f64().expect("finite JSON number");
+            if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
+                json!(n as i64)
+            } else {
+                Value::Number(number)
+            }
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn mcp_wire_expected_normalizes_only_integral_double_representation() {
+    assert_eq!(
+        mcp_wire_expected(json!([0.0, -2.0, 0.125, "0.0", true, 9007199254740993_u64])),
+        json!([0, -2, 0.125, "0.0", true, 9007199254740993_u64])
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires Node, installed Miniflare dependencies, and local loopback"]
 async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
@@ -41,19 +73,7 @@ async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
     let public = Arc::new(IndependentOkxPublicSource::new().unwrap());
     let source = PublicSourceClient::new(public.clone());
     let store = ResearchArtifactStore::at(root.path().to_path_buf());
-    let dataset = store.publish_evidence(&json!({"chunks":[]})).unwrap().0;
-    let experiment = store
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1", "dataset_artifact":dataset,
-            "code_version":"decision-fixture", "spec":{"seed":7,"costs":{"taker_fee_bps":2}},
-            "variants":[{"fast":2,"slow":5}]
-        }))
-        .unwrap()
-        .0;
-    let result = store.publish_evidence(&json!({
-        "trade_pages":[],"total_trades":0,"equity_curve_pages":[],"total_equity_points":0,
-        "dataset_artifact":dataset,"experiment_artifact":experiment,"code_version":"decision-fixture"
-    })).unwrap().0;
+    let result = crate::analytics::artifact_job_fixtures::decision_fixture_result(&store);
     let job = "a".repeat(64);
     let jobs = Jobs::open_scoped(root.path().join("research-catalog.sqlite"), &scope).unwrap();
     jobs.enqueue("standalone-fixture".into(), job.clone())
@@ -79,17 +99,24 @@ async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
         reason: "Await independent evidence".into(),
     };
     let expected_decision = old.research(record.clone()).await.unwrap();
+    assert_eq!(expected_decision["experiment"]["spec"]["seed"], 7);
+    assert_eq!(
+        expected_decision["experiment"]["spec"]["costs"]["taker_fee_bps"],
+        2.0
+    );
+    assert_eq!(expected_decision["trading_authority"], false);
+    let expected_decision = mcp_wire_expected(expected_decision);
     let status_request = ResearchRequest::Status {
         job_id: job.clone(),
     };
-    let expected_status = old.research(status_request).await.unwrap();
+    let expected_status = mcp_wire_expected(old.research(status_request).await.unwrap());
     let result_request = ResearchRequest::Result {
         job_id: job.clone(),
         cursor: None,
         limit: 10,
         view: ResearchResultView::Summary,
     };
-    let expected_result = old.research(result_request).await.unwrap();
+    let expected_result = mcp_wire_expected(old.research(result_request).await.unwrap());
     let result_bytes = store.read_evidence(&result).unwrap();
     let decision_id = expected_decision["decision_id"]
         .as_str()

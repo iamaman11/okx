@@ -208,19 +208,32 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     assert_eq!(progress.completed_work_units, 7);
     assert_eq!(progress.total_work_units, 7);
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
-    result::require_named_lineage(&service.artifacts, &completed, &root).unwrap();
+    result::require_grid_lineage(
+        &service.artifacts,
+        &completed,
+        &serde_json::from_value(root.clone()).unwrap(),
+    )
+    .unwrap();
     let input_id = root["experiment_artifact"].as_str().unwrap();
     let mut input: Value = service.artifacts.read_evidence_json(input_id).unwrap();
     input.as_object_mut().unwrap().remove("named_grid_recipe");
     let mut forged = root.clone();
     forged["experiment_artifact"] = json!(service.artifacts.publish_evidence(&input).unwrap().0);
     assert_eq!(
-        result::require_named_lineage(&service.artifacts, &completed, &forged).unwrap_err(),
+        result::require_grid_lineage(
+            &service.artifacts,
+            &completed,
+            &serde_json::from_value(forged.clone()).unwrap()
+        )
+        .unwrap_err(),
         "NAMED_HISTORICAL_LINEAGE_MISSING"
     );
-    let selection =
-        graph_grid_selection::verify_grid_train_selection(&service.artifacts, &root).unwrap();
-    assert!(selection["selected"]["variant_id"].is_string());
+    let selection = graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(root.clone()).unwrap(),
+    )
+    .unwrap();
+    assert!(selection.selected.is_some());
     let export = service
         .research(ResearchRequest::Result {
             job_id: job_id.into(),
@@ -276,8 +289,8 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
         okx_research::graph_grid::run_graph_grid(&pinned.bars, &execution, &admission, &|| false)
             .unwrap();
     assert_eq!(
-        json!(original.selection.selected_variant_id),
-        selection["selected"]["variant_id"]
+        original.selection.selected_variant_id.as_ref(),
+        selection.selected.as_ref().map(|winner| &winner.variant_id)
     );
     let mut changed = pinned.bars.as_ref().clone();
     for bar in &mut changed[original.selection.split_index..] {

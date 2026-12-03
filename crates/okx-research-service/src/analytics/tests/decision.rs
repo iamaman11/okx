@@ -2,24 +2,7 @@ use super::*;
 use std::sync::{Arc, Barrier};
 
 fn fixture(service: &AnalyticsService, digit: char) -> (String, String) {
-    let dataset = service
-        .artifacts
-        .publish_evidence(&json!({"chunks":[]}))
-        .unwrap()
-        .0;
-    let experiment = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1", "dataset_artifact":dataset,
-            "code_version":"decision-fixture", "spec":{"seed":7,"costs":{"taker_fee_bps":2}},
-            "variants":[{"fast":2,"slow":5}]
-        }))
-        .unwrap()
-        .0;
-    let result = service.artifacts.publish_evidence(&json!({
-        "trade_pages":[],"total_trades":0,"equity_curve_pages":[],"total_equity_points":0,
-        "dataset_artifact":dataset,"experiment_artifact":experiment,"code_version":"decision-fixture"
-    })).unwrap().0;
+    let result = super::super::artifact_job_fixtures::decision_fixture_result(&service.artifacts);
     let job = digit.to_string().repeat(64);
     service
         .jobs
@@ -118,7 +101,7 @@ async fn service_decision_replay_revision_and_real_catalog_reopen_preserve_origi
     let first_id = first["decision_id"].as_str().unwrap().to_owned();
     let original_decision = service.artifacts.read_evidence(&first_id).unwrap();
     assert_eq!(first["experiment"]["spec"]["seed"], 7);
-    assert_eq!(first["experiment"]["spec"]["costs"]["taker_fee_bps"], 2);
+    assert_eq!(first["experiment"]["spec"]["costs"]["taker_fee_bps"], 2.0);
     assert_eq!(first["trading_authority"], false);
     assert_eq!(service.research(first_request).await.unwrap(), first);
     let second = service
@@ -548,24 +531,57 @@ fn accepted_rejected_deferred_and_tampered_dataset_or_decision_are_explicit() {
 #[test]
 fn decision_response_keeps_full_annotation_and_references_within_public_packet_budget() {
     let (root, service) = super::super::artifact_job_fixtures::service();
-    let dataset = service
-        .artifacts
-        .publish_evidence(&json!({"chunks":[]}))
-        .unwrap()
-        .0;
-    let experiment = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1","dataset_artifact":dataset,
-            "code_version":"budget-fixture","archived_note":"x".repeat(12000),
-            "spec":{"seed":7,"costs":{"taker_fee_bps":2}}
-        }))
-        .unwrap()
-        .0;
-    let result = service.artifacts.publish_evidence(&json!({
-        "dataset_artifact":dataset,"experiment_artifact":experiment,"code_version":"budget-fixture",
-        "trade_pages":[],"total_trades":0
-    })).unwrap().0;
+    use super::super::artifact_job_fixtures::{
+        proof_bars, proof_dataset, proof_experiment, proof_manifest, proof_spot_basis,
+    };
+    use super::super::contracts::ReplayManifest;
+    use okx_research::strategy_registry::{GraphReplaySpec, ReplayExecution};
+
+    let basis = proof_spot_basis();
+    let (pages, hash) = proof_bars(&service.artifacts, &[None, None, None]);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 3, false);
+    let mut inputs = proof_experiment(&dataset, basis, 3, false);
+    let execution = ReplayExecution::from(inputs.spec.as_ref().unwrap());
+    // A legal, large typed graph, not an unknown padding field. Every
+    // step contributes to the final boolean signal.
+    let mut steps = Vec::new();
+    let mut level = (0..16)
+        .map(|index| {
+            let id = format!("scaled_price_component_{index:02}");
+            steps.push(json!({"id":id,"op":"add_series","input":"close","other":"close"}));
+            id
+        })
+        .collect::<Vec<_>>();
+    // Balanced tree: 32 steps, depth six, within the compiler's native limit.
+    while level.len() > 1 {
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let id = format!("scaled_price_component_{:02}", steps.len());
+                steps.push(json!({"id":id,"op":"add_series","input":pair[0],"other":pair[1]}));
+                id
+            })
+            .collect();
+    }
+    steps.push(json!({"id":"entry","op":"greater_than_series","input":level[0],"other":"close"}));
+    let graph = serde_json::from_value(json!({
+        "version":"okx.graph-signal/v1",
+        "graph":{"version":"okx.market.composition/v1","steps":steps,"result_steps":["entry"]},
+        "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
+    }))
+    .unwrap();
+    let warmup = okx_research::graph_signal::preflight_graph(&graph, 3).unwrap();
+    inputs.spec = None;
+    inputs.variants.clear();
+    inputs.graph_spec = Some(GraphReplaySpec { graph, execution });
+    inputs.graph_warmup_bars = Some(warmup);
+    let experiment = inputs.publish(&service.artifacts).unwrap();
+    let mut manifest: ReplayManifest =
+        serde_json::from_value(proof_manifest(&dataset, &hash, &experiment)).unwrap();
+    manifest.graph_signal = inputs.graph_spec.as_ref().map(|spec| spec.graph.clone());
+    let result = service.artifacts.publish_evidence(&manifest).unwrap().0;
     let job = "a".repeat(64);
     service
         .jobs

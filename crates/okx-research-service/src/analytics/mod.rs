@@ -62,7 +62,7 @@ use contracts::*;
 use economic_basis::*;
 use futures_util::{StreamExt, stream};
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     strategy_registry::{self as replay, Costs, Mechanics, ReplaySpec},
 };
 use okx_research_protocol::analytics::*;
@@ -617,7 +617,7 @@ impl AnalyticsService {
                         })
                         .await?;
                     lease
-                        .extend_memory(&self.research_memory, prepared.kind.export_mib(), &cancel)
+                        .extend_memory(&self.research_memory, prepared.export_mib, &cancel)
                         .await?;
                     let _lease = lease;
                     let service = self.clone();
@@ -665,21 +665,30 @@ fn publish_replay(
         if cancel() {
             return Err("CANCELLED".into());
         }
-        trade_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+        trade_pages.push(
+            ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0)
+                .map_err(|e| e.to_string())?,
+        );
     }
     for chunk in result.equity.chunks(4096) {
         if cancel() {
             return Err("CANCELLED".into());
         }
-        curve_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+        curve_pages.push(
+            ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0)
+                .map_err(|e| e.to_string())?,
+        );
     }
     let manifest = ReplayManifest {
         summary: result.summary.clone(),
         dataset_hash: result.dataset_hash.clone(),
         hash: result.hash.clone(),
         code_version: result.code_version.clone(),
-        dataset_artifact: dataset.to_owned(),
-        experiment_artifact: experiment.map(str::to_owned),
+        dataset_artifact: ArtifactId::try_from(dataset).map_err(|e| e.to_string())?,
+        experiment_artifact: experiment
+            .map(ArtifactId::try_from)
+            .transpose()
+            .map_err(|e| e.to_string())?,
         economic_audit,
         producer: producer.cloned(),
         grid,
@@ -1283,7 +1292,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/artifact_job_fixtures.rs"]
-mod artifact_job_fixtures;
+pub(crate) mod artifact_job_fixtures;
 
 #[cfg(test)]
 #[path = "tests/pinned_replay.rs"]
@@ -1875,7 +1884,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         json!({
             "action":"graph_grid_cost_stress",
             "version":graph_grid_cost_stress::ROOT_SCHEMA,
-            "source":{"kind":"graph_grid","schema":graph_grid_cost_stress::SOURCE_SCHEMA},
+            "source":{"kind":"graph_grid","schema":GraphGridSchema::V2},
             "reference_fields":["job_id","result_id"],
             "scenarios":{"min":1,"max":4,
                 "fields":["id","taker_fee_delta_bps","slippage_delta_bps"],
@@ -2022,30 +2031,43 @@ mod compact_batch_summary_tests {
     #[test]
     fn batch_summary_excludes_bulky_per_instrument_grid_and_preserves_cursor() {
         let (root, service) = super::artifact_job_fixtures::service();
-        let row = json!({
-            "index": 0,
-            "instrument": "BTC-USDT-SWAP",
-            "state": "completed",
-            "artifact": "sha256:fixture",
-            "trades_cursor": "instrument:0:0",
-            "summary": {"bulky_grid": "x".repeat(12_000)}
-        });
-        let page_id = service
-            .artifacts
-            .publish_evidence(&vec![row.clone()])
-            .unwrap()
-            .0;
-        let result_id = service
-            .artifacts
-            .publish_evidence(&json!({
-                "kind": "research_batch",
-                "instruments": [row],
-                "row_pages": [page_id],
-                "total_rows": 1,
-                "summary": {"quality": "complete", "completed": 1, "failed": 0}
-            }))
-            .unwrap()
-            .0;
+        let mut row = artifact_job_fixtures::audited_batch_row(0, "USDT", "0", "0", "0", "0", "0");
+        if let BatchInstrument::Completed(completed) = &mut row {
+            let selected = okx_analysis::operators::StrategyParameters::Ema(
+                okx_analysis::operators::EmaParameters { fast: 1, slow: 4 },
+            );
+            completed.grid = Some(contracts::NamedGridEvidence {
+                selected,
+                split_index: 300,
+                train_dataset_hash: "fixture-train".into(),
+                train_range: contracts::EvidenceRange {
+                    start_ms: 0,
+                    end_ms: 18_000_000,
+                },
+                warmup_bars: 100,
+                seed: 7,
+                strategy_id: "ema_cross_v1".into(),
+                test_range: contracts::EvidenceRange {
+                    start_ms: 18_000_000,
+                    end_ms: 24_000_000,
+                },
+                train: completed.summary.clone(),
+                variants: (2..=100)
+                    .map(|slow| replay::GridCandidate {
+                        parameters: okx_analysis::operators::StrategyParameters::Ema(
+                            okx_analysis::operators::EmaParameters { fast: 1, slow },
+                        ),
+                        train: completed.summary.clone(),
+                        train_result_hash: format!("fixture-train-{slow}"),
+                        test: None,
+                        test_fees_x2: None,
+                    })
+                    .collect(),
+                selection_warning: "fixture".into(),
+            });
+        }
+        assert!(serde_json::to_vec(&row).unwrap().len() > 12_000);
+        let (_, result_id) = BatchManifest::publish(&service.artifacts, None, vec![row]).unwrap();
         let (job, new, _) = service
             .jobs
             .enqueue("k9-batch-summary-fixture".into(), "b".repeat(64))
@@ -2062,7 +2084,8 @@ mod compact_batch_summary_tests {
         assert_eq!(summary["rows"][0]["state"], "completed");
         assert_eq!(summary["rows"][0]["trades_cursor"], "instrument:0:0");
         assert_eq!(summary["returned_rows"], 1);
-        assert!(!summary.to_string().contains("bulky_grid"));
+        assert!(!summary.to_string().contains("train_result_hash"));
+        assert!(!summary.to_string().contains("variants"));
         assert!(summary.to_string().len() < 6500);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();

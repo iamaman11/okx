@@ -110,24 +110,23 @@ impl AnalyticsService {
                         }
                     },
                 )?;
-                let mut grid_recipe = json!({
-                        "schema":"okx.research.graph-grid-input/v2",
-                        "dataset_artifact":dataset_id,
-                        "instrument":instrument,
-                        "timeframe_ms":timeframe_ms,
-                        "range":{"start_ms":start_ms,"end_ms":end_ms},
-                        "dataset_hash":dataset_hash,
-                        "graph_signal":graph_signal,
-                        "variants":variants,
-                        "fragment":fragment,
-                        "execution":execution,
-                        "selection":"train_only_common_window_sharpe_v1",
-                        "historical_publication_time_verified":false,
-                        "trading_authority":false,
-                    });
-                if let Some(named) = &named {
-                    grid_recipe["named_grid_recipe"] = json!(named.request);
-                }
+                let grid_recipe = contracts::GraphGridInputs {
+                    schema: contracts::GraphGridInputSchema::V2,
+                    dataset_artifact: ArtifactId::try_from(dataset_id.as_str())
+                        .map_err(|error| error.to_string())?,
+                    instrument: instrument.clone(),
+                    timeframe_ms,
+                    range: EvidenceRange { start_ms, end_ms },
+                    dataset_hash: dataset_hash.clone(),
+                    graph_signal: graph_signal.clone(),
+                    variants: variants.clone(),
+                    fragment: fragment.clone(),
+                    execution: execution.clone(),
+                    selection: contracts::GraphGridSelection::TrainOnlyCommonWindowSharpe,
+                    historical_publication_time_verified: false,
+                    trading_authority: false,
+                    named_grid_recipe: named.as_ref().map(|named| named.request.clone()),
+                };
                 let grid_input = store
                     .publish_evidence(&grid_recipe)
                     .map_err(|error| error.to_string())?
@@ -193,7 +192,8 @@ impl AnalyticsService {
                     };
                     let experiment_inputs = ExperimentInputs {
                         schema: ExperimentSchema::V1,
-                        dataset_artifact: dataset_id.clone(),
+                        dataset_artifact: ArtifactId::try_from(dataset_id.clone())
+                            .map_err(|e| e.to_string())?,
                         instrument: instrument.clone(),
                         requested_range: EvidenceRange { start_ms, end_ms },
                         effective_range: EvidenceRange::from_bars(&bars, timeframe_ms)?,
@@ -214,9 +214,13 @@ impl AnalyticsService {
                         graph_oos_policy: Some(oos.policy),
                         named_graph_evidence: named
                             .as_ref()
-                            .map(|named| named.candidate_evidence(&candidate.id, &graph_signal, &oos))
+                            .map(|named| {
+                                named.candidate_evidence(&candidate.id, &graph_signal, &oos)
+                            })
                             .transpose()?,
-                        graph_grid_input: Some(grid_input.clone()),
+                        graph_grid_input: Some(
+                            ArtifactId::try_from(grid_input.clone()).map_err(|e| e.to_string())?,
+                        ),
                         variant_id: Some(candidate.id.clone()),
                         variant_graph_hash: Some(candidate.graph_hash.clone()),
                     };
@@ -235,25 +239,44 @@ impl AnalyticsService {
                         },
                         &cancelled,
                     )?;
-                    rows.push(json!({
-                        "variant_id":candidate.id,
-                        "graph_hash":candidate.graph_hash,
-                        "result_id":leaf,
-                        "dataset_hash":dataset_hash,
-                        "holdout":{"summary":oos.test.summary,
-                            "range":{"start_ms":bars[split].time,"end_ms":end_ms}},
-                        "train":{"summary":oos.train.summary,
-                            "range":{"start_ms":bars[candidate.warmup].time,
-                                "end_ms":bars[split].time}},
-                        "semantic_reexecution_verified":false,
-                        "proof":"verify_on_export_with_bounded_reexecution",
-                    }));
+                    let row = GraphGridRow {
+                        variant_id: candidate.id,
+                        graph_hash: ArtifactId::try_from(candidate.graph_hash)
+                            .map_err(|e| e.to_string())?,
+                        result_id: ArtifactId::try_from(leaf.as_str())
+                            .map_err(|e| e.to_string())?,
+                        dataset_hash: ArtifactId::try_from(dataset_hash.as_str())
+                            .map_err(|e| e.to_string())?,
+                        holdout: GraphGridWindow {
+                            summary: oos.test.summary,
+                            range: EvidenceRange {
+                                start_ms: bars[split].time,
+                                end_ms,
+                            },
+                        },
+                        train: GraphGridWindow {
+                            summary: oos.train.summary,
+                            range: EvidenceRange {
+                                start_ms: bars[candidate.warmup].time,
+                                end_ms: bars[split].time,
+                            },
+                        },
+                        semantic_reexecution_verified: false,
+                        proof: GraphGridRowProof::VerifyOnExport,
+                    };
+                    row.validate()?;
+                    rows.push(row);
                     leaf_ids.push(leaf);
                 }
-                let row_pages = rows.chunks(8).map(|chunk| {
-                    store.publish_evidence(&chunk).map(|pair|pair.0)
-                        .map_err(|error|error.to_string())
-                }).collect::<Result<Vec<_>,String>>()?;
+                let row_pages = rows
+                    .chunks(GRAPH_GRID_PAGE_CAPACITY)
+                    .map(|chunk| {
+                        store
+                            .publish_evidence(&chunk)
+                            .map(|pair| pair.0)
+                            .map_err(|error| error.to_string())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
                 // This is a DAG, not a cycle: the independent selection report
                 // binds the immutable grid inputs and every candidate leaf and
                 // row page; the root then references its content-addressed ID.
@@ -261,84 +284,116 @@ impl AnalyticsService {
                 // replay. The persisted report deliberately has NO holdout
                 // metric, even though descriptive holdout rows are available.
                 let train = &result.selection;
-                if train.common_train_start >= train.split_index
-                    || train.split_index >= bars.len()
+                if train.common_train_start >= train.split_index || train.split_index >= bars.len()
                 {
                     return Err("GRAPH_GRID_TRAIN_SELECTION_INVALID".into());
                 }
-                let candidates = train.ranked.iter().map(|candidate| {
-                    let position = rows.iter().position(|row| {
-                        row["variant_id"].as_str() == Some(candidate.variant_id.as_str())
-                            && row["graph_hash"].as_str() == Some(candidate.graph_hash.as_str())
-                    }).ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")?;
-                    Ok(json!({
-                        "variant_id":candidate.variant_id,
-                        "graph_hash":candidate.graph_hash,
-                        "leaf_result":leaf_ids[position],
-                        "sharpe":candidate.sharpe,
-                        "turnover":candidate.turnover,
-                        "trades":candidate.trades,
-                        "train_result_hash":candidate.train_result_hash,
-                        "eligible":candidate.eligible,
-                        "rank":candidate.rank,
-                    }))
-                }).collect::<Result<Vec<_>,&str>>()?;
-                let selected = train.selected_variant_id.as_ref().map(|id| {
-                    candidates.iter().find(|candidate| candidate["variant_id"] == *id)
-                        .map(|candidate| json!({
-                            "variant_id":candidate["variant_id"],
-                            "graph_hash":candidate["graph_hash"],
-                            "leaf_result":candidate["leaf_result"],
-                        }))
-                        .ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")
-                }).transpose()?;
-                let selection_artifact = store.publish_evidence(&json!({
-                    "schema":"okx.research.graph-grid-train-selection/v1",
-                    "grid_input_artifact":grid_input,
-                    "dataset_artifact":dataset_id,
-                    "dataset_hash":dataset_hash,
-                    "row_pages":row_pages,
-                    "variant_artifacts":leaf_ids,
-                    "total_rows":rows.len(),
-                    "declared_graph_cells":result.declared_cells,
-                    "common_train":{
-                        "start_index":train.common_train_start,
-                        "start_ms":bars[train.common_train_start].time,
-                        "split_index":train.split_index,
-                        "end_ms":bars[train.split_index].time,
-                        "train_dataset_hash":train.train_dataset_hash,
-                        "score_policy":"sharpe_desc_turnover_asc_variant_id_asc",
+                let candidates = train
+                    .ranked
+                    .iter()
+                    .map(|candidate| {
+                        let row = rows
+                            .iter()
+                            .find(|row| {
+                                row.variant_id == candidate.variant_id
+                                    && row.graph_hash.as_str() == candidate.graph_hash
+                            })
+                            .ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")?;
+                        Ok::<_, String>(GraphGridRankedCandidate {
+                            variant_id: candidate.variant_id.clone(),
+                            graph_hash: row.graph_hash.clone(),
+                            leaf_result: row.result_id.clone(),
+                            sharpe: candidate.sharpe,
+                            turnover: candidate.turnover,
+                            trades: candidate.trades,
+                            train_result_hash: ArtifactId::try_from(
+                                candidate.train_result_hash.as_str(),
+                            )
+                            .map_err(|error| error.to_string())?,
+                            eligible: candidate.eligible,
+                            rank: candidate.rank,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let selected = train
+                    .selected_variant_id
+                    .as_ref()
+                    .map(|id| {
+                        candidates
+                            .iter()
+                            .find(|candidate| candidate.variant_id == *id)
+                            .map(GraphGridRankedCandidate::identity)
+                            .ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")
+                    })
+                    .transpose()?;
+                let report = GraphGridTrainReport {
+                    schema: GraphGridTrainSchema::V1,
+                    grid_input_artifact: ArtifactId::try_from(grid_input.as_str())
+                        .map_err(|e| e.to_string())?,
+                    dataset_artifact: ArtifactId::try_from(dataset_id.as_str())
+                        .map_err(|e| e.to_string())?,
+                    dataset_hash: ArtifactId::try_from(dataset_hash.as_str())
+                        .map_err(|e| e.to_string())?,
+                    row_pages: row_pages
+                        .into_iter()
+                        .map(|id| ArtifactId::try_from(id).map_err(|e| e.to_string()))
+                        .collect::<Result<_, _>>()?,
+                    variant_artifacts: leaf_ids
+                        .into_iter()
+                        .map(|id| ArtifactId::try_from(id).map_err(|e| e.to_string()))
+                        .collect::<Result<_, _>>()?,
+                    total_rows: rows.len(),
+                    declared_graph_cells: result.declared_cells,
+                    common_train: GraphGridCommonTrain {
+                        start_index: train.common_train_start,
+                        start_ms: bars[train.common_train_start].time,
+                        split_index: train.split_index,
+                        end_ms: bars[train.split_index].time,
+                        train_dataset_hash: ArtifactId::try_from(train.train_dataset_hash.as_str())
+                            .map_err(|e| e.to_string())?,
+                        score_policy: GraphGridScorePolicy::SharpeTurnoverId,
                     },
-                    "candidates":candidates,
-                    "selected":selected,
-                    "no_selection_reason":train.no_selection_reason,
-                    "no_holdout_inputs_used":true,
-                    "semantic_reexecution_verified":false,
-                    "trading_authority":false,
-                })).map_err(|error|error.to_string())?.0;
-                store.publish_evidence(&json!({
-                    "schema":"okx.research.graph-grid/v2",
-                    "kind":"graph_grid",
-                    "producer":producer,
-                    "experiment_artifact":grid_input,
-                    "dataset_artifact":dataset_id,
-                    "dataset_hash":dataset_hash,
-                    "row_pages":row_pages,
-                    "variant_artifacts":leaf_ids,
-                    "selection_artifact":selection_artifact,
-                    "total_rows":rows.len(),
-                    "declared_graph_cells":result.declared_cells,
-                    "summary":{
-                        "variants_completed":rows.len(),
-                        "selection":"train_only_common_window_sharpe_v1",
-                        "selected_variant_id":train.selected_variant_id,
-                        "selection_warning":"exploratory_multiple_comparisons_not_statistical_significance",
-                        "train_oos":"fixed_70_30",
-                        "cross_variant_pnl_total":null,
-                        "historical_publication_time_verified":false,
+                    candidates,
+                    selected,
+                    no_selection_reason: train.no_selection_reason.clone(),
+                    no_holdout_inputs_used: true,
+                    semantic_reexecution_verified: false,
+                    trading_authority: false,
+                };
+                let selection_artifact = store
+                    .publish_evidence(&report)
+                    .map_err(|error| error.to_string())?
+                    .0;
+                let manifest = GraphGridManifest {
+                    schema: GraphGridSchema::V2,
+                    kind: GraphGridKind::Grid,
+                    producer,
+                    experiment_artifact: report.grid_input_artifact,
+                    dataset_artifact: report.dataset_artifact,
+                    dataset_hash: report.dataset_hash,
+                    row_pages: report.row_pages,
+                    variant_artifacts: report.variant_artifacts,
+                    selection_artifact: ArtifactId::try_from(selection_artifact)
+                        .map_err(|e| e.to_string())?,
+                    total_rows: report.total_rows,
+                    declared_graph_cells: report.declared_graph_cells,
+                    summary: GraphGridSummary {
+                        variants_completed: rows.len(),
+                        selection: GraphGridSelection::TrainOnlyCommonWindowSharpe,
+                        selected_variant_id: train.selected_variant_id.clone(),
+                        selection_warning:
+                            "exploratory_multiple_comparisons_not_statistical_significance".into(),
+                        train_oos: "fixed_70_30".into(),
+                        cross_variant_pnl_total: (),
+                        historical_publication_time_verified: false,
                     },
-                    "trading_authority":false,
-                })).map(|pair|pair.0).map_err(|error|error.to_string())
+                    trading_authority: false,
+                };
+                manifest.validate()?;
+                store
+                    .publish_evidence(&manifest)
+                    .map(|pair| pair.0)
+                    .map_err(|error| error.to_string())
             })
             .await
     }

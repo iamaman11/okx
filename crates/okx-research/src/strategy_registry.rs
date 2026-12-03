@@ -20,12 +20,12 @@ pub struct Bar {
     pub volume: f64,
     pub funding_rate: Option<f64>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Mechanics {
     Spot,
     Linear { contract_multiplier: f64 },
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Costs {
     pub maker_fee_bps: f64,
     pub taker_fee_bps: f64,
@@ -48,7 +48,7 @@ pub struct ReplaySpec {
 }
 /// Execution assumptions shared by named and graph strategies. Graphs never
 /// define a second money model or gain financial/trading authority.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplayExecution {
     pub mechanics: Mechanics,
     pub costs: Costs,

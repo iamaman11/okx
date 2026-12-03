@@ -267,13 +267,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         .unwrap();
     let grid_id = grid_job["id"].as_str().unwrap();
     let grid_artifact = completed_job(&service, grid_id).await;
-    let grid_result: Value = service
-        .artifacts
-        .read_evidence_json(&grid_artifact)
-        .unwrap();
+    let grid_result = result::read_graph_grid_manifest(&service.artifacts, &grid_artifact).unwrap();
     let grid_input: Value = service
         .artifacts
-        .read_evidence_json(grid_result["experiment_artifact"].as_str().unwrap())
+        .read_evidence_json(grid_result.experiment_artifact.as_str())
         .unwrap();
     assert_eq!(grid_input["named_grid_recipe"], json!(grid));
     for index in 0..2 {
@@ -283,10 +280,15 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             index,
         )
         .unwrap();
-        let proof = verify_export_manifest(&service.artifacts, &lineage.leaf).unwrap();
-        assert_eq!(proof["semantic_reexecution_verified"], true);
+        let proof = result::verify_replay_with_input(
+            &service.artifacts,
+            &lineage.leaf,
+            Some(&lineage.experiment),
+        )
+        .unwrap();
+        assert!(proof.semantic_reexecution_verified);
     }
-    assert!(grid_result["summary"]["selected_variant_id"].is_null());
+    assert!(grid_result.summary.selected_variant_id.is_none());
     service.pin_job(job_id, true).unwrap();
     service.pin_job(grid_id, true).unwrap();
 
@@ -316,10 +318,8 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert!(reopened.artifacts.read_evidence(&original).is_err());
     assert!(reopened.jobs.get(job_id).unwrap().pinned);
     assert!(reopened.jobs.get(grid_id).unwrap().pinned);
-    let grid_result: Value = reopened
-        .artifacts
-        .read_evidence_json(&grid_artifact)
-        .unwrap();
+    let grid_result =
+        result::read_graph_grid_manifest(&reopened.artifacts, &grid_artifact).unwrap();
     for index in 0..2 {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &reopened.artifacts,
@@ -327,9 +327,14 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             index,
         )
         .unwrap();
-        assert_eq!(
-            verify_export_manifest(&reopened.artifacts, &lineage.leaf).unwrap()["semantic_reexecution_verified"],
-            true
+        assert!(
+            result::verify_replay_with_input(
+                &reopened.artifacts,
+                &lineage.leaf,
+                Some(&lineage.experiment)
+            )
+            .unwrap()
+            .semantic_reexecution_verified
         );
     }
     assert_eq!(

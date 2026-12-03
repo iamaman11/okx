@@ -449,6 +449,19 @@ impl ResearchArtifactStore {
         Ok(bytes)
     }
 
+    /// Bounded immutable evidence read. The byte limit is enforced on the
+    /// opened file and on the actual read, before any JSON deserialization.
+    pub fn read_evidence_bounded(
+        &self,
+        artifact_id: &ArtifactId,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, ResearchError> {
+        let path = self
+            .evidence_dir()
+            .join(format!("{}.json", sha256_hex(artifact_id.as_str())?));
+        read_verified_bytes_bounded(&path, artifact_id.as_str(), max_bytes)
+    }
+
     /// Reads an immutable source from a caller-selected content address,
     /// bounding both filesystem I/O and memory independently of storage quota.
     pub fn read_source_bytes_bounded(
@@ -459,24 +472,68 @@ impl ResearchArtifactStore {
         let path = self
             .source_cache_dir()
             .join(format!("{}.bin", sha256_hex(raw_sha256)?));
-        let directory = path.parent().ok_or(ResearchError::InvalidArtifactId)?;
-        if !fs::symlink_metadata(directory)?.is_dir() || !fs::symlink_metadata(&path)?.is_file() {
-            return Err(ResearchError::StorageUnsafeEntry);
-        }
-        let file = fs::File::open(path)?;
-        if file.metadata()?.len() > max_bytes {
-            return Err(ResearchError::ArtifactReadLimit);
-        }
-        let mut bytes = Vec::new();
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > max_bytes {
-            return Err(ResearchError::ArtifactReadLimit);
-        }
-        if sha256_bytes(&bytes) != raw_sha256 {
-            return Err(ResearchError::ArtifactIdentityMismatch);
-        }
-        Ok(bytes)
+        read_verified_bytes_bounded(&path, raw_sha256, max_bytes)
+    }
+}
+
+fn read_verified_bytes_bounded(
+    path: &Path,
+    expected: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ResearchError> {
+    let directory = path.parent().ok_or(ResearchError::InvalidArtifactId)?;
+    if !fs::symlink_metadata(directory)?.is_dir() || !fs::symlink_metadata(path)?.is_file() {
+        return Err(ResearchError::StorageUnsafeEntry);
+    }
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > max_bytes {
+        return Err(ResearchError::ArtifactReadLimit);
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ResearchError::ArtifactReadLimit);
+    }
+    if sha256_bytes(&bytes) != expected {
+        return Err(ResearchError::ArtifactIdentityMismatch);
+    }
+    Ok(bytes)
+}
+
+/// A validated content address, distinct from domain-specific result hashes.
+/// Construction and deserialization share the store's canonical SHA validator.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct ArtifactId(String);
+
+impl ArtifactId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ArtifactId {
+    type Error = ResearchError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        validate_sha256_id(&value)?;
+        Ok(Self(value))
+    }
+}
+
+impl TryFrom<&str> for ArtifactId {
+    type Error = ResearchError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        validate_sha256_id(value)?;
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl std::fmt::Display for ArtifactId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -723,5 +780,53 @@ mod tests {
         std::fs::write(&path, b"corrupt").unwrap();
         assert!(store.read_evidence(&id).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod artifact_id_tests {
+    use super::*;
+
+    #[test]
+    fn typed_addresses_and_bounded_reads_verify_actual_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "okx-bounded-evidence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = ResearchArtifactStore::at(&root);
+        let (text, path) = store.publish_evidence(&vec![1u8, 2, 3]).unwrap();
+        let id = ArtifactId::try_from(text.as_str()).unwrap();
+        let bytes = store.read_evidence(id.as_str()).unwrap();
+        assert_eq!(
+            store
+                .read_evidence_bounded(&id, bytes.len() as u64)
+                .unwrap(),
+            bytes
+        );
+        assert!(matches!(
+            store.read_evidence_bounded(&id, bytes.len() as u64 - 1),
+            Err(ResearchError::ArtifactReadLimit)
+        ));
+        let wire = serde_json::to_string(&id).unwrap();
+        assert_eq!(serde_json::from_str::<ArtifactId>(&wire).unwrap(), id);
+        for bad in [
+            "sha256:short".to_owned(),
+            text.to_uppercase(),
+            format!("sha256:{}", "g".repeat(64)),
+        ] {
+            assert!(ArtifactId::try_from(bad.as_str()).is_err());
+            assert!(serde_json::from_value::<ArtifactId>(serde_json::json!(bad)).is_err());
+        }
+        std::fs::write(path, b"wrong").unwrap();
+        assert!(matches!(
+            store.read_evidence_bounded(&id, 100),
+            Err(ResearchError::ArtifactIdentityMismatch)
+        ));
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

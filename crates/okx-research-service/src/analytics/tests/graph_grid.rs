@@ -278,6 +278,23 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     assert_eq!(manifest["dataset_artifact"], source);
     assert_eq!(manifest["variant_artifacts"].as_array().unwrap().len(), 100);
     assert!(manifest["row_pages"].as_array().is_some());
+    let typed = super::result::read_graph_grid_manifest(&service.artifacts, &result_id).unwrap();
+    let across = super::result::graph_grid_rows(&service.artifacts, &typed, 7, 3).unwrap();
+    assert_eq!(
+        across
+            .iter()
+            .map(|row| row.variant_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["v007", "v008", "v009"]
+    );
+    let tail = super::result::graph_grid_rows(&service.artifacts, &typed, 98, 2).unwrap();
+    assert_eq!(tail[1].variant_id, "v099");
+    for (offset, count) in [(0, 0), (99, 2), (usize::MAX, 1)] {
+        assert_eq!(
+            super::result::graph_grid_rows(&service.artifacts, &typed, offset, count).unwrap_err(),
+            "RESULT_CURSOR_OUT_OF_RANGE"
+        );
+    }
 
     // The immutable rows are stored in 8-row pages, not the legacy 50-row
     // trade-page format. Exercise offsets beyond two page boundaries and the
@@ -582,9 +599,78 @@ async fn forged_valid_sha_page_with_swapped_variant_reference_fails_closed() {
     let mut forged_root = original;
     forged_root["row_pages"][0] = json!(changed_page);
     assert_eq!(
-        super::result::graph_grid_row(&service.artifacts, &forged_root, 0).unwrap_err(),
+        super::result::graph_grid_row(
+            &service.artifacts,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
+            0
+        )
+        .unwrap_err(),
         "GRAPH_GRID_ROW_REFERENCE_MISMATCH"
     );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn graph_grid_root_rejects_foreign_schema_and_claims_before_projection() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    for (field, value) in [
+        ("foreign_field", json!(1)),
+        ("schema", json!("okx.research.graph-grid/v1")),
+        ("trading_authority", json!(true)),
+        ("total_rows", json!(99)),
+    ] {
+        let mut forged = original.clone();
+        forged[field] = value;
+        let id = service.artifacts.publish_evidence(&forged).unwrap().0;
+        assert_eq!(
+            super::result::read_result_document(&service.artifacts, &id)
+                .err()
+                .unwrap(),
+            "GRAPH_GRID_MANIFEST_INVALID"
+        );
+    }
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn graph_grid_row_rejects_unknown_fields_and_false_semantic_claim() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let rows: Vec<Value> = service
+        .artifacts
+        .read_evidence_json(original["row_pages"][0].as_str().unwrap())
+        .unwrap();
+    for (field, value, reason) in [
+        ("foreign_metric", json!(1), "ARTIFACT_CORRUPT"),
+        (
+            "semantic_reexecution_verified",
+            json!(true),
+            "GRAPH_GRID_ROW_REFERENCE_MISMATCH",
+        ),
+        ("proof", json!("verified"), "ARTIFACT_CORRUPT"),
+    ] {
+        let mut forged = rows.clone();
+        forged[0][field] = value;
+        let page = service.artifacts.publish_evidence(&forged).unwrap().0;
+        let mut manifest = original.clone();
+        manifest["row_pages"][0] = json!(page);
+        assert_eq!(
+            super::result::graph_grid_row(
+                &service.artifacts,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(manifest.clone())
+                    .unwrap(),
+                0
+            )
+            .unwrap_err(),
+            reason
+        );
+    }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(root, service).await;
 }
@@ -605,7 +691,8 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),
@@ -632,7 +719,8 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),
@@ -644,13 +732,49 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
 }
 
 #[tokio::test]
+async fn grid_recipe_rejects_unknown_fields_and_unsupported_schema() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let recipe: Value = service
+        .artifacts
+        .read_evidence_json(original["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+    for (field, value) in [
+        ("unknown_business_field", json!(true)),
+        ("schema", json!("okx.research.graph-grid-input/v999")),
+        ("selection", json!("holdout_ranked")),
+    ] {
+        let mut forged = recipe.clone();
+        forged[field] = value;
+        let id = service.artifacts.publish_evidence(&forged).unwrap().0;
+        let mut changed_root = original.clone();
+        changed_root["experiment_artifact"] = json!(id);
+        assert_eq!(
+            super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+                &service.artifacts,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(
+                    changed_root.clone()
+                )
+                .unwrap(),
+                0,
+            )
+            .unwrap_err(),
+            "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH"
+        );
+    }
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
 async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     let (root, service, transport, source) = pinned_source().await;
     let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
     let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
     let valid = super::graph_grid_lineage::verify_graph_grid_variant_lineage(
         &service.artifacts,
-        &original,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(original.clone()).unwrap(),
         0,
     )
     .unwrap();
@@ -658,7 +782,7 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
         .artifacts
         .read_evidence_json(original["row_pages"][0].as_str().unwrap())
         .unwrap();
-    let mut leaf = valid.leaf;
+    let mut leaf = serde_json::to_value(valid.leaf).unwrap();
     let mut experiment: Value = service
         .artifacts
         .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
@@ -695,7 +819,8 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),

@@ -5,7 +5,7 @@
 //! bars for the existing replay kernel. Neither path has a venue/source port.
 use super::economic_basis::EconomicBasis;
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     economics::SpotPair,
     strategy_registry::{Bar, ChunkedDataHash, Mechanics},
 };
@@ -41,30 +41,46 @@ pub(super) struct PinnedDataset {
     pub metadata: PinnedMetadata,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PinnedSource {
-    venue: String,
-    kind: String,
-    version: String,
-    availability: String,
+pub(super) struct DatasetSource {
+    pub(super) venue: String,
+    pub(super) kind: String,
+    pub(super) version: String,
+    pub(super) availability: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PinnedManifest {
-    schema: String,
-    instrument: String,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
-    bar_count: usize,
-    dataset_hash: String,
-    chunks: Vec<String>,
-    bar_time_basis: String,
-    volume_unit: String,
-    source: PinnedSource,
-    economic_basis: EconomicBasis,
+pub(super) struct DatasetManifest {
+    pub(super) schema: String,
+    pub(super) instrument: String,
+    pub(super) timeframe_ms: u64,
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) bar_count: usize,
+    pub(super) dataset_hash: String,
+    pub(super) chunks: Vec<ArtifactId>,
+    pub(super) bar_time_basis: String,
+    pub(super) volume_unit: String,
+    pub(super) source: DatasetSource,
+    pub(super) economic_basis: EconomicBasis,
+}
+
+impl DatasetSource {
+    pub(super) fn candles(observed_funding: bool) -> Self {
+        Self {
+            venue: "okx".into(),
+            kind: if observed_funding {
+                "closed_candles_with_observed_funding_projection"
+            } else {
+                SOURCE_KIND
+            }
+            .into(),
+            version: SOURCE_VERSION.into(),
+            availability: SOURCE_AVAILABILITY.into(),
+        }
+    }
 }
 
 /// Shared verifier for the historic export path and the strict pinned input.
@@ -82,19 +98,23 @@ fn read_artifact<T: serde::de::DeserializeOwned>(
     store: &ResearchArtifactStore,
     id: &str,
 ) -> Result<T, String> {
-    store.read_evidence_json(id).map_err(|error| match error {
-        okx_research::ResearchError::Io(ref source)
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            "DATASET_ARTIFACT_NOT_FOUND".into()
-        }
-        _ => "DATASET_ARTIFACT_CORRUPT".into(),
-    })
+    let id = ArtifactId::try_from(id).map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
+    let bytes = store
+        .read_evidence_bounded(&id, 8 * 1024 * 1024)
+        .map_err(|error| match error {
+            okx_research::ResearchError::Io(ref source)
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                "DATASET_ARTIFACT_NOT_FOUND".to_owned()
+            }
+            _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| "DATASET_ARTIFACT_CORRUPT".into())
 }
 
 pub(super) fn read_dataset_pages(
     store: &ResearchArtifactStore,
-    manifest: &Value,
+    refs: &[ArtifactId],
     expected_bars: usize,
     window: &PinnedExpected<'_>,
     funding_projection: Option<&[Option<f64>]>,
@@ -113,9 +133,6 @@ pub(super) fn read_dataset_pages(
     if funding_projection.is_some_and(|rates| rates.len() != expected_bars) {
         return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
     }
-    let refs = manifest["chunks"]
-        .as_array()
-        .ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
     if refs.len() != expected_bars.div_ceil(4096) {
         return Err("DATASET_PAGE_COUNT_MISMATCH".into());
     }
@@ -125,8 +142,18 @@ pub(super) fn read_dataset_pages(
     let mut first = None;
     let mut count = 0usize;
     for (index, reference) in refs.iter().enumerate() {
-        let id = reference.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
-        let bars: Vec<Bar> = read_artifact(store, id)?;
+        let bytes = store
+            .read_evidence_bounded(reference, 8 * 1024 * 1024)
+            .map_err(|error| match error {
+                okx_research::ResearchError::Io(ref source)
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    "DATASET_ARTIFACT_NOT_FOUND".to_owned()
+                }
+                _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
+            })?;
+        let bars: Vec<Bar> =
+            serde_json::from_slice(&bytes).map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
         if bars.is_empty() || bars.len() > 4096 || (index + 1 < refs.len() && bars.len() != 4096) {
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }
@@ -266,7 +293,7 @@ fn checked_dataset_with_limit(
     if manifest["economic_basis"]["product"] != "spot" {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
-    let typed: PinnedManifest =
+    let typed: DatasetManifest =
         serde_json::from_value(manifest.clone()).map_err(|_| "PINNED_DATASET_INVALID")?;
     if typed.schema != DATASET_SCHEMA
         || typed.instrument != expected.instrument
@@ -300,7 +327,7 @@ fn checked_dataset_with_limit(
     if typed.chunks.is_empty() {
         return Err("PINNED_DATASET_INVALID".into());
     }
-    let pages = read_dataset_pages(store, &manifest, count, expected, None, collect, true)
+    let pages = read_dataset_pages(store, &typed.chunks, count, expected, None, collect, true)
         .map_err(pinned_error)?;
     if typed.dataset_hash != pages.dataset_hash || typed.chunks.len() != pages.pages {
         return Err("PINNED_DATASET_INVALID".into());

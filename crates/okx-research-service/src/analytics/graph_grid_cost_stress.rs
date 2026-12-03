@@ -4,18 +4,12 @@
 //! all agree before an independent Research CPU lease can replay scenarios.
 //! Neither the original winner nor its holdout data influence stress ranks.
 use super::*;
-use okx_research::{
-    graph_grid::{
-        GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection, preflight_graph_grid,
-        preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
-    },
-    graph_signal::GraphSignalSpec,
+use okx_research::graph_grid::{
+    GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection, preflight_graph_grid,
+    preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
 };
-use okx_research_protocol::strategy_contract::GraphVariant;
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
-pub(super) const SOURCE_SCHEMA: &str = "okx.research.graph-grid/v2";
-const INPUT_SCHEMA: &str = "okx.research.graph-grid-input/v2";
 const RESULT_PAGE_SIZE: usize = 8;
 const RESULT_MAX_BYTES: usize = 10_240;
 
@@ -38,52 +32,6 @@ fn field_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(invalid)
-}
-
-fn field_usize(value: &Value, field: &str) -> Result<usize, String> {
-    value[field]
-        .as_u64()
-        .and_then(|number| usize::try_from(number).ok())
-        .ok_or_else(invalid)
-}
-
-fn frozen_selection(report: &Value) -> Result<GraphGridTrainSelection, String> {
-    let common = &report["common_train"];
-    let ranked = report["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|candidate| {
-            let rank = candidate["rank"]
-                .as_u64()
-                .map(|rank| usize::try_from(rank).map_err(|_| invalid()))
-                .transpose()?;
-            Ok(GraphGridTrainCandidate {
-                variant_id: field_str(candidate, "variant_id")?.to_owned(),
-                graph_hash: field_str(candidate, "graph_hash")?.to_owned(),
-                sharpe: candidate["sharpe"]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(invalid)?,
-                turnover: candidate["turnover"]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(invalid)?,
-                trades: field_usize(candidate, "trades")?,
-                train_result_hash: field_str(candidate, "train_result_hash")?.to_owned(),
-                eligible: candidate["eligible"].as_bool().ok_or_else(invalid)?,
-                rank,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(GraphGridTrainSelection {
-        common_train_start: field_usize(common, "start_index")?,
-        split_index: field_usize(common, "split_index")?,
-        train_dataset_hash: field_str(common, "train_dataset_hash")?.to_owned(),
-        ranked,
-        selected_variant_id: report["selected"]["variant_id"].as_str().map(str::to_owned),
-        no_selection_reason: report["no_selection_reason"].as_str().map(str::to_owned),
-    })
 }
 
 pub(super) struct VerifiedSource {
@@ -116,29 +64,23 @@ fn verify_archived_stress_source(
     {
         return Err("GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
     }
-    let grid: Value = result::read_verified_result(&service.artifacts, &source.result_id)?;
-    result::require_named_lineage(&service.artifacts, &job, &grid)?;
-    if grid["schema"] != SOURCE_SCHEMA
-        || grid["kind"] != "graph_grid"
-        || grid["trading_authority"] != false
-        || root["selection_artifact"] != grid["selection_artifact"]
-        || root["grid_input_artifact"] != grid["experiment_artifact"]
-        || root["dataset_artifact"] != grid["dataset_artifact"]
+    let grid = result::read_graph_grid_manifest(&service.artifacts, &source.result_id)?;
+    result::require_grid_lineage(&service.artifacts, &job, &grid)?;
+    if root["selection_artifact"].as_str() != Some(grid.selection_artifact.as_str())
+        || root["grid_input_artifact"].as_str() != Some(grid.experiment_artifact.as_str())
+        || root["dataset_artifact"].as_str() != Some(grid.dataset_artifact.as_str())
     {
         return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
-    let count = selection["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .len();
+    let count = selection.candidates.len();
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
             &grid,
             index,
         )?;
-        if lineage.leaf["code_version"] != expected_replay_version {
+        if lineage.leaf.code_version != expected_replay_version {
             return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
         }
     }
@@ -157,14 +99,8 @@ impl AnalyticsService {
         {
             return Err("GRAPH_GRID_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
-        let root: Value = result::read_verified_result(&self.artifacts, &source.result_id)?;
-        result::require_named_lineage(&self.artifacts, &job, &root)?;
-        if root["schema"] != SOURCE_SCHEMA
-            || root["kind"] != "graph_grid"
-            || root["trading_authority"] != false
-        {
-            return Err(invalid());
-        }
+        let root = result::read_graph_grid_manifest(&self.artifacts, &source.result_id)?;
+        result::require_grid_lineage(&self.artifacts, &job, &root)?;
         // Existing structural verifier binds the original train-only ranking
         // to every variant leaf and source identity without using holdout PnL.
         let selection = graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
@@ -176,45 +112,43 @@ impl AnalyticsService {
         // Verify every original variant's experiment/input lineage before we
         // advertise source-manifest integrity, including in a large stress
         // report whose optional second semantic replay is out of budget.
-        let ranked_leaves = selection["candidates"].as_array().ok_or_else(invalid)?;
+        let ranked_leaves = &selection.candidates;
         for index in 0..ranked_leaves.len() {
             let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
                 &self.artifacts,
                 &root,
                 index,
             )?;
-            if lineage.leaf["code_version"] != replay::CAUSAL_REPLAY_VERSION {
+            if lineage.leaf.code_version != replay::CAUSAL_REPLAY_VERSION {
                 return Err("GRAPH_GRID_COST_STRESS_REPLAY_VERSION_UNSUPPORTED".into());
             }
         }
-        let selection_id = field_str(&root, "selection_artifact")?.to_owned();
-        let grid_input_id = field_str(&root, "experiment_artifact")?.to_owned();
-        let grid_input: Value = result::read_verified_result(&self.artifacts, &grid_input_id)?;
-        let dataset_id = field_str(&root, "dataset_artifact")?.to_owned();
-        let dataset: Value = result::read_verified_result(&self.artifacts, &dataset_id)?;
-        if grid_input["schema"] != INPUT_SCHEMA
-            || grid_input["dataset_artifact"] != dataset_id
-            || grid_input["dataset_hash"] != root["dataset_hash"]
-            || selection["grid_input_artifact"] != grid_input_id
-            || selection["dataset_artifact"] != dataset_id
-            || dataset["schema"] != pinned_dataset::DATASET_SCHEMA
-            || dataset["dataset_hash"] != root["dataset_hash"]
-            || dataset["source"]["kind"] != pinned_dataset::SOURCE_KIND
-            || grid_input["instrument"] != dataset["instrument"]
-            || grid_input["timeframe_ms"] != dataset["timeframe_ms"]
-            || grid_input["range"]["start_ms"] != dataset["start_ms"]
-            || grid_input["range"]["end_ms"] != dataset["end_ms"]
-            || grid_input["historical_publication_time_verified"] != false
-            || grid_input["trading_authority"] != false
+        let selection_id = root.selection_artifact.as_str().to_owned();
+        let grid_input_id = root.experiment_artifact.as_str().to_owned();
+        let dataset_id = root.dataset_artifact.as_str().to_owned();
+        let grid_input: GraphGridInputs =
+            result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
+        let dataset: pinned_dataset::DatasetManifest =
+            result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
+        if grid_input.dataset_artifact != root.dataset_artifact
+            || grid_input.dataset_hash != root.dataset_hash.as_str()
+            || selection.grid_input_artifact != root.experiment_artifact
+            || selection.dataset_artifact != root.dataset_artifact
+            || dataset.schema != pinned_dataset::DATASET_SCHEMA
+            || dataset.dataset_hash != root.dataset_hash.as_str()
+            || dataset.source.kind != pinned_dataset::SOURCE_KIND
+            || grid_input.instrument != dataset.instrument
+            || grid_input.timeframe_ms != dataset.timeframe_ms
+            || grid_input.range.start_ms != dataset.start_ms
+            || grid_input.range.end_ms != dataset.end_ms
+            || grid_input.historical_publication_time_verified
+            || grid_input.trading_authority
         {
             return Err(invalid());
         }
-        let graph: GraphSignalSpec =
-            serde_json::from_value(grid_input["graph_signal"].clone()).map_err(|_| invalid())?;
-        let variants: Vec<GraphVariant> =
-            serde_json::from_value(grid_input["variants"].clone()).map_err(|_| invalid())?;
-        let execution: replay::ReplayExecution =
-            serde_json::from_value(grid_input["execution"].clone()).map_err(|_| invalid())?;
+        let graph = grid_input.graph_signal;
+        let variants = grid_input.variants;
+        let execution = grid_input.execution;
         if !matches!(execution.mechanics, replay::Mechanics::Spot)
             || execution.historical_observed
             || execution.historical_rules
@@ -234,11 +168,11 @@ impl AnalyticsService {
                 return Err("GRAPH_GRID_COST_STRESS_COST_LIMIT".into());
             }
         }
-        let instrument = field_str(&grid_input, "instrument")?.to_owned();
-        let timeframe_ms = dataset["timeframe_ms"].as_u64().ok_or_else(invalid)?;
-        let start_ms = dataset["start_ms"].as_u64().ok_or_else(invalid)?;
-        let end_ms = dataset["end_ms"].as_u64().ok_or_else(invalid)?;
-        let declared_bars = dataset["bar_count"].as_u64().ok_or_else(invalid)?;
+        let instrument = grid_input.instrument;
+        let timeframe_ms = dataset.timeframe_ms;
+        let start_ms = dataset.start_ms;
+        let end_ms = dataset.end_ms;
+        let declared_bars = dataset.bar_count as u64;
         if timeframe_ms == 0
             || end_ms <= start_ms
             || end_ms
@@ -250,7 +184,7 @@ impl AnalyticsService {
         }
         let admission = preflight_graph_grid(&graph, &variants, declared_bars)?;
         preflight_graph_grid_cost_stress(&admission, scenarios.len())?;
-        let frozen = frozen_selection(&selection)?;
+        let frozen = selection.frozen_selection();
         if frozen.ranked.len() != admission.candidates().len()
             || frozen.split_index >= declared_bars as usize
         {

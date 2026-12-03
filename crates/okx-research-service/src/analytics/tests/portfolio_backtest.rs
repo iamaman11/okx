@@ -876,48 +876,12 @@ async fn ordinary_export_waits_for_shared_admission_and_cancelled_waiter_leaks_n
 
 #[test]
 fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
-    use super::result::ResultKind;
-
     let (root, service) = artifact_job_fixtures::service();
-    // A wrapper may point to a different execution kind. Always reserve the
-    // stronger verified kind; no leaf can turn a heavy Export into a cheap
-    // generic export just because its root has an unfamiliar wrapper kind.
-    for (index, root_kind, leaf_kind, expected, mib) in [
-        (
-            1,
-            "research_wrapper",
-            "portfolio_validation",
-            ResultKind::PortfolioValidation,
-            2304,
-        ),
-        (
-            2,
-            "portfolio_backtest",
-            "portfolio_anchor_transfer",
-            ResultKind::PortfolioAnchorTransfer,
-            3072,
-        ),
-        (
-            3,
-            "portfolio_validation",
-            "research_wrapper",
-            ResultKind::PortfolioValidation,
-            2304,
-        ),
-        (
-            4,
-            "joint_gate_portfolio_backtest",
-            "research_wrapper",
-            ResultKind::JointGatePortfolioBacktest,
-            256,
-        ),
-        (
-            5,
-            "research_wrapper",
-            "research_wrapper",
-            ResultKind::Other,
-            256,
-        ),
+    for (index, leaf_kind, mib) in [
+        (1, "portfolio_validation", 2304),
+        (2, "portfolio_anchor_transfer", 3072),
+        (3, "portfolio_backtest", 256),
+        (4, "joint_gate_portfolio_backtest", 256),
     ] {
         let (leaf_id, _) = service
             .artifacts
@@ -925,7 +889,7 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
             .unwrap();
         let (root_id, _) = service
             .artifacts
-            .publish_evidence(&json!({"kind":root_kind,"result_artifact":leaf_id}))
+            .publish_evidence(&json!({"kind":"research_wrapper","result_artifact":leaf_id}))
             .unwrap();
         let (job, _, _) = service
             .jobs
@@ -938,32 +902,53 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         let prepared = service
             .prepare_result(&job.id, ResearchResultView::Export, None)
             .unwrap();
-        assert_eq!(prepared.kind, expected);
-        assert_eq!(prepared.kind.export_mib(), mib);
+        assert_eq!(prepared.export_mib, mib);
         assert_eq!(prepared.root_id, root_id);
         assert_eq!(prepared.leaf_id, leaf_id);
-        assert_eq!(prepared.value["kind"], leaf_kind);
+        assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
+        // A tagged specialist cannot also act as a wrapper.
+        let mixed = service
+            .artifacts
+            .publish_evidence(&json!({
+                "kind":"portfolio_backtest","result_artifact":leaf_id
+            }))
+            .unwrap()
+            .0;
+        let (mixed_job, _, _) = service
+            .jobs
+            .enqueue(
+                format!("export-mixed-{index}"),
+                format!("{:064x}", index + 10),
+            )
+            .unwrap();
+        service
+            .jobs
+            .update(&mixed_job.id, jobs::State::Completed, Some(mixed), None)
+            .unwrap();
+        assert_eq!(
+            service
+                .prepare_result(&mixed_job.id, ResearchResultView::Export, None)
+                .err()
+                .as_deref(),
+            Some("RESULT_MANIFEST_INVALID")
+        );
     }
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn prepared_instrument_export_classifies_verified_selected_leaf() {
-    use super::result::ResultKind;
-
+fn prepared_instrument_export_rejects_foreign_selected_leaf() {
     let (root, service) = artifact_job_fixtures::service();
     let (child, _) = service
         .artifacts
         .publish_evidence(&json!({"kind":"portfolio_anchor_transfer"}))
         .unwrap();
-    let (manifest, _) = service
-        .artifacts
-        .publish_evidence(&json!({
-            "kind":"research_batch",
-            "instruments":[{"index":0,"artifact":child}]
-        }))
-        .unwrap();
+    let mut row = artifact_job_fixtures::audited_batch_row(0, "USDT", "0", "0", "0", "0", "0");
+    if let BatchInstrument::Completed(completed) = &mut row {
+        completed.artifact = ArtifactId::try_from(child).unwrap();
+    }
+    let (_, manifest) = BatchManifest::publish(&service.artifacts, None, vec![row]).unwrap();
     let (job, _, _) = service
         .jobs
         .enqueue("export-selected-leaf-admission".into(), "8".repeat(64))
@@ -972,11 +957,13 @@ fn prepared_instrument_export_classifies_verified_selected_leaf() {
         .jobs
         .update(&job.id, jobs::State::Completed, Some(manifest), None)
         .unwrap();
-    let selected = service
-        .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:0"))
-        .unwrap();
-    assert_eq!(selected.kind, ResultKind::PortfolioAnchorTransfer);
-    assert_eq!(selected.kind.export_mib(), 3072);
+    assert_eq!(
+        service
+            .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:0"))
+            .err()
+            .as_deref(),
+        Some("RESULT_MANIFEST_INVALID")
+    );
     assert_eq!(
         service
             .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:1"))
