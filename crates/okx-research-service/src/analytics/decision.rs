@@ -2,12 +2,14 @@
 //! result artifacts and their scientific evidence are never changed.
 use super::{
     AnalyticsService,
+    contracts::{ExperimentInputs, GraphGridInputs},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::verify_grid_train_selection,
-    contracts::{ExperimentInputs, GraphGridInputs},
     jobs, pinned_dataset,
-    result::{read_bounded_evidence, read_result_document, require_replay_input_lineage,
-        verify_replay_with_input, ResultBody, ResultKind},
+    result::{
+        ResultBody, ResultKind, read_bounded_evidence, read_result_document,
+        require_replay_input_lineage, verify_replay_with_input,
+    },
 };
 use okx_research::ArtifactId;
 use okx_research_protocol::analytics::{ResearchDecisionStatus, ResearchRequest};
@@ -89,7 +91,8 @@ impl DecisionResponse<'_> {
     fn bounded_json(mut self) -> Result<Value, String> {
         if serde_json::to_vec(&self).map_err(|e| e.to_string())?.len() > 10240 {
             self.experiment = None;
-            self.experiment_body_omitted = Some("RESPONSE_BUDGET_USE_IMMUTABLE_EXPERIMENT_REFERENCE");
+            self.experiment_body_omitted =
+                Some("RESPONSE_BUDGET_USE_IMMUTABLE_EXPERIMENT_REFERENCE");
         }
         let bytes = serde_json::to_vec(&self).map_err(|e| e.to_string())?;
         if bytes.len() > 10240 {
@@ -257,8 +260,13 @@ impl AnalyticsService {
         }
     }
 
-    fn require_same_decision_source(&self, before: &jobs::Job, after: &jobs::Job) -> Result<(), String> {
-        if before.id != after.id || before.artifact != after.artifact
+    fn require_same_decision_source(
+        &self,
+        before: &jobs::Job,
+        after: &jobs::Job,
+    ) -> Result<(), String> {
+        if before.id != after.id
+            || before.artifact != after.artifact
             || before.named_lineage != after.named_lineage
         {
             return Err("DECISION_PROVENANCE_MISMATCH".into());
@@ -272,12 +280,17 @@ impl AnalyticsService {
         target: Option<&str>,
         evidence: &DecisionEvidence,
     ) -> Result<Value, String> {
-        let head = job.decision_artifact.as_deref().ok_or("DECISION_NOT_FOUND")?;
+        let head = job
+            .decision_artifact
+            .as_deref()
+            .ok_or("DECISION_NOT_FOUND")?;
         let target = target.unwrap_or(head);
         let mut next = Some(head.to_owned());
         let mut expected_revision = None;
         for _ in 0..MAX_REVISIONS {
-            let Some(id) = next else { break; };
+            let Some(id) = next else {
+                break;
+            };
             let record = self.read_decision(&id, job, evidence)?;
             if expected_revision.is_some_and(|expected| record.revision != expected) {
                 return Err("DECISION_CHAIN_INVALID".into());
@@ -290,7 +303,8 @@ impl AnalyticsService {
                     experiment_body_omitted: None,
                     side_effects: "research_metadata_only",
                     trading_authority: false,
-                }.bounded_json();
+                }
+                .bounded_json();
             }
             expected_revision = record.revision.checked_sub(1);
             next = record.previous_decision_artifact;
@@ -301,7 +315,10 @@ impl AnalyticsService {
     fn decision_provenance(&self, job: &jobs::Job) -> Result<DecisionEvidence, String> {
         let artifact = job.artifact.as_deref().ok_or("RESULT_NOT_READY")?;
         let body = read_result_document(&self.artifacts, artifact).map_err(|error| {
-            if matches!(error.as_str(), "RESULT_MANIFEST_INVALID" | "RESULT_KIND_UNSUPPORTED") {
+            if matches!(
+                error.as_str(),
+                "RESULT_MANIFEST_INVALID" | "RESULT_KIND_UNSUPPORTED"
+            ) {
                 "DECISION_PROVENANCE_UNAVAILABLE".into()
             } else {
                 error
@@ -309,7 +326,9 @@ impl AnalyticsService {
         })?;
         match body {
             ResultBody::Replay(replay) => {
-                let experiment = replay.experiment_artifact.as_ref()
+                let experiment = replay
+                    .experiment_artifact
+                    .as_ref()
                     .ok_or("DECISION_PROVENANCE_UNAVAILABLE")?;
                 let inputs: ExperimentInputs = read_bounded_evidence(&self.artifacts, experiment)?;
                 require_replay_input_lineage(job, &replay, &inputs)?;
@@ -320,16 +339,23 @@ impl AnalyticsService {
                     graph_grid: None,
                 })
             }
-            ResultBody::Specialized { kind: ResultKind::GraphGrid, value: manifest } => {
+            ResultBody::Specialized {
+                kind: ResultKind::GraphGrid,
+                value: manifest,
+            } => {
                 let experiment = ArtifactId::try_from(
-                    manifest["experiment_artifact"].as_str().ok_or("DECISION_PROVENANCE_UNAVAILABLE")?,
-                ).map_err(|_| "DECISION_PROVENANCE_MISMATCH")?;
+                    manifest["experiment_artifact"]
+                        .as_str()
+                        .ok_or("DECISION_PROVENANCE_UNAVAILABLE")?,
+                )
+                .map_err(|_| "DECISION_PROVENANCE_MISMATCH")?;
                 let inputs: GraphGridInputs = read_bounded_evidence(&self.artifacts, &experiment)?;
                 if manifest["schema"] != "okx.research.graph-grid/v2"
                     || manifest["trading_authority"] != false
                     || inputs.trading_authority
                     || inputs.historical_publication_time_verified
-                    || manifest["dataset_artifact"].as_str() != Some(inputs.dataset_artifact.as_str())
+                    || manifest["dataset_artifact"].as_str()
+                        != Some(inputs.dataset_artifact.as_str())
                     || manifest["dataset_hash"].as_str() != Some(inputs.dataset_hash.as_str())
                     || manifest["variant_artifacts"].as_array().is_none()
                     || manifest["row_pages"].as_array().is_none()
@@ -340,8 +366,12 @@ impl AnalyticsService {
                     if lineage.kind != jobs::NamedHistoricalKind::GraphGrid {
                         return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
                     }
-                    lineage.verify(inputs.named_grid_recipe.as_ref()
-                        .ok_or("NAMED_HISTORICAL_LINEAGE_MISSING")?)?;
+                    lineage.verify(
+                        inputs
+                            .named_grid_recipe
+                            .as_ref()
+                            .ok_or("NAMED_HISTORICAL_LINEAGE_MISSING")?,
+                    )?;
                 }
                 let expected = pinned_dataset::PinnedExpected {
                     instrument: &inputs.instrument,
@@ -350,7 +380,9 @@ impl AnalyticsService {
                     end_ms: inputs.range.end_ms,
                 };
                 let metadata = pinned_dataset::verify_pinned_dataset(
-                    &self.artifacts, inputs.dataset_artifact.as_str(), &expected,
+                    &self.artifacts,
+                    inputs.dataset_artifact.as_str(),
+                    &expected,
                 )?;
                 if metadata.dataset_hash != inputs.dataset_hash {
                     return Err("DECISION_PROVENANCE_MISMATCH".into());

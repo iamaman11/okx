@@ -1552,7 +1552,9 @@ fn verify_native_replay(
     store: &ResearchArtifactStore,
     replay: &ReplayManifest,
 ) -> Result<ExportIntegrity, String> {
-    let input = replay.experiment_artifact.as_ref()
+    let input = replay
+        .experiment_artifact
+        .as_ref()
         .map(|id| read_bounded_evidence::<ExperimentInputs>(store, id))
         .transpose()?;
     verify_replay_with_input(store, replay, input.as_ref())
@@ -1570,111 +1572,113 @@ pub(super) fn verify_replay_with_input(
     }
     let (experiment, reexecution, reconciled, trades, rows, equity) =
         match (replay.experiment_artifact.as_ref(), input) {
-        (Some(experiment_id), Some(inputs)) => {
-            if replay.dataset_artifact != inputs.dataset_artifact
-                || replay.code_version != inputs.code_version
-            {
-                return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-            }
-            let basis = &inputs.economic_basis;
-            let reference_id = basis.reference_capture_id();
-            if basis.product() == "linear_swap" && reference_id.is_none() {
-                return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-            }
-            if let Some(id) = reference_id {
-                let captured: ReferenceCapture =
-                    serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
-                        .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
-                basis.verify_reference_capture(&captured)?;
-            }
-            let (funding_capture, expected_funding) = verify_experiment_funding(store, inputs)?;
-            inputs
-                .validate()
-                .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
-            let graph = inputs.graph_spec.as_ref().map(|spec| &spec.graph);
-            if replay.graph_signal.as_ref() != graph
-                || replay.graph_oos.as_ref().map(|oos| &oos.policy)
-                    != inputs.graph_oos_policy.as_ref()
-                || replay.grid.is_some() != inputs.selection_policy.is_some()
-            {
-                return Err("EXPORT_REPLAY_REFERENCE_MISMATCH".into());
-            }
-            if replay.total_trades != replay.summary.trades {
-                return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
-            }
-            let plan = result_reexecution::plan(inputs, replay)?;
-            let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
-            let (dataset, bars, pinned) = verify_experiment_dataset(
-                store,
-                inputs,
-                replay,
-                expected_funding.as_deref(),
-                collect,
-            )?;
-            let reexecution = match plan {
-                result_reexecution::ReexecutionPlan::Skip(proof) => proof,
-                result_reexecution::ReexecutionPlan::Run { work } => result_reexecution::verify(
+            (Some(experiment_id), Some(inputs)) => {
+                if replay.dataset_artifact != inputs.dataset_artifact
+                    || replay.code_version != inputs.code_version
+                {
+                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
+                }
+                let basis = &inputs.economic_basis;
+                let reference_id = basis.reference_capture_id();
+                if basis.product() == "linear_swap" && reference_id.is_none() {
+                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
+                }
+                if let Some(id) = reference_id {
+                    let captured: ReferenceCapture =
+                        serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
+                            .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                    basis.verify_reference_capture(&captured)?;
+                }
+                let (funding_capture, expected_funding) = verify_experiment_funding(store, inputs)?;
+                inputs
+                    .validate()
+                    .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                let graph = inputs.graph_spec.as_ref().map(|spec| &spec.graph);
+                if replay.graph_signal.as_ref() != graph
+                    || replay.graph_oos.as_ref().map(|oos| &oos.policy)
+                        != inputs.graph_oos_policy.as_ref()
+                    || replay.grid.is_some() != inputs.selection_policy.is_some()
+                {
+                    return Err("EXPORT_REPLAY_REFERENCE_MISMATCH".into());
+                }
+                if replay.total_trades != replay.summary.trades {
+                    return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
+                }
+                let plan = result_reexecution::plan(inputs, replay)?;
+                let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
+                let (dataset, bars, pinned) = verify_experiment_dataset(
                     store,
                     inputs,
                     replay,
-                    bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
-                    pinned.as_ref(),
-                    work,
-                )?,
-            };
-            let trades = replay_page_proof::<okx_research::strategy_registry::Trade>(
-                store,
-                &replay.trade_pages,
-                replay.total_trades,
-                50,
-                reexecution.verified(),
-            )?;
-            let equity = replay_page_proof::<(u64, f64)>(
-                store,
-                &replay.equity_curve_pages,
-                replay.total_equity_points,
-                4096,
-                reexecution.verified(),
-            )?;
-            (
-                Some(ExperimentProof {
-                    artifact: experiment_id.clone(),
-                    checksum_verified: true,
-                    references_match: true,
-                    reference_capture_verified: reference_id.is_some(),
-                    funding_replay_attribution_verified: expected_funding.is_some(),
-                    dataset,
-                    funding_capture,
-                }),
-                reexecution,
-                true,
-                Some(trades),
+                    expected_funding.as_deref(),
+                    collect,
+                )?;
+                let reexecution = match plan {
+                    result_reexecution::ReexecutionPlan::Skip(proof) => proof,
+                    result_reexecution::ReexecutionPlan::Run { work } => {
+                        result_reexecution::verify(
+                            store,
+                            inputs,
+                            replay,
+                            bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
+                            pinned.as_ref(),
+                            work,
+                        )?
+                    }
+                };
+                let trades = replay_page_proof::<okx_research::strategy_registry::Trade>(
+                    store,
+                    &replay.trade_pages,
+                    replay.total_trades,
+                    50,
+                    reexecution.verified(),
+                )?;
+                let equity = replay_page_proof::<(u64, f64)>(
+                    store,
+                    &replay.equity_curve_pages,
+                    replay.total_equity_points,
+                    4096,
+                    reexecution.verified(),
+                )?;
+                (
+                    Some(ExperimentProof {
+                        artifact: experiment_id.clone(),
+                        checksum_verified: true,
+                        references_match: true,
+                        reference_capture_verified: reference_id.is_some(),
+                        funding_replay_attribution_verified: expected_funding.is_some(),
+                        dataset,
+                        funding_capture,
+                    }),
+                    reexecution,
+                    true,
+                    Some(trades),
+                    None,
+                    Some(equity),
+                )
+            }
+            (None, None) => (
                 None,
-                Some(equity),
-            )
-        }
-        (None, None) => (
-            None,
-            result_reexecution::ReexecutionProof::missing_inputs(),
-            true,
-            Some(replay_page_proof::<replay::Trade>(
-                store,
-                &replay.trade_pages,
-                replay.total_trades,
-                50,
-                false,
-            )?),
-            None,
-            Some(replay_page_proof::<(u64, f64)>(
-                store,
-                &replay.equity_curve_pages,
-                replay.total_equity_points,
-                4096,
-                false,
-            )?),
-        ),
-        _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
-    };
+                result_reexecution::ReexecutionProof::missing_inputs(),
+                true,
+                Some(replay_page_proof::<replay::Trade>(
+                    store,
+                    &replay.trade_pages,
+                    replay.total_trades,
+                    50,
+                    false,
+                )?),
+                None,
+                Some(replay_page_proof::<(u64, f64)>(
+                    store,
+                    &replay.equity_curve_pages,
+                    replay.total_equity_points,
+                    4096,
+                    false,
+                )?),
+            ),
+            _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
+        };
     finish_export_integrity(experiment, reexecution, reconciled, trades, rows, equity)
 }
 
