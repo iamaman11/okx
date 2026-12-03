@@ -74,8 +74,7 @@ pub(super) fn verify_grid_semantics(
     let variants = &input.variants;
     let admission =
         preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
-    if root.total_rows != variants.len()
-        || root.declared_graph_cells != admission.declared_cells()
+    if root.total_rows != variants.len() || root.declared_graph_cells != admission.declared_cells()
     {
         return Err(mismatch());
     }
@@ -114,7 +113,8 @@ pub(super) fn verify_grid_semantics(
         // segments, all recorded trades/equity and exact economic cashflows.
         // A SHA-valid but semantically forged leaf is an error, never a
         // successful proof or a budget-related NotPerformed.
-        let proof = verify_replay_with_input(store, &lineage.leaf, Some(&lineage.experiment)).map_err(|_| mismatch())?;
+        let proof = verify_replay_with_input(store, &lineage.leaf, Some(&lineage.experiment))
+            .map_err(|_| mismatch())?;
         if !proof.semantic_reexecution_verified {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_REEXECUTION_UNAVAILABLE",

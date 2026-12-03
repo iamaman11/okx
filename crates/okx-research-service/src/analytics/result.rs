@@ -4,7 +4,7 @@ use super::{
     AnalyticsService,
     contracts::{
         BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
-        ReplayManifest, GraphGridManifest, GRAPH_GRID_PAGE_CAPACITY,
+        GRAPH_GRID_PAGE_CAPACITY, GraphGridManifest, ReplayManifest,
     },
     cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
@@ -1018,8 +1018,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::Batch(Box::new(batch)))
         }
         ResultKind::GraphGrid => {
-            let grid: GraphGridManifest = serde_json::from_slice(&bytes)
-                .map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
+            let grid: GraphGridManifest =
+                serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
             grid.validate()?;
             Ok(ResultBody::GraphGrid(Box::new(grid)))
         }
@@ -1164,7 +1164,8 @@ pub(super) fn graph_grid_row(
     // Validate all rows in the selected page, not just the requested offset.
     for (within, row) in rows.iter().enumerate() {
         row.validate()?;
-        if manifest.variant_artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within] != row.result_id
+        if manifest.variant_artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within]
+            != row.result_id
             || manifest.dataset_hash != row.dataset_hash
         {
             return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
@@ -2249,8 +2250,15 @@ impl AnalyticsService {
                     }
                 }
                 return graph_grid_page(
-                    &self.artifacts, &job_id, &artifact, j.expires_at_ms,
-                    grid, signed.as_ref(), limit, view, &signing_key,
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    grid,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
                 );
             }
             ResultBody::Specialized { .. } => {}
@@ -2494,7 +2502,11 @@ impl AnalyticsService {
                 );
             }
             ResultKind::MarketPages => {}
-            ResultKind::Replay | ResultKind::Batch | ResultKind::GraphGrid | ResultKind::Wrapper | ResultKind::Market => {
+            ResultKind::Replay
+            | ResultKind::Batch
+            | ResultKind::GraphGrid
+            | ResultKind::Wrapper
+            | ResultKind::Market => {
                 return Err("RESULT_MANIFEST_INVALID".into());
             }
         }

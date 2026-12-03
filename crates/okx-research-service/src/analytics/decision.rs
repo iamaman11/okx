@@ -7,8 +7,8 @@ use super::{
     graph_grid_selection::verify_grid_train_selection,
     jobs, pinned_dataset,
     result::{
-        ResultBody, read_bounded_evidence, read_result_document,
-        require_replay_input_lineage, verify_replay_with_input,
+        ResultBody, read_bounded_evidence, read_result_document, require_replay_input_lineage,
+        verify_replay_with_input,
     },
 };
 use okx_research::ArtifactId;
@@ -138,8 +138,7 @@ impl AnalyticsService {
                         return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
                     }
                     if let Some(proof_id) = selection_artifact.as_deref() {
-                        if root.selection_artifact.as_str() != proof_id
-                        {
+                        if root.selection_artifact.as_str() != proof_id {
                             return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
                         }
                         let proof = verify_grid_train_selection(&self.artifacts, root)?;
@@ -423,8 +422,7 @@ impl AnalyticsService {
             ) {
                 (GraphVariantSelectionBasis::ManualPostOosAnnotation, None) => true,
                 (GraphVariantSelectionBasis::TrainOnlyDeterministicSelection, Some(proof_id)) => {
-                    if root.selection_artifact.as_str() != proof_id
-                    {
+                    if root.selection_artifact.as_str() != proof_id {
                         false
                     } else {
                         let proof = verify_grid_train_selection(&self.artifacts, root)?;

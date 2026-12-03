@@ -582,7 +582,13 @@ async fn forged_valid_sha_page_with_swapped_variant_reference_fails_closed() {
     let mut forged_root = original;
     forged_root["row_pages"][0] = json!(changed_page);
     assert_eq!(
-        super::result::graph_grid_row(&service.artifacts, &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(), 0).unwrap_err(),
+        super::result::graph_grid_row(
+            &service.artifacts,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
+            0
+        )
+        .unwrap_err(),
         "GRAPH_GRID_ROW_REFERENCE_MISMATCH"
     );
     assert!(transport.routes.lock().unwrap().is_empty());
@@ -603,7 +609,12 @@ async fn graph_grid_root_rejects_foreign_schema_and_claims_before_projection() {
         let mut forged = original.clone();
         forged[field] = value;
         let id = service.artifacts.publish_evidence(&forged).unwrap().0;
-        assert_eq!(super::result::read_result_document(&service.artifacts, &id).err().unwrap(), "GRAPH_GRID_MANIFEST_INVALID");
+        assert_eq!(
+            super::result::read_result_document(&service.artifacts, &id)
+                .err()
+                .unwrap(),
+            "GRAPH_GRID_MANIFEST_INVALID"
+        );
     }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(root, service).await;
@@ -633,7 +644,13 @@ async fn graph_grid_row_rejects_unknown_fields_and_false_semantic_claim() {
         let mut manifest = original.clone();
         manifest["row_pages"][0] = json!(page);
         assert_eq!(
-            super::result::graph_grid_row(&service.artifacts, &serde_json::from_value::<super::contracts::GraphGridManifest>(manifest.clone()).unwrap(), 0).unwrap_err(),
+            super::result::graph_grid_row(
+                &service.artifacts,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(manifest.clone())
+                    .unwrap(),
+                0
+            )
+            .unwrap_err(),
             reason
         );
     }
@@ -657,7 +674,8 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),
@@ -684,7 +702,8 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),
@@ -717,7 +736,10 @@ async fn grid_recipe_rejects_unknown_fields_and_unsupported_schema() {
         assert_eq!(
             super::graph_grid_lineage::verify_graph_grid_variant_lineage(
                 &service.artifacts,
-                &serde_json::from_value::<super::contracts::GraphGridManifest>(changed_root.clone()).unwrap(),
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(
+                    changed_root.clone()
+                )
+                .unwrap(),
                 0,
             )
             .unwrap_err(),
@@ -780,7 +802,8 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone())
+                .unwrap(),
             0,
         )
         .unwrap_err(),

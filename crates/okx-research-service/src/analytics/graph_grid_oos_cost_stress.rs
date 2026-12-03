@@ -133,8 +133,13 @@ pub(super) fn verify_archived_oos_source(
                     != Some(lineage.leaf_id.as_str())
                 || report["frozen_selected_graph_hash"].as_str()
                     != Some(lineage.graph_hash.as_str())
-                || Some(lineage.leaf.hash.as_str()) != report["baseline_holdout_result_hash"].as_str()
-                || lineage.leaf.graph_oos.as_ref().map(|oos| oos.holdout.result_hash.as_str())
+                || Some(lineage.leaf.hash.as_str())
+                    != report["baseline_holdout_result_hash"].as_str()
+                || lineage
+                    .leaf
+                    .graph_oos
+                    .as_ref()
+                    .map(|oos| oos.holdout.result_hash.as_str())
                     != report["baseline_holdout_result_hash"].as_str()
             {
                 return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
@@ -222,8 +227,14 @@ impl AnalyticsService {
             &grid_root,
             selected_index,
         )?;
-        let original_selected_holdout_hash = selected_leaf.leaf.graph_oos.as_ref()
-            .ok_or_else(invalid)?.holdout.result_hash.clone();
+        let original_selected_holdout_hash = selected_leaf
+            .leaf
+            .graph_oos
+            .as_ref()
+            .ok_or_else(invalid)?
+            .holdout
+            .result_hash
+            .clone();
         if selected_leaf.variant_id != selected_id
             || selected_leaf.graph_hash != grid.admission.candidates()[selected_index].graph_hash()
             || selected_leaf.leaf.hash != original_selected_holdout_hash

@@ -57,8 +57,10 @@ impl AnalyticsService {
         }
         let selected = graph_grid_selection::verify_grid_train_selection(&self.artifacts, &root)?;
         let selection_id = root.selection_artifact.as_str().to_owned();
-        let input: GraphGridInputs = result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
-        let dataset: pinned_dataset::DatasetManifest = result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
+        let input: GraphGridInputs =
+            result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
+        let dataset: pinned_dataset::DatasetManifest =
+            result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
         if input.dataset_artifact != root.dataset_artifact
             || dataset.dataset_hash != root.dataset_hash.as_str()
             || input.instrument != dataset.instrument
@@ -98,7 +100,11 @@ impl AnalyticsService {
         // Lineage indexes the ORIGINAL row; map by the SHA-bound leaf identity,
         // never by the train rank to avoid silently evaluating another graph.
         let selected_leaf = candidates[rank_index].leaf_result.as_str();
-        let index = grid.root.variant_artifacts.iter().position(|id| id.as_str() == selected_leaf)
+        let index = grid
+            .root
+            .variant_artifacts
+            .iter()
+            .position(|id| id.as_str() == selected_leaf)
             .ok_or_else(invalid)?;
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &self.artifacts,

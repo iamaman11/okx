@@ -5,10 +5,13 @@
 //! bounded semantic reexecution. A hash-verified artifact is not automatically
 //! a semantically verified backtest.
 use super::{
-    AnalyticsService, graph_grid_lineage, jobs, pinned_dataset,
+    AnalyticsService,
     contracts::{ExperimentInputs, ReplayManifest},
-    result::{ResultBody, read_result_document, read_bounded_evidence, read_batch_leaf,
-        require_grid_lineage, require_replay_input_lineage, verify_replay_with_input},
+    graph_grid_lineage, jobs, pinned_dataset,
+    result::{
+        ResultBody, read_batch_leaf, read_bounded_evidence, read_result_document,
+        require_grid_lineage, require_replay_input_lineage, verify_replay_with_input,
+    },
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::strategy_registry as replay;
@@ -55,14 +58,32 @@ fn mismatched(candidates: &[Candidate]) -> Vec<Value> {
             ("bar_count", ai.bar_count != bi.bar_count),
             ("requested_range", ai.requested_range != bi.requested_range),
             ("effective_range", ai.effective_range != bi.effective_range),
-            ("holdout_start_index", ai.graph_oos_policy.map(|policy| policy.test_score_start_index)
-                != bi.graph_oos_policy.map(|policy| policy.test_score_start_index)),
-            ("holdout_range", ao.map(|oos| &oos.holdout_range) != bo.map(|oos| &oos.holdout_range)),
-            ("train_end_ms", ao.map(|oos| oos.train_range.end_ms) != bo.map(|oos| oos.train_range.end_ms)),
+            (
+                "holdout_start_index",
+                ai.graph_oos_policy
+                    .map(|policy| policy.test_score_start_index)
+                    != bi
+                        .graph_oos_policy
+                        .map(|policy| policy.test_score_start_index),
+            ),
+            (
+                "holdout_range",
+                ao.map(|oos| &oos.holdout_range) != bo.map(|oos| &oos.holdout_range),
+            ),
+            (
+                "train_end_ms",
+                ao.map(|oos| oos.train_range.end_ms) != bo.map(|oos| oos.train_range.end_ms),
+            ),
             ("code_version", a.code_version != b.code_version),
             ("economic_basis", ai.economic_basis != bi.economic_basis),
-            ("costs", ae.map(|execution| &execution.costs) != be.map(|execution| &execution.costs)),
-            ("seed", ae.map(|execution| execution.seed) != be.map(|execution| execution.seed)),
+            (
+                "costs",
+                ae.map(|execution| &execution.costs) != be.map(|execution| &execution.costs),
+            ),
+            (
+                "seed",
+                ae.map(|execution| execution.seed) != be.map(|execution| execution.seed),
+            ),
             ("execution", ae != be),
         ] {
             if differs {
@@ -95,19 +116,31 @@ struct Holdout<'a> {
 
 fn extract_holdout(manifest: &ReplayManifest) -> Result<Holdout<'_>, String> {
     let summary = &manifest.summary;
-    if [summary.max_drawdown, summary.sharpe, summary.benchmark, summary.turnover]
-        .iter().any(|value| !value.is_finite())
+    if [
+        summary.max_drawdown,
+        summary.sharpe,
+        summary.benchmark,
+        summary.turnover,
+    ]
+    .iter()
+    .any(|value| !value.is_finite())
     {
         return Err("COMPARISON_SUMMARY_INVALID".into());
     }
     Ok(Holdout {
-        pnl_exact: &summary.pnl_exact, max_drawdown: summary.max_drawdown,
-        sharpe: summary.sharpe, trades: summary.trades, benchmark: summary.benchmark,
+        pnl_exact: &summary.pnl_exact,
+        max_drawdown: summary.max_drawdown,
+        sharpe: summary.sharpe,
+        trades: summary.trades,
+        benchmark: summary.benchmark,
         turnover: summary.turnover,
     })
 }
 
-fn attest_links(candidate: &Candidate, dataset: &pinned_dataset::DatasetManifest) -> Result<(), String> {
+fn attest_links(
+    candidate: &Candidate,
+    dataset: &pinned_dataset::DatasetManifest,
+) -> Result<(), String> {
     let inputs = &candidate.inputs;
     let manifest = &candidate.manifest;
     let fail = || "COMPARISON_PROVENANCE_MISMATCH".to_owned();
@@ -141,7 +174,10 @@ fn attest_links(candidate: &Candidate, dataset: &pinned_dataset::DatasetManifest
     Ok(())
 }
 
-fn read_inputs(store: &okx_research::ResearchArtifactStore, replay: &ReplayManifest) -> Result<ExperimentInputs, String> {
+fn read_inputs(
+    store: &okx_research::ResearchArtifactStore,
+    replay: &ReplayManifest,
+) -> Result<ExperimentInputs, String> {
     let id = replay.experiment_artifact.as_ref().ok_or_else(invalid)?;
     read_bounded_evidence(store, id)
 }
@@ -181,11 +217,15 @@ impl AnalyticsService {
             let (manifest, inputs) = match body {
                 ResultBody::GraphGrid(grid) => {
                     require_grid_lineage(&self.artifacts, &job, &grid)?;
-                    let index = grid.variant_artifacts.iter()
+                    let index = grid
+                        .variant_artifacts
+                        .iter()
                         .position(|id| id.as_str() == reference.result_id)
                         .ok_or("COMPARISON_RESULT_ID_MISMATCH")?;
                     let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
-                        &self.artifacts, &grid, index,
+                        &self.artifacts,
+                        &grid,
+                        index,
                     )?;
                     if lineage.leaf_id != reference.result_id {
                         return Err("COMPARISON_GRAPH_GRID_INVALID".into());
@@ -222,12 +262,17 @@ impl AnalyticsService {
                 }
                 _ => return Err("COMPARISON_GRAPH_RESULT_REQUIRED".into()),
             };
-            let graph = manifest.graph_signal.as_ref().ok_or("COMPARISON_GRAPH_RESULT_REQUIRED")?;
+            let graph = manifest
+                .graph_signal
+                .as_ref()
+                .ok_or("COMPARISON_GRAPH_RESULT_REQUIRED")?;
             let dataset: pinned_dataset::DatasetManifest =
                 read_bounded_evidence(&self.artifacts, &manifest.dataset_artifact)?;
             let graph_hash = okx_research::canonical_sha256(graph).map_err(|_| invalid())?;
             let candidate = Candidate {
-                reference, manifest, graph_hash,
+                reference,
+                manifest,
+                graph_hash,
                 proof_work: proof_work(&inputs),
                 inputs,
             };
@@ -250,7 +295,11 @@ impl AnalyticsService {
         let mut all_verified = true;
         for candidate in &candidates {
             let evidence = if can_reexecute {
-                let integrity = verify_replay_with_input(&self.artifacts, &candidate.manifest, Some(&candidate.inputs))?;
+                let integrity = verify_replay_with_input(
+                    &self.artifacts,
+                    &candidate.manifest,
+                    Some(&candidate.inputs),
+                )?;
                 let verified =
                     integrity.semantic_reexecution_verified && integrity.sources_verified;
                 if verified {
@@ -297,9 +346,13 @@ impl AnalyticsService {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        artifact_job_fixtures::{
+            audited_batch_row, proof_experiment, proof_manifest, proof_spot_basis,
+        },
+        contracts::{EvidenceRange, GraphOosEvidence, OosHoldoutEvidence, OosTrainEvidence},
+    };
     use super::*;
-    use super::super::{artifact_job_fixtures::{proof_experiment, proof_manifest, proof_spot_basis, audited_batch_row},
-        contracts::{EvidenceRange, GraphOosEvidence, OosTrainEvidence, OosHoldoutEvidence}};
 
     fn signal(period: u16, quantile: bool) -> okx_research::graph_signal::GraphSignalSpec {
         let window = if quantile {
@@ -313,7 +366,8 @@ mod tests {
                 {"id":"above","op":"greater_than_series","input":"close","other":"median"}
             ],"result_steps":["above"]},
             "signal_step":"above","target_if_true":1,"target_if_false":0,"missing":"hold"
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn fixture(source: u8, fee_bps: f64) -> Candidate {
@@ -322,34 +376,56 @@ mod tests {
         let mut execution = replay::ReplayExecution::from(inputs.spec.as_ref().unwrap());
         execution.costs.taker_fee_bps = fee_bps;
         execution.seed = 7;
-        inputs.graph_spec = Some(replay::GraphReplaySpec { graph: signal(2, false), execution });
+        inputs.graph_spec = Some(replay::GraphReplaySpec {
+            graph: signal(2, false),
+            execution,
+        });
         inputs.spec = None;
         inputs.variants.clear();
         let policy = replay::graph_oos_policy(10, 2).unwrap();
         inputs.graph_oos_policy = Some(policy);
-        let mut manifest: ReplayManifest = serde_json::from_value(
-            proof_manifest(&source, "dataset-sha", &format!("sha256:{99:064x}"))
-        ).unwrap();
+        let mut manifest: ReplayManifest = serde_json::from_value(proof_manifest(
+            &source,
+            "dataset-sha",
+            &format!("sha256:{99:064x}"),
+        ))
+        .unwrap();
         let row = audited_batch_row(0, "USDT", "0", "0", "0", "0", "0");
         let audit = row.completed().unwrap().economic_audit.clone();
         manifest.graph_oos = Some(GraphOosEvidence {
             schema: "okx.research.graph-oos/v1".into(),
             policy,
             train: OosTrainEvidence {
-                summary: manifest.summary.clone(), result_hash: "train".into(),
-                dataset_hash: manifest.dataset_hash.clone(), economic_audit: audit,
+                summary: manifest.summary.clone(),
+                result_hash: "train".into(),
+                dataset_hash: manifest.dataset_hash.clone(),
+                economic_audit: audit,
             },
             holdout: OosHoldoutEvidence {
-                summary: manifest.summary.clone(), result_hash: manifest.hash.clone(),
+                summary: manifest.summary.clone(),
+                result_hash: manifest.hash.clone(),
                 dataset_hash: manifest.dataset_hash.clone(),
             },
-            train_range: EvidenceRange { start_ms: 120_000, end_ms: 420_000 },
-            holdout_range: EvidenceRange { start_ms: 420_000, end_ms: 600_000 },
-            selection: "fixture".into(), historical_observed: false,
+            train_range: EvidenceRange {
+                start_ms: 120_000,
+                end_ms: 420_000,
+            },
+            holdout_range: EvidenceRange {
+                start_ms: 420_000,
+                end_ms: 600_000,
+            },
+            selection: "fixture".into(),
+            historical_observed: false,
         });
         Candidate {
-            reference: CompareResultRef { job_id: "job".into(), result_id: "result".into() },
-            graph_hash: "digest".into(), manifest, inputs, proof_work: Some(20),
+            reference: CompareResultRef {
+                job_id: "job".into(),
+                result_id: "result".into(),
+            },
+            graph_hash: "digest".into(),
+            manifest,
+            inputs,
+            proof_work: Some(20),
         }
     }
 
@@ -357,16 +433,28 @@ mod tests {
     fn mismatched_pinned_source_never_yields_a_false_leaderboard() {
         let a = fixture(1, 2.0);
         let b = fixture(2, 2.0);
-        assert_eq!(mismatched(&[a, b]), vec![json!({"candidate_index":1,"field":"dataset_artifact"})]);
+        assert_eq!(
+            mismatched(&[a, b]),
+            vec![json!({"candidate_index":1,"field":"dataset_artifact"})]
+        );
     }
 
     #[test]
     fn mismatched_costs_and_holdout_are_explicitly_not_comparable() {
         let a = fixture(1, 2.0);
         let mut b = fixture(1, 10.0);
-        b.manifest.graph_oos.as_mut().unwrap().holdout_range.start_ms = 480_000;
+        b.manifest
+            .graph_oos
+            .as_mut()
+            .unwrap()
+            .holdout_range
+            .start_ms = 480_000;
         let fields = mismatched(&[a, b]);
-        assert!(fields.iter().any(|reason| reason["field"] == "holdout_range"));
+        assert!(
+            fields
+                .iter()
+                .any(|reason| reason["field"] == "holdout_range")
+        );
         assert!(fields.iter().any(|reason| reason["field"] == "costs"));
     }
 

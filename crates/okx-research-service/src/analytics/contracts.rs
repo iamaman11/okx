@@ -542,7 +542,8 @@ impl GraphGridManifest {
             || self.summary.variants_completed != self.total_rows
             || self.summary.historical_publication_time_verified
             || self.summary.train_oos != "fixed_70_30"
-            || self.summary.selection_warning != "exploratory_multiple_comparisons_not_statistical_significance"
+            || self.summary.selection_warning
+                != "exploratory_multiple_comparisons_not_statistical_significance"
             || self.declared_graph_cells == 0
             || self.declared_graph_cells > okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS
         {

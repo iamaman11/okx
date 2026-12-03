@@ -208,18 +208,31 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     assert_eq!(progress.completed_work_units, 7);
     assert_eq!(progress.total_work_units, 7);
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
-    result::require_grid_lineage(&service.artifacts, &completed, &serde_json::from_value(root.clone()).unwrap()).unwrap();
+    result::require_grid_lineage(
+        &service.artifacts,
+        &completed,
+        &serde_json::from_value(root.clone()).unwrap(),
+    )
+    .unwrap();
     let input_id = root["experiment_artifact"].as_str().unwrap();
     let mut input: Value = service.artifacts.read_evidence_json(input_id).unwrap();
     input.as_object_mut().unwrap().remove("named_grid_recipe");
     let mut forged = root.clone();
     forged["experiment_artifact"] = json!(service.artifacts.publish_evidence(&input).unwrap().0);
     assert_eq!(
-        result::require_grid_lineage(&service.artifacts, &completed, &serde_json::from_value(forged.clone()).unwrap()).unwrap_err(),
+        result::require_grid_lineage(
+            &service.artifacts,
+            &completed,
+            &serde_json::from_value(forged.clone()).unwrap()
+        )
+        .unwrap_err(),
         "NAMED_HISTORICAL_LINEAGE_MISSING"
     );
-    let selection =
-        graph_grid_selection::verify_grid_train_selection(&service.artifacts, &serde_json::from_value::<super::contracts::GraphGridManifest>(root.clone()).unwrap()).unwrap();
+    let selection = graph_grid_selection::verify_grid_train_selection(
+        &service.artifacts,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(root.clone()).unwrap(),
+    )
+    .unwrap();
     assert!(selection.selected.is_some());
     let export = service
         .research(ResearchRequest::Result {

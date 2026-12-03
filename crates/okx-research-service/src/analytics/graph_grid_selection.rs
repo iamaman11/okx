@@ -53,13 +53,14 @@ pub(super) fn verify_grid_train_selection(
     root.validate().map_err(|_| mismatch())?;
     // The strict decoder rejects fields at every nesting level, including
     // attempts to smuggle a holdout metric into the train-only envelope.
-    let report: GraphGridTrainReport = read_bounded_evidence(store, &root.selection_artifact).map_err(|error| {
-        if error == "ARTIFACT_CORRUPT" {
-            mismatch()
-        } else {
-            error
-        }
-    })?;
+    let report: GraphGridTrainReport = read_bounded_evidence(store, &root.selection_artifact)
+        .map_err(|error| {
+            if error == "ARTIFACT_CORRUPT" {
+                mismatch()
+            } else {
+                error
+            }
+        })?;
     if root.experiment_artifact != report.grid_input_artifact
         || root.dataset_artifact != report.dataset_artifact
         || root.dataset_hash != report.dataset_hash
@@ -73,7 +74,8 @@ pub(super) fn verify_grid_train_selection(
     {
         return Err(mismatch());
     }
-    let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
+    let input: GraphGridInputs =
+        read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
     if root.dataset_artifact != input.dataset_artifact
         || root.dataset_hash.as_str() != input.dataset_hash
         || input.trading_authority
@@ -241,7 +243,8 @@ pub(super) fn verify_grid_train_selection_semantics(
     // Structural verification is mandatory even when the source is too large
     // to replay. It proves the identity and strict shape of every score row.
     let report = verify_grid_train_selection(store, root)?;
-    let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
+    let input: GraphGridInputs =
+        read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
     let start_ms = input.range.start_ms;
     let end_ms = input.range.end_ms;
     let timeframe_ms = input.timeframe_ms;

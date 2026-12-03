@@ -4,7 +4,9 @@
 //! This proves the *identity* of an experiment, not the historical publication
 //! of its source or the mathematical truth of persisted result aggregates.
 use super::{
-    contracts::{EvidenceRange, ExperimentInputs, GraphGridInputs, GraphGridManifest, ReplayManifest},
+    contracts::{
+        EvidenceRange, ExperimentInputs, GraphGridInputs, GraphGridManifest, ReplayManifest,
+    },
     pinned_dataset,
     result::{graph_grid_row, read_bounded_evidence},
 };
@@ -22,7 +24,8 @@ pub(super) struct GraphGridVariantLineage {
 
 impl std::fmt::Debug for GraphGridVariantLineage {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("GraphGridVariantLineage")
+        formatter
+            .debug_struct("GraphGridVariantLineage")
             .field("leaf_id", &self.leaf_id)
             .field("variant_id", &self.variant_id)
             .field("graph_hash", &self.graph_hash)
@@ -45,7 +48,8 @@ pub(super) fn verify_graph_grid_variant_lineage(
 ) -> Result<GraphGridVariantLineage, String> {
     let row = graph_grid_row(store, root, index)?;
     let grid_address = &root.experiment_artifact;
-    let grid_input: GraphGridInputs = read_bounded_evidence(store, grid_address).map_err(|_| mismatch())?;
+    let grid_input: GraphGridInputs =
+        read_bounded_evidence(store, grid_address).map_err(|_| mismatch())?;
     if grid_input.trading_authority
         || grid_input.historical_publication_time_verified
         || root.dataset_artifact != grid_input.dataset_artifact
@@ -100,7 +104,6 @@ pub(super) fn verify_graph_grid_variant_lineage(
     if root.declared_graph_cells != declared_cells
         || declared_cells > okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS
         || materialized_bar_variants > okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS
-
     {
         return Err(mismatch());
     }
@@ -115,9 +118,14 @@ pub(super) fn verify_graph_grid_variant_lineage(
         return Err(mismatch());
     }
     let leaf_id = row.result_id.as_str().to_owned();
-    let typed_leaf: ReplayManifest = read_bounded_evidence(store, &row.result_id).map_err(|error| {
-        if error == "ARTIFACT_CORRUPT" { mismatch() } else { error }
-    })?;
+    let typed_leaf: ReplayManifest =
+        read_bounded_evidence(store, &row.result_id).map_err(|error| {
+            if error == "ARTIFACT_CORRUPT" {
+                mismatch()
+            } else {
+                error
+            }
+        })?;
     let experiment_id = typed_leaf
         .experiment_artifact
         .as_ref()

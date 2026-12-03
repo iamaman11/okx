@@ -280,7 +280,12 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             index,
         )
         .unwrap();
-        let proof = result::verify_replay_with_input(&service.artifacts, &lineage.leaf, Some(&lineage.experiment)).unwrap();
+        let proof = result::verify_replay_with_input(
+            &service.artifacts,
+            &lineage.leaf,
+            Some(&lineage.experiment),
+        )
+        .unwrap();
         assert!(proof.semantic_reexecution_verified);
     }
     assert!(grid_result.summary.selected_variant_id.is_none());
@@ -313,7 +318,8 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     assert!(reopened.artifacts.read_evidence(&original).is_err());
     assert!(reopened.jobs.get(job_id).unwrap().pinned);
     assert!(reopened.jobs.get(grid_id).unwrap().pinned);
-    let grid_result = result::read_graph_grid_manifest(&reopened.artifacts, &grid_artifact).unwrap();
+    let grid_result =
+        result::read_graph_grid_manifest(&reopened.artifacts, &grid_artifact).unwrap();
     for index in 0..2 {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &reopened.artifacts,
@@ -321,7 +327,15 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             index,
         )
         .unwrap();
-        assert!(result::verify_replay_with_input(&reopened.artifacts, &lineage.leaf, Some(&lineage.experiment)).unwrap().semantic_reexecution_verified);
+        assert!(
+            result::verify_replay_with_input(
+                &reopened.artifacts,
+                &lineage.leaf,
+                Some(&lineage.experiment)
+            )
+            .unwrap()
+            .semantic_reexecution_verified
+        );
     }
     assert_eq!(
         reopened.jobs.get(queued_id).unwrap().state,

@@ -4,11 +4,9 @@
 //! all agree before an independent Research CPU lease can replay scenarios.
 //! Neither the original winner nor its holdout data influence stress ranks.
 use super::*;
-use okx_research::{
-    graph_grid::{
-        GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection, preflight_graph_grid,
-        preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
-    },
+use okx_research::graph_grid::{
+    GraphGridAdmission, GraphGridTrainCandidate, GraphGridTrainSelection, preflight_graph_grid,
+    preflight_graph_grid_cost_stress, run_graph_grid_cost_stress,
 };
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
@@ -128,8 +126,10 @@ impl AnalyticsService {
         let selection_id = root.selection_artifact.as_str().to_owned();
         let grid_input_id = root.experiment_artifact.as_str().to_owned();
         let dataset_id = root.dataset_artifact.as_str().to_owned();
-        let grid_input: GraphGridInputs = result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
-        let dataset: pinned_dataset::DatasetManifest = result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
+        let grid_input: GraphGridInputs =
+            result::read_bounded_evidence(&self.artifacts, &root.experiment_artifact)?;
+        let dataset: pinned_dataset::DatasetManifest =
+            result::read_bounded_evidence(&self.artifacts, &root.dataset_artifact)?;
         if grid_input.dataset_artifact != root.dataset_artifact
             || grid_input.dataset_hash != root.dataset_hash.as_str()
             || selection.grid_input_artifact != root.experiment_artifact
