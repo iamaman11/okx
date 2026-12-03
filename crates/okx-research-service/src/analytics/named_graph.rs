@@ -1,9 +1,7 @@
 //! Shared Research-only compilation and native historical replay for named
 //! functions. All signal arithmetic and money accounting remain in the
 //! original compiler, causal stream and next-open replay owners.
-use super::pinned_dataset::{
-    PinnedExpected, PinnedMetadata, load_pinned_graph_dataset,
-};
+use super::pinned_dataset::{PinnedExpected, PinnedMetadata, load_pinned_graph_dataset};
 use okx_analysis::{query_plan::COMPOSITION_VERSION, time_series::ClosedRange};
 use okx_research::{
     ResearchArtifactStore, canonical_sha256,

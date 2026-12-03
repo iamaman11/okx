@@ -1511,7 +1511,10 @@ pub(super) fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Val
     })
 }
 
-pub(super) fn proof_bars(store: &ResearchArtifactStore, rates: &[Option<f64>]) -> (Vec<String>, String) {
+pub(super) fn proof_bars(
+    store: &ResearchArtifactStore,
+    rates: &[Option<f64>],
+) -> (Vec<String>, String) {
     let bars = rates
         .iter()
         .enumerate()
