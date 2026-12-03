@@ -570,7 +570,8 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
         .collect::<Vec<_>>();
     // Balanced tree: 32 steps, depth six, within the compiler's native limit.
     while level.len() > 1 {
-        level = level.chunks_exact(2)
+        level = level
+            .chunks_exact(2)
             .map(|pair| {
                 let id = format!("scaled_price_component_{:02}", steps.len());
                 steps.push(json!({"id":id,"op":"add_series","input":pair[0],"other":pair[1]}));

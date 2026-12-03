@@ -2040,11 +2040,17 @@ mod compact_batch_summary_tests {
                 selected,
                 split_index: 300,
                 train_dataset_hash: "fixture-train".into(),
-                train_range: contracts::EvidenceRange { start_ms: 0, end_ms: 18_000_000 },
+                train_range: contracts::EvidenceRange {
+                    start_ms: 0,
+                    end_ms: 18_000_000,
+                },
                 warmup_bars: 100,
                 seed: 7,
                 strategy_id: "ema_cross_v1".into(),
-                test_range: contracts::EvidenceRange { start_ms: 18_000_000, end_ms: 24_000_000 },
+                test_range: contracts::EvidenceRange {
+                    start_ms: 18_000_000,
+                    end_ms: 24_000_000,
+                },
                 train: completed.summary.clone(),
                 variants: (2..=100)
                     .map(|slow| replay::GridCandidate {

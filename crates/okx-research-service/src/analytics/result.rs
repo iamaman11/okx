@@ -1891,7 +1891,10 @@ impl AnalyticsService {
             }
         }
         if kind == ResultKind::MarketPages
-            && matches!(view, ResearchResultView::Equity | ResearchResultView::Variants)
+            && matches!(
+                view,
+                ResearchResultView::Equity | ResearchResultView::Variants
+            )
         {
             return Err("MARKET_RESULT_VIEW_UNAVAILABLE".into());
         }
@@ -2491,15 +2494,30 @@ mod result_kind_tests {
             read_result_root(store, &wrapper).unwrap_err(),
             "RESULT_KIND_UNSUPPORTED"
         );
-        let market = store.publish_evidence(&json!({
-            "kind":"market","result_artifact":foreign
-        })).unwrap().0;
-        assert_eq!(read_result_root(store, &market).unwrap_err(), "RESULT_KIND_UNSUPPORTED");
-        let replay = store.publish_evidence(&json!({"trade_pages":[],"total_trades":0})).unwrap().0;
-        let market = store.publish_evidence(&json!({
-            "kind":"market","result_artifact":replay
-        })).unwrap().0;
-        assert_eq!(read_result_root(store, &market).unwrap_err(), "RESULT_MANIFEST_INVALID");
+        let market = store
+            .publish_evidence(&json!({
+                "kind":"market","result_artifact":foreign
+            }))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &market).unwrap_err(),
+            "RESULT_KIND_UNSUPPORTED"
+        );
+        let replay = store
+            .publish_evidence(&json!({"trade_pages":[],"total_trades":0}))
+            .unwrap()
+            .0;
+        let market = store
+            .publish_evidence(&json!({
+                "kind":"market","result_artifact":replay
+            }))
+            .unwrap()
+            .0;
+        assert_eq!(
+            read_result_root(store, &market).unwrap_err(),
+            "RESULT_MANIFEST_INVALID"
+        );
         let nested = store
             .publish_evidence(&json!({"result_artifact":wrapper}))
             .unwrap()
