@@ -78,6 +78,29 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
   good.variants=[{id:'period3',overrides:[{step_id:'average',parameter:{kind:'period',value:3}}]}];
  }
+ if(tool==='research'&&['named_graph_backtest','named_graph_grid','named_portfolio_backtest'].includes(good.action)){
+  const key={name:'identity',revision:7};
+  const snapshot={definitions:[{key,arguments:[{name:'value',unit:'price'}],
+   body:[],output:'value',output_unit:'price'}],
+   content_sha256:'sha256:2da646698419ba1761e3b09c61b6a8023fa61d6a9a948444b5c937624c744d86'};
+  const graph={graph:{nodes:[
+   {type:'call',id:'reading',function:key,arguments:['close']},
+   {type:'step',id:'average',op:'rolling_mean',input:'reading',period:2},
+   {type:'step',id:'above',op:'greater_than_series',input:'reading',other:'average'},
+  ],result_steps:['above']},signal_step:'above',target_if_true:1,target_if_false:0,missing:'hold'};
+  const primary={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:120*60000,
+   artifact_id:'sha256:'+'a'.repeat(64)};
+  const backtest={dataset_artifact_id:primary.artifact_id,instrument:primary.instrument,
+   timeframe_ms:primary.timeframe_ms,start_ms:primary.start_ms,end_ms:primary.end_ms,
+   graph,snapshot,costs:{maker_fee_bps:2,taker_fee_bps:5,slippage_bps:2,observed_funding:false},seed:7};
+  good.recipe=good.action==='named_graph_backtest'?backtest:good.action==='named_graph_grid'?
+   {template:backtest,variants:[{id:'period3',overrides:[{step_id:'average',parameter:{kind:'period',value:3}}]}]}:
+   {primary,secondary:{...primary,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)},
+    primary_graph:graph,secondary_graph:graph,snapshot,
+    primary_weights:{on_true_bps:4000,on_false_bps:0},secondary_weights:{on_true_bps:3000,on_false_bps:0},
+    rules:{primary_lot_size:'0.001',secondary_lot_size:'0.001',min_notional_quote:'1'},
+    costs:{maker_fee_bps:0,taker_fee_bps:5,slippage_bps:2,funding_mode:'zero_assumption'}};
+ }
  if(tool==='research'&&good.action==='portfolio_backtest'){
   good.primary={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:7200000,
    artifact_id:'sha256:'+'a'.repeat(64)};
@@ -150,7 +173,27 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  const badExtra={...good,raw_rpc:'forbidden'},badRequired={...good};delete badRequired.action;
  const badType={...good,action:12};
  for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);
- payloadFixtures.push({tool,action:good.action,positive:good,negative:[badExtra,badRequired,badType]});
+ const negative=[badExtra,badRequired,badType];
+ if(tool==='research'&&['named_graph_backtest','named_graph_grid','named_portfolio_backtest'].includes(good.action)){
+  const badRecipe=(update:(recipe:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.recipe);return bad;};
+  negative.push(badRecipe(recipe=>{recipe.engine='forbidden';}));
+  if(good.action==='named_graph_grid'){
+   negative.push(badRecipe(recipe=>{recipe.variants[0].overrides[0].step_id='reading';}));
+   negative.push(badRecipe(recipe=>{recipe.variants.push({...recipe.variants[0],id:'duplicate'});}));
+  }else if(good.action==='named_portfolio_backtest'){
+   negative.push(badRecipe(recipe=>{recipe.secondary.instrument='ETH-USDC';}));
+   negative.push(badRecipe(recipe=>{recipe.secondary.artifact_id=recipe.primary.artifact_id;}));
+   negative.push(badRecipe(recipe=>{recipe.primary_graph.missing='flat';}));
+   negative.push(badRecipe(recipe=>{recipe.primary_weights.on_true_bps=8000;}));
+  }else{
+   negative.push(badRecipe(recipe=>{recipe.costs.observed_funding=true;}));
+   negative.push(badRecipe(recipe=>{recipe.end_ms+=1;}));
+   negative.push(badRecipe(recipe=>{recipe.snapshot.content_sha256='wrong';}));
+  }
+  fail(isExecutionMutation('research',good.action),'named historical submit must use job mutation reconciliation');
+  for(const bad of negative)fail(!validTool(tool,bad),`named historical rejection ${good.action}`);
+ }
+ payloadFixtures.push({tool,action:good.action,positive:good,negative});
 }
 // MCP can explain common malformed nested Research inputs without leaking
 // caller-controlled values or unrecognized property names into its response.
@@ -265,7 +308,7 @@ for(const invalid of diagnosticAdversaries){
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
-const capabilitySections=['overview','pin_dataset','retention','strategy_ids','graph_backtest',
+const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer','compare_results','joint_analysis','joint_graph_study',
@@ -275,9 +318,9 @@ const capabilitySections=['overview','pin_dataset','retention','strategy_ids','g
  'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
 const capabilitiesBranch=ACTION_SCHEMAS.research.find((branch:any)=>
  branch.properties?.action?.const==='capabilities');
-fail(capabilitySections.length===31&&new Set(capabilitySections).size===31&&
+fail(capabilitySections.length===32&&new Set(capabilitySections).size===32&&
  JSON.stringify(capabilitiesBranch?.properties?.section?.enum)===JSON.stringify(capabilitySections),
- 'Exactly 30 typed on-demand Research sections plus overview, no duplicate or unlisted names');
+ 'Exactly 31 typed on-demand Research sections plus overview, no duplicate or unlisted names');
 const deepGraphSections=['graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer'];
@@ -1049,6 +1092,9 @@ fail(validTool('research',hundredGraphGrid),'100 finite typed graph variants acc
 fail(isExecutionMutation('research','graph_grid'),'GraphGrid persists a job and must be an execution mutation');
 fail(!isExecutionMutation('research','compare_results'),'comparing immutable results is strictly read-only');
 const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
+const hasRequired=(schema:any,field:string):boolean=>schema.required?.includes(field)===true||
+ (schema.additionalProperties===false&&schema.minProperties===Object.keys(schema.properties??{}).length&&
+  Object.hasOwn(schema.properties,field));
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
 const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
 const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
@@ -1065,15 +1111,15 @@ const strictGridParameters=strictGrid.properties.variants.items.properties.overr
 fail(strictGridParameters.some((branch:any)=>branch.properties.kind.const==='quantile_bps'&&
  branch.properties.value.type==='integer'&&branch.properties.value.minimum===0&&branch.properties.value.maximum===10000),
  'MCP admission schema includes bounded integer QuantileBps override');
-fail(publishedGraphGrid.required.includes('input')&&publishedGraphGrid.required.includes('variants')&&
+fail(hasRequired(publishedGraphGrid,'input')&&hasRequired(publishedGraphGrid,'variants')&&
  publishedGraphGrid.properties.variants.type==='array'&&publishedGraphGrid.properties.variants.maxItems===100&&
  publishedCompare.properties.results.type==='array'&&publishedCompare.properties.results.maxItems===8,
  'published finite Grid and comparison envelopes retain required source and count bounds');
 const strictPortfolioTransfer=ACTION_SCHEMAS.research.find((branch:any)=>
  branch.properties.action.const==='portfolio_anchor_transfer')!;
 const strictTarget=strictPortfolioTransfer.properties.targets.items;
-fail(publishedPortfolioTransfer.required.includes('anchor')&&
- publishedPortfolioTransfer.required.includes('targets')&&
+fail(hasRequired(publishedPortfolioTransfer,'anchor')&&
+ hasRequired(publishedPortfolioTransfer,'targets')&&
  publishedPortfolioTransfer.properties.targets.minItems===2&&
  publishedPortfolioTransfer.properties.targets.maxItems===4&&
  strictPortfolioTransfer.additionalProperties===false&&
@@ -1082,21 +1128,21 @@ fail(publishedPortfolioTransfer.required.includes('anchor')&&
  strictTarget.properties.secondary.additionalProperties===false&&
  strictTarget.properties.primary.properties.artifact_id.pattern==='^sha256:[0-9a-f]{64}$',
  'P1-C2 public two-to-four target envelope and native strict SHA-bound two-port schema');
-fail(publishedCostStress.required.includes('idempotency_key')&&
- publishedCostStress.required.includes('source')&&
- publishedCostStress.required.includes('scenarios')&&
+fail(hasRequired(publishedCostStress,'idempotency_key')&&
+ hasRequired(publishedCostStress,'source')&&
+ hasRequired(publishedCostStress,'scenarios')&&
  publishedCostStress.properties.scenarios.type==='array'&&
  publishedCostStress.properties.scenarios.minItems===1&&
  publishedCostStress.properties.scenarios.maxItems===4,
  'published cost-stress request requires immutable source and four-scenario maximum');
-fail(publishedOosCostStress.required.includes('idempotency_key')&&
- publishedOosCostStress.required.includes('source')&&
+fail(hasRequired(publishedOosCostStress,'idempotency_key')&&
+ hasRequired(publishedOosCostStress,'source')&&
  !('scenarios' in publishedOosCostStress.properties)&&
  !('variants' in publishedOosCostStress.properties)&&
  !('costs' in publishedOosCostStress.properties),
  'published OOS cost-stress source-only request cannot tune holdout or costs');
-fail(publishedOosTemporal.required.includes('idempotency_key')&&
- publishedOosTemporal.required.includes('source')&&
+fail(hasRequired(publishedOosTemporal,'idempotency_key')&&
+ hasRequired(publishedOosTemporal,'source')&&
  !('segment_count' in publishedOosTemporal.properties)&&
  !('segments' in publishedOosTemporal.properties)&&
  !('scenarios' in publishedOosTemporal.properties)&&
@@ -1104,8 +1150,8 @@ fail(publishedOosTemporal.required.includes('idempotency_key')&&
  !('costs' in publishedOosTemporal.properties)&&
  !('graph_signal' in publishedOosTemporal.properties),
  'published OOS temporal attribution has a fixed native policy and frozen source-only request');
-fail(publishedMultiOos.required.includes('idempotency_key')&&
- publishedMultiOos.required.includes('sources')&&
+fail(hasRequired(publishedMultiOos,'idempotency_key')&&
+ hasRequired(publishedMultiOos,'sources')&&
  publishedMultiOos.properties.sources.type==='array'&&
  publishedMultiOos.properties.sources.minItems===2&&
  publishedMultiOos.properties.sources.maxItems===8&&
@@ -1116,9 +1162,9 @@ fail(publishedMultiOos.required.includes('idempotency_key')&&
  !('costs' in publishedMultiOos.properties)&&
  !('selected_variant_id' in publishedMultiOos.properties),
  'published OOS multi-period contract accepts only SHA-bound sources, no post-hoc optimisation');
-fail(publishedTransfer.required.includes('idempotency_key')&&
- publishedTransfer.required.includes('anchor')&&
- publishedTransfer.required.includes('targets')&&
+fail(hasRequired(publishedTransfer,'idempotency_key')&&
+ hasRequired(publishedTransfer,'anchor')&&
+ hasRequired(publishedTransfer,'targets')&&
  publishedTransfer.properties.anchor.type==='object'&&
  publishedTransfer.properties.targets.type==='array'&&
  publishedTransfer.properties.targets.minItems===1&&
@@ -1664,7 +1710,7 @@ fail(!!publicDecision?.properties?.selection_artifact&&
  !publicDecision.required?.includes('selection_artifact')&&
  proofSchema?.pattern==='^sha256:[0-9a-f]{64}$',
  'public record_decision must publish an optional canonical selection proof');
-fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-02.537',
+fail(TOOL_CONTRACT_VERSION==='okx.mcp.tools/2026-12-03.537',
  'Named capture discovery requires a new model-visible MCP tool contract release marker');
 fail(validTool('research',{...decision,selection_artifact:pinnedSelection}),
  'train-only selection artifact is accepted as optional pinned proof');
@@ -1690,7 +1736,21 @@ function resolvePublicSchema(node:any,defs:Record<string,any>):any{
  if(Array.isArray(node))return node.map(x=>resolvePublicSchema(x,defs));
  if(node&&typeof node==='object'){
   if(node.$ref){const key=String(node.$ref).replace('#/$defs/','');if(!(key in defs))throw Error('unresolved schema ref');return resolvePublicSchema(defs[key],defs);}
-  return Object.fromEntries(Object.entries(node).filter(([key])=>key!=='$defs').map(([key,value])=>[key,resolvePublicSchema(value,defs)]));
+  // A closed all-required object uses an exact cardinality constraint in
+  // the public catalogue; expand it back to explicit required fields for
+  // the existing structural equality witness, without weakening semantics.
+  const entries:[string,any][]=[];
+  for(const [key,value]of Object.entries(node)){
+   if(key==='$defs'||key==='minProperties')continue;
+   if(key==='additionalProperties'&&node.minProperties!==undefined){
+    const fields=Object.keys(node.properties??{});
+    fail(value===false&&node.minProperties===fields.length&&node.required===undefined,
+     'only exact closed all-required objects may use cardinality compression');
+    entries.push(['required',fields.filter(field=>field!=='action'||node.type==='object')]);
+   }
+   entries.push([key,resolvePublicSchema(value,defs)]);
+  }
+  return Object.fromEntries(entries);
  }return node;
 }
 for(const tool of PUBLIC_TOOLS as any[]){
@@ -1865,21 +1925,17 @@ for(const tool of PUBLIC_TOOLS as any[]){
       'P1-C1 public schema advertises bounded candidate weights and opt-in causal folds');
    const pair=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='pair_residual_study')!;
    const model=pair.properties.model;
-   const [fixed,train,diagnostic,walkForward,sensitivity,lagged]=model.oneOf;
-   fail(!('join'in pair.properties)&&model.oneOf.length===6&&
+   const [fixed,train,walkForward,sensitivity]=model.oneOf;
+   fail(!('join'in pair.properties)&&model.oneOf.length===4&&
       fixed.additionalProperties===false&&fixed.properties.kind.const==='fixed_return_beta'&&
       fixed.properties.beta.type==='number'&&fixed.properties.beta.minimum===-1000&&
       fixed.properties.beta.maximum===1000&&train.additionalProperties===false&&
-      train.properties.kind.const==='train_prefix_return_ols_v1'&&
+      JSON.stringify(train.properties.kind.enum)===JSON.stringify([
+       'train_prefix_return_ols_v1','train_prefix_return_ols_diagnostics_v1','lagged_return_ols_v1'])&&
       train.properties.train_fraction_bps.type==='integer'&&
       train.properties.train_fraction_bps.minimum===5000&&
       train.properties.train_fraction_bps.maximum===9000&&
-      diagnostic.additionalProperties===false&&
-      diagnostic.properties.kind.const==='train_prefix_return_ols_diagnostics_v1'&&
-      diagnostic.properties.train_fraction_bps.type==='integer'&&
-      diagnostic.properties.train_fraction_bps.minimum===5000&&
-      diagnostic.properties.train_fraction_bps.maximum===9000&&
-      walkForward.additionalProperties===false&&
+       walkForward.additionalProperties===false&&
       walkForward.properties.kind.const==='expanding_walk_forward_return_ols_v1'&&
       walkForward.properties.train_fraction_bps.type==='integer'&&
       walkForward.properties.train_fraction_bps.minimum===5000&&
@@ -1899,17 +1955,15 @@ for(const tool of PUBLIC_TOOLS as any[]){
       sensitivity.properties.folds_start.maximum===4&&
       sensitivity.properties.folds_count.minimum===1&&
       sensitivity.properties.folds_count.maximum===3&&
-      lagged.additionalProperties===false&&
-      lagged.properties.kind.const==='lagged_return_ols_v1'&&
-      lagged.properties.train_fraction_bps.minimum===5000&&
-      lagged.properties.train_fraction_bps.maximum===9000&&
-      pair.properties.data_mode.enum[0]==='counterfactual',
+       pair.properties.data_mode.enum[0]==='counterfactual',
       'P1-A3c3 public schema exposes bounded sensitivity and lagged OLS without trading authority');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
   }
   const comparable=tool.name==='strategies'||tool.name==='research'?{oneOf:variants}:expanded;
-  fail(JSON.stringify(comparable)===JSON.stringify({oneOf:ACTION_SCHEMAS[tool.name]}),
+  const sorted=(value:any):any=>Array.isArray(value)?value.map(sorted):
+   value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
+  fail(JSON.stringify(sorted(comparable))===JSON.stringify(sorted({oneOf:ACTION_SCHEMAS[tool.name]})),
     `exact public schema factoring ${tool.name}`);
   for(const fixture of payloadFixtures.filter(x=>x.tool===tool.name))
    for(const input of [fixture.positive,...fixture.negative])

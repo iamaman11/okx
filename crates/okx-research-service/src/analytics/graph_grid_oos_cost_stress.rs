@@ -93,6 +93,7 @@ pub(super) fn verify_archived_oos_source(
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let grid: Value = result::read_verified_result(&service.artifacts, &grid_ref.result_id)?;
+    result::require_named_lineage(&service.artifacts, &grid_job, &grid)?;
     if grid["schema"] != "okx.research.graph-grid/v2"
         || grid["kind"] != "graph_grid"
         || grid["trading_authority"] != false

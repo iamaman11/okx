@@ -84,7 +84,8 @@ try {
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/portfolio-backtest.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/joint-gate-portfolio-backtest.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/graph-signal-evaluation.md"),"utf8")
-    +"\n"+readFileSync(resolve("../../docs/acceptance/537/research-retention.md"),"utf8");
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/research-retention.md"),"utf8")
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/named-historical-research.md"),"utf8");
   const documented=[...evidence.matchAll(/^\| `([a-z_]+\.[a-z_]+)` \|/gm)]
     .map(([,action])=>action).sort();
   const declared=Object.entries(semantic.ACTION_SCHEMAS).flatMap(([tool,schemas])=>
@@ -92,7 +93,7 @@ try {
       const discriminator=schema.properties.action;
       return (discriminator.enum??[discriminator.const]).map(action=>`${tool}.${action}`);
     })).sort();
-  assert.equal(declared.length,64,"public MCP action baseline changed: update evidence and acceptance scope");
+  assert.equal(declared.length,67,"public MCP action baseline changed: update evidence and acceptance scope");
   assert.deepEqual(documented,declared,"each public MCP action must have exactly one evidence row");
   console.log("MCP code/CI/installed/live/negative evidence roster PASS",declared.length);
   // T01: fail CI if public MCP and Rust operator lists drift.

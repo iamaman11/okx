@@ -7,7 +7,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["schema"], "okx.research.capabilities.overview/v1");
     assert_eq!(overview["quality"], "fresh");
     assert_eq!(overview["trading_authority"], false);
-    assert_eq!(overview["section_count"], 30);
+    assert_eq!(overview["section_count"], 31);
     let names = overview["sections"].as_array().unwrap();
     let overview_bytes = serde_json::to_vec(&overview).unwrap();
     assert!(
@@ -50,7 +50,14 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             "section {name} has {} bytes",
             bytes.len()
         );
-        if section == Section::PinDataset {
+        if section == Section::NamedHistorical {
+            assert!(legacy.get("named_historical").is_none());
+            assert_eq!(
+                response["descriptor"]["actions"].as_array().unwrap().len(),
+                3
+            );
+            assert_eq!(response["descriptor"]["data_mode"], "counterfactual");
+        } else if section == Section::PinDataset {
             assert_eq!(
                 response["descriptor"]["artifact_schema"],
                 pinned_dataset::DATASET_SCHEMA

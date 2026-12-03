@@ -215,8 +215,72 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
     }
 }
 
+enum NamedHistoricalJob {
+    Backtest(named_graph::NamedJobInput),
+    Grid(named_graph::NamedGridJobInput),
+    Portfolio(Box<named_portfolio::NamedPortfolioJobInput>),
+}
+
 impl AnalyticsService {
     pub(super) async fn submit(&self, request: ResearchRequest) -> Result<Value, String> {
+        self.submit_with_named(request, None).await
+    }
+
+    /// Native service entry for the future typed Research wire adapter. The
+    /// job catalog, resource gate, cancellation and result path are shared.
+    pub async fn submit_pinned_named_graph(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphBacktestSpec,
+    ) -> Result<Value, String> {
+        let (execution, named) = self
+            .cpu
+            .run(Default::default(), move |_| {
+                named_graph::prepare_job_input(idempotency_key, request)
+            })
+            .await?;
+        self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
+            .await
+    }
+
+    pub async fn submit_pinned_named_grid(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphGridSpec,
+    ) -> Result<Value, String> {
+        let (execution, named) = self
+            .cpu
+            .run(Default::default(), move |_| {
+                named_graph::prepare_grid_job_input(idempotency_key, request)
+            })
+            .await?;
+        self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
+            .await
+    }
+
+    pub async fn submit_pinned_named_portfolio(
+        &self,
+        idempotency_key: String,
+        request: named_portfolio::PinnedNamedPortfolioSpec,
+    ) -> Result<Value, String> {
+        let (execution, named) = self
+            .cpu
+            .run(Default::default(), move |_| {
+                named_portfolio::prepare_job_input(idempotency_key, request)
+            })
+            .await?;
+        self.submit_with_named(
+            execution,
+            Some(NamedHistoricalJob::Portfolio(Box::new(named))),
+        )
+        .await
+    }
+
+    async fn submit_with_named(
+        &self,
+        request: ResearchRequest,
+        named: Option<NamedHistoricalJob>,
+    ) -> Result<Value, String> {
         // An unavailable data mode must fail before durable admission, resource
         // reservations or public market reads for every executable research kind.
         if matches!(
@@ -516,19 +580,35 @@ impl AnalyticsService {
             }
             let ports = (primary.clone(), secondary.clone());
             let store = self.artifacts.clone();
+            let bounded_named = matches!(&named, Some(NamedHistoricalJob::Portfolio(_)));
             self.cpu
                 .run(Default::default(), move |_| {
                     for port in [&ports.0, &ports.1] {
-                        pinned_dataset::verify_pinned_dataset(
-                            &store,
-                            &port.artifact_id,
-                            &pinned_dataset::PinnedExpected {
-                                instrument: &port.instrument,
-                                timeframe_ms: port.timeframe_ms,
-                                start_ms: port.start_ms,
-                                end_ms: port.end_ms,
-                            },
-                        )?;
+                        let expected = pinned_dataset::PinnedExpected {
+                            instrument: &port.instrument,
+                            timeframe_ms: port.timeframe_ms,
+                            start_ms: port.start_ms,
+                            end_ms: port.end_ms,
+                        };
+                        if bounded_named {
+                            let metadata = pinned_dataset::verify_pinned_graph_dataset(
+                                &store,
+                                &port.artifact_id,
+                                &expected,
+                                8192,
+                            )?;
+                            if metadata.bar_count as u64
+                                != (port.end_ms - port.start_ms) / port.timeframe_ms
+                            {
+                                return Err("PINNED_DATASET_MISMATCH".into());
+                            }
+                        } else {
+                            pinned_dataset::verify_pinned_dataset(
+                                &store,
+                                &port.artifact_id,
+                                &expected,
+                            )?;
+                        }
                     }
                     Ok(())
                 })
@@ -544,28 +624,8 @@ impl AnalyticsService {
             start_ms,
             end_ms,
             ..
-        } = &request
-        {
-            let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
-            let (timeframe_ms, start_ms, end_ms) = (*timeframe_ms, *start_ms, *end_ms);
-            let store = self.artifacts.clone();
-            self.cpu
-                .run(Default::default(), move |_| {
-                    pinned_dataset::verify_pinned_dataset(
-                        &store,
-                        &artifact_id,
-                        &pinned_dataset::PinnedExpected {
-                            instrument: &instrument,
-                            timeframe_ms,
-                            start_ms,
-                            end_ms,
-                        },
-                    )
-                    .map(|_| ())
-                })
-                .await?;
         }
-        if let ResearchRequest::GraphGrid {
+        | ResearchRequest::GraphGrid {
             input: GraphBacktestInput::PinnedDataset { artifact_id },
             instruments,
             timeframe_ms,
@@ -577,19 +637,30 @@ impl AnalyticsService {
             let (artifact_id, instrument) = (artifact_id.clone(), instruments[0].clone());
             let (timeframe_ms, start_ms, end_ms) = (*timeframe_ms, *start_ms, *end_ms);
             let store = self.artifacts.clone();
+            let bounded_named = named.is_some();
             self.cpu
                 .run(Default::default(), move |_| {
-                    pinned_dataset::verify_pinned_dataset(
-                        &store,
-                        &artifact_id,
-                        &pinned_dataset::PinnedExpected {
-                            instrument: &instrument,
-                            timeframe_ms,
-                            start_ms,
-                            end_ms,
-                        },
-                    )
-                    .map(|_| ())
+                    let expected = pinned_dataset::PinnedExpected {
+                        instrument: &instrument,
+                        timeframe_ms,
+                        start_ms,
+                        end_ms,
+                    };
+                    if bounded_named {
+                        let metadata = pinned_dataset::verify_pinned_graph_dataset(
+                            &store,
+                            &artifact_id,
+                            &expected,
+                            10_000,
+                        )?;
+                        if metadata.bar_count as u64 != (end_ms - start_ms) / timeframe_ms {
+                            return Err("PINNED_DATASET_MISMATCH".into());
+                        }
+                        Ok(())
+                    } else {
+                        pinned_dataset::verify_pinned_dataset(&store, &artifact_id, &expected)
+                            .map(|_| ())
+                    }
                 })
                 .await?;
         }
@@ -664,8 +735,25 @@ impl AnalyticsService {
         // namespace now also binds lossless f64 source/JSON deserialization;
         // older best-effort-float results remain available through Result.
         let (job_version, semantic_version) = research_job_versions(&request);
-        let hash =
-            okx_research::canonical_sha256(&(job_version, &request)).map_err(|e| e.to_string())?;
+        let hash = match &named {
+            Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
+                "analytics/537.pinned-named-graph-v1",
+                &request,
+                &named.request,
+            )),
+            Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
+                "analytics/537.pinned-named-grid-v1",
+                &request,
+                &named.request,
+            )),
+            Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
+                "analytics/537.pinned-named-portfolio-v1",
+                &request,
+                &named.request,
+            )),
+            None => okx_research::canonical_sha256(&(job_version, &request)),
+        }
+        .map_err(|e| e.to_string())?;
         let hash = hash.strip_prefix("sha256:").unwrap_or(&hash).to_owned();
         let key = match &request {
             ResearchRequest::PinDataset {
@@ -724,15 +812,50 @@ impl AnalyticsService {
             .as_object_mut()
             .ok_or("INVALID_JOB_REQUEST")?
             .remove("idempotency_key");
-        let semantic_hash = okx_research::canonical_sha256(&(semantic_version, semantic))
-            .map_err(|e| e.to_string())?;
+        let semantic_hash = match &named {
+            Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
+                "analytics/semantic/537.pinned-named-graph-v1",
+                semantic,
+                &named.request,
+            )),
+            Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
+                "analytics/semantic/537.pinned-named-grid-v1",
+                semantic,
+                &named.request,
+            )),
+            Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
+                "analytics/semantic/537.pinned-named-portfolio-v1",
+                semantic,
+                &named.request,
+            )),
+            None => okx_research::canonical_sha256(&(semantic_version, semantic)),
+        }
+        .map_err(|e| e.to_string())?;
         let key =
             okx_research_protocol::research_ipc::IdempotencyKey::new(key).map_err(str::to_owned)?;
         let runner = RunnerGuard::new(self.runners.clone());
-        let (job, new, cancel) = self
-            .jobs
-            .enqueue_semantic_async(key, hash.clone(), semantic_hash)
-            .await?;
+        use jobs::{NamedHistoricalKind as Kind, NamedHistoricalLineage as Lineage};
+        let lineage = match &named {
+            Some(NamedHistoricalJob::Backtest(input)) => {
+                Some(Lineage::new(Kind::GraphBacktest, &input.request)?)
+            }
+            Some(NamedHistoricalJob::Grid(input)) => {
+                Some(Lineage::new(Kind::GraphGrid, &input.request)?)
+            }
+            Some(NamedHistoricalJob::Portfolio(input)) => {
+                Some(Lineage::new(Kind::PortfolioBacktest, &input.request)?)
+            }
+            None => None,
+        };
+        let (job, new, cancel) = if lineage.is_some() {
+            self.jobs
+                .enqueue_semantic_with_lineage_async(key, hash.clone(), semantic_hash, lineage)
+                .await?
+        } else {
+            self.jobs
+                .enqueue_semantic_async(key, hash.clone(), semantic_hash)
+                .await?
+        };
         let hash = job.id.clone();
         tracing::info!(job_id = %hash, stage = "admission", state = if new { "queued" } else { "replayed" }, "research job admission");
         if !new {
@@ -750,6 +873,9 @@ impl AnalyticsService {
                     instruments.len(),
                     variants.len(),
                 ))),
+                ResearchRequest::GraphGrid { variants, .. } => Some(Arc::new(
+                    candidate_progress::Tracker::new(1, variants.len()),
+                )),
                 _ => None,
             };
             if let Some(progress) = &progress {
@@ -809,7 +935,12 @@ impl AnalyticsService {
                         return this.execute_portfolio_validation(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PortfolioBacktest { .. }) {
-                        return this.execute_portfolio_backtest(request, cancel.clone()).await;
+                        let named = match named {
+                            Some(NamedHistoricalJob::Portfolio(input)) => Some(*input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
+                        return this.execute_portfolio_backtest(request, cancel.clone(), named).await;
                     }
                     if matches!(&request, ResearchRequest::JointGatePortfolioBacktest { .. }) {
                         return this.execute_joint_gate_portfolio_backtest(request, cancel.clone()).await;
@@ -821,7 +952,12 @@ impl AnalyticsService {
                         return this.execute_pair_residual_study(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGrid { .. }) {
-                        return this.execute_graph_grid(request, cancel.clone()).await;
+                        let named = match named {
+                            Some(NamedHistoricalJob::Grid(input)) => Some(input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
+                        return this.execute_graph_grid(request, cancel.clone(), named, progress.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
                         return this.execute_graph_grid_cost_stress(request, cancel.clone()).await;
@@ -845,11 +981,17 @@ impl AnalyticsService {
                         _ => unreachable!(),
                     };
                     if instruments.len() == 1 {
+                        let named = match named {
+                            Some(NamedHistoricalJob::Backtest(input)) => Some(input),
+                            None => None,
+                            _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
+                        };
                         return this
                             .execute_one_observed(
                                 request,
                                 cancel.clone(),
                                 progress.clone().map(|p| (p, 0)),
+                                named,
                             )
                             .await;
                     }
@@ -872,7 +1014,7 @@ impl AnalyticsService {
                                     index,
                                     instrument,
                                     service
-                                        .execute_one_observed(single, token, observation)
+                                        .execute_one_observed(single, token, observation, None)
                                         .await,
                                 )
                             }
@@ -1035,13 +1177,14 @@ impl AnalyticsService {
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
     ) -> Result<String, String> {
-        self.execute_one_observed(request, cancel, None).await
+        self.execute_one_observed(request, cancel, None, None).await
     }
     async fn execute_one_observed(
         &self,
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
         observation: Option<(Arc<candidate_progress::Tracker>, usize)>,
+        named: Option<named_graph::NamedJobInput>,
     ) -> Result<String, String> {
         let (
             instruments,
@@ -1161,19 +1304,30 @@ impl AnalyticsService {
             Some(GraphBacktestInput::PinnedDataset { artifact_id }) => {
                 let store = self.artifacts.clone();
                 let instrument = instruments[0].clone();
+                let bounded_named = named.is_some();
                 Some(
                     self.cpu
                         .run(cancel.clone(), move |_| {
-                            pinned_dataset::load_pinned_dataset(
-                                &store,
-                                &artifact_id,
-                                &pinned_dataset::PinnedExpected {
-                                    instrument: &instrument,
-                                    timeframe_ms: ms,
-                                    start_ms: start,
-                                    end_ms: end,
-                                },
-                            )
+                            let expected = pinned_dataset::PinnedExpected {
+                                instrument: &instrument,
+                                timeframe_ms: ms,
+                                start_ms: start,
+                                end_ms: end,
+                            };
+                            if bounded_named {
+                                let dataset = pinned_dataset::load_pinned_graph_dataset(
+                                    &store,
+                                    &artifact_id,
+                                    &expected,
+                                    10_000,
+                                )?;
+                                if dataset.metadata.bar_count as u64 != (end - start) / ms {
+                                    return Err("PINNED_DATASET_MISMATCH".into());
+                                }
+                                Ok(dataset)
+                            } else {
+                                pinned_dataset::load_pinned_dataset(&store, &artifact_id, &expected)
+                            }
                         })
                         .await?,
                 )
@@ -1515,10 +1669,19 @@ impl AnalyticsService {
                             json!(graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?);
                         experiment_inputs["graph_oos_policy"] = json!(graph_oos_policy);
                     }
-                    let experiment = store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0;
+                    // Legacy publication is byte-for-byte unchanged. The named
+                    // experiment also binds the final authored replay receipt.
+                    let experiment = if named.is_none() {
+                        Some(store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0)
+                    } else {
+                        None
+                    };
                     let (result, grid, graph_oos, score_start) = if let Some(graph) = &graph_spec {
                         let warmup = graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?;
                         let oos = replay::graph_oos(&bars, graph, &cancelled)?;
+                        if let Some(named) = &named {
+                            experiment_inputs["named_graph_evidence"] = json!(named.evidence(&oos)?);
+                        }
                         let split = oos.policy.split_index;
                         let train_audit = okx_research::economic_audit::audit_graph_replay(
                             &bars[..split], &execution, &oos.train,
@@ -1586,6 +1749,10 @@ impl AnalyticsService {
                         &bars, &execution, &result, &settlement_currency,
                         score_start, bars.len(), &cancelled,
                     )?;
+                    let experiment = match experiment {
+                        Some(id) => id,
+                        None => store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0,
+                    };
                     publish_replay(&store,&result,&dataset,ReplayPublication {
                         grid, graph_oos, experiment:Some(&experiment), graph_signal:graph_spec.as_ref().map(|spec| &spec.graph), economic_audit:Some(json!(audit)),
                         producer:producer.as_ref(),

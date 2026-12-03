@@ -1232,6 +1232,7 @@ fn producer_and_origin_survive_replay_failure_and_reopen() {
             "e".repeat(64),
             "semantic".into(),
             Some(origin.clone()),
+            None,
         )
         .unwrap();
     assert_eq!(job.producer, Some(first.clone()));
@@ -1252,7 +1253,7 @@ fn producer_and_origin_survive_replay_failure_and_reopen() {
     );
     assert_eq!(restored["job"]["origin"], "durable_startup_subset");
     let (replayed, fresh, _) = jobs
-        .enqueue_semantic_with_origin(key, job.id.clone(), "semantic".into(), None)
+        .enqueue_semantic_with_origin(key, job.id.clone(), "semantic".into(), None, None)
         .unwrap();
     assert!(!fresh);
     assert_eq!(replayed.producer, Some(first));
@@ -1279,6 +1280,7 @@ fn edge_request_diagnostic_is_bounded_nonblocking_and_ambiguous_fail_closed() {
             "a".repeat(64),
             "semantic-1".into(),
             Some(origin.clone()),
+            None,
         )
         .unwrap();
     jobs.update(
@@ -1323,6 +1325,7 @@ fn edge_request_diagnostic_is_bounded_nonblocking_and_ambiguous_fail_closed() {
             "b".repeat(64),
             "semantic-2".into(),
             Some(origin.clone()),
+            None,
         )
         .unwrap();
     let ambiguous = jobs.diagnostic_by_invocation(origin.as_str());
@@ -1372,6 +1375,7 @@ fn idempotent_retry_links_each_observed_request_without_rewriting_job_origin() {
             "c".repeat(64),
             "same-semantic".into(),
             Some(first.clone()),
+            None,
         )
         .unwrap();
     assert!(started);
@@ -1381,6 +1385,7 @@ fn idempotent_retry_links_each_observed_request_without_rewriting_job_origin() {
             "c".repeat(64),
             "same-semantic".into(),
             Some(retry.clone()),
+            None,
         )
         .unwrap();
     assert!(!restarted);
@@ -1410,6 +1415,7 @@ fn idempotent_retry_links_each_observed_request_without_rewriting_job_origin() {
             "d".repeat(64),
             "different-semantic".into(),
             Some(unrelated.clone()),
+            None,
         ),
         Err(error) if error == "IDEMPOTENCY_CONFLICT"
     ));
@@ -1458,6 +1464,7 @@ fn retry_request_alias_window_is_bounded_and_unknown_is_not_fabricated() {
         hash.clone(),
         "semantic".into(),
         Some(InvocationId::new("req_original".into()).unwrap()),
+        None,
     )
     .unwrap();
     for index in 0..20 {
@@ -1468,6 +1475,7 @@ fn retry_request_alias_window_is_bounded_and_unknown_is_not_fabricated() {
                 hash.clone(),
                 "semantic".into(),
                 Some(invocation),
+                None,
             )
             .unwrap();
         assert!(!is_new);
@@ -1499,6 +1507,7 @@ fn retry_request_alias_window_is_bounded_and_unknown_is_not_fabricated() {
             hash.clone(),
             "semantic".into(),
             Some(invocation),
+            None,
         )
         .unwrap();
     }
@@ -1584,6 +1593,7 @@ fn legacy_null_semantic_hash_does_not_attest_retry_request_after_reopen() {
             hash.clone(),
             "new-semantic-version".into(),
             Some(retry.clone()),
+            None,
         )
         .unwrap();
     assert!(!new);

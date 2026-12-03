@@ -207,6 +207,21 @@ pub(super) fn load_pinned_dataset(
     })
 }
 
+/// Check the same graph-specific bound before materializing any dataset.
+pub(super) fn verify_pinned_graph_dataset(
+    store: &ResearchArtifactStore,
+    artifact_id: &str,
+    expected: &PinnedExpected<'_>,
+    max_bars: usize,
+) -> Result<PinnedMetadata, String> {
+    if !(1..=10_000).contains(&max_bars) {
+        return Err("PINNED_GRAPH_BARS_LIMIT".into());
+    }
+    let (metadata, _) =
+        checked_dataset_with_limit(store, artifact_id, expected, false, Some(max_bars))?;
+    Ok(metadata)
+}
+
 /// Historical graph replay accepts only a bounded, cryptographically verified
 /// SPOT snapshot. Reject the manifest bar count before loading any bar pages.
 /// The legacy pinned loader keeps its original limits and error contract.

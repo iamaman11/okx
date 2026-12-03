@@ -757,6 +757,7 @@ fn p7_missing_dataset_job_diagnostic_survives_retry_and_restart_without_inventin
             id.clone(),
             "p7-dataset-semantic".into(),
             Some(original.clone()),
+            None,
         )
         .unwrap();
     assert!(fresh);
@@ -774,6 +775,7 @@ fn p7_missing_dataset_job_diagnostic_survives_retry_and_restart_without_inventin
             id.clone(),
             "p7-dataset-semantic".into(),
             Some(retry.clone()),
+            None,
         )
         .unwrap();
     assert!(!fresh);
@@ -940,6 +942,7 @@ fn restart_truncated_request_projection_never_invents_origin_or_retry_history() 
                 id.clone(),
                 format!("semantic-{n}"),
                 Some(origin),
+                None,
             )
             .unwrap();
         assert!(fresh);
@@ -954,7 +957,13 @@ fn restart_truncated_request_projection_never_invents_origin_or_retry_history() 
         if n == 0 || n == 129 {
             let retry = InvocationId::new(format!("req_retained_retry_{n}")).unwrap();
             let (same, fresh, _) = jobs
-                .enqueue_semantic_with_origin(key, id.clone(), format!("semantic-{n}"), Some(retry))
+                .enqueue_semantic_with_origin(
+                    key,
+                    id.clone(),
+                    format!("semantic-{n}"),
+                    Some(retry),
+                    None,
+                )
                 .unwrap();
             assert!(!fresh);
             assert_eq!(same.id, id);
@@ -1016,6 +1025,7 @@ fn indexed_request_lookup_deduplicates_one_job_and_refuses_ambiguous_catalog() {
         first_id.clone(),
         "shared-semantic".into(),
         Some(shared.clone()),
+        None,
     )
     .unwrap();
     // The same invocation can be present as original and verified retry
@@ -1025,6 +1035,7 @@ fn indexed_request_lookup_deduplicates_one_job_and_refuses_ambiguous_catalog() {
         first_id.clone(),
         "shared-semantic".into(),
         Some(shared.clone()),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -1036,6 +1047,7 @@ fn indexed_request_lookup_deduplicates_one_job_and_refuses_ambiguous_catalog() {
         second_id.clone(),
         "other-semantic".into(),
         Some(other),
+        None,
     )
     .unwrap();
     // A damaged/replayed alias table is untrusted. Never pick either job.
@@ -1064,6 +1076,7 @@ fn indexed_request_lookup_is_fail_closed_on_lock_and_catalog_failure() {
         "c".repeat(64),
         "busy-semantic".into(),
         Some(invocation.clone()),
+        None,
     )
     .unwrap();
     let lock = jobs.db.lock().unwrap();
@@ -1325,6 +1338,7 @@ fn durable_origin_and_verified_retry_collision_stays_ambiguous_after_restart() {
             first_id.clone(),
             "semantic-first".into(),
             Some(shared.clone()),
+            None,
         )
         .unwrap();
     assert!(fresh);
@@ -1341,6 +1355,7 @@ fn durable_origin_and_verified_retry_collision_stays_ambiguous_after_restart() {
             second_id.clone(),
             "semantic-second".into(),
             Some(second_origin.clone()),
+            None,
         )
         .unwrap();
     assert!(fresh);
@@ -1364,6 +1379,7 @@ fn durable_origin_and_verified_retry_collision_stays_ambiguous_after_restart() {
             second_id.clone(),
             "semantic-second".into(),
             Some(shared.clone()),
+            None,
         )
         .unwrap();
     assert!(!fresh);

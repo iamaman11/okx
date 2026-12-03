@@ -1177,6 +1177,23 @@ for(const invalid of [
   throw Error('P1-D1 invalid gated weights/source/authority reached Native or financial owner');
 }
 console.log('mcp_joint_gate_portfolio_backtest_research_only PASS exact DTO, ten local denials, zero exchange');
+for(const action of ['named_graph_backtest','named_graph_grid','named_portfolio_backtest']){
+ const fixture=payloadFixtures.find(f=>f.tool==='research'&&f.action===action)!;
+ const before:number=gateNativeCalls.length;
+ const response=await invokeGate(fixture.positive);
+ const native=gateNativeCalls[before];
+ if(response.error||response.result?.structuredContent?.status!=='accepted'||
+    gateNativeCalls.length!==before+1||native.target_owner!=='research'||
+    native.operation?.type!=='research'||JSON.stringify(native.operation.request)!==JSON.stringify(fixture.positive))
+  throw Error('named historical exact Research dispatch '+action);
+ for(const invalid of fixture.negative){
+  const denied=await invokeGate(invalid);
+  if(denied.error?.code!==-32602||gateNativeCalls.length!==before+1)
+   throw Error('invalid named historical dispatch '+action);
+ }
+}
+console.log('mcp_named_historical_jobs_research_only PASS three typed routes and local denials');
+
 
 // P1-C3: source pinning has one strict typed route into Research. The Edge
 // must never allow a caller-supplied market payload, account or provenance
@@ -1613,14 +1630,18 @@ const namedGraphCapabilities={
 };
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
-   sections:['pin_dataset','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
+   sections:['pin_dataset','named_historical','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
      'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:30,trading_authority:false,
+   section_count:31,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
+ ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
+   descriptor:{version:'okx.research.named-historical/v1',actions:[
+     {action:'named_graph_backtest'},{action:'named_graph_grid'},{action:'named_portfolio_backtest'}],
+     source:'sha256_pinned_spot',data_mode:'counterfactual',trading_authority:false}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1679,7 +1700,7 @@ for(const [section,result] of [
     JSON.stringify(projected).includes('RESPONSE_BUDGET_EXCEEDED'))
    throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
  if(section==='overview'&&
-    (projected.data.section_count!==30||
+    (projected.data.section_count!==31||!projected.data.sections.includes('named_historical')||
      derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
      JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
        JSON.stringify(capturedGraphCapability)||

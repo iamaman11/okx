@@ -533,7 +533,7 @@ impl PairResidualModel {
 }
 
 impl JointPinnedPort {
-    fn validate(&self, action: &str, role: &str) -> Result<u64, String> {
+    pub(crate) fn validate(&self, action: &str, role: &str) -> Result<u64, String> {
         let fail = |field: &str, reason: &str| format!("research.{action}.{role}.{field}:{reason}");
         let parts = self.instrument.split('-').collect::<Vec<_>>();
         let spot_token = |token: &str| {
@@ -712,6 +712,7 @@ mod economic_case_contract_tests {
 #[serde(rename_all = "snake_case")]
 pub enum ResearchCapabilitySection {
     Overview,
+    NamedHistorical,
     PinDataset,
     Retention,
     StrategyIds,
@@ -772,6 +773,18 @@ fn default_retention_dry_run() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResearchRequest {
+    NamedGraphBacktest {
+        idempotency_key: String,
+        recipe: Box<crate::named_historical::PinnedNamedGraphBacktestSpec>,
+    },
+    NamedGraphGrid {
+        idempotency_key: String,
+        recipe: Box<crate::named_historical::PinnedNamedGraphGridSpec>,
+    },
+    NamedPortfolioBacktest {
+        idempotency_key: String,
+        recipe: Box<crate::named_historical::PinnedNamedPortfolioSpec>,
+    },
     RecordDecision {
         job_id: String,
         result_id: String,
@@ -1103,7 +1116,7 @@ fn valid_range(ms: u64, start: u64, end: u64) -> bool {
         && (end - start) / ms <= 1_000_000
 }
 impl ResearchCosts {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         [self.maker_fee_bps, self.taker_fee_bps, self.slippage_bps]
             .iter()
             .all(|n| n.is_finite() && *n >= 0.0 && *n <= 10000.0)
@@ -1145,7 +1158,126 @@ fn validate_joint_ports(
     Ok(())
 }
 
+/// Common independent portfolio source/economic admission for both flat and
+/// authored named historical plans. The caller separately checks graph shape.
+pub(crate) fn validate_portfolio_inputs(
+    primary: &JointPinnedPort,
+    secondary: &JointPinnedPort,
+    primary_weights: &PortfolioSignalWeights,
+    secondary_weights: &PortfolioSignalWeights,
+    rules: &PortfolioExecutionRules,
+    costs: &ResearchCosts,
+) -> Result<u64, String> {
+    const SCOPE: &str = "research.portfolio_backtest";
+    primary.validate("portfolio_backtest", "primary")?;
+    secondary.validate("portfolio_backtest", "secondary")?;
+    if primary.instrument == secondary.instrument || primary.artifact_id == secondary.artifact_id {
+        return Err(format!("{SCOPE}.sources:DUPLICATE"));
+    }
+    let primary_quote = primary.instrument.rsplit_once('-').map(|(_, quote)| quote);
+    let secondary_quote = secondary
+        .instrument
+        .rsplit_once('-')
+        .map(|(_, quote)| quote);
+    if primary_quote != secondary_quote {
+        return Err(format!("{SCOPE}.sources:QUOTE_CURRENCY_MISMATCH"));
+    }
+    if primary.start_ms != secondary.start_ms
+        || primary.end_ms != secondary.end_ms
+        || primary.timeframe_ms != secondary.timeframe_ms
+    {
+        return Err(format!("{SCOPE}.sources:EXACT_GRID_REQUIRED"));
+    }
+    if primary.end_ms > i64::MAX as u64 {
+        return Err(format!("{SCOPE}.sources:TIMESTAMP_OVERFLOW"));
+    }
+    let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
+    // All admitted v1 jobs must fit a bounded full semantic Export replay.
+    // This is intentionally narrower than the existing generic 1M-bar
+    // Research budget; it changes no legacy action's admission.
+    if !(10..=8_192).contains(&count) {
+        return Err(format!("{SCOPE}.sources:RESOURCE_LIMIT"));
+    }
+    for (field, weights) in [
+        ("primary_weights", primary_weights),
+        ("secondary_weights", secondary_weights),
+    ] {
+        if weights.on_true_bps > 10_000 || weights.on_false_bps > 10_000 {
+            return Err(format!("{SCOPE}.{field}:OUT_OF_RANGE"));
+        }
+    }
+    let max_first = primary_weights
+        .on_true_bps
+        .max(primary_weights.on_false_bps);
+    let max_second = secondary_weights
+        .on_true_bps
+        .max(secondary_weights.on_false_bps);
+    if u32::from(max_first) + u32::from(max_second) > 10_000 {
+        return Err(format!("{SCOPE}.weights:LEVERAGE_FORBIDDEN"));
+    }
+    for (field, value) in [
+        ("primary_lot_size", rules.primary_lot_size.as_str()),
+        ("secondary_lot_size", rules.secondary_lot_size.as_str()),
+        ("min_notional_quote", rules.min_notional_quote.as_str()),
+    ] {
+        if !is_positive_decimal(value) {
+            return Err(format!("{SCOPE}.rules.{field}:INVALID_DECIMAL"));
+        }
+    }
+    if costs.funding_mode != FundingMode::ZeroAssumption {
+        return Err(format!("{SCOPE}.costs.funding_mode:UNSUPPORTED"));
+    }
+    for (field, value) in [
+        ("maker_fee_bps", costs.maker_fee_bps),
+        ("taker_fee_bps", costs.taker_fee_bps),
+        ("slippage_bps", costs.slippage_bps),
+    ] {
+        let max = if field == "slippage_bps" {
+            9_999.0
+        } else {
+            10_000.0
+        };
+        if !value.is_finite() || !(0.0..=max).contains(&value) {
+            return Err(format!("{SCOPE}.costs.{field}:OUT_OF_RANGE"));
+        }
+    }
+    // The v1 model fills only market/taker orders at the next open.
+    // Reject a priced-but-ignored maker input before SQL admission.
+    if costs.maker_fee_bps != 0.0 {
+        return Err(format!("{SCOPE}.costs.maker_fee_bps:MAKER_FEE_UNSUPPORTED"));
+    }
+    Ok(count)
+}
+
 impl ResearchRequest {
+    pub fn validate_named_historical(&self) -> Result<(), String> {
+        use crate::named_historical::validate_key;
+        match self {
+            Self::NamedGraphBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                validate_key(idempotency_key)?;
+                recipe.validate_structure()
+            }
+            Self::NamedGraphGrid {
+                idempotency_key,
+                recipe,
+            } => {
+                validate_key(idempotency_key)?;
+                recipe.validate_structure()
+            }
+            Self::NamedPortfolioBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                validate_key(idempotency_key)?;
+                recipe.validate_structure()
+            }
+            _ => Err("INVALID_RESEARCH_REQUEST".into()),
+        }
+    }
+
     pub fn validate_pin_dataset(&self) -> Result<(), String> {
         let Self::PinDataset {
             idempotency_key,
@@ -1861,83 +1993,14 @@ impl ResearchRequest {
         if idempotency_key.len() < 8 {
             return Err(format!("{SCOPE}.idempotency_key:INVALID"));
         }
-        if primary.instrument == secondary.instrument
-            || primary.artifact_id == secondary.artifact_id
-        {
-            return Err(format!("{SCOPE}.sources:DUPLICATE"));
-        }
-        let primary_quote = primary.instrument.rsplit_once('-').map(|(_, quote)| quote);
-        let secondary_quote = secondary
-            .instrument
-            .rsplit_once('-')
-            .map(|(_, quote)| quote);
-        if primary_quote != secondary_quote {
-            return Err(format!("{SCOPE}.sources:QUOTE_CURRENCY_MISMATCH"));
-        }
-        if primary.start_ms != secondary.start_ms
-            || primary.end_ms != secondary.end_ms
-            || primary.timeframe_ms != secondary.timeframe_ms
-        {
-            return Err(format!("{SCOPE}.sources:EXACT_GRID_REQUIRED"));
-        }
-        if primary.end_ms > i64::MAX as u64 {
-            return Err(format!("{SCOPE}.sources:TIMESTAMP_OVERFLOW"));
-        }
-        let count = (primary.end_ms - primary.start_ms) / primary.timeframe_ms;
-        // All admitted v1 jobs must fit a bounded full semantic Export replay.
-        // This is intentionally narrower than the existing generic 1M-bar
-        // Research budget; it changes no legacy action's admission.
-        if !(10..=8_192).contains(&count) {
-            return Err(format!("{SCOPE}.sources:RESOURCE_LIMIT"));
-        }
-        for (field, weights) in [
-            ("primary_weights", primary_weights),
-            ("secondary_weights", secondary_weights),
-        ] {
-            if weights.on_true_bps > 10_000 || weights.on_false_bps > 10_000 {
-                return Err(format!("{SCOPE}.{field}:OUT_OF_RANGE"));
-            }
-        }
-        let max_first = primary_weights
-            .on_true_bps
-            .max(primary_weights.on_false_bps);
-        let max_second = secondary_weights
-            .on_true_bps
-            .max(secondary_weights.on_false_bps);
-        if u32::from(max_first) + u32::from(max_second) > 10_000 {
-            return Err(format!("{SCOPE}.weights:LEVERAGE_FORBIDDEN"));
-        }
-        for (field, value) in [
-            ("primary_lot_size", rules.primary_lot_size.as_str()),
-            ("secondary_lot_size", rules.secondary_lot_size.as_str()),
-            ("min_notional_quote", rules.min_notional_quote.as_str()),
-        ] {
-            if !is_positive_decimal(value) {
-                return Err(format!("{SCOPE}.rules.{field}:INVALID_DECIMAL"));
-            }
-        }
-        if costs.funding_mode != FundingMode::ZeroAssumption {
-            return Err(format!("{SCOPE}.costs.funding_mode:UNSUPPORTED"));
-        }
-        for (field, value) in [
-            ("maker_fee_bps", costs.maker_fee_bps),
-            ("taker_fee_bps", costs.taker_fee_bps),
-            ("slippage_bps", costs.slippage_bps),
-        ] {
-            let max = if field == "slippage_bps" {
-                9_999.0
-            } else {
-                10_000.0
-            };
-            if !value.is_finite() || !(0.0..=max).contains(&value) {
-                return Err(format!("{SCOPE}.costs.{field}:OUT_OF_RANGE"));
-            }
-        }
-        // The v1 model fills only market/taker orders at the next open.
-        // Reject a priced-but-ignored maker input before SQL admission.
-        if costs.maker_fee_bps != 0.0 {
-            return Err(format!("{SCOPE}.costs.maker_fee_bps:MAKER_FEE_UNSUPPORTED"));
-        }
+        let count = validate_portfolio_inputs(
+            primary,
+            secondary,
+            primary_weights,
+            secondary_weights,
+            rules,
+            costs,
+        )?;
         let mut total_cells = 0u64;
         for (field, graph) in [
             ("primary_graph", primary_graph),
@@ -2393,6 +2456,9 @@ impl ResearchRequest {
                     && parameters.warmup_for(strategy_id).is_ok()
                     && costs.valid()
             }
+            Self::NamedGraphBacktest { .. }
+            | Self::NamedGraphGrid { .. }
+            | Self::NamedPortfolioBacktest { .. } => self.validate_named_historical().is_ok(),
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
             Self::GraphGrid { .. } => self.validate_graph_grid().is_ok(),
             Self::GraphGridCostStress { .. } => self.validate_graph_grid_cost_stress().is_ok(),

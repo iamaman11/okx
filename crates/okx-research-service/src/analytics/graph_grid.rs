@@ -11,6 +11,8 @@ impl AnalyticsService {
         &self,
         request: ResearchRequest,
         cancel: Arc<cpu_executor::Cancel>,
+        named: Option<named_graph::NamedGridJobInput>,
+        progress: Option<Arc<candidate_progress::Tracker>>,
     ) -> Result<String, String> {
         let ResearchRequest::GraphGrid {
             instruments,
@@ -37,19 +39,27 @@ impl AnalyticsService {
         let store = self.artifacts.clone();
         let source_id = artifact_id.clone();
         let source_instrument = instrument.clone();
+        let bounded_named = named.is_some();
         let pinned = self
             .cpu
             .run(cancel.clone(), move |_| {
-                pinned_dataset::load_pinned_dataset(
-                    &store,
-                    &source_id,
-                    &pinned_dataset::PinnedExpected {
-                        instrument: &source_instrument,
-                        timeframe_ms,
-                        start_ms,
-                        end_ms,
-                    },
-                )
+                let expected = pinned_dataset::PinnedExpected {
+                    instrument: &source_instrument,
+                    timeframe_ms,
+                    start_ms,
+                    end_ms,
+                };
+                if bounded_named {
+                    let dataset = pinned_dataset::load_pinned_graph_dataset(
+                        &store, &source_id, &expected, 10_000,
+                    )?;
+                    if dataset.metadata.bar_count as u64 != (end_ms - start_ms) / timeframe_ms {
+                        return Err("PINNED_DATASET_MISMATCH".into());
+                    }
+                    Ok(dataset)
+                } else {
+                    pinned_dataset::load_pinned_dataset(&store, &source_id, &expected)
+                }
             })
             .await?;
         if !matches!(pinned.metadata.mechanics, Mechanics::Spot) {
@@ -92,14 +102,18 @@ impl AnalyticsService {
                     .as_str()
                     .ok_or("REPLAY_CURRENCY_MISSING")?
                     .to_owned();
-                let result = okx_research::graph_grid::run_graph_grid(
+                let result = okx_research::graph_grid::run_graph_grid_with_observer(
                     &bars,
                     &execution,
                     &admission,
                     &cancelled,
+                    &|value| {
+                        if let Some(tracker) = &progress {
+                            tracker.observe(0, value);
+                        }
+                    },
                 )?;
-                let grid_input = store
-                    .publish_evidence(&json!({
+                let mut grid_recipe = json!({
                         "schema":"okx.research.graph-grid-input/v2",
                         "dataset_artifact":dataset_id,
                         "instrument":instrument,
@@ -113,7 +127,12 @@ impl AnalyticsService {
                         "selection":"train_only_common_window_sharpe_v1",
                         "historical_publication_time_verified":false,
                         "trading_authority":false,
-                    }))
+                    });
+                if let Some(named) = &named {
+                    grid_recipe["named_grid_recipe"] = json!(named.request);
+                }
+                let grid_input = store
+                    .publish_evidence(&grid_recipe)
                     .map_err(|error| error.to_string())?
                     .0;
 
@@ -170,7 +189,7 @@ impl AnalyticsService {
                         "selection":"predeclared_graph_no_optimization",
                         "historical_observed":false,
                     });
-                    let experiment = store.publish_evidence(&json!({
+                    let mut experiment_inputs = json!({
                         "schema":"okx.research.experiment-inputs/v1",
                         "dataset_artifact":dataset_id,
                         "instrument":instrument,
@@ -190,7 +209,16 @@ impl AnalyticsService {
                         "variant_graph_hash":candidate.graph_hash,
                         "graph_input":{"kind":"pinned_dataset","artifact_id":dataset_id},
                         "result_role":"counterfactual_research_only",
-                    })).map_err(|error|error.to_string())?.0;
+                    });
+                    if let Some(named) = &named {
+                        experiment_inputs["named_graph_evidence"] = json!(
+                            named.candidate_evidence(&candidate.id, &graph_signal, &oos)?
+                        );
+                    }
+                    let experiment = store
+                        .publish_evidence(&experiment_inputs)
+                        .map_err(|error| error.to_string())?
+                        .0;
                     let leaf = publish_replay(
                         &store,
                         &oos.test,

@@ -1,5 +1,5 @@
 use super::retention_dto::{RetentionCatalogStats, RetentionOperation, RetentionReceipt};
-use okx_research_protocol::research_ipc::{IdempotencyKey, JobId};
+use okx_research_protocol::research_ipc::{IdempotencyKey, JobId, ResearchSha256Ref};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 #[path = "job_diagnostics.rs"]
 pub(super) mod job_diagnostics;
@@ -61,6 +61,40 @@ impl State {
 pub(super) fn is_transient_rate_defer(error: Option<&str>) -> bool {
     error.is_some_and(okx_research_protocol::research_ipc::is_retryable_source_defer)
 }
+/// Immutable authored identity admitted by the same SQL transaction as the job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NamedHistoricalKind {
+    GraphBacktest,
+    GraphGrid,
+    PortfolioBacktest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NamedHistoricalLineage {
+    pub kind: NamedHistoricalKind,
+    pub recipe_sha256: ResearchSha256Ref,
+}
+
+impl NamedHistoricalLineage {
+    pub(super) fn new(kind: NamedHistoricalKind, recipe: &impl Serialize) -> Result<Self, String> {
+        let hash = okx_research::canonical_sha256(recipe)
+            .map_err(|_| "NAMED_HISTORICAL_RECIPE_HASH_FAILED")?;
+        Ok(Self {
+            kind,
+            recipe_sha256: ResearchSha256Ref::new(hash).map_err(str::to_owned)?,
+        })
+    }
+
+    pub(super) fn verify(&self, recipe: &impl Serialize) -> Result<(), String> {
+        if Self::new(self.kind, recipe)? != *self {
+            return Err("NAMED_HISTORICAL_RECIPE_MISMATCH".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -69,6 +103,8 @@ pub struct Job {
     #[serde(default)]
     pub origin_invocation: Option<okx_research_protocol::research_ipc::InvocationId>,
     pub request_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) named_lineage: Option<NamedHistoricalLineage>,
     pub idempotency_key: String,
     #[serde(default)]
     pub cancel_keys: BTreeSet<String>,
@@ -330,7 +366,12 @@ impl Jobs {
                 )
                 .map_err(|e| e.to_string())?;
         }
-        for column in ["producer", "origin_invocation", "diagnostic_evidence"] {
+        for column in [
+            "producer",
+            "origin_invocation",
+            "diagnostic_evidence",
+            "named_lineage",
+        ] {
             let columns = migration
                 .prepare("PRAGMA table_info(research_jobs)")
                 .map_err(|e| e.to_string())?
@@ -417,6 +458,12 @@ impl Jobs {
                 })
                 .transpose()?,
             request_hash: row.get(1)?,
+            named_lineage: row
+                .get::<_, Option<String>>(13)?
+                .map(|value| {
+                    serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
+                })
+                .transpose()?,
             idempotency_key: row.get(2)?,
             cancel_keys: BTreeSet::new(),
             state,
@@ -446,7 +493,7 @@ impl Jobs {
     fn read(connection: &Connection, id: &str) -> Result<Option<Job>, String> {
         let mut job = connection
             .query_row(
-                "SELECT id,request_hash,idempotency_key,state,progress,artifact,error,created_ms,pinned,decision_artifact,candidate_progress,producer,origin_invocation
+                "SELECT id,request_hash,idempotency_key,state,progress,artifact,error,created_ms,pinned,decision_artifact,candidate_progress,producer,origin_invocation,named_lineage
                  FROM research_jobs WHERE id=?1",
                 [id],
                 Self::row,
@@ -483,7 +530,7 @@ impl Jobs {
         hash: String,
         semantic_hash: String,
     ) -> Result<(Job, bool, Arc<super::cpu_executor::Cancel>), String> {
-        self.enqueue_semantic_with_origin(idempotency_key, hash, semantic_hash, None)
+        self.enqueue_semantic_with_origin(idempotency_key, hash, semantic_hash, None, None)
     }
     fn enqueue_semantic_with_origin(
         &self,
@@ -491,6 +538,7 @@ impl Jobs {
         hash: String,
         semantic_hash: String,
         origin: Option<okx_research_protocol::research_ipc::InvocationId>,
+        named_lineage: Option<NamedHistoricalLineage>,
     ) -> Result<(Job, bool, Arc<super::cpu_executor::Cancel>), String> {
         let mut db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let tx = db
@@ -525,6 +573,12 @@ impl Jobs {
             .is_some_and(|(_, digest)| digest.as_deref() == Some(semantic_hash.as_str()));
         let hash = owner.map(|(id, _)| id).unwrap_or(hash);
         let existing = Self::read(&tx, &hash)?;
+        if existing
+            .as_ref()
+            .is_some_and(|job| job.named_lineage != named_lineage)
+        {
+            return Err("IDEMPOTENCY_CONFLICT".into());
+        }
         let would_start = existing.is_none()
             || existing.as_ref().is_some_and(|j| {
                 j.state == State::Failed && is_transient_rate_defer(j.error.as_deref())
@@ -567,11 +621,12 @@ impl Jobs {
         } else {
             let now = jiff::Timestamp::now().as_millisecond().max(0);
             tx.execute(
-                "INSERT INTO research_jobs(id,request_hash,idempotency_key,state,progress,created_ms,pinned,semantic_hash,producer,origin_invocation)
-                 VALUES(?1,?1,?2,'queued',0,?3,0,?4,?5,?6)",
+                "INSERT INTO research_jobs(id,request_hash,idempotency_key,state,progress,created_ms,pinned,semantic_hash,producer,origin_invocation,named_lineage)
+                 VALUES(?1,?1,?2,'queued',0,?3,0,?4,?5,?6,?7)",
                 params![hash, idempotency_key.as_str(), now, semantic_hash,
                     self.producer.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?,
-                    origin.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?],
+                    origin.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?,
+                    named_lineage.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?],
             )
             .map_err(|e| e.to_string())?;
             true
@@ -1366,10 +1421,21 @@ impl Jobs {
         hash: String,
         semantic: String,
     ) -> Result<(Job, bool, Arc<super::cpu_executor::Cancel>), String> {
+        self.enqueue_semantic_with_lineage_async(key, hash, semantic, None)
+            .await
+    }
+
+    pub(super) async fn enqueue_semantic_with_lineage_async(
+        &self,
+        key: IdempotencyKey,
+        hash: String,
+        semantic: String,
+        named_lineage: Option<NamedHistoricalLineage>,
+    ) -> Result<(Job, bool, Arc<super::cpu_executor::Cancel>), String> {
         let owner = self.clone();
         let origin = crate::invocation::current();
         tokio::task::spawn_blocking(move || {
-            owner.enqueue_semantic_with_origin(key, hash, semantic, origin)
+            owner.enqueue_semantic_with_origin(key, hash, semantic, origin, named_lineage)
         })
         .await
         .map_err(|e| e.to_string())?
@@ -1382,7 +1448,7 @@ impl Jobs {
         let owner = self.clone();
         let origin = crate::invocation::current();
         tokio::task::spawn_blocking(move || {
-            owner.enqueue_semantic_with_origin(idempotency_key, hash.clone(), hash, origin)
+            owner.enqueue_semantic_with_origin(idempotency_key, hash.clone(), hash, origin, None)
         })
         .await
         .map_err(|_| "RESEARCH_SQL_WORKER_FAILED".to_owned())?

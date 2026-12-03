@@ -26,6 +26,8 @@ mod joint_graph_result;
 mod joint_result;
 mod joint_series;
 mod market;
+pub mod named_graph;
+pub mod named_portfolio;
 mod pair_lagged;
 mod pair_lagged_result;
 mod pair_residual;
@@ -313,7 +315,14 @@ impl AnalyticsService {
         // Graph structural failure must retain its typed path before any
         // job/source I/O. Other Research operations keep their established
         // request admission and error contract.
-        if matches!(&request, ResearchRequest::GraphBacktest { .. }) {
+        if matches!(
+            &request,
+            ResearchRequest::NamedGraphBacktest { .. }
+                | ResearchRequest::NamedGraphGrid { .. }
+                | ResearchRequest::NamedPortfolioBacktest { .. }
+        ) {
+            request.validate_named_historical()?;
+        } else if matches!(&request, ResearchRequest::GraphBacktest { .. }) {
             request.validate_graph_backtest()?;
         } else if matches!(&request, ResearchRequest::GraphGrid { .. }) {
             request.validate_graph_grid()?;
@@ -353,6 +362,27 @@ impl AnalyticsService {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
         match request {
+            ResearchRequest::NamedGraphBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_graph(idempotency_key, *recipe)
+                    .await
+            }
+            ResearchRequest::NamedGraphGrid {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_grid(idempotency_key, *recipe)
+                    .await
+            }
+            ResearchRequest::NamedPortfolioBacktest {
+                idempotency_key,
+                recipe,
+            } => {
+                self.submit_pinned_named_portfolio(idempotency_key, *recipe)
+                    .await
+            }
             ResearchRequest::CompareResults { results } => {
                 let service = self.clone();
                 self.cpu
@@ -1704,6 +1734,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     };
     const SECTIONS: &[Section] = &[
         Section::PinDataset,
+        Section::NamedHistorical,
         Section::Retention,
         Section::StrategyIds,
         Section::GraphBacktest,
@@ -1750,7 +1781,29 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     let key = name
         .as_str()
         .expect("capability section is a snake_case name");
-    let descriptor = if section == Section::JointGatePortfolioBacktest {
+    let descriptor = if section == Section::NamedHistorical {
+        json!({
+            "version":"okx.research.named-historical/v1",
+            "actions":[
+                {"action":"named_graph_backtest","recipe":"pinned_named_graph_backtest","max_bars":10000,
+                 "result_views":["summary","trades","equity","export"]},
+                {"action":"named_graph_grid","recipe":"pinned_named_graph_grid","max_bars":10000,
+                 "max_variants":100,"overrides":"authored_top_level_scalar_only",
+                 "selection":"train_only","result_views":["summary","variants","export"]},
+                {"action":"named_portfolio_backtest","recipe":"pinned_named_portfolio","max_bars_each":8192,
+                 "sources":"two_exact_grid_spot_same_quote","ledger":"shared_decimal_next_open",
+                 "result_views":["summary","trades","equity","export"]}
+            ],
+            "request_fields":["idempotency_key","recipe"],
+            "definition_snapshot":"immutable_sha256_exact_revisions",
+            "source":"sha256_pinned_spot",
+            "data_mode":"counterfactual",
+            "historical_publication_verified":false,
+            "result_proof":"authored_recipe_and_existing_semantic_export",
+            "status":"status","cancel":"cancel","result":"result",
+            "trading_authority":false,
+        })
+    } else if section == Section::JointGatePortfolioBacktest {
         // Discovery is opt-in: the legacy no-section manifest is already
         // close to Edge's size envelope and MUST stay byte-for-byte stable.
         json!({
