@@ -80,7 +80,7 @@ pub struct GraphReplaySpec {
     pub graph: GraphSignalSpec,
     pub execution: ReplayExecution,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trade {
     pub time: u64,
     pub side: i8,
@@ -89,7 +89,7 @@ pub struct Trade {
     pub fee: f64,
     pub reason: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     pub pnl: f64,
     pub pnl_exact: String,
@@ -495,7 +495,7 @@ fn replay_core(
         hash,
     })
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridCandidate {
     pub parameters: StrategyParameters,
     pub train: Summary,
@@ -508,7 +508,7 @@ pub struct GridCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_fees_x2: Option<CandidateEvaluation>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateEvaluation {
     pub summary: Summary,
     /// Fractional return on the replay's initial 10,000, minus the existing

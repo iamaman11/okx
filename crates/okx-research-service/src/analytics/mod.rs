@@ -672,21 +672,21 @@ fn publish_replay(
         curve_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
     }
     let manifest = ReplayManifest {
-        summary: &result.summary,
-        dataset_hash: &result.dataset_hash,
-        hash: &result.hash,
-        code_version: &result.code_version,
-        dataset_artifact: dataset,
-        experiment_artifact: experiment,
+        summary: result.summary.clone(),
+        dataset_hash: result.dataset_hash.clone(),
+        hash: result.hash.clone(),
+        code_version: result.code_version.clone(),
+        dataset_artifact: dataset.to_owned(),
+        experiment_artifact: experiment.map(str::to_owned),
         economic_audit,
-        producer,
+        producer: producer.cloned(),
         grid,
         trade_pages,
         equity_curve_pages: curve_pages,
         total_equity_points: result.equity.len(),
         total_trades: result.trades.len(),
         graph_oos,
-        graph_signal,
+        graph_signal: graph_signal.cloned(),
     };
     Ok(store
         .publish_evidence(&manifest)
