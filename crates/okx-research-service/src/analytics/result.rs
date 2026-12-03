@@ -652,8 +652,8 @@ pub(super) fn require_named_lineage(
     job: &jobs::Job,
     root: &Value,
 ) -> Result<(), String> {
-    use jobs::NamedHistoricalKind as Kind;
     use super::contracts::{ExperimentInputs, GraphGridInputs};
+    use jobs::NamedHistoricalKind as Kind;
     use okx_research_protocol::named_historical::PinnedNamedPortfolioSpec;
     let Some(lineage) = &job.named_lineage else {
         return Ok(());

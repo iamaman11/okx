@@ -648,7 +648,8 @@ async fn grid_recipe_rejects_unknown_fields_and_unsupported_schema() {
     let (root, service, transport, source) = pinned_source().await;
     let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
     let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
-    let recipe: Value = service.artifacts
+    let recipe: Value = service
+        .artifacts
         .read_evidence_json(original["experiment_artifact"].as_str().unwrap())
         .unwrap();
     for (field, value) in [

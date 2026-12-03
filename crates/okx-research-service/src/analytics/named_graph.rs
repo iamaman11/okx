@@ -528,7 +528,8 @@ pub(super) fn verify_grid_candidate_lineage(
             let (compiled, _) = prepare_pinned_graph(&recipe.template)?;
             if compiled.expanded != grid_input.graph_signal
                 || grid_input.variants != recipe.variants
-                || grid_input.dataset_artifact.as_str() != recipe.template.dataset_artifact_id.as_str()
+                || grid_input.dataset_artifact.as_str()
+                    != recipe.template.dataset_artifact_id.as_str()
                 || grid_input.execution != pinned_execution(&recipe.template, Mechanics::Spot)
                 || grid_input.instrument != recipe.template.instrument
                 || grid_input.timeframe_ms != recipe.template.timeframe_ms

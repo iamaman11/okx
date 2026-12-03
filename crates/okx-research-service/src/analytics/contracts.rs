@@ -316,7 +316,8 @@ pub(super) struct GraphGridInputs {
     pub(super) historical_publication_time_verified: bool,
     pub(super) trading_authority: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) named_grid_recipe: Option<okx_research_protocol::named_historical::PinnedNamedGraphGridSpec>,
+    pub(super) named_grid_recipe:
+        Option<okx_research_protocol::named_historical::PinnedNamedGraphGridSpec>,
 }
 
 // New evidence is published directly from its single typed contract.

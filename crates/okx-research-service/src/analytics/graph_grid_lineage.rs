@@ -8,9 +8,7 @@ use super::{
     pinned_dataset,
     result::{graph_grid_row, read_bounded_evidence},
 };
-use okx_research::{
-    ArtifactId, ResearchArtifactStore, strategy_registry,
-};
+use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry};
 use serde_json::{Value, json};
 
 const TRAIN_SELECTION: &str = "train_only_common_window_sharpe_v1";
@@ -49,8 +47,8 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let row = graph_grid_row(store, root, index)?;
     let grid_input_id = require_str(root, "experiment_artifact")?;
     let grid_address = ArtifactId::try_from(grid_input_id).map_err(|_| mismatch())?;
-    let grid_input: GraphGridInputs = read_bounded_evidence(store, &grid_address)
-        .map_err(|_| mismatch())?;
+    let grid_input: GraphGridInputs =
+        read_bounded_evidence(store, &grid_address).map_err(|_| mismatch())?;
     if root["schema"] != "okx.research.graph-grid/v2"
         || grid_input.trading_authority
         || grid_input.historical_publication_time_verified
@@ -67,7 +65,9 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let template = &grid_input.graph_signal;
     template.validate_structure().map_err(|_| mismatch())?;
     if let Some(fragment) = &grid_input.fragment {
-        fragment.validate_structure(template).map_err(|_| mismatch())?;
+        fragment
+            .validate_structure(template)
+            .map_err(|_| mismatch())?;
         if fragment.content_sha256
             != okx_research::canonical_sha256(&fragment.steps).map_err(|_| mismatch())?
         {
@@ -124,9 +124,12 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let leaf: Value = read_bounded_evidence(store, &leaf_address)?;
     let typed_leaf: ReplayManifest =
         serde_json::from_value(leaf.clone()).map_err(|_| mismatch())?;
-    let experiment_id = typed_leaf.experiment_artifact.as_ref().ok_or_else(mismatch)?;
-    let typed: ExperimentInputs = read_bounded_evidence(store, experiment_id)
-        .map_err(|_| mismatch())?;
+    let experiment_id = typed_leaf
+        .experiment_artifact
+        .as_ref()
+        .ok_or_else(mismatch)?;
+    let typed: ExperimentInputs =
+        read_bounded_evidence(store, experiment_id).map_err(|_| mismatch())?;
     let graph_spec = typed.graph_spec.as_ref().ok_or_else(mismatch)?;
     let oos = typed_leaf.graph_oos.as_ref().ok_or_else(mismatch)?;
     super::named_graph::verify_grid_candidate_lineage(&grid_input, &typed, declared_variant)
