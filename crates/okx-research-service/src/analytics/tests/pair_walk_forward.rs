@@ -318,31 +318,39 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     let mut forged_aggregate = manifest.clone();
     forged_aggregate["summary"]["min_oos_r_squared"] = json!(-123.0);
     assert_eq!(
-        pair_walk_forward_result::project(
-            &service.artifacts,
-            &id,
-            &artifact,
-            None,
-            &forged_aggregate,
-            None,
-            ResearchResultView::Summary,
-        )
-        .unwrap_err(),
+        serde_json::from_value::<pair_contracts::WalkForwardRoot>(forged_aggregate)
+            .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID".to_owned())
+            .and_then(|typed| {
+                pair_walk_forward_result::project(
+                    &service.artifacts,
+                    &id,
+                    &artifact,
+                    None,
+                    &typed,
+                    None,
+                    ResearchResultView::Summary,
+                )
+            })
+            .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
     );
     let mut forged_fit_issue = manifest.clone();
     forged_fit_issue["folds"][0]["fit_issue"] = json!(123);
     assert_eq!(
-        pair_walk_forward_result::project(
-            &service.artifacts,
-            &id,
-            &artifact,
-            None,
-            &forged_fit_issue,
-            None,
-            ResearchResultView::Summary,
-        )
-        .unwrap_err(),
+        serde_json::from_value::<pair_contracts::WalkForwardRoot>(forged_fit_issue)
+            .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID".to_owned())
+            .and_then(|typed| {
+                pair_walk_forward_result::project(
+                    &service.artifacts,
+                    &id,
+                    &artifact,
+                    None,
+                    &typed,
+                    None,
+                    ResearchResultView::Summary,
+                )
+            })
+            .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
     );
     let sample_id = manifest["row_pages"][0].as_str().unwrap();
@@ -356,16 +364,20 @@ async fn expanding_folds_have_independent_numeric_oracles_immutable_samples_and_
     let mut forged_sample_root = manifest.clone();
     forged_sample_root["row_pages"][0] = json!(forged_page_id);
     assert_eq!(
-        pair_walk_forward_result::project(
-            &service.artifacts,
-            &id,
-            &artifact,
-            None,
-            &forged_sample_root,
-            None,
-            ResearchResultView::Summary,
-        )
-        .unwrap_err(),
+        serde_json::from_value::<pair_contracts::WalkForwardRoot>(forged_sample_root)
+            .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID".to_owned())
+            .and_then(|typed| {
+                pair_walk_forward_result::project(
+                    &service.artifacts,
+                    &id,
+                    &artifact,
+                    None,
+                    &typed,
+                    None,
+                    ResearchResultView::Summary,
+                )
+            })
+            .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_SAMPLE_INVALID"
     );
 
@@ -588,16 +600,20 @@ async fn expanding_walk_forward_exposes_missing_and_degenerate_folds_without_fab
         .unwrap();
     malformed_null["summary"]["min_oos_r_squared"] = json!("none");
     assert_eq!(
-        pair_walk_forward_result::project(
-            &service.artifacts,
-            &flat_id,
-            &flat_artifact,
-            None,
-            &malformed_null,
-            None,
-            ResearchResultView::Summary,
-        )
-        .unwrap_err(),
+        serde_json::from_value::<pair_contracts::WalkForwardRoot>(malformed_null)
+            .map_err(|_| "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID".to_owned())
+            .and_then(|typed| {
+                pair_walk_forward_result::project(
+                    &service.artifacts,
+                    &flat_id,
+                    &flat_artifact,
+                    None,
+                    &typed,
+                    None,
+                    ResearchResultView::Summary,
+                )
+            })
+            .unwrap_err(),
         "PAIR_WALK_FORWARD_RESULT_MANIFEST_INVALID"
     );
     for fold in flat["folds"].as_array().unwrap() {

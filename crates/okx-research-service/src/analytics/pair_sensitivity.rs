@@ -2,54 +2,15 @@
 //! experiments. No OOS winner is selected: different train fractions imply
 //! different holdout clocks and their R² values are not ranked.
 use super::{
+    pair_contracts::*,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
     *,
 };
 use okx_strategy_core::pair_sensitivity::SensitivityGrid;
-use serde::Serialize;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-sensitivity-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-sensitivity-export/v1";
 pub(super) const CODE_VERSION: &str = "pair-sensitivity/1.independent-expanding-return-ols";
-
-#[derive(Serialize)]
-struct SensitivityCaseReference {
-    train_fraction_bps: u16,
-    folds: u8,
-    result_artifact: String,
-}
-
-#[derive(Serialize)]
-struct SensitivitySummary<'a> {
-    semantics: &'a str,
-    configurations: usize,
-    comparability: &'a str,
-    selection: &'a str,
-    forecast_verified: bool,
-    stationarity: &'a str,
-    price_cointegration: &'a str,
-    trading_profitability: &'a str,
-}
-
-#[derive(Serialize)]
-struct SensitivityRoot<'a> {
-    kind: &'a str,
-    schema: &'a str,
-    code_version: &'a str,
-    quality: &'a str,
-    data_mode: &'a str,
-    join: &'a str,
-    model: PairResidualModel,
-    summary: SensitivitySummary<'a>,
-    cases: Vec<SensitivityCaseReference>,
-    source_proof: &'a str,
-    publication_time_verified: bool,
-    semantic_reexecution_verified: bool,
-    primary: PinnedPortEvidence,
-    secondary: PinnedPortEvidence,
-    sample_scope: &'a str,
-    side_effects: &'a str,
-}
 
 pub(super) fn publish(
     store: &ResearchArtifactStore,
@@ -92,7 +53,8 @@ pub(super) fn publish(
         cases.push(SensitivityCaseReference {
             train_fraction_bps: case.train_fraction_bps,
             folds: case.folds,
-            result_artifact,
+            result_artifact: ArtifactId::try_from(result_artifact)
+                .map_err(|error| error.to_string())?,
         });
     }
     if cancelled() {
@@ -101,36 +63,35 @@ pub(super) fn publish(
     let first = &sources.primary;
     let second = &sources.secondary;
     let root = SensitivityRoot {
-        kind: "pair_return_sensitivity",
-        schema: RESULT_SCHEMA,
-        code_version: CODE_VERSION,
-        quality: "counterfactual_exact_closed_pair_returns_publication_time_unverified",
-        data_mode: "counterfactual",
-        join: "exact_closed",
+        kind: "pair_return_sensitivity".into(),
+        schema: RESULT_SCHEMA.into(),
+        code_version: CODE_VERSION.into(),
+        quality: "counterfactual_exact_closed_pair_returns_publication_time_unverified".into(),
+        data_mode: "counterfactual".into(),
+        join: "exact_closed".into(),
         model,
         summary: SensitivitySummary {
-            semantics: "independent_expanding_return_ols_sensitivity_no_selection_or_trades",
+            semantics: "independent_expanding_return_ols_sensitivity_no_selection_or_trades".into(),
             configurations: count,
-            comparability: "not_proven_distinct_train_and_holdout_clocks",
-            selection: "none",
+            comparability: "not_proven_distinct_train_and_holdout_clocks".into(),
+            selection: "none".into(),
             forecast_verified: false,
-            stationarity: "not_tested",
-            price_cointegration: "not_applicable_to_return_ols",
-            trading_profitability: "not_tested",
+            stationarity: "not_tested".into(),
+            price_cointegration: "not_applicable_to_return_ols".into(),
+            trading_profitability: "not_tested".into(),
         },
         cases,
-        source_proof: "immutable_sha256_verified_not_publication_time",
+        source_proof: "immutable_sha256_verified_not_publication_time".into(),
         publication_time_verified: false,
         semantic_reexecution_verified: false,
         primary: PinnedPortEvidence::new(primary, first)?,
         secondary: PinnedPortEvidence::new(secondary, second)?,
-        sample_scope: "independently_verified_per_case_first_last",
-        side_effects: "none",
+        sample_scope: "independently_verified_per_case_first_last".into(),
+        side_effects: "none".into(),
     };
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let root =
-        serde_json::to_value(root).map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID")?;
+    super::pair_sensitivity_result::validate(&root)?;
     Ok(store.publish_evidence(&root).map_err(|e| e.to_string())?.0)
 }

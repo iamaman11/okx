@@ -177,12 +177,14 @@ fn project_lagged_root_for_test(
     root: &Value,
 ) -> Result<Value, String> {
     let signing_key = service.jobs.cursor_signing_key().unwrap();
+    let typed = serde_json::from_value::<pair_contracts::LaggedRoot>(root.clone())
+        .map_err(|_| "PAIR_LAGGED_RESULT_MANIFEST_INVALID")?;
     pair_lagged_result::project(
         &service.artifacts,
         job_id,
         result_id,
         None,
-        root,
+        &typed,
         pair_lagged_result::Page {
             root_id: result_id,
             cursor: None,
@@ -303,16 +305,20 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
     let mut tampered = raw.clone();
     tampered["cases"][0]["result_artifact"] = raw["cases"][1]["result_artifact"].clone();
     assert_eq!(
-        pair_sensitivity_result::project(
-            &service.artifacts,
-            &job_id,
-            &root_id,
-            None,
-            &tampered,
-            None,
-            ResearchResultView::Summary
-        )
-        .unwrap_err(),
+        serde_json::from_value::<pair_contracts::SensitivityRoot>(tampered)
+            .map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID".to_owned())
+            .and_then(|typed| {
+                pair_sensitivity_result::project(
+                    &service.artifacts,
+                    &job_id,
+                    &root_id,
+                    None,
+                    &typed,
+                    None,
+                    ResearchResultView::Summary,
+                )
+            })
+            .unwrap_err(),
         "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID"
     );
     let mut broken_ancestor = raw.clone();
@@ -428,6 +434,11 @@ async fn prior_bar_model_is_causal_and_reports_unverified_publication_time() {
     );
     let mut forged_sample = raw.clone();
     forged_sample["row_pages"][0] = json!("f".repeat(64));
+    assert_eq!(
+        project_lagged_root_for_test(&service, &job_id, &root_id, &forged_sample).unwrap_err(),
+        "PAIR_LAGGED_RESULT_MANIFEST_INVALID"
+    );
+    forged_sample["row_pages"][0] = json!(format!("sha256:{}", "f".repeat(64)));
     assert_eq!(
         project_lagged_root_for_test(&service, &job_id, &root_id, &forged_sample).unwrap_err(),
         "PAIR_LAGGED_RESULT_SAMPLE_INVALID"
