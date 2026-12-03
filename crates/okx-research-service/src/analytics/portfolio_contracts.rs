@@ -2,11 +2,14 @@
 //! okx_research::portfolio_replay; no second money model is introduced here.
 use super::{named_portfolio::NamedPortfolioEvidence, pair_sources::PinnedPortEvidence};
 use crate::producer::Producer;
-use okx_research::{ArtifactId, portfolio_replay::{PortfolioReplayResult, PortfolioReplaySummary}};
+use okx_research::{
+    ArtifactId,
+    portfolio_replay::{PortfolioReplayResult, PortfolioReplaySummary},
+};
 use okx_research_protocol::{
     analytics::{
-        JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights, ResearchRequest,
-        TargetExposureV1,
+        JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights,
+        ResearchRequest, TargetExposureV1,
     },
     research_ipc::ResearchSha256Ref,
 };

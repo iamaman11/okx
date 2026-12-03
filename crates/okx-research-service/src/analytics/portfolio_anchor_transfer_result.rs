@@ -5,7 +5,9 @@
 //! same Research heavy memory lease as P1-C1, never using live orders.
 
 use super::{
-    AnalyticsService, cursor, portfolio_anchor_transfer, portfolio_contracts::{TransferAnchor, TransferPeriodEvidence, TransferSummary}, result::read_verified_result,
+    AnalyticsService, cursor, portfolio_anchor_transfer,
+    portfolio_contracts::{TransferAnchor, TransferPeriodEvidence, TransferSummary},
+    result::read_verified_result,
     result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};

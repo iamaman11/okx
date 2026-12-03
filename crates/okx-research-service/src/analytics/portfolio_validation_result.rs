@@ -7,7 +7,11 @@
 //! original source bytes under Research's existing heavy resource lease.
 
 use super::{
-    AnalyticsService, cursor, portfolio_contracts::{ValidationFoldEvidence, ValidationSummary}, portfolio_validation, result::read_verified_result, result_integrity,
+    AnalyticsService, cursor,
+    portfolio_contracts::{ValidationFoldEvidence, ValidationSummary},
+    portfolio_validation,
+    result::read_verified_result,
+    result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
 use okx_research_protocol::analytics::{ResearchRequest, ResearchResultView};

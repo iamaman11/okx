@@ -2,7 +2,9 @@
 //! existing two-SPOT, single-cash portfolio. Graphs are evaluated once and
 //! replayed with the same Decimal ledger as P1-B1; no trading path exists.
 
-use super::{AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, portfolio_contracts::*};
+use super::{
+    AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, portfolio_contracts::*,
+};
 use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
     PortfolioSignalWeights, PortfolioValidationSpec, ResearchRequest, TargetExposureV1,
@@ -350,18 +352,19 @@ pub(super) fn recompute(
                 oos_summary: stressed.summary.clone(),
                 oos_hash: stressed.hash.clone(),
             });
-            stress_evidence.push(StressEvidence { id: id.into(), result: stressed });
+            stress_evidence.push(StressEvidence {
+                id: id.into(),
+                result: stressed,
+            });
         }
         let score_summaries = evaluated
             .iter()
-            .map(|(id, train)| {
-                CandidateSummary {
-                    id: id.clone(),
-                    train_net_pnl_exact: train.summary.net_pnl_exact.clone(),
-                    train_max_drawdown_fraction: train.summary.max_drawdown_fraction,
-                    train_hash: train.hash.clone(),
-                    train_summary: train.summary.clone(),
-                }
+            .map(|(id, train)| CandidateSummary {
+                id: id.clone(),
+                train_net_pnl_exact: train.summary.net_pnl_exact.clone(),
+                train_max_drawdown_fraction: train.summary.max_drawdown_fraction,
+                train_hash: train.hash.clone(),
+                train_summary: train.summary.clone(),
             })
             .collect::<Vec<_>>();
         fold_summaries.push(ValidationFoldSummary {

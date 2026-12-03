@@ -5,7 +5,8 @@
 
 use super::{
     AnalyticsService, cpu_executor, economic_basis::EconomicBasis, jobs, pair_sources,
-    pinned_dataset, portfolio_backtest, portfolio_contracts::*, portfolio_validation, result::read_verified_result,
+    pinned_dataset, portfolio_backtest, portfolio_contracts::*, portfolio_validation,
+    result::read_verified_result,
 };
 use okx_research::{ArtifactId, portfolio_replay};
 use okx_research_protocol::analytics::{
@@ -544,12 +545,18 @@ pub(super) fn recompute_transfer(
                 oos_summary: stress.summary.clone(),
                 oos_hash: stress.hash.clone(),
             });
-            scenario_evidence.push(StressEvidence { id: id.into(), result: stress });
+            scenario_evidence.push(StressEvidence {
+                id: id.into(),
+                result: stress,
+            });
         }
         periods.push(TransferPeriodSummary {
             index,
             primary: super::pair_sources::PinnedPortEvidence::new(&target.primary, &pair.primary)?,
-            secondary: super::pair_sources::PinnedPortEvidence::new(&target.secondary, &pair.secondary)?,
+            secondary: super::pair_sources::PinnedPortEvidence::new(
+                &target.secondary,
+                &pair.secondary,
+            )?,
             start_ms: target.primary.start_ms,
             end_ms: target.primary.end_ms,
             raw_bars: count,
@@ -588,8 +595,12 @@ pub(super) fn recompute_transfer(
         anchor: anchor_data,
         summary: TransferSummary {
             schema: "okx.research.spot-portfolio-anchor-transfer-computed/v1".into(),
-            quote_currency: primary.instrument.rsplit_once('-')
-                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?.1.into(),
+            quote_currency: primary
+                .instrument
+                .rsplit_once('-')
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?
+                .1
+                .into(),
             target_count: periods.len(),
             targets: periods,
             positive_target_periods: positive_periods,
