@@ -195,6 +195,7 @@ impl ExperimentInputs {
         if self.instrument.is_empty()
             || self.timeframe_ms == 0
             || self.bar_count == 0
+            || self.bar_count > 1_000_000
             || self.requested_range.start_ms >= self.requested_range.end_ms
             || self.effective_range.start_ms >= self.effective_range.end_ms
             || self
@@ -226,6 +227,8 @@ impl ExperimentInputs {
         };
         match (&self.spec, &self.graph_spec) {
             (Some(spec), None) => {
+                self.economic_basis
+                    .validate_execution(&replay::ReplayExecution::from(spec))?;
                 if self.variants.first() != Some(&spec.parameters)
                     || spec.timeframe_ms != self.timeframe_ms
                     || self.graph_warmup_bars.is_some()
@@ -247,6 +250,7 @@ impl ExperimentInputs {
                 }
             }
             (None, Some(spec)) => {
+                self.economic_basis.validate_execution(&spec.execution)?;
                 let warmup = self.graph_warmup_bars.ok_or_else(invalid)?;
                 if spec.execution.timeframe_ms != self.timeframe_ms
                     || !self.variants.is_empty()

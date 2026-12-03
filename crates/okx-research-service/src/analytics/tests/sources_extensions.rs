@@ -1012,24 +1012,16 @@ async fn c20_actual_sources_normalize_fake_http_then_run_registered_composition_
     let mut forged_train = manifest.clone();
     forged_train["graph_oos"]["train"]["result_hash"] = json!("forged");
     assert_eq!(
-        super::super::result_reexecution::verify(
-            &service.artifacts,
-            &graph_experiment,
-            &forged_train
-        )
+        super::super::result::verify_export_manifest(&service.artifacts, &forged_train)
         .unwrap_err(),
         "EXPORT_REEXECUTION_MISMATCH"
     );
     let mut forged_split = manifest;
     forged_split["graph_oos"]["policy"]["split_index"] = json!(13);
     assert_eq!(
-        super::super::result_reexecution::verify(
-            &service.artifacts,
-            &graph_experiment,
-            &forged_split
-        )
+        super::super::result::verify_export_manifest(&service.artifacts, &forged_split)
         .unwrap_err(),
-        "EXPORT_REEXECUTION_MISMATCH"
+        "EXPORT_REPLAY_REFERENCE_MISMATCH"
     );
     // An independent graph uses all five closed-candle ports through the
     // existing Research job, artifact and native semantic replay path.

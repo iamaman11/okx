@@ -1,7 +1,9 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor,
+    AnalyticsService,
+    contracts::{ExperimentInputs, ReplayManifest},
+    cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
@@ -44,10 +46,6 @@ struct PageProof {
 #[derive(Serialize)]
 #[serde(tag = "quality", rename_all = "snake_case")]
 enum DatasetProof {
-    UnverifiedLegacy {
-        artifact: ArtifactId,
-        reason_code: &'static str,
-    },
     Verified {
         artifact: ArtifactId,
         bar_count: usize,
@@ -70,20 +68,14 @@ impl DatasetProof {
 #[serde(tag = "quality", rename_all = "snake_case")]
 enum FundingProof {
     NotApplicable,
-    UnverifiedLegacy {
-        reason_code: &'static str,
-    },
     Verified {
         artifact: ArtifactId,
         observed_events: usize,
         normalized_capture_hash: String,
         replay_attribution_verified: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        attributed_events: Option<usize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        observed_zero_rate_events: Option<usize>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        bars_without_settlement: Option<usize>,
+        attributed_events: usize,
+        observed_zero_rate_events: usize,
+        bars_without_settlement: usize,
         publication_time_verified: bool,
         mark_price_verified: bool,
     },
@@ -799,61 +791,65 @@ fn verify_export_integrity(
     store: &ResearchArtifactStore,
     manifest: &Value,
 ) -> Result<ExportIntegrity, String> {
-    let (experiment, replay_inputs) = match manifest
+    let (experiment, reexecution, summary_trades_reconciled) = match manifest
         .get("experiment_artifact")
         .filter(|value| !value.is_null())
     {
         Some(reference) => {
             let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
             let experiment_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
-            let inputs: Value = read_bounded_evidence(store, &experiment_id)?;
-            if inputs["schema"] != "okx.research.experiment-inputs/v1"
-                || inputs["dataset_artifact"].as_str().is_none()
-                || inputs["dataset_artifact"] != manifest["dataset_artifact"]
-                || inputs["code_version"].as_str().is_none()
-                || inputs["code_version"] != manifest["code_version"]
+            let inputs: ExperimentInputs = read_bounded_evidence(store, &experiment_id)?;
+            let replay: ReplayManifest =
+                serde_json::from_value(manifest.clone()).map_err(|_| "EXPORT_REEXECUTION_MISMATCH")?;
+            if replay.dataset_artifact != inputs.dataset_artifact
+                || replay.code_version != inputs.code_version
+                || replay.experiment_artifact.as_ref() != Some(&experiment_id)
             {
                 return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
             }
-            let basis = &inputs["economic_basis"];
-            let reference_id = basis["reference_capture_artifact"].as_str();
-            if basis["product"] == "linear_swap" && reference_id.is_none() {
+            let basis = &inputs.economic_basis;
+            let reference_id = basis.reference_capture_id();
+            if basis.product() == "linear_swap" && reference_id.is_none() {
                 return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
             }
-            if let Some(reference_id) = reference_id {
-                let reference = ArtifactId::try_from(reference_id).map_err(artifact_read_error)?;
+            if let Some(id) = reference_id {
                 let captured: ReferenceCapture =
-                    serde_json::from_slice(&bounded_evidence_bytes(store, &reference)?)
+                    serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
                         .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
-                if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
-                    || basis["reference_generation"].as_str()
-                        != Some(captured.reference_generation.as_str())
-                    || basis["reference_acquired_at_ms"].as_str()
-                        != Some(captured.acquired_at_ms.as_str())
-                    || basis["source_ct_val_ccy"].as_str()
-                        != captured.contract_value_currency.as_deref()
-                    || basis["source_ct_type"].as_str() != captured.contract_type.as_deref()
-                    || basis["source_settle_currency"].as_str()
-                        != captured.settle_currency.as_deref()
-                    || basis["source_ct_val"].as_str() != captured.contract_value.as_deref()
-                {
-                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-                }
-                let recomputed = okx_research::canonical_sha256(&(
-                    "okx.public.reference.raw/v1",
-                    &captured.raw_body,
-                ))
-                .map_err(|error| error.to_string())?;
-                if basis["reference_capture_hash"] != recomputed {
-                    return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
-                }
+                basis.verify_reference_capture(&captured)?;
             }
-            // Rebuild the event-to-bar projection from the captured source,
-            // then compare it to every replay input bar as it is streamed and
-            // hash-verified. A valid capture alone is not proof of attribution.
             let (funding_capture, expected_funding) = verify_experiment_funding(store, &inputs)?;
-            let dataset =
-                verify_experiment_dataset(store, &inputs, manifest, expected_funding.as_deref())?;
+            inputs.validate().map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+            let graph = inputs.graph_spec.as_ref().map(|spec| &spec.graph);
+            if replay.graph_signal.as_ref() != graph
+                || replay.graph_oos.as_ref().map(|oos| &oos.policy)
+                    != inputs.graph_oos_policy.as_ref()
+                || replay.grid.is_some() != inputs.selection_policy.is_some()
+            {
+                return Err("EXPORT_REPLAY_REFERENCE_MISMATCH".into());
+            }
+            if replay.total_trades != replay.summary.trades {
+                return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
+            }
+            let plan = result_reexecution::plan(&inputs, &replay)?;
+            let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
+            let (dataset, bars) = verify_experiment_dataset(
+                store,
+                &inputs,
+                &replay,
+                expected_funding.as_deref(),
+                collect,
+            )?;
+            let reexecution = match plan {
+                result_reexecution::ReexecutionPlan::Skip(proof) => proof,
+                result_reexecution::ReexecutionPlan::Run { work } => result_reexecution::verify(
+                    store,
+                    &inputs,
+                    &replay,
+                    bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
+                    work,
+                )?,
+            };
             (
                 Some(ExperimentProof {
                     artifact: experiment_id,
@@ -864,10 +860,15 @@ fn verify_export_integrity(
                     dataset,
                     funding_capture,
                 }),
-                Some(inputs),
+                reexecution,
+                true,
             )
         }
-        None => (None, None),
+        None => (
+            None,
+            result_reexecution::ReexecutionProof::missing_inputs(),
+            verify_replay_manifest_links(None, manifest, manifest.get("trade_pages").is_some())?,
+        ),
     };
     let trades = verify_export_pages(store, manifest, "trade_pages", "total_trades", 50)?;
     let rows = verify_export_pages(store, manifest, "row_pages", "total_rows", 50)?;
@@ -881,17 +882,10 @@ fn verify_export_integrity(
     if trades.is_none() && rows.is_none() {
         return Err("EXPORT_MANIFEST_INVALID".into());
     }
-    let summary_trades_reconciled =
-        verify_replay_manifest_links(replay_inputs.as_ref(), manifest, trades.is_some())?;
     let dataset_verified = experiment.as_ref().is_some_and(|e| e.dataset.verified());
     let funding_verified = experiment
         .as_ref()
         .is_some_and(|e| e.funding_capture.verified());
-    let reexecution = if let Some(inputs) = &replay_inputs {
-        result_reexecution::verify(store, inputs, manifest)?
-    } else {
-        result_reexecution::ReexecutionProof::missing_inputs()
-    };
     let sources_verified = dataset_verified && funding_verified;
     let reexecution_verified = reexecution.verified();
     let complete = sources_verified && reexecution_verified && summary_trades_reconciled;
@@ -930,40 +924,19 @@ fn verify_export_integrity(
 /// the experiment while keeping availability and mark-price caveats explicit.
 type FundingVerification = Result<(FundingProof, Option<Vec<Option<f64>>>), String>;
 
-fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> FundingVerification {
-    let basis = &inputs["economic_basis"];
-    if !basis["funding_event_alignment"].is_object() {
+fn verify_experiment_funding(
+    store: &ResearchArtifactStore,
+    inputs: &ExperimentInputs,
+) -> FundingVerification {
+    let Some((id, alignment)) = inputs.economic_basis.funding_evidence()? else {
         return Ok((FundingProof::NotApplicable, None));
-    }
-    let alignment = &basis["funding_event_alignment"];
-    let attribution_v1 =
-        alignment["allocation_schema"] == "okx.research.funding-bar-observation/v1";
-    if !alignment["allocation_schema"].is_null() && !attribution_v1 {
-        return Err("EXPERIMENT_FUNDING_MISMATCH".into());
-    }
-    let Some(id) = basis["funding_capture_artifact"].as_str() else {
-        if attribution_v1 {
-            return Err("EXPERIMENT_FUNDING_MISMATCH".into());
-        }
-        return Ok((
-            FundingProof::UnverifiedLegacy {
-                reason_code: "FUNDING_CAPTURE_NOT_RETAINED",
-            },
-            None,
-        ));
     };
     let reason = "EXPERIMENT_FUNDING_MISMATCH";
-    let capture_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
     let captured: FundingCapture =
-        serde_json::from_slice(&bounded_evidence_bytes(store, &capture_id)?).map_err(|_| reason)?;
-    let end = inputs["effective_range"]["end_ms"]
-        .as_u64()
-        .and_then(|value| value.checked_add(1))
-        .ok_or(reason)?;
-    let start = inputs["requested_range"]["start_ms"]
-        .as_u64()
-        .ok_or(reason)?;
-    if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
+        serde_json::from_slice(&bounded_evidence_bytes(store, id)?).map_err(|_| reason)?;
+    let end = inputs.effective_range.end_ms.checked_add(1).ok_or(reason)?;
+    let start = inputs.requested_range.start_ms;
+    if inputs.instrument != captured.instrument
         || captured.start_ms != start
         || captured.end_exclusive_ms != end
     {
@@ -983,43 +956,19 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     }
     let hash = okx_research::canonical_sha256(&(
         "okx.research.realized-funding-events/v1",
-        inputs["instrument"].as_str().ok_or(reason)?,
+        &inputs.instrument,
         start,
         end,
         &events,
     ))
     .map_err(|error| error.to_string())?;
-    if captured.normalized_capture_hash != hash
-        || alignment["normalized_source_capture_hash"] != hash
-        || alignment["observed_events"] != events.len()
-    {
+    if captured.normalized_capture_hash != hash {
         return Err(reason.into());
     }
-    if !attribution_v1 {
-        // Older immutable experiments can prove event capture only, never
-        // claim to have passed the newer bar-by-bar attribution check.
-        return Ok((
-            FundingProof::Verified {
-                artifact: capture_id,
-                observed_events: events.len(),
-                normalized_capture_hash: hash,
-                replay_attribution_verified: false,
-                attributed_events: None,
-                observed_zero_rate_events: None,
-                bars_without_settlement: None,
-                publication_time_verified: false,
-                mark_price_verified: false,
-            },
-            None,
-        ));
-    }
-    let bar_count = inputs["bar_count"].as_u64().ok_or(reason)?;
-    let bar_count = usize::try_from(bar_count).map_err(|_| reason)?;
-    let timeframe = inputs["timeframe_ms"].as_u64().ok_or(reason)?;
-    let first_bar = inputs["effective_range"]["start_ms"]
-        .as_u64()
-        .ok_or(reason)?;
-    let last_close = inputs["effective_range"]["end_ms"].as_u64().ok_or(reason)?;
+    let bar_count = inputs.bar_count;
+    let timeframe = inputs.timeframe_ms;
+    let first_bar = inputs.effective_range.start_ms;
+    let last_close = inputs.effective_range.end_ms;
     if bar_count == 0
         || bar_count > okx_research::economics::MAX_FUNDING_ALLOCATION_BARS
         || timeframe == 0
@@ -1034,20 +983,18 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     let allocation =
         okx_research::economics::allocate_funding_at_bar_close(&bar_opens, timeframe, &events)
             .map_err(|_| reason)?;
-    let typed_alignment: FundingAlignment =
-        serde_json::from_value(alignment.clone()).map_err(|_| reason)?;
-    if typed_alignment != FundingAlignment::from_allocation(&allocation, hash.clone()) {
+    if alignment != &FundingAlignment::from_allocation(&allocation, hash.clone()) {
         return Err(reason.into());
     }
     Ok((
         FundingProof::Verified {
-            artifact: capture_id,
+            artifact: id.clone(),
             observed_events: events.len(),
             normalized_capture_hash: hash,
             replay_attribution_verified: true,
-            attributed_events: Some(allocation.attributed_events),
-            observed_zero_rate_events: Some(allocation.observed_zero_rate_events),
-            bars_without_settlement: Some(allocation.bars_without_settlement),
+            attributed_events: allocation.attributed_events,
+            observed_zero_rate_events: allocation.observed_zero_rate_events,
+            bars_without_settlement: allocation.bars_without_settlement,
             publication_time_verified: false,
             mark_price_verified: false,
         },
@@ -1055,127 +1002,83 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     ))
 }
 
-/// Verify the exact input bars used by replay from the original immutable
-/// pages. Never materialize the entire dataset; the same 4096-row hashing
-/// implementation that computed ReplayResult.dataset_hash is used here.
-/// Older experiment formats stay readable but never claim verified inputs.
+/// Verify the current dataset contract and its exact original pages. Only
+/// a bounded admitted replay collects bars; larger proofs stream one page.
+type VerifiedDataset = (DatasetProof, Option<Vec<okx_research::strategy_registry::Bar>>);
+
 fn verify_experiment_dataset(
     store: &ResearchArtifactStore,
-    inputs: &Value,
-    result: &Value,
+    inputs: &ExperimentInputs,
+    result: &ReplayManifest,
     expected_funding: Option<&[Option<f64>]>,
-) -> Result<DatasetProof, String> {
-    let id = inputs["dataset_artifact"]
-        .as_str()
-        .ok_or("EXPERIMENT_PROVENANCE_MISMATCH")?;
-    let dataset_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
-    let dataset: Value = read_bounded_evidence(store, &dataset_id)?;
-    if dataset["schema"] != "okx.research.dataset/398.1"
-        && dataset["schema"] != pinned_dataset::DATASET_SCHEMA
-    {
-        if expected_funding.is_some() {
-            return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-        }
-        return Ok(DatasetProof::UnverifiedLegacy {
-            artifact: dataset_id,
-            reason_code: "DATASET_SCHEMA_NOT_VERIFIABLE",
-        });
-    }
+    collect: bool,
+) -> Result<VerifiedDataset, String> {
+    let id = &inputs.dataset_artifact;
+    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, id)?;
     let invalid = || "EXPERIMENT_DATASET_MISMATCH".to_owned();
-    let timeframe = dataset["timeframe_ms"].as_u64().ok_or_else(invalid)?;
-    let start = dataset["start_ms"].as_u64().ok_or_else(invalid)?;
-    let end = dataset["end_ms"].as_u64().ok_or_else(invalid)?;
-    let expected = inputs["bar_count"].as_u64().ok_or_else(invalid)?;
-    if timeframe == 0
-        || end <= start
-        || expected == 0
-        || expected > 1_000_000
-        || dataset["instrument"] != inputs["instrument"]
-        || dataset["timeframe_ms"] != inputs["timeframe_ms"]
-        || dataset["start_ms"] != inputs["requested_range"]["start_ms"]
-        || dataset["end_ms"] != inputs["requested_range"]["end_ms"]
+    let basis = &inputs.economic_basis;
+    let expected = inputs.bar_count;
+    let observed_funding = inputs.spec.as_ref().is_some_and(|spec| spec.costs.observed_funding)
+        || inputs.graph_spec.as_ref().is_some_and(|spec| spec.execution.costs.observed_funding);
+    let source_kind = if observed_funding {
+        "closed_candles_with_observed_funding_projection"
+    } else {
+        pinned_dataset::SOURCE_KIND
+    };
+    if dataset.schema != pinned_dataset::DATASET_SCHEMA
+        || dataset.instrument != inputs.instrument
+        || dataset.timeframe_ms != inputs.timeframe_ms
+        || dataset.start_ms != inputs.requested_range.start_ms
+        || dataset.end_ms != inputs.requested_range.end_ms
+        || dataset.bar_count != expected
+        || dataset.economic_basis != basis.dataset_basis()
+        || result.dataset_hash != dataset.dataset_hash
+        || dataset.bar_time_basis != "utc_open_ms"
+        || dataset.volume_unit != if basis.product() == "spot" { "base_asset" } else { "contracts" }
+        || dataset.source.venue != "okx"
+        || dataset.source.version != pinned_dataset::SOURCE_VERSION
+        || dataset.source.availability != pinned_dataset::SOURCE_AVAILABILITY
+        || dataset.source.kind != source_kind
     {
         return Err(invalid());
     }
-    let expected = usize::try_from(expected).map_err(|_| invalid())?;
-    if expected_funding.is_some_and(|rates| rates.len() != expected) {
-        return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
-    }
-    let refs = if dataset["schema"] == pinned_dataset::DATASET_SCHEMA {
-        let typed: pinned_dataset::DatasetManifest =
-            serde_json::from_value(dataset.clone()).map_err(|_| invalid())?;
-        let basis: super::economic_basis::EconomicBasis =
-            serde_json::from_value(inputs["economic_basis"].clone()).map_err(|_| invalid())?;
-        if typed.economic_basis != basis.dataset_basis()
-            || typed.bar_count != expected
-            || result["dataset_hash"].as_str() != Some(typed.dataset_hash.as_str())
-            || typed.bar_time_basis != "utc_open_ms"
-            || typed.volume_unit
-                != if basis.product() == "spot" {
-                    "base_asset"
-                } else {
-                    "contracts"
-                }
-            || typed.source.venue != "okx"
-            || typed.source.version != pinned_dataset::SOURCE_VERSION
-            || typed.source.availability != pinned_dataset::SOURCE_AVAILABILITY
-            || !matches!(
-                typed.source.kind.as_str(),
-                pinned_dataset::SOURCE_KIND | "closed_candles_with_observed_funding_projection"
-            )
-        {
-            return Err(invalid());
-        }
-        typed.chunks
-    } else {
-        let chunks = dataset["chunks"]
-            .as_array()
-            .ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
-        chunks
-            .iter()
-            .map(|value| {
-                let id = value.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
-                ArtifactId::try_from(id).map_err(|_| "DATASET_PAGE_ID_INVALID")
-            })
-            .collect::<Result<Vec<_>, _>>()?
-    };
     let pages = pinned_dataset::read_dataset_pages(
         store,
-        &refs,
+        &dataset.chunks,
         expected,
         &pinned_dataset::PinnedExpected {
-            instrument: inputs["instrument"].as_str().ok_or_else(invalid)?,
-            timeframe_ms: timeframe,
-            start_ms: start,
-            end_ms: end,
+            instrument: &inputs.instrument,
+            timeframe_ms: dataset.timeframe_ms,
+            start_ms: dataset.start_ms,
+            end_ms: dataset.end_ms,
         },
         expected_funding,
-        false,
-        false,
+        collect,
+        basis.product() == "spot" && !observed_funding,
     )
     .map_err(|error| match error.as_str() {
         "DATASET_ARTIFACT_NOT_FOUND" | "DATASET_ARTIFACT_CORRUPT" => "ARTIFACT_CORRUPT".into(),
         _ => error,
     })?;
-    if inputs["effective_range"]["start_ms"].as_u64() != pages.first_bar_ms
-        || inputs["effective_range"]["end_ms"].as_u64() != pages.last_closed_ms
-        || result["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())
-        || (dataset["schema"] == pinned_dataset::DATASET_SCHEMA
-            && (dataset["bar_count"].as_u64() != Some(expected as u64)
-                || dataset["dataset_hash"].as_str() != Some(pages.dataset_hash.as_str())))
+    if Some(inputs.effective_range.start_ms) != pages.first_bar_ms
+        || Some(inputs.effective_range.end_ms) != pages.last_closed_ms
+        || dataset.dataset_hash != pages.dataset_hash
     {
-        return Err("EXPERIMENT_DATASET_MISMATCH".into());
+        return Err(invalid());
     }
-    Ok(DatasetProof::Verified {
-        artifact: dataset_id,
-        bar_count: expected,
-        pages: pages.pages,
-        first_bar_ms: pages.first_bar_ms,
-        last_closed_ms: pages.last_closed_ms,
-        dataset_hash: pages.dataset_hash,
-        hash_algorithm: "okx.typed.chunks/4096/v1",
-        funding_bar_projection_verified: expected_funding.is_some(),
-    })
+    Ok((
+        DatasetProof::Verified {
+            artifact: id.clone(),
+            bar_count: expected,
+            pages: pages.pages,
+            first_bar_ms: pages.first_bar_ms,
+            last_closed_ms: pages.last_closed_ms,
+            dataset_hash: pages.dataset_hash,
+            hash_algorithm: "okx.typed.chunks/4096/v1",
+            funding_bar_projection_verified: expected_funding.is_some(),
+        },
+        pages.bars,
+    ))
 }
 
 impl AnalyticsService {

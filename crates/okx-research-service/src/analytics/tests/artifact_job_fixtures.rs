@@ -448,24 +448,31 @@ async fn t08_public_breakout_grid_persists_typed_selection_and_rejects_65_before
 
 #[test]
 fn t13_reexecution_budget_rejects_large_grids_before_loading_pages() {
-    let (root, service) = service();
-    let input = json!({
-        "bar_count":1_000_000,
-        "variants":[{"fast":3,"slow":9}],
-        "code_version":replay::CAUSAL_REPLAY_VERSION
+    let dataset = format!("sha256:{}", "a".repeat(64));
+    let experiment = format!("sha256:{}", "b".repeat(64));
+    let mut input = proof_experiment(&dataset, proof_spot_basis(), 1_000_000, false);
+    let spec = input.spec.as_ref().unwrap();
+    input.selection_policy = Some(replay::grid_policy(input.bar_count, &spec.strategy_id, &input.variants).unwrap());
+    let mut result = proof_manifest(&dataset, "fixture", &experiment);
+    result["economic_audit"] = json!({
+        "schema":okx_research::economic_audit::REPLAY_ECONOMIC_AUDIT_VERSION,
+        "result_hash":"fixture-result","dataset_hash":"fixture","settlement_currency":"USDT",
+        "gross_exact":"0","fees_exact":"0","funding_cost_exact":"0","funding_income_exact":"0",
+        "net_exact":"0","trade_entries_checked":0,"equity_points_checked":0,
+        "score_start_index":0,"score_end_index":1_000_000,"accounting_identity":"fixture",
+        "trade_price_basis":"fixture","funding_price_basis":"fixture",
+        "historical_rules_verified":false,"historical_fees_verified":false,
+        "historical_publication_time_verified":false
     });
-    let result = json!({
-        "grid":{"selected":{"fast":3,"slow":9}},
-        "economic_audit":{"schema":okx_research::economic_audit::REPLAY_ECONOMIC_AUDIT_VERSION},
-        "code_version":replay::CAUSAL_REPLAY_VERSION
-    });
-    let proof = super::result_reexecution::verify(&service.artifacts, &input, &result).unwrap();
-    let proof = serde_json::to_value(proof).unwrap();
+    let result: ReplayManifest = serde_json::from_value(result).unwrap();
+    let plan = super::result_reexecution::plan(&input, &result).unwrap();
+    let super::result_reexecution::ReexecutionPlan::Skip(proof) = plan else {
+        panic!("large replay must not materialize source pages");
+    };
+    let proof = json!(proof);
     assert_eq!(proof["quality"], "not_verified");
     assert_eq!(proof["reason_code"], "REEXECUTION_BUDGET_EXCEEDED");
     assert_eq!(proof["max_work_units"], 65_536);
-    drop(service);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
@@ -1335,51 +1342,187 @@ fn c17_verified_export_reads_all_page_checksums_and_exact_rows() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn proof_basis(store: &ResearchArtifactStore) -> (EconomicBasis, String) {
+    let capture = ReferenceCapture {
+        schema: ReferenceCaptureSchema::V1,
+        instrument: "BTC-USDT-SWAP".into(),
+        raw_body: vec![1, 2, 3],
+        reference_generation: "sha256:fixture".into(),
+        acquired_at_ms: "123456789".into(),
+        contract_type: Some("linear".into()),
+        contract_value: Some("0.01".into()),
+        contract_value_currency: Some("BTC".into()),
+        settle_currency: Some("USDT".into()),
+    };
+    let hash = okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &capture.raw_body)).unwrap();
+    let contract = okx_research::economics::LinearContract::from_reference(
+        &capture.instrument,
+        capture.contract_type.as_deref(),
+        capture.contract_value.as_deref(),
+        capture.contract_value_currency.as_deref(),
+        capture.settle_currency.as_deref(),
+    ).unwrap();
+    let mut basis = EconomicBasis::linear(contract, &capture, hash);
+    let id = store.publish_evidence(&capture).unwrap().0;
+    basis.bind_reference_capture(id.clone()).unwrap();
+    (basis, id)
+}
+
+fn proof_spot_basis() -> EconomicBasis {
+    EconomicBasis::spot(okx_research::economics::SpotPair::from_instrument("BTC-USDT").unwrap())
+}
+
+fn proof_dataset(
+    store: &ResearchArtifactStore,
+    basis: &EconomicBasis,
+    pages: Vec<String>,
+    hash: &str,
+    count: usize,
+    observed: bool,
+) -> String {
+    store.publish_evidence(&pinned_dataset::DatasetManifest {
+        schema: pinned_dataset::DATASET_SCHEMA.into(),
+        instrument: basis.instrument_id().into(),
+        timeframe_ms: 60_000,
+        start_ms: 0,
+        end_ms: count as u64 * 60_000,
+        bar_count: count,
+        dataset_hash: hash.into(),
+        chunks: pages.into_iter().map(|id| ArtifactId::try_from(id).unwrap()).collect(),
+        bar_time_basis: "utc_open_ms".into(),
+        volume_unit: if basis.product() == "spot" { "base_asset" } else { "contracts" }.into(),
+        source: pinned_dataset::DatasetSource::candles(observed),
+        economic_basis: basis.dataset_basis(),
+    }).unwrap().0
+}
+
+fn proof_experiment(
+    dataset: &str,
+    basis: EconomicBasis,
+    count: usize,
+    observed: bool,
+) -> ExperimentInputs {
+    let parameters = okx_analysis::operators::StrategyParameters::Ema(
+        okx_analysis::operators::EmaParameters { fast: 1, slow: 2 },
+    );
+    let mechanics = if basis.product() == "spot" {
+        Mechanics::Spot
+    } else {
+        Mechanics::Linear { contract_multiplier: 0.01 }
+    };
+    let range = EvidenceRange { start_ms: 0, end_ms: count as u64 * 60_000 };
+    ExperimentInputs {
+        schema: ExperimentSchema::V1,
+        dataset_artifact: ArtifactId::try_from(dataset).unwrap(),
+        instrument: basis.instrument_id().into(),
+        requested_range: EvidenceRange { start_ms: range.start_ms, end_ms: range.end_ms },
+        effective_range: range,
+        bar_count: count,
+        timeframe_ms: 60_000,
+        code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+        producer: None,
+        spec: Some(ReplaySpec {
+            strategy_id: "ema_cross_v1".into(),
+            parameters,
+            mechanics,
+            costs: Costs { maker_fee_bps: 0.0, taker_fee_bps: 0.0, slippage_bps: 0.0, observed_funding: observed },
+            timeframe_ms: 60_000,
+            historical_observed: false,
+            historical_rules: false,
+            historical_fees: false,
+            seed: 1,
+            stop_fraction: None,
+            take_profit_fraction: None,
+        }),
+        variants: vec![parameters],
+        selection_policy: None,
+        economic_basis: basis,
+        result_role: ExperimentRole::CounterfactualResearchOnly,
+        graph_input: None,
+        graph_spec: None,
+        graph_warmup_bars: None,
+        graph_oos_policy: None,
+        named_graph_evidence: None,
+        graph_grid_input: None,
+        variant_id: None,
+        variant_graph_hash: None,
+    }
+}
+
+fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Value {
+    json!(ReplayManifest {
+        summary: replay::Summary {
+            pnl: 0.0, pnl_exact: "0".into(), fees_exact: "0".into(), funding_exact: "0".into(),
+            max_drawdown: 0.0, sharpe: 0.0, trades: 0, turnover: 0.0, fees: 0.0,
+            funding: 0.0, benchmark: 0.0, assumptions: vec![],
+        },
+        dataset_hash: hash.into(),
+        hash: "fixture-result".into(),
+        code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+        dataset_artifact: ArtifactId::try_from(dataset).unwrap(),
+        experiment_artifact: Some(ArtifactId::try_from(experiment).unwrap()),
+        economic_audit: None,
+        producer: None,
+        grid: None,
+        trade_pages: vec![],
+        equity_curve_pages: vec![],
+        total_equity_points: 0,
+        total_trades: 0,
+        graph_oos: None,
+        graph_signal: None,
+    })
+}
+
+fn proof_bars(store: &ResearchArtifactStore, rates: &[Option<f64>]) -> (Vec<String>, String) {
+    let bars = rates.iter().enumerate().map(|(index, funding_rate)| replay::Bar {
+        time: index as u64 * 60_000,
+        open: 100.0,
+        high: 101.0,
+        low: 99.0,
+        close: 100.5,
+        volume: 1.0,
+        funding_rate: *funding_rate,
+    }).collect::<Vec<_>>();
+    let mut hasher = replay::ChunkedDataHash::new(bars.len());
+    let mut pages = Vec::new();
+    for chunk in bars.chunks(4096) {
+        hasher.update(chunk).unwrap();
+        pages.push(store.publish_evidence(&chunk).unwrap().0);
+    }
+    (pages, hasher.finish().unwrap())
+}
+
 #[test]
 fn c17_export_rejects_corrupt_or_mismatched_experiment_provenance() {
     let (root, service) = service();
-    let dataset = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"fixture.dataset/v1"
-        }))
-        .unwrap()
-        .0;
-    let input = json!({
-        "schema":"okx.research.experiment-inputs/v1",
-        "dataset_artifact":dataset,
-        "code_version":replay::CAUSAL_REPLAY_VERSION
-    });
-    let experiment = service.artifacts.publish_evidence(&input).unwrap().0;
-    let mut manifest = json!({
-        "trade_pages":[],"total_trades":0,
-        "dataset_artifact":dataset,
-        "code_version":replay::CAUSAL_REPLAY_VERSION,
-        "experiment_artifact":experiment
-    });
+    let basis = proof_spot_basis();
+    let (pages, hash) = proof_bars(&service.artifacts, &[None, None, None]);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 3, false);
+    let input = proof_experiment(&dataset, basis, 3, false);
+    let experiment = input.publish(&service.artifacts).unwrap();
+    let mut manifest = proof_manifest(&dataset, &hash, &experiment);
     let export = verify_export_manifest(&service.artifacts, &manifest).unwrap();
     assert_eq!(export["experiment"]["checksum_verified"], true);
     assert_eq!(export["experiment"]["references_match"], true);
-    assert_eq!(
-        export["experiment"]["dataset"]["quality"],
-        "unverified_legacy"
-    );
+    assert_eq!(export["experiment"]["dataset"]["quality"], "verified");
     assert_eq!(export["quality"], "partial");
-    manifest["dataset_artifact"] = json!("b".repeat(64));
+    manifest["dataset_artifact"] = json!(format!("sha256:{}", "b".repeat(64)));
     assert_eq!(
         verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
         "EXPERIMENT_PROVENANCE_MISMATCH"
     );
     manifest["dataset_artifact"] = json!(dataset);
+    let malformed = service.artifacts.publish_evidence(&json!({
+        "schema":"okx.research.experiment-inputs/v1",
+        "dataset_artifact":dataset,
+        "code_version":replay::CAUSAL_REPLAY_VERSION
+    })).unwrap().0;
+    manifest["experiment_artifact"] = json!(malformed);
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "ARTIFACT_CORRUPT");
+    manifest["experiment_artifact"] = json!(experiment);
     service.artifacts.remove_evidence(&experiment).unwrap();
-    assert_eq!(
-        verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
-        "ARTIFACT_CORRUPT"
-    );
-    manifest
-        .as_object_mut()
-        .unwrap()
-        .remove("experiment_artifact");
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "ARTIFACT_CORRUPT");
+    manifest.as_object_mut().unwrap().remove("experiment_artifact");
     assert!(verify_export_manifest(&service.artifacts, &manifest).unwrap()["experiment"].is_null());
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
@@ -1397,7 +1540,7 @@ fn t13_export_rechecks_all_replay_dataset_pages_and_exact_content_hash() {
             low: 99.0 + index as f64 / 10.0,
             close: 100.5 + index as f64 / 10.0,
             volume: 1.0,
-            funding_rate: Some(0.0),
+            funding_rate: None,
         })
         .collect::<Vec<_>>();
     let mut digest = replay::ChunkedDataHash::new(bars.len());
@@ -1408,45 +1551,22 @@ fn t13_export_rechecks_all_replay_dataset_pages_and_exact_content_hash() {
     }
     let dataset_hash = digest.finish().unwrap();
     let end = bars.len() as u64 * timeframe;
+    let basis = proof_spot_basis();
     let make_dataset = |pages: Vec<String>| {
-        service
-            .artifacts
-            .publish_evidence(&json!({
-                "schema":"okx.research.dataset/398.1",
-                "instrument":"BTC-USDT","start_ms":0,"end_ms":end,
-                "timeframe_ms":timeframe,"chunks":pages
-            }))
-            .unwrap()
-            .0
+        proof_dataset(&service.artifacts, &basis, pages, &dataset_hash, bars.len(), false)
     };
     let dataset = make_dataset(pages.clone());
     let make_experiment = |dataset: String| {
-        service
-            .artifacts
-            .publish_evidence(&json!({
-                "schema":"okx.research.experiment-inputs/v1",
-                "instrument":"BTC-USDT","dataset_artifact":dataset,
-                "bar_count":bars.len(),"timeframe_ms":timeframe,
-                "requested_range":{"start_ms":0,"end_ms":end},
-                "effective_range":{"start_ms":0,"end_ms":end},
-                "code_version":replay::CAUSAL_REPLAY_VERSION,
-                "economic_basis":{"product":"spot"}
-            }))
-            .unwrap()
-            .0
+        proof_experiment(&dataset, basis.clone(), bars.len(), false)
+            .publish(&service.artifacts).unwrap()
     };
     let experiment = make_experiment(dataset.clone());
-    let mut manifest = json!({
-        "trade_pages":[],"total_trades":0,
-        "dataset_artifact":dataset,"dataset_hash":dataset_hash,
-        "experiment_artifact":experiment,
-        "code_version":replay::CAUSAL_REPLAY_VERSION
-    });
+    let mut manifest = proof_manifest(&dataset, &dataset_hash, &experiment);
     let verified = verify_export_manifest(&service.artifacts, &manifest).unwrap();
     assert_eq!(verified["quality"], "partial");
     assert_eq!(verified["sources_verified"], true);
     assert_eq!(verified["semantic_reexecution_verified"], false);
-    assert_eq!(verified["summary_trades_reconciled"], false);
+    assert_eq!(verified["summary_trades_reconciled"], true);
     assert_eq!(verified["reexecution"]["quality"], "not_verified");
     assert_eq!(
         verified["reexecution"]["reason_code"],
@@ -1500,113 +1620,58 @@ fn t13_export_rechecks_all_replay_dataset_pages_and_exact_content_hash() {
 #[test]
 fn t13_export_and_retention_verify_realized_funding_capture_without_lookahead_claims() {
     let (root, service) = service();
-    let bar = replay::Bar {
-        time: 0,
-        open: 100.0,
-        high: 101.0,
-        low: 99.0,
-        close: 100.5,
-        volume: 1.0,
-        funding_rate: Some(0.01),
-    };
-    let mut hasher = replay::ChunkedDataHash::new(1);
-    hasher.update(std::slice::from_ref(&bar)).unwrap();
-    let dataset_hash = hasher.finish().unwrap();
-    let chunk = service.artifacts.publish_evidence(&vec![bar]).unwrap().0;
-    let dataset = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.dataset/398.1",
-            "instrument":"BTC-USDT-SWAP","start_ms":0,"end_ms":60_000,
-            "timeframe_ms":60_000,"chunks":[chunk]
-        }))
-        .unwrap()
-        .0;
+    let (mut basis, _) = proof_basis(&service.artifacts);
     let events = vec![(60_000u64, 0.01f64)];
     let capture_hash = okx_research::canonical_sha256(&(
-        "okx.research.realized-funding-events/v1",
-        "BTC-USDT-SWAP",
-        0u64,
-        60_001u64,
-        &events,
-    ))
-    .unwrap();
-    let captured = json!({
-        "schema":"okx.research.funding-event-capture/v1",
-        "instrument":"BTC-USDT-SWAP","source":"okx/funding-rate-history",
-        "start_ms":0,"end_exclusive_ms":60_001,"rate_basis":"realized_settlement_rate",
-        "events":events,"normalized_capture_hash":capture_hash
-    });
-    let funding = service.artifacts.publish_evidence(&captured).unwrap().0;
-    let make_experiment = |reference: Option<String>| {
-        service
-            .artifacts
-            .publish_evidence(&json!({
-                "schema":"okx.research.experiment-inputs/v1",
-                "instrument":"BTC-USDT-SWAP","dataset_artifact":dataset,
-                "bar_count":1,"timeframe_ms":60_000,
-                "requested_range":{"start_ms":0,"end_ms":60_000},
-                "effective_range":{"start_ms":0,"end_ms":60_000},
-                "code_version":replay::CAUSAL_REPLAY_VERSION,
-                "economic_basis":{"product":"spot",
-                    "funding_capture_artifact":reference,
-                    "funding_event_alignment":{"observed_events":1,
-                        "normalized_source_capture_hash":capture_hash}}
-            }))
-            .unwrap()
-            .0
+        "okx.research.realized-funding-events/v1", "BTC-USDT-SWAP", 0u64, 60_001u64, &events,
+    )).unwrap();
+    let captured = FundingCapture {
+        schema: FundingCaptureSchema::V1,
+        instrument: "BTC-USDT-SWAP".into(),
+        source: FundingSource::OkxFundingHistory,
+        start_ms: 0,
+        end_exclusive_ms: 60_001,
+        rate_basis: FundingRateBasis::RealizedSettlementRate,
+        events: events.clone(),
+        normalized_capture_hash: capture_hash.clone(),
     };
-    let experiment = make_experiment(Some(funding.clone()));
-    let mut manifest = json!({
-        "trade_pages":[],"total_trades":0,
-        "dataset_artifact":dataset,"dataset_hash":dataset_hash,
-        "experiment_artifact":experiment,"code_version":replay::CAUSAL_REPLAY_VERSION
-    });
+    let funding = service.artifacts.publish_evidence(&captured).unwrap().0;
+    let allocation = okx_research::economics::allocate_funding_at_bar_close(&[0], 60_000, &events).unwrap();
+    basis.set_funding_alignment(FundingAlignment::from_allocation(&allocation, capture_hash)).unwrap();
+    basis.bind_funding_capture(funding.clone()).unwrap();
+    let (pages, hash) = proof_bars(&service.artifacts, &[Some(0.01)]);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 1, true);
+    let experiment = proof_experiment(&dataset, basis.clone(), 1, true).publish(&service.artifacts).unwrap();
+    let mut manifest = proof_manifest(&dataset, &hash, &experiment);
     let verified = verify_export_manifest(&service.artifacts, &manifest).unwrap();
     assert_eq!(verified["quality"], "partial");
     assert_eq!(verified["sources_verified"], true);
     assert_eq!(verified["semantic_reexecution_verified"], false);
     assert_eq!(verified["funding_capture_verified"], true);
-    assert_eq!(
-        verified["experiment"]["funding_replay_attribution_verified"],
-        false
-    );
-    assert_eq!(
-        verified["experiment"]["funding_capture"]["observed_events"],
-        1
-    );
-    assert_eq!(
-        verified["experiment"]["funding_capture"]["publication_time_verified"],
-        false
-    );
+    assert_eq!(verified["experiment"]["funding_replay_attribution_verified"], true);
+    assert_eq!(verified["experiment"]["funding_capture"]["observed_events"], 1);
+    assert_eq!(verified["experiment"]["funding_capture"]["publication_time_verified"], false);
     let mut graph = std::collections::BTreeSet::new();
     service.artifact_graph(&experiment, &mut graph).unwrap();
-    assert!(
-        graph.contains(&funding),
-        "retention must retain its funding evidence"
-    );
+    assert!(graph.contains(&funding), "retention must retain its funding evidence");
 
-    let mut wrong = captured.clone();
-    wrong["events"][0][1] = json!(0.02);
+    let mut wrong = captured;
+    wrong.events[0].1 = 0.02;
     let wrong_id = service.artifacts.publish_evidence(&wrong).unwrap().0;
-    manifest["experiment_artifact"] = json!(make_experiment(Some(wrong_id)));
-    assert_eq!(
-        verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
-        "EXPERIMENT_FUNDING_MISMATCH"
-    );
-    manifest["experiment_artifact"] = json!(make_experiment(None));
-    let legacy = verify_export_manifest(&service.artifacts, &manifest).unwrap();
-    assert_eq!(legacy["quality"], "partial");
-    assert_eq!(
-        legacy["experiment"]["funding_capture"]["reason_code"],
-        "FUNDING_CAPTURE_NOT_RETAINED"
-    );
+    let mut wrong_basis = basis.clone();
+    wrong_basis.bind_funding_capture(wrong_id).unwrap();
+    manifest["experiment_artifact"] = json!(proof_experiment(&dataset, wrong_basis, 1, true)
+        .publish(&service.artifacts).unwrap());
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "EXPERIMENT_FUNDING_MISMATCH");
+
+    let mut missing = json!(proof_experiment(&dataset, basis, 1, true));
+    missing["economic_basis"].as_object_mut().unwrap().remove("funding_capture_artifact");
+    manifest["experiment_artifact"] = json!(service.artifacts.publish_evidence(&missing).unwrap().0);
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "EXPERIMENT_FUNDING_MISMATCH");
+
     service.artifacts.remove_evidence(&funding).unwrap();
-    manifest["experiment_artifact"] = json!(make_experiment(Some(funding)));
-    assert_eq!(
-        verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
-        "ARTIFACT_CORRUPT"
-    );
+    manifest["experiment_artifact"] = json!(experiment);
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "ARTIFACT_CORRUPT");
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1651,58 +1716,24 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
         "historical_cadence_verified":false,"publication_time_verified":false,
         "mark_price_verified":false,"normalized_source_capture_hash":capture_hash
     });
+    let (mut basis, _) = proof_basis(&service.artifacts);
+    let typed_alignment: FundingAlignment = serde_json::from_value(alignment.clone()).unwrap();
+    basis.set_funding_alignment(typed_alignment).unwrap();
+    basis.bind_funding_capture(capture.clone()).unwrap();
     let publish_dataset = |rates: [Option<f64>; 4]| {
-        let bars = rates
-            .into_iter()
-            .enumerate()
-            .map(|(index, funding_rate)| replay::Bar {
-                time: index as u64 * 60_000,
-                open: 100.0,
-                high: 101.0,
-                low: 99.0,
-                close: 100.5,
-                volume: 1.0,
-                funding_rate,
-            })
-            .collect::<Vec<_>>();
-        let mut hasher = replay::ChunkedDataHash::new(bars.len());
-        hasher.update(&bars).unwrap();
-        let hash = hasher.finish().unwrap();
-        let chunk = service.artifacts.publish_evidence(&bars).unwrap().0;
-        let dataset = service
-            .artifacts
-            .publish_evidence(&json!({
-                "schema":"okx.research.dataset/398.1",
-                "instrument":"BTC-USDT-SWAP","start_ms":0,"end_ms":240_000,
-                "timeframe_ms":60_000,"chunks":[chunk]
-            }))
-            .unwrap()
-            .0;
-        (dataset, hash)
+        let (pages, hash) = proof_bars(&service.artifacts, &rates);
+        let id = proof_dataset(&service.artifacts, &basis, pages, &hash, 4, true);
+        (id, hash)
     };
     let publish_experiment = |dataset: &str, capture: Option<&str>, alignment: &Value| {
-        service
-            .artifacts
-            .publish_evidence(&json!({
-                "schema":"okx.research.experiment-inputs/v1",
-                "instrument":"BTC-USDT-SWAP","dataset_artifact":dataset,
-                "bar_count":4,"timeframe_ms":60_000,
-                "requested_range":{"start_ms":0,"end_ms":240_000},
-                "effective_range":{"start_ms":0,"end_ms":240_000},
-                "code_version":replay::CAUSAL_REPLAY_VERSION,
-                "economic_basis":{"product":"funding_attribution_test_fixture",
-                    "funding_capture_artifact":capture,"funding_event_alignment":alignment}
-            }))
-            .unwrap()
-            .0
+        let mut input = json!(proof_experiment(dataset, basis.clone(), 4, true));
+        input["economic_basis"]["funding_capture_artifact"] = json!(capture);
+        input["economic_basis"]["funding_event_alignment"] = alignment.clone();
+        service.artifacts.publish_evidence(&input).unwrap().0
     };
     let (dataset, dataset_hash) = publish_dataset([Some(0.0), Some(0.0), Some(-0.01), Some(0.0)]);
     let experiment = publish_experiment(&dataset, Some(&capture), &alignment);
-    let mut manifest = json!({
-        "trade_pages":[],"total_trades":0,
-        "dataset_artifact":dataset,"dataset_hash":dataset_hash,
-        "experiment_artifact":experiment,"code_version":replay::CAUSAL_REPLAY_VERSION
-    });
+    let mut manifest = proof_manifest(&dataset, &dataset_hash, &experiment);
     let result = verify_export_manifest(&service.artifacts, &manifest).unwrap();
     assert_eq!(result["quality"], "partial");
     assert_eq!(result["sources_verified"], true);
@@ -1767,78 +1798,24 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
 #[test]
 fn t13_linear_research_source_bytes_are_attested_exported_and_retained() {
     let (root, service) = service();
-    let raw = vec![1u8, 2, 3];
-    let reference = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.reference-capture/v1",
-            "instrument":"BTC-USDT-SWAP",
-            "raw_body":raw,
-            "reference_generation":"sha256:fixture",
-            "acquired_at_ms":"123456789",
-            "contract_type":"linear",
-            "contract_value":"0.01",
-            "contract_value_currency":"BTC",
-            "settle_currency":"USDT"
-        }))
-        .unwrap()
-        .0;
-    let source_hash =
-        okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &[1u8, 2, 3])).unwrap();
-    let dataset = service
-        .artifacts
-        .publish_evidence(&json!({"schema":"fixture.dataset/v1"}))
-        .unwrap()
-        .0;
-    let experiment = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1",
-            "instrument":"BTC-USDT-SWAP",
-            "dataset_artifact":dataset,
-            "code_version":replay::CAUSAL_REPLAY_VERSION,
-            "economic_basis":{
-                "product":"linear_swap",
-                "source_ct_val":"0.01",
-                "source_ct_val_ccy":"BTC",
-                "source_ct_type":"linear",
-                "source_settle_currency":"USDT",
-                "reference_generation":"sha256:fixture",
-                "reference_acquired_at_ms":"123456789",
-                "reference_capture_hash":source_hash,
-                "reference_capture_artifact":reference
-            }
-        }))
-        .unwrap()
-        .0;
-    let manifest = json!({
-        "trade_pages":[],"total_trades":0,
-        "dataset_artifact":dataset,
-        "code_version":replay::CAUSAL_REPLAY_VERSION,
-        "experiment_artifact":experiment
-    });
+    let (basis, reference) = proof_basis(&service.artifacts);
+    let (pages, hash) = proof_bars(&service.artifacts, &[None, None, None]);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 3, false);
+    let experiment = proof_experiment(&dataset, basis, 3, false).publish(&service.artifacts).unwrap();
+    let manifest = proof_manifest(&dataset, &hash, &experiment);
     let integrity = verify_export_manifest(&service.artifacts, &manifest).unwrap();
     assert_eq!(integrity["experiment"]["reference_capture_verified"], true);
     let mut graph = std::collections::BTreeSet::new();
     service.artifact_graph(&experiment, &mut graph).unwrap();
     assert!(graph.contains(&reference));
-
-    // Even a valid immutable artifact is not acceptable when its *content*
-    // contradicts the reference declared in the experiment.
     let mut mismatched: Value = service.artifacts.read_evidence_json(&experiment).unwrap();
     mismatched["economic_basis"]["source_settle_currency"] = json!("USD");
     let bad_experiment = service.artifacts.publish_evidence(&mismatched).unwrap().0;
     let mut bad_manifest = manifest.clone();
     bad_manifest["experiment_artifact"] = json!(bad_experiment);
-    assert_eq!(
-        verify_export_manifest(&service.artifacts, &bad_manifest).unwrap_err(),
-        "EXPERIMENT_PROVENANCE_MISMATCH"
-    );
+    assert_eq!(verify_export_manifest(&service.artifacts, &bad_manifest).unwrap_err(), "EXPERIMENT_PROVENANCE_MISMATCH");
     service.artifacts.remove_evidence(&reference).unwrap();
-    assert_eq!(
-        verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
-        "ARTIFACT_CORRUPT"
-    );
+    assert_eq!(verify_export_manifest(&service.artifacts, &manifest).unwrap_err(), "ARTIFACT_CORRUPT");
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }

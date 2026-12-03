@@ -357,6 +357,87 @@ impl EconomicBasis {
         }
     }
 
+    pub(super) fn reference_capture_id(&self) -> Option<&ArtifactId> {
+        match self {
+            Self::Spot(_) => None,
+            Self::LinearSwap(basis) => basis.reference_capture_artifact.as_ref(),
+        }
+    }
+
+    pub(super) fn verify_reference_capture(&self, capture: &ReferenceCapture) -> Result<(), String> {
+        let invalid = || "EXPERIMENT_PROVENANCE_MISMATCH".to_owned();
+        let Self::LinearSwap(basis) = self else {
+            return Err(invalid());
+        };
+        let hash = okx_research::canonical_sha256(&(
+            "okx.public.reference.raw/v1",
+            &capture.raw_body,
+        ))
+        .map_err(|error| error.to_string())?;
+        if basis.instrument != capture.instrument
+            || basis.reference_generation != capture.reference_generation
+            || basis.reference_acquired_at_ms != capture.acquired_at_ms
+            || basis.source_ct_val_ccy != capture.contract_value_currency
+            || basis.source_ct_type != capture.contract_type
+            || basis.source_settle_currency != capture.settle_currency
+            || basis.source_ct_val != capture.contract_value
+            || basis.reference_capture_hash != hash
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    pub(super) fn funding_evidence(
+        &self,
+    ) -> Result<Option<(&ArtifactId, &FundingAlignment)>, String> {
+        match self {
+            Self::Spot(_) => Ok(None),
+            Self::LinearSwap(basis) => match (
+                &basis.funding_capture_artifact,
+                &basis.funding_event_alignment,
+            ) {
+                (None, None) => Ok(None),
+                (Some(id), Some(alignment)) => Ok(Some((id, alignment))),
+                _ => Err("EXPERIMENT_FUNDING_MISMATCH".into()),
+            },
+        }
+    }
+
+    pub(super) fn validate_execution(
+        &self,
+        execution: &okx_research::strategy_registry::ReplayExecution,
+    ) -> Result<(), String> {
+        use okx_research::strategy_registry::Mechanics;
+        let invalid = || "REPLAY_ECONOMIC_BASIS_MISMATCH".to_owned();
+        let valid = match (self, &execution.mechanics) {
+            (Self::Spot(basis), Mechanics::Spot) => {
+                execution.costs.observed_funding == basis.funding_policy.is_some()
+            }
+            (Self::LinearSwap(basis), Mechanics::Linear { contract_multiplier }) => {
+                let contract = LinearContract::from_reference(
+                    &basis.instrument,
+                    basis.source_ct_type.as_deref(),
+                    basis.source_ct_val.as_deref(),
+                    basis.source_ct_val_ccy.as_deref(),
+                    basis.source_settle_currency.as_deref(),
+                )
+                .map_err(|_| invalid())?;
+                *contract_multiplier == contract.multiplier_f64().map_err(|_| invalid())?
+                    && execution.costs.observed_funding == basis.funding_event_alignment.is_some()
+            }
+            _ => false,
+        };
+        if !valid
+            || execution.historical_observed
+            || execution.historical_rules
+            || execution.historical_fees
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn dataset_basis(&self) -> Self {
         let mut basis = self.clone();
         if let Self::LinearSwap(linear) = &mut basis {

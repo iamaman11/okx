@@ -12,7 +12,6 @@ use okx_research::{
     graph_signal::GraphSignalSpec,
     strategy_registry::{self as replay, Bar, ReplayExecution},
 };
-use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 
@@ -158,82 +157,83 @@ fn recorded_pages<T: serde::de::DeserializeOwned>(
     Ok(rows)
 }
 
-/// Verify actual output semantics, not just the existence of source hashes.
-/// Legacy/future replay versions and oversized workloads retain their existing
-/// read/export behavior and do not inherit a claim that this proof ran.
-pub(super) fn verify(
-    store: &ResearchArtifactStore,
-    inputs: &Value,
-    manifest: &Value,
-) -> Result<ReexecutionProof, String> {
-    let Some(audit) = manifest.get("economic_audit").filter(|v| !v.is_null()) else {
-        return Ok(unverified(ReexecutionReason::LegacyReplayAuditNotRetained));
+/// Determine work before materializing any dataset. A large but valid
+/// experiment still receives streamed source verification, not a second run.
+pub(super) enum ReexecutionPlan {
+    Skip(ReexecutionProof),
+    Run { work: u64 },
+}
+
+pub(super) fn plan(
+    inputs: &ExperimentInputs,
+    manifest: &ReplayManifest,
+) -> Result<ReexecutionPlan, String> {
+    let Some(audit) = &manifest.economic_audit else {
+        return Ok(ReexecutionPlan::Skip(unverified(
+            ReexecutionReason::LegacyReplayAuditNotRetained,
+        )));
     };
-    if audit["schema"] != REPLAY_ECONOMIC_AUDIT_VERSION {
-        return Ok(unverified(ReexecutionReason::ReplayAuditVersionUnsupported));
+    if audit.schema != REPLAY_ECONOMIC_AUDIT_VERSION {
+        return Ok(ReexecutionPlan::Skip(unverified(
+            ReexecutionReason::ReplayAuditVersionUnsupported,
+        )));
     }
-    if inputs["code_version"] != replay::CAUSAL_REPLAY_VERSION
-        || manifest["code_version"] != replay::CAUSAL_REPLAY_VERSION
+    if inputs.code_version != replay::CAUSAL_REPLAY_VERSION
+        || manifest.code_version != replay::CAUSAL_REPLAY_VERSION
     {
-        return Ok(unverified(ReexecutionReason::ReplayCodeVersionUnsupported));
+        return Ok(ReexecutionPlan::Skip(unverified(
+            ReexecutionReason::ReplayCodeVersionUnsupported,
+        )));
     }
-    let count = inputs["bar_count"].as_u64().ok_or_else(mismatch)?;
-    let variants = inputs["variants"].as_array().ok_or_else(mismatch)?;
-    let is_grid = manifest["grid"].is_object();
-    let candidates = if is_grid { variants.len() as u64 } else { 1 };
-    // Reject oversized work before decoding or opening immutable source pages.
+    let count = inputs.bar_count as u64;
+    let is_grid = manifest.grid.is_some();
+    let candidates = if is_grid {
+        inputs.variants.len() as u64
+    } else {
+        1
+    };
     if count > MAX_BARS || candidates > 64 {
-        return Ok(unverified(ReexecutionReason::ReexecutionBudgetExceeded));
+        return Ok(ReexecutionPlan::Skip(unverified(
+            ReexecutionReason::ReexecutionBudgetExceeded,
+        )));
     }
-    let inputs: ExperimentInputs =
-        serde_json::from_value(inputs.clone()).map_err(|_| mismatch())?;
-    inputs.validate().map_err(|_| mismatch())?;
     if is_grid != inputs.selection_policy.is_some() {
         return Err(mismatch());
     }
-    let graph = inputs.graph_spec.as_ref();
     let work = replay_proof_work(
         count,
         candidates,
         is_grid,
-        graph.map(|spec| &spec.graph),
+        inputs.graph_spec.as_ref().map(|spec| &spec.graph),
         inputs.graph_oos_policy.is_some(),
     )?;
-    let Some(work) = work.filter(|n| *n <= MAX_REPLAY_WORK_UNITS) else {
-        return Ok(unverified(ReexecutionReason::ReexecutionBudgetExceeded));
-    };
-    // The existing mixed-kind dispatch has verified the artifact identity.
-    // Decode its replay contract once, after the inexpensive work budget gate.
-    let manifest: ReplayManifest =
-        serde_json::from_value(manifest.clone()).map_err(|_| mismatch())?;
+    match work.filter(|n| *n <= MAX_REPLAY_WORK_UNITS) {
+        Some(work) => Ok(ReexecutionPlan::Run { work }),
+        None => Ok(ReexecutionPlan::Skip(unverified(
+            ReexecutionReason::ReexecutionBudgetExceeded,
+        ))),
+    }
+}
+
+/// Consume the same bounded, verified bars used by the source proof.
+/// No second read or decode of the experiment, dataset manifest, or bars.
+pub(super) fn verify(
+    store: &ResearchArtifactStore,
+    inputs: &ExperimentInputs,
+    manifest: &ReplayManifest,
+    bars: &[Bar],
+    work: u64,
+) -> Result<ReexecutionProof, String> {
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
     let dataset_id = inputs.dataset_artifact.as_str();
-    if manifest.dataset_artifact != inputs.dataset_artifact {
-        return Err(mismatch());
-    }
-    let dataset: super::pinned_dataset::DatasetManifest =
-        read_bounded_evidence(store, &inputs.dataset_artifact)?;
-    if dataset.schema != super::pinned_dataset::DATASET_SCHEMA
-        || dataset.economic_basis != inputs.economic_basis.dataset_basis()
-        || dataset.bar_count != inputs.bar_count
-        || dataset.instrument != inputs.instrument
-        || dataset.timeframe_ms != inputs.timeframe_ms
-        || dataset.start_ms != inputs.requested_range.start_ms
-        || dataset.end_ms != inputs.requested_range.end_ms
+    if bars.len() != inputs.bar_count
+        || EvidenceRange::from_bars(bars, inputs.timeframe_ms).map_err(|_| mismatch())?
+            != inputs.effective_range
     {
         return Err(mismatch());
     }
-    let bars: Vec<Bar> = recorded_pages(
-        store,
-        &dataset.chunks,
-        usize::try_from(count).map_err(|_| mismatch())?,
-        4096,
-    )?;
-    if EvidenceRange::from_bars(&bars, inputs.timeframe_ms).map_err(|_| mismatch())?
-        != inputs.effective_range
-    {
-        return Err(mismatch());
-    }
+    let graph = inputs.graph_spec.as_ref();
+    let is_grid = manifest.grid.is_some();
     let (result, score_start, execution) = if let Some(spec) = graph {
         if manifest.graph_signal.as_ref() != Some(&spec.graph) {
             return Err(mismatch());
@@ -244,7 +244,7 @@ pub(super) fn verify(
             return Err(mismatch());
         }
         if let Some(recorded_policy) = inputs.graph_oos_policy {
-            let oos = replay::graph_oos(&bars, spec, &|| false).map_err(|_| mismatch())?;
+            let oos = replay::graph_oos(bars, spec, &|| false).map_err(|_| mismatch())?;
             if let Some(evidence) = &inputs.named_graph_evidence {
                 super::named_graph::verify_job_evidence(store, evidence, dataset_id, spec, &oos)
                     .map_err(|_| mismatch())?;
@@ -293,7 +293,7 @@ pub(super) fn verify(
             if manifest.graph_oos.is_some() {
                 return Err(mismatch());
             }
-            let result = replay::replay_graph(&bars, spec, start, bars.len(), &|| false)
+            let result = replay::replay_graph(bars, spec, start, bars.len(), &|| false)
                 .map_err(|_| mismatch())?;
             (result, start, spec.execution.clone())
         }
@@ -302,7 +302,7 @@ pub(super) fn verify(
         let parameters = &inputs.variants;
         let execution = ReplayExecution::from(spec);
         if is_grid {
-            let grid = replay::grid_with_observer(&bars, spec, parameters, &|| false, &|_| {})
+            let grid = replay::grid_with_observer(bars, spec, parameters, &|| false, &|_| {})
                 .map_err(|_| mismatch())?;
             let stored = manifest.grid.as_ref().ok_or_else(mismatch)?;
             if stored.selected != grid.selected
@@ -336,7 +336,7 @@ pub(super) fn verify(
                 .parameters
                 .warmup_for(&spec.strategy_id)
                 .map_err(|_| mismatch())?;
-            let result = replay::replay(&bars, spec, start, bars.len(), &|| false)
+            let result = replay::replay(bars, spec, start, bars.len(), &|| false)
                 .map_err(|_| mismatch())?;
             (result, start, execution)
         }
@@ -359,7 +359,7 @@ pub(super) fn verify(
     }
     let currency = inputs.economic_basis.quote_currency();
     let recalculated = audit_graph_replay(
-        &bars,
+        bars,
         &execution,
         &result,
         currency,
