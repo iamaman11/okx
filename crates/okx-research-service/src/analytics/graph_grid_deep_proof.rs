@@ -8,7 +8,7 @@ use super::{
     contracts::GraphGridInputs,
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::TrainSelectionSemanticProof,
-    result::{read_bounded_evidence, verify_export_manifest},
+    result::{read_bounded_evidence, verify_export_integrity},
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
@@ -125,16 +125,16 @@ pub(super) fn verify_grid_semantics(
         // segments, all recorded trades/equity and exact economic cashflows.
         // A SHA-valid but semantically forged leaf is an error, never a
         // successful proof or a budget-related NotPerformed.
-        let proof = verify_export_manifest(store, leaf).map_err(|_| mismatch())?;
-        if proof["semantic_reexecution_verified"] != true {
+        let proof = verify_export_integrity(store, leaf).map_err(|_| mismatch())?;
+        if !proof.semantic_reexecution_verified {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_REEXECUTION_UNAVAILABLE",
             ));
         }
-        if proof["sources_verified"] != true
-            || proof["counts_verified"] != true
-            || proof["summary_trades_reconciled"] != true
-            || proof["quality"] != "complete"
+        if !proof.sources_verified
+            || !proof.counts_verified
+            || !proof.summary_trades_reconciled
+            || !proof.complete()
         {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_SOURCE_PROOF_UNAVAILABLE",

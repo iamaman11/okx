@@ -6,7 +6,7 @@
 //! a semantically verified backtest.
 use super::{
     AnalyticsService, graph_grid_lineage, jobs, pinned_dataset,
-    result::{read_verified_result, verify_export_manifest},
+    result::{read_verified_result, verify_export_integrity},
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::graph_signal::GraphSignalSpec;
@@ -325,16 +325,16 @@ impl AnalyticsService {
         let mut all_verified = true;
         for candidate in &candidates {
             let evidence = if can_reexecute {
-                let integrity = verify_export_manifest(&self.artifacts, &candidate.manifest)?;
-                let verified = integrity["semantic_reexecution_verified"] == true
-                    && integrity["sources_verified"] == true;
+                let integrity = verify_export_integrity(&self.artifacts, &candidate.manifest)?;
+                let verified = integrity.semantic_reexecution_verified && integrity.sources_verified;
                 if verified {
                     json!({"quality":"verified_reexecution"})
                 } else {
                     all_verified = false;
                     json!({"quality":"not_verified",
-                        "reason_code":integrity["reexecution"]["reason_code"]
-                            .as_str().unwrap_or("SEMANTIC_PROOF_INCOMPLETE")})
+                        "reason_code":integrity.reexecution.reason_code()
+                            .map(|reason| json!(reason))
+                            .unwrap_or_else(|| json!("SEMANTIC_PROOF_INCOMPLETE"))})
                 }
             } else {
                 all_verified = false;

@@ -26,7 +26,7 @@ const COMPOSITION_BUDGET_REASONS: &[&str] = &[
 
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ReexecutionReason {
+pub(super) enum ReexecutionReason {
     LegacyExperimentInputsNotRetained,
     LegacyReplayAuditNotRetained,
     ReplayAuditVersionUnsupported,
@@ -74,6 +74,13 @@ impl ReexecutionProof {
                 max_bars: None,
                 max_work_units: None,
             },
+        }
+    }
+
+    pub(super) fn reason_code(&self) -> Option<&ReexecutionReason> {
+        match &self.outcome {
+            ReexecutionOutcome::NotVerified { reason_code, .. } => Some(reason_code),
+            ReexecutionOutcome::VerifiedReexecution { .. } => None,
         }
     }
 

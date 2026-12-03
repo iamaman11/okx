@@ -105,18 +105,24 @@ struct ExperimentProof {
 pub(super) struct ExportIntegrity {
     quality: ExportIntegrityQuality,
     evidence_scope: ExportEvidenceScope,
-    counts_verified: bool,
+    pub(super) counts_verified: bool,
     checksums_verified: bool,
     dataset_verified: bool,
     funding_capture_verified: bool,
-    sources_verified: bool,
-    summary_trades_reconciled: bool,
-    semantic_reexecution_verified: bool,
+    pub(super) sources_verified: bool,
+    pub(super) summary_trades_reconciled: bool,
+    pub(super) semantic_reexecution_verified: bool,
     trades: Option<PageProof>,
     rows: Option<PageProof>,
     equity: Option<PageProof>,
     experiment: Option<ExperimentProof>,
-    reexecution: result_reexecution::ReexecutionProof,
+    pub(super) reexecution: result_reexecution::ReexecutionProof,
+}
+
+impl ExportIntegrity {
+    pub(super) fn complete(&self) -> bool {
+        matches!(self.quality, ExportIntegrityQuality::Complete)
+    }
 }
 
 // The immutable artifact is deliberately still read as JSON: different
