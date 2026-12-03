@@ -908,6 +908,10 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         // A kind-only fixture is no longer sufficient for a native portfolio
         // root. It must fail before reserving replay resources.
         match leaf_kind {
+            "portfolio_anchor_transfer" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
+            ),
             "portfolio_backtest" => assert_eq!(
                 prepared.err().as_deref(),
                 Some("PORTFOLIO_RESULT_MANIFEST_INVALID"),

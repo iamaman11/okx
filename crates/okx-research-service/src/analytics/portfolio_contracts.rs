@@ -425,6 +425,8 @@ fn port_matches(actual: &PinnedPortEvidence, expected: &JointPinnedPort) -> bool
         && actual.start_ms == expected.start_ms
         && actual.end_ms == expected.end_ms
         && actual.dataset_artifact.as_str() == expected.artifact_id
+        && actual.economic_basis.product() == "spot"
+        && actual.economic_basis.validate_experiment(&actual.instrument).is_ok()
 }
 
 impl ValidationRoot {
@@ -596,4 +598,55 @@ impl TransferRoot {
         }
         Ok(())
     }
+}
+
+/// Multi-ledger leaves contain five or six complete replay windows. Keep
+/// their verified byte budget separate from the 8-MiB root manifest limit.
+pub(super) fn read_portfolio_leaf<T: serde::de::DeserializeOwned>(
+    store: &okx_research::ResearchArtifactStore,
+    id: &ArtifactId,
+) -> Result<T, String> {
+    let bytes = store.read_evidence_bounded(id, 64 * 1024 * 1024)
+        .map_err(|error| match error {
+            okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
+            _ => "ARTIFACT_CORRUPT".to_owned(),
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
+}
+
+pub(super) fn replay_matches(
+    replay: &PortfolioReplayResult,
+    summary: &PortfolioReplaySummary,
+    hash: &str,
+    start: usize,
+    end: usize,
+) -> bool {
+    replay.code_version == okx_research::portfolio_replay::PORTFOLIO_REPLAY_VERSION
+        && replay.score_start == start
+        && replay.score_end == end
+        && &replay.summary == summary
+        && replay.hash == hash
+        && ResearchSha256Ref::new(replay.hash.clone()).is_ok()
+        && end.checked_sub(start).is_some_and(|count| {
+            count > 0 && count <= okx_research::portfolio_replay::MAX_PORTFOLIO_BARS
+                && replay.equity.len() == count
+                && replay.trades.len() <= count.saturating_mul(2)
+        })
+        && replay.trades.len() == summary.trades
+}
+
+pub(super) const STRESS_IDS: [&str; 3] = ["fee_plus_5", "slip_plus_5", "joint_plus_10"];
+
+pub(super) fn stress_matches(
+    actual: &[StressEvidence],
+    expected: &[StressSummary],
+    start: usize,
+    end: usize,
+) -> bool {
+    actual.len() == STRESS_IDS.len()
+        && expected.len() == STRESS_IDS.len()
+        && actual.iter().zip(expected).zip(STRESS_IDS).all(|((actual, expected), id)| {
+            actual.id == id && expected.id == id
+                && replay_matches(&actual.result, &expected.oos_summary, &expected.oos_hash, start, end)
+        })
 }

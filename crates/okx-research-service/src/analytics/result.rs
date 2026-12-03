@@ -16,7 +16,7 @@ use super::{
     pair_contracts::{LaggedRoot, ResidualRoot, SensitivityRoot, WalkForwardRoot},
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
-    portfolio_contracts::{PortfolioKind, PortfolioRoot},
+    portfolio_contracts::{PortfolioKind, PortfolioRoot, TransferRoot},
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as replay};
@@ -993,6 +993,7 @@ pub(super) enum ResultBody {
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
+    PortfolioTransfer(Box<TransferRoot>),
     PairResidual(Box<ResidualRoot>),
     PairLagged(Box<LaggedRoot>),
     PairWalkForward(Box<WalkForwardRoot>),
@@ -1019,6 +1020,7 @@ impl ResultBody {
                 PortfolioKind::PortfolioBacktest => ResultKind::PortfolioBacktest,
                 PortfolioKind::JointGatePortfolioBacktest => ResultKind::JointGatePortfolioBacktest,
             },
+            Self::PortfolioTransfer(_) => ResultKind::PortfolioAnchorTransfer,
             Self::PairResidual(_) => ResultKind::PairReturnResidual,
             Self::PairLagged(_) => ResultKind::PairReturnLaggedOls,
             Self::PairWalkForward(_) => ResultKind::PairReturnWalkForward,
@@ -1077,6 +1079,12 @@ pub(super) fn read_result_document(
             let root: PortfolioRoot = serde_json::from_slice(&bytes).map_err(|_| bad)?;
             root.validate()?;
             Ok(ResultBody::Portfolio(Box::new(root)))
+        }
+        ResultKind::PortfolioAnchorTransfer => {
+            let root: TransferRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::PortfolioTransfer(Box::new(root)))
         }
         ResultKind::PairReturnResidual => {
             let root: ResidualRoot = serde_json::from_slice(&bytes)
@@ -2435,6 +2443,23 @@ impl AnalyticsService {
                     ),
                 };
             }
+            ResultBody::PortfolioTransfer(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return portfolio_anchor_transfer_result::project(
+                    self, &job_id, &artifact, j.expires_at_ms, root, signed.as_ref(), limit, view, &signing_key,
+                );
+            }
             ResultBody::PairResidual(root) => {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
@@ -2530,7 +2555,6 @@ impl AnalyticsService {
                 | ResultKind::GraphGridOosMultiPeriodRobustness
                 | ResultKind::GraphGridAnchorTransfer
                 | ResultKind::PortfolioValidation
-                | ResultKind::PortfolioAnchorTransfer
         ) {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
@@ -2624,25 +2648,13 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
-            ResultKind::PortfolioAnchorTransfer => {
-                return portfolio_anchor_transfer_result::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
             ResultKind::MarketPages => {}
             ResultKind::Replay
             | ResultKind::Batch
             | ResultKind::GraphGrid
             | ResultKind::JointSeries
             | ResultKind::JointGraph
+            | ResultKind::PortfolioAnchorTransfer
             | ResultKind::PortfolioBacktest
             | ResultKind::JointGatePortfolioBacktest
             | ResultKind::PairReturnResidual
