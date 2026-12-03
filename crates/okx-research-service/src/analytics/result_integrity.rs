@@ -3,7 +3,7 @@
 //! Each study still validates its own versioned root and bounded row schema.
 //! This helper only resolves the pinned source and compares its immutable
 //! content/economic basis against the published result manifest.
-use super::pinned_dataset;
+use super::{economic_basis::EconomicBasis, pinned_dataset};
 use okx_research::ResearchArtifactStore;
 use serde_json::{Value, json};
 
@@ -33,8 +33,10 @@ pub(super) fn checked_port(store: &ResearchArtifactStore, port: &Value) -> Resul
             end_ms,
         },
     )?;
+    let basis: EconomicBasis = serde_json::from_value(port["economic_basis"].clone())
+        .map_err(|_| "JOINT_RESULT_SOURCE_MISMATCH")?;
     if Some(checked.dataset_hash.as_str()) != port["dataset_hash"].as_str()
-        || checked.economic_basis != port["economic_basis"]
+        || checked.economic_basis != basis
     {
         return Err("JOINT_RESULT_SOURCE_MISMATCH".into());
     }

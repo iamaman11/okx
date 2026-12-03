@@ -98,10 +98,7 @@ impl AnalyticsService {
                     stop_fraction: None,
                     take_profit_fraction: None,
                 };
-                let quote_currency = economic_basis["quote_currency"]
-                    .as_str()
-                    .ok_or("REPLAY_CURRENCY_MISSING")?
-                    .to_owned();
+                let quote_currency = economic_basis.quote_currency().to_owned();
                 let result = okx_research::graph_grid::run_graph_grid_with_observer(
                     &bars,
                     &execution,

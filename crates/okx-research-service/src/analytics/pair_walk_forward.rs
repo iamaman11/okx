@@ -4,10 +4,12 @@
 //! `pair_residual`; this layer only serializes typed Strategy Core evidence.
 //! Contemporaneous return explanation is not a before-close forecast, price
 //! cointegration proof, portfolio valuation or trade execution permission.
-use super::{pair_sources::VerifiedPinnedSpotPair, *};
+use super::{
+    pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
+    *,
+};
 use okx_strategy_core::pair_walk_forward::ExpandingWalkForwardReturnOls;
 use serde::Serialize;
-use serde_json::Value;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-walk-forward-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-walk-forward-export/v1";
@@ -97,17 +99,6 @@ struct WalkForwardSummary<'a> {
     position_model: Option<()>,
     trade_count: Option<()>,
     portfolio_pnl: Option<()>,
-}
-
-#[derive(Serialize)]
-struct PinnedPortEvidence<'a> {
-    instrument: &'a str,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
-    dataset_artifact: &'a str,
-    dataset_hash: &'a str,
-    economic_basis: &'a Value,
 }
 
 #[derive(Serialize)]
@@ -288,24 +279,8 @@ pub(super) fn publish(
         source_proof: "immutable_sha256_verified_not_publication_time",
         publication_time_verified: false,
         semantic_reexecution_verified: false,
-        primary: PinnedPortEvidence {
-            instrument: &primary.instrument,
-            timeframe_ms: primary.timeframe_ms,
-            start_ms: primary.start_ms,
-            end_ms: primary.end_ms,
-            dataset_artifact: &first.metadata.dataset_id,
-            dataset_hash: &first.metadata.dataset_hash,
-            economic_basis: &first.metadata.economic_basis,
-        },
-        secondary: PinnedPortEvidence {
-            instrument: &secondary.instrument,
-            timeframe_ms: secondary.timeframe_ms,
-            start_ms: secondary.start_ms,
-            end_ms: secondary.end_ms,
-            dataset_artifact: &second.metadata.dataset_id,
-            dataset_hash: &second.metadata.dataset_hash,
-            economic_basis: &second.metadata.economic_basis,
-        },
+        primary: PinnedPortEvidence::new(primary, first),
+        secondary: PinnedPortEvidence::new(secondary, second),
         row_pages: [&sample_id],
         total_rows: sample.len(),
         sample_rows: sample.len(),

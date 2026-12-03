@@ -1036,12 +1036,13 @@ impl AnalyticsService {
                         let row=match outcome {Ok(artifact)=>{
                             let result:Value=store.read_evidence_json(&artifact).map_err(|e|e.to_string())?;
                             let experiment_id=result["experiment_artifact"].as_str().ok_or("REPLAY_EXPERIMENT_MISSING")?;
-                            let experiment:Value=store.read_evidence_json(experiment_id).map_err(|e|e.to_string())?;
-                            if experiment["instrument"]!=instrument || experiment["economic_basis"]["instrument"]!=instrument {
+                            let experiment:ExperimentInputs=store.read_evidence_json(experiment_id).map_err(|e|e.to_string())?;
+                            if experiment.instrument!=instrument || experiment.economic_basis.instrument_id()!=instrument {
                                 return Err("REPLAY_ECONOMIC_INSTRUMENT_MISMATCH".into());
                             }
-                            let quote=experiment["economic_basis"]["quote_currency"].as_str().ok_or("REPLAY_CURRENCY_MISSING")?;
-                            let product=experiment["economic_basis"]["product"].as_str().ok_or("REPLAY_PRODUCT_MISSING")?;
+                            experiment.validate()?;
+                            let quote=experiment.economic_basis.quote_currency();
+                            let product=experiment.economic_basis.product();
                             // Verify exact money before acknowledging this successful
                             // instrument; malformed evidence must not enter a total.
                             okx_research::economics::QuoteAmount::parse_exact(quote,result["summary"]["pnl_exact"].as_str().ok_or("REPLAY_EXACT_PNL_MISSING")?)?;
@@ -1406,60 +1407,28 @@ impl AnalyticsService {
             .map_err(|error| error.to_string())?;
             // Keep the captured bytes; a detached digest alone cannot be
             // independently checked after the original venue response expires.
-            let source_evidence = json!({
-                "schema": "okx.research.reference-capture/v1",
-                "instrument": instruments[0],
-                "raw_body": &reference.raw_body,
-                "reference_generation": &reference.reference_generation,
-                "acquired_at_ms": &reference.acquired_at_ms,
-                "contract_type": &reference.instrument.contract_type,
-                "contract_value": &reference.instrument.contract_value,
-                "contract_value_currency": &reference.instrument.contract_value_currency,
-                "settle_currency": &reference.instrument.settle_currency,
-            });
+            let source_evidence = ReferenceCapture {
+                schema: ReferenceCaptureSchema::V1,
+                instrument: instruments[0].clone(),
+                raw_body: reference.raw_body,
+                reference_generation: reference.reference_generation,
+                acquired_at_ms: reference.acquired_at_ms,
+                contract_type: reference.instrument.contract_type,
+                contract_value: reference.instrument.contract_value,
+                contract_value_currency: reference.instrument.contract_value_currency,
+                settle_currency: reference.instrument.settle_currency,
+            };
+            let basis = EconomicBasis::linear(contract, &source_evidence, source_hash);
             (
                 Mechanics::Linear {
                     contract_multiplier: multiplier,
                 },
-                json!({
-                    "product": "linear_swap",
-                    "instrument": contract.instrument,
-                    "base_asset": contract.base_asset,
-                    "quote_currency": contract.quote_currency,
-                    "contract_value": contract.base_per_contract.to_string(),
-                    "contract_value_unit": "base_asset_per_contract",
-                    "source_ct_val": reference.instrument.contract_value,
-                    "source_ct_val_ccy": reference.instrument.contract_value_currency,
-                    "source_ct_type": reference.instrument.contract_type,
-                    "source_settle_currency": reference.instrument.settle_currency,
-                    "reference_generation": reference.reference_generation,
-                    "reference_acquired_at_ms": reference.acquired_at_ms,
-                    "reference_capture_hash": source_hash,
-                    "reference_time_basis": "current_at_replay_not_historical",
-                    "replay_arithmetic": "f64_approximation",
-                    "historical_rules_verified": false,
-                    "historical_fees_verified": false,
-                }),
+                basis,
                 Some(source_evidence),
             )
         } else if instruments[0].split('-').count() == 2 {
             let pair = okx_research::economics::SpotPair::from_instrument(&instruments[0])?;
-            (
-                Mechanics::Spot,
-                json!({
-                    "product": "spot",
-                    "instrument": pair.instrument,
-                    "base_asset": pair.base_asset,
-                    "quote_currency": pair.quote_currency,
-                    "quantity_unit": "base_asset",
-                    "price_unit": "quote_currency_per_base_asset",
-                    "reference_time_basis": "pair_name_only_no_reference_capture",
-                    "replay_arithmetic": "f64_approximation",
-                    "historical_rules_verified": false,
-                    "historical_fees_verified": false,
-                }),
-                None,
-            )
+            (Mechanics::Spot, EconomicBasis::spot(pair), None)
         } else {
             return Err("UNSUPPORTED_INSTRUMENT_TYPE".into());
         };
@@ -1471,7 +1440,7 @@ impl AnalyticsService {
                 for b in &mut owned {
                     b.funding_rate = Some(0.0);
                 }
-                economic_basis["funding_policy"] = json!("not_applicable_spot");
+                economic_basis.set_spot_funding_policy()?;
             } else {
                 // Include the final *actual closed bar's* settlement, even
                 // when the requested right boundary is not grid-aligned.
@@ -1500,38 +1469,20 @@ impl AnalyticsService {
                     &funding,
                 ))
                 .map_err(|e| e.to_string())?;
-                economic_basis["funding_event_alignment"] = json!({
-                    "source":"okx/funding-rate-history",
-                    "rate_basis":"realized_settlement_rate",
-                    "join_semantics":"funding_event_at_preceding_closed_bar_end_no_forward_fill",
-                    "allocation_schema":"okx.research.funding-bar-observation/v1",
-                    "absence_semantics":"no_observed_settlement_event_not_observed_zero_rate",
-                    "arithmetic_projection":"unobserved_settlement_contributes_zero_cashflow_not_zero_rate_evidence",
-                    "valuation_price":"candle_close_proxy_not_venue_mark_price",
-                    "observed_events":allocation.observed_events,
-                    "attributed_events":allocation.attributed_events,
-                    "pre_window_events_ignored":allocation.pre_window_events,
-                    "observed_zero_rate_events":allocation.observed_zero_rate_events,
-                    "bars_without_settlement":allocation.bars_without_settlement,
-                    "first_event_ms":allocation.first_event_ms,
-                    "last_event_ms":allocation.last_event_ms,
-                    "max_observed_event_gap_ms":allocation.max_observed_gap_ms,
-                    "max_allowed_gap_ms":okx_research::economics::MAX_FUNDING_EVENT_GAP_MS,
-                    "expected_events":null,
-                    "historical_cadence_verified":false,
-                    "publication_time_verified":false,
-                    "mark_price_verified":false,
-                    "normalized_source_capture_hash":capture_hash
+                economic_basis.set_funding_alignment(FundingAlignment::from_allocation(
+                    &allocation,
+                    capture_hash.clone(),
+                ))?;
+                funding_capture = Some(FundingCapture {
+                    schema: FundingCaptureSchema::V1,
+                    instrument: instruments[0].clone(),
+                    source: FundingSource::OkxFundingHistory,
+                    start_ms: start,
+                    end_exclusive_ms: funding_end,
+                    rate_basis: FundingRateBasis::RealizedSettlementRate,
+                    events: funding,
+                    normalized_capture_hash: capture_hash,
                 });
-                funding_capture = Some(json!({
-                    "schema":"okx.research.funding-event-capture/v1",
-                    "instrument":instruments[0],
-                    "source":"okx/funding-rate-history",
-                    "start_ms":start,"end_exclusive_ms":funding_end,
-                    "rate_basis":"realized_settlement_rate",
-                    "events":funding,
-                    "normalized_capture_hash":capture_hash
-                }));
             }
             bars = Arc::new(owned);
         }
@@ -1602,7 +1553,7 @@ impl AnalyticsService {
                         chunks.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
                     }
                     let dataset_hash = digest.finish()?;
-                    let volume_unit = if economic_basis["product"] == "spot" {
+                    let volume_unit = if economic_basis.product() == "spot" {
                         "base_asset"
                     } else {
                         "contracts"
@@ -1649,19 +1600,16 @@ impl AnalyticsService {
                         .publish_evidence(&reference_capture)
                         .map_err(|e| e.to_string())?
                         .0;
-                    economic_basis["reference_capture_artifact"] = json!(id);
+                    economic_basis.bind_reference_capture(id)?;
                 }
                 if let Some(funding_capture) = funding_capture {
                     let id = store
                         .publish_evidence(&funding_capture)
                         .map_err(|e| e.to_string())?
                         .0;
-                    economic_basis["funding_capture_artifact"] = json!(id);
+                    economic_basis.bind_funding_capture(id)?;
                 }
-                let settlement_currency = economic_basis["quote_currency"]
-                    .as_str()
-                    .ok_or("REPLAY_CURRENCY_MISSING")?
-                    .to_owned();
+                let settlement_currency = economic_basis.quote_currency().to_owned();
                 let mut experiment_inputs = ExperimentInputs {
                     schema: ExperimentSchema::V1,
                     dataset_artifact: dataset.clone(),

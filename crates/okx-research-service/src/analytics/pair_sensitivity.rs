@@ -1,10 +1,12 @@
 //! Bounded sensitivity observations over existing, independent walk-forward
 //! experiments. No OOS winner is selected: different train fractions imply
 //! different holdout clocks and their R² values are not ranked.
-use super::{pair_sources::VerifiedPinnedSpotPair, *};
+use super::{
+    pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
+    *,
+};
 use okx_strategy_core::pair_sensitivity::SensitivityGrid;
 use serde::Serialize;
-use serde_json::Value;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-sensitivity-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-sensitivity-export/v1";
@@ -27,17 +29,6 @@ struct SensitivitySummary<'a> {
     stationarity: &'a str,
     price_cointegration: &'a str,
     trading_profitability: &'a str,
-}
-
-#[derive(Serialize)]
-struct PinnedPortEvidence<'a> {
-    instrument: &'a str,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
-    dataset_artifact: &'a str,
-    dataset_hash: &'a str,
-    economic_basis: &'a Value,
 }
 
 #[derive(Serialize)]
@@ -131,24 +122,8 @@ pub(super) fn publish(
         source_proof: "immutable_sha256_verified_not_publication_time",
         publication_time_verified: false,
         semantic_reexecution_verified: false,
-        primary: PinnedPortEvidence {
-            instrument: &primary.instrument,
-            timeframe_ms: primary.timeframe_ms,
-            start_ms: primary.start_ms,
-            end_ms: primary.end_ms,
-            dataset_artifact: &first.metadata.dataset_id,
-            dataset_hash: &first.metadata.dataset_hash,
-            economic_basis: &first.metadata.economic_basis,
-        },
-        secondary: PinnedPortEvidence {
-            instrument: &secondary.instrument,
-            timeframe_ms: secondary.timeframe_ms,
-            start_ms: secondary.start_ms,
-            end_ms: secondary.end_ms,
-            dataset_artifact: &second.metadata.dataset_id,
-            dataset_hash: &second.metadata.dataset_hash,
-            economic_basis: &second.metadata.economic_basis,
-        },
+        primary: PinnedPortEvidence::new(primary, first),
+        secondary: PinnedPortEvidence::new(secondary, second),
         sample_scope: "independently_verified_per_case_first_last",
         side_effects: "none",
     };
