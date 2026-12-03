@@ -33,7 +33,19 @@ async fn public_add(external_increment: bool) {
     // The opening/reference setup may outlast the five-second NAV bound.
     // Re-capture the finite original flat account before the first Execute.
     capture(&fixture).await;
+    // Capture can age the initial raw quote before the planner starts.
+    // Deliver one finite external observation, then require both original
+    // inventory-triggered observations during Open.
+    fixture
+        .market_boundary
+        .market_updates_expected
+        .store(3, Ordering::SeqCst);
+    fixture
+        .market_boundary
+        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+        .await;
     let entry = create_entry(&fixture).await;
+    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     let account = fixture._account.clone();
     // Admission used the ordinary capture task. From the first external fill
     // onward each named production capture owns its finite history transcript.
@@ -176,12 +188,12 @@ async fn public_add(external_increment: bool) {
     assert_consumed(&fixture);
 
     // Deliver a distinct parsed market event before the Add planner. The
-    // shared boundary alone owns its books sequence: Open ended at seq12,
-    // this event is seq13, Add's two inventories deliver seq14/15.
+    // shared boundary alone owns its books sequence: Open ended at seq13,
+    // this event is seq14, Add's inventories deliver seq15 and (if admitted) seq16.
     fixture
         .market_boundary
         .market_updates_expected
-        .store(if external_increment { 4 } else { 5 }, Ordering::SeqCst);
+        .store(if external_increment { 5 } else { 6 }, Ordering::SeqCst);
     *fixture.market_boundary.market.lock().unwrap() = Some((socket.clone(), public));
     fixture
         .market_boundary
@@ -234,7 +246,7 @@ async fn public_add(external_increment: bool) {
     *fixture.market_boundary.market.lock().unwrap() = None;
     assert_eq!(
         fixture.market_boundary.updates.load(Ordering::SeqCst),
-        if external_increment { 4 } else { 5 }
+        if external_increment { 5 } else { 6 }
     );
 
     if external_increment {
