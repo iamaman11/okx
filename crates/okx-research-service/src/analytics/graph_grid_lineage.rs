@@ -8,7 +8,9 @@ use super::{
     pinned_dataset,
     result::{graph_grid_row, read_bounded_evidence},
 };
-use okx_research::{ArtifactId, ResearchArtifactStore, graph_signal::GraphSignalSpec, strategy_registry};
+use okx_research::{
+    ArtifactId, ResearchArtifactStore, graph_signal::GraphSignalSpec, strategy_registry,
+};
 use okx_research_protocol::strategy_contract::{GraphFragment, GraphVariant};
 use serde_json::{Value, json};
 
@@ -139,11 +141,14 @@ pub(super) fn verify_graph_grid_variant_lineage(
     let leaf_id = require_str(&row, "result_id")?.to_owned();
     let leaf_address = ArtifactId::try_from(leaf_id.as_str()).map_err(|_| mismatch())?;
     let leaf: Value = read_bounded_evidence(store, &leaf_address)?;
-    let typed_leaf: ReplayManifest = serde_json::from_value(leaf.clone()).map_err(|_| mismatch())?;
+    let typed_leaf: ReplayManifest =
+        serde_json::from_value(leaf.clone()).map_err(|_| mismatch())?;
     let experiment_artifact = require_str(&leaf, "experiment_artifact")?.to_owned();
-    let experiment_id = ArtifactId::try_from(experiment_artifact.as_str()).map_err(|_| mismatch())?;
+    let experiment_id =
+        ArtifactId::try_from(experiment_artifact.as_str()).map_err(|_| mismatch())?;
     let experiment: Value = read_bounded_evidence(store, &experiment_id)?;
-    let typed: ExperimentInputs = serde_json::from_value(experiment.clone()).map_err(|_| mismatch())?;
+    let typed: ExperimentInputs =
+        serde_json::from_value(experiment.clone()).map_err(|_| mismatch())?;
     let graph_spec = typed.graph_spec.as_ref().ok_or_else(mismatch)?;
     let grid_execution: strategy_registry::ReplayExecution =
         serde_json::from_value(grid_input["execution"].clone()).map_err(|_| mismatch())?;
@@ -201,9 +206,18 @@ pub(super) fn verify_graph_grid_variant_lineage(
                 .ok_or_else(mismatch)?,
         )
         .ok_or_else(mismatch)?;
-    let range = EvidenceRange { start_ms: start, end_ms: end };
-    let train_range = EvidenceRange { start_ms: train_start, end_ms: holdout_start };
-    let holdout_range = EvidenceRange { start_ms: holdout_start, end_ms: end };
+    let range = EvidenceRange {
+        start_ms: start,
+        end_ms: end,
+    };
+    let train_range = EvidenceRange {
+        start_ms: train_start,
+        end_ms: holdout_start,
+    };
+    let holdout_range = EvidenceRange {
+        start_ms: holdout_start,
+        end_ms: end,
+    };
     let train_summary: strategy_registry::Summary =
         serde_json::from_value(row["train"]["summary"].clone()).map_err(|_| mismatch())?;
     let holdout_summary: strategy_registry::Summary =
@@ -237,7 +251,7 @@ pub(super) fn verify_graph_grid_variant_lineage(
         || typed_leaf.dataset_hash != oos.holdout.dataset_hash
         || typed_leaf.summary != holdout_summary
         || oos.train.summary != train_summary
-        || typed_leaf.total_trades as u64 != typed_leaf.summary.trades as u64
+        || typed_leaf.total_trades != typed_leaf.summary.trades
         || row_train_range != train_range
         || row_holdout_range != holdout_range
         || oos.train_range != row_train_range

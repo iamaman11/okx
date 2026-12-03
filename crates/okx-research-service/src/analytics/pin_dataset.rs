@@ -189,7 +189,12 @@ impl AnalyticsService {
                         return Err("CANCELLED".into());
                     }
                     digest.update(part)?;
-                    chunks.push(ArtifactId::try_from(store.publish_evidence(&part).map_err(|e| e.to_string())?.0).map_err(|e| e.to_string())?);
+                    chunks.push(
+                        ArtifactId::try_from(
+                            store.publish_evidence(&part).map_err(|e| e.to_string())?.0,
+                        )
+                        .map_err(|e| e.to_string())?,
+                    );
                 }
                 let dataset_hash = digest.finish()?;
                 let economic_basis = EconomicBasis::spot(pair);
@@ -242,7 +247,7 @@ impl AnalyticsService {
                         "timeframe_ms":timeframe_ms,
                         "start_ms":start_ms,
                         "end_ms":end_ms,
-                        "source":source,
+                        "source":pinned_dataset::DatasetSource::candles(false),
                         "producer":producer,
                         "historical_publication_verified":false,
                         "quality":"partial",

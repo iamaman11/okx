@@ -1005,21 +1005,34 @@ fn verify_experiment_dataset(
             || typed.bar_count != expected
             || result["dataset_hash"].as_str() != Some(typed.dataset_hash.as_str())
             || typed.bar_time_basis != "utc_open_ms"
-            || typed.volume_unit != if basis.product() == "spot" { "base_asset" } else { "contracts" }
+            || typed.volume_unit
+                != if basis.product() == "spot" {
+                    "base_asset"
+                } else {
+                    "contracts"
+                }
             || typed.source.venue != "okx"
             || typed.source.version != pinned_dataset::SOURCE_VERSION
             || typed.source.availability != pinned_dataset::SOURCE_AVAILABILITY
-            || !matches!(typed.source.kind.as_str(), pinned_dataset::SOURCE_KIND | "closed_candles_with_observed_funding_projection")
+            || !matches!(
+                typed.source.kind.as_str(),
+                pinned_dataset::SOURCE_KIND | "closed_candles_with_observed_funding_projection"
+            )
         {
             return Err(invalid());
         }
         typed.chunks
     } else {
-        let chunks = dataset["chunks"].as_array().ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
-        chunks.iter().map(|value| {
-            let id = value.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
-            ArtifactId::try_from(id).map_err(|_| "DATASET_PAGE_ID_INVALID")
-        }).collect::<Result<Vec<_>, _>>()?
+        let chunks = dataset["chunks"]
+            .as_array()
+            .ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
+        chunks
+            .iter()
+            .map(|value| {
+                let id = value.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
+                ArtifactId::try_from(id).map_err(|_| "DATASET_PAGE_ID_INVALID")
+            })
+            .collect::<Result<Vec<_>, _>>()?
     };
     let pages = pinned_dataset::read_dataset_pages(
         store,

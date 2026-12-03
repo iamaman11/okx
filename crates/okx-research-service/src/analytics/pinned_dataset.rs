@@ -75,7 +75,8 @@ impl DatasetSource {
                 "closed_candles_with_observed_funding_projection"
             } else {
                 SOURCE_KIND
-            }.into(),
+            }
+            .into(),
             version: SOURCE_VERSION.into(),
             availability: SOURCE_AVAILABILITY.into(),
         }
@@ -98,14 +99,16 @@ fn read_artifact<T: serde::de::DeserializeOwned>(
     id: &str,
 ) -> Result<T, String> {
     let id = ArtifactId::try_from(id).map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
-    let bytes = store.read_evidence_bounded(&id, 8 * 1024 * 1024).map_err(|error| match error {
-        okx_research::ResearchError::Io(ref source)
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            "DATASET_ARTIFACT_NOT_FOUND".into()
-        }
-        _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
-    })?;
+    let bytes = store
+        .read_evidence_bounded(&id, 8 * 1024 * 1024)
+        .map_err(|error| match error {
+            okx_research::ResearchError::Io(ref source)
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                "DATASET_ARTIFACT_NOT_FOUND".to_owned()
+            }
+            _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
+        })?;
     serde_json::from_slice(&bytes).map_err(|_| "DATASET_ARTIFACT_CORRUPT".into())
 }
 

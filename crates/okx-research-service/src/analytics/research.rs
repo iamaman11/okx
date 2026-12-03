@@ -1550,7 +1550,12 @@ impl AnalyticsService {
                             return Err("CANCELLED".into());
                         }
                         digest.update(chunk)?;
-                        chunks.push(ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0).map_err(|e| e.to_string())?);
+                        chunks.push(
+                            ArtifactId::try_from(
+                                store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0,
+                            )
+                            .map_err(|e| e.to_string())?,
+                        );
                     }
                     let dataset_hash = digest.finish()?;
                     let volume_unit = if economic_basis.product() == "spot" {
@@ -1570,7 +1575,9 @@ impl AnalyticsService {
                             dataset_hash,
                             bar_time_basis: "utc_open_ms".into(),
                             volume_unit: volume_unit.into(),
-                            source: pinned_dataset::DatasetSource::candles(execution.costs.observed_funding),
+                            source: pinned_dataset::DatasetSource::candles(
+                                execution.costs.observed_funding,
+                            ),
                             economic_basis: economic_basis.clone(),
                         })
                         .map_err(|e| e.to_string())?
