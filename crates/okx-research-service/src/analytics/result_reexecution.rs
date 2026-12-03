@@ -1,7 +1,10 @@
 //! T13: independently reproduce a small immutable replay on read, using the
 //! original recorded inputs. This has no venue, catalog-write or trade path.
 //! It must never turn export into an unbounded second grid computation.
-use super::result::read_verified_result;
+use super::{
+    contracts::{EvidenceRange, ReplayManifest},
+    result::read_verified_result,
+};
 use okx_analysis::operators::StrategyParameters;
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
@@ -64,14 +67,22 @@ fn replay_proof_work(
 
 fn recorded_pages<T: serde::de::DeserializeOwned>(
     store: &ResearchArtifactStore,
-    manifest: &Value,
-    key: &str,
+    references: &[String],
+    expected: usize,
 ) -> Result<Vec<T>, String> {
+    if references.len() > expected {
+        return Err(mismatch());
+    }
     let mut rows = Vec::new();
-    for id in manifest[key].as_array().ok_or_else(mismatch)? {
-        let id = id.as_str().ok_or_else(mismatch)?;
+    for id in references {
         let mut chunk: Vec<T> = read_verified_result(store, id)?;
+        if chunk.is_empty() || chunk.len() > expected.saturating_sub(rows.len()) {
+            return Err(mismatch());
+        }
         rows.append(&mut chunk);
+    }
+    if rows.len() != expected {
+        return Err(mismatch());
     }
     Ok(rows)
 }
@@ -117,24 +128,35 @@ pub(super) fn verify(
     if count == 0 || (graph.is_none() && variants.is_empty()) {
         return Err(mismatch());
     }
+    // The existing mixed-kind dispatch has verified the artifact identity.
+    // Decode its replay contract once, after the inexpensive work budget gate.
+    let manifest: ReplayManifest =
+        serde_json::from_value(manifest.clone()).map_err(|_| mismatch())?;
+    let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
     let dataset_id = inputs["dataset_artifact"].as_str().ok_or_else(mismatch)?;
-    let dataset: Value = read_verified_result(store, dataset_id)?;
-    let bars: Vec<Bar> = recorded_pages(store, &dataset, "chunks")?;
-    if bars.len() as u64 != count {
+    if manifest.dataset_artifact != dataset_id {
         return Err(mismatch());
     }
+    let dataset: Value = read_verified_result(store, dataset_id)?;
+    let chunks: Vec<String> =
+        serde_json::from_value(dataset["chunks"].clone()).map_err(|_| mismatch())?;
+    let bars: Vec<Bar> = recorded_pages(
+        store,
+        &chunks,
+        usize::try_from(count).map_err(|_| mismatch())?,
+    )?;
     let (result, score_start, execution) = if let Some(graph) = graph {
         if is_grid || !variants.is_empty() || inputs.get("spec").is_some() {
             return Err(mismatch());
         }
         let spec: GraphReplaySpec =
             serde_json::from_value(graph.clone()).map_err(|_| mismatch())?;
-        if manifest["graph_signal"] != json!(spec.graph) {
+        if manifest.graph_signal.as_ref() != Some(&spec.graph) {
             return Err(mismatch());
         }
         let start = okx_research::graph_signal::preflight_graph(&spec.graph, bars.len() as u64)
             .map_err(|_| mismatch())?;
-        if inputs["graph_warmup_bars"] != json!(start) {
+        if inputs["graph_warmup_bars"].as_u64() != Some(start as u64) {
             return Err(mismatch());
         }
         if let Some(recorded_policy) = graph_oos {
@@ -145,7 +167,7 @@ pub(super) fn verify(
                     .map_err(|_| mismatch())?;
             }
             let split = oos.policy.split_index;
-            let stored = &manifest["graph_oos"];
+            let stored = manifest.graph_oos.as_ref().ok_or_else(mismatch)?;
             let currency = inputs["economic_basis"]["quote_currency"]
                 .as_str()
                 .ok_or_else(mismatch)?;
@@ -159,33 +181,37 @@ pub(super) fn verify(
                 &|| false,
             )
             .map_err(|_| mismatch())?;
-            if recorded_policy != &json!(oos.policy)
-                || stored["schema"] != "okx.research.graph-oos/v1"
-                || stored["policy"] != json!(oos.policy)
-                || stored["train"]["summary"] != json!(oos.train.summary)
-                || stored["train"]["result_hash"] != oos.train.hash
-                || stored["train"]["dataset_hash"] != oos.train.dataset_hash
-                || stored["train"]["economic_audit"] != json!(train_audit)
-                || stored["holdout"]["summary"] != json!(oos.test.summary)
-                || stored["holdout"]["result_hash"] != oos.test.hash
-                || stored["holdout"]["dataset_hash"] != oos.test.dataset_hash
-                || stored["train_range"]
-                    != json!({
-                        "start_ms":bars[start].time,"end_ms":bars[split].time
-                    })
-                || stored["holdout_range"]
-                    != json!({
-                        "start_ms":bars[split].time,
-                        "end_ms":inputs["requested_range"]["end_ms"]
-                    })
-                || stored["selection"] != "predeclared_graph_no_optimization"
-                || stored["historical_observed"] != false
+            let recorded_policy: replay::GraphOosPolicy =
+                serde_json::from_value(recorded_policy.clone()).map_err(|_| mismatch())?;
+            let requested_end = inputs["requested_range"]["end_ms"]
+                .as_u64()
+                .ok_or_else(mismatch)?;
+            if recorded_policy != oos.policy
+                || stored.schema != "okx.research.graph-oos/v1"
+                || stored.policy != oos.policy
+                || stored.train.summary != oos.train.summary
+                || stored.train.result_hash != oos.train.hash
+                || stored.train.dataset_hash != oos.train.dataset_hash
+                || stored.train.economic_audit != train_audit
+                || stored.holdout.summary != oos.test.summary
+                || stored.holdout.result_hash != oos.test.hash
+                || stored.holdout.dataset_hash != oos.test.dataset_hash
+                || stored.train_range != (EvidenceRange {
+                    start_ms: bars[start].time,
+                    end_ms: bars[split].time,
+                })
+                || stored.holdout_range != (EvidenceRange {
+                    start_ms: bars[split].time,
+                    end_ms: requested_end,
+                })
+                || stored.selection != "predeclared_graph_no_optimization"
+                || stored.historical_observed
             {
                 return Err(mismatch());
             }
             (oos.test, split, spec.execution)
         } else {
-            if manifest["graph_oos"].is_object() {
+            if manifest.graph_oos.is_some() {
                 return Err(mismatch());
             }
             let result = replay::replay_graph(&bars, &spec, start, bars.len(), &|| false)
@@ -204,19 +230,19 @@ pub(super) fn verify(
         if is_grid {
             let grid = replay::grid_with_observer(&bars, &spec, &parameters, &|| false, &|_| {})
                 .map_err(|_| mismatch())?;
-            let stored = &manifest["grid"];
-            if stored["selected"] != json!(grid.selected)
-                || stored["split_index"] != json!(grid.split_index)
-                || stored["train_dataset_hash"] != json!(grid.train_dataset_hash)
-                || stored["train"] != json!(grid.train)
-                || stored["variants"] != json!(grid.variants)
-                || stored["warmup_bars"] != json!(grid.train_score_start_index)
+            let stored = manifest.grid.as_ref().ok_or_else(mismatch)?;
+            if stored.selected != grid.selected
+                || stored.split_index != grid.split_index
+                || stored.train_dataset_hash != grid.train_dataset_hash
+                || stored.train != grid.train
+                || stored.variants != grid.variants
+                || stored.warmup_bars != grid.train_score_start_index
             {
                 return Err(mismatch());
             }
             (grid.test, grid.split_index, execution)
         } else {
-            if parameters.len() != 1 || !manifest["grid"].is_null() {
+            if parameters.len() != 1 || manifest.grid.is_some() {
                 return Err(mismatch());
             }
             let start = spec
@@ -228,11 +254,18 @@ pub(super) fn verify(
             (result, start, execution)
         }
     };
-    if manifest["hash"] != result.hash
-        || manifest["dataset_hash"] != result.dataset_hash
-        || manifest["summary"] != json!(result.summary)
-        || json!(recorded_pages::<Value>(store, manifest, "trade_pages")?) != json!(result.trades)
-        || recorded_pages::<(u64, f64)>(store, manifest, "equity_curve_pages")? != result.equity
+    if manifest.hash != result.hash
+        || manifest.dataset_hash != result.dataset_hash
+        || manifest.summary != result.summary
+        || manifest.total_trades != result.trades.len()
+        || manifest.total_equity_points != result.equity.len()
+        || recorded_pages::<replay::Trade>(store, &manifest.trade_pages, manifest.total_trades)?
+            != result.trades
+        || recorded_pages::<(u64, f64)>(
+            store,
+            &manifest.equity_curve_pages,
+            manifest.total_equity_points,
+        )? != result.equity
     {
         return Err(mismatch());
     }
@@ -249,7 +282,7 @@ pub(super) fn verify(
         &|| false,
     )
     .map_err(|_| mismatch())?;
-    if json!(recalculated) != *audit {
+    if recalculated != *audit {
         return Err(mismatch());
     }
     Ok(json!({

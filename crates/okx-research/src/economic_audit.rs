@@ -7,13 +7,14 @@ use crate::strategy_registry::{
     Bar, Mechanics, Money, ReplayExecution, ReplayResult, ReplaySpec, dec, mul,
 };
 use rust_decimal::{Decimal, prelude::ToPrimitive};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub const REPLAY_ECONOMIC_AUDIT_VERSION: &str = "okx.research.replay-economic-audit/v1";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayEconomicAudit {
-    pub schema: &'static str,
+    pub schema: String,
     pub result_hash: String,
     pub dataset_hash: String,
     pub settlement_currency: String,
@@ -28,9 +29,9 @@ pub struct ReplayEconomicAudit {
     pub equity_points_checked: usize,
     pub score_start_index: usize,
     pub score_end_index: usize,
-    pub accounting_identity: &'static str,
-    pub trade_price_basis: &'static str,
-    pub funding_price_basis: &'static str,
+    pub accounting_identity: String,
+    pub trade_price_basis: String,
+    pub funding_price_basis: String,
     pub historical_rules_verified: bool,
     pub historical_fees_verified: bool,
     pub historical_publication_time_verified: bool,
@@ -210,7 +211,7 @@ pub fn audit_graph_replay(
         reported_net,
     )?;
     Ok(ReplayEconomicAudit {
-        schema: REPLAY_ECONOMIC_AUDIT_VERSION,
+        schema: REPLAY_ECONOMIC_AUDIT_VERSION.into(),
         result_hash: result.hash.clone(),
         dataset_hash: result.dataset_hash.clone(),
         settlement_currency: currency.to_owned(),
@@ -223,9 +224,9 @@ pub fn audit_graph_replay(
         equity_points_checked: result.equity.len(),
         score_start_index: score_start,
         score_end_index: score_end,
-        accounting_identity: "gross_minus_fees_minus_signed_funding_cost_equals_net",
-        trade_price_basis: "replay_fills_not_independently_attested_venue_fills",
-        funding_price_basis: "recorded_closed_bar_price_not_venue_mark_price",
+        accounting_identity: "gross_minus_fees_minus_signed_funding_cost_equals_net".into(),
+        trade_price_basis: "replay_fills_not_independently_attested_venue_fills".into(),
+        funding_price_basis: "recorded_closed_bar_price_not_venue_mark_price".into(),
         historical_rules_verified: execution.historical_rules,
         historical_fees_verified: execution.historical_fees,
         historical_publication_time_verified: false,

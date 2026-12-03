@@ -25,7 +25,8 @@ pub(super) enum CoverageState {
     Unavailable,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NamedGridEvidence {
     pub(super) selected: okx_analysis::operators::StrategyParameters,
     pub(super) split_index: usize,
@@ -40,7 +41,8 @@ pub(super) struct NamedGridEvidence {
     pub(super) selection_warning: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct OosTrainEvidence {
     pub(super) summary: replay::Summary,
     pub(super) result_hash: String,
@@ -48,22 +50,24 @@ pub(super) struct OosTrainEvidence {
     pub(super) economic_audit: ReplayEconomicAudit,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct OosHoldoutEvidence {
     pub(super) summary: replay::Summary,
     pub(super) result_hash: String,
     pub(super) dataset_hash: String,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct GraphOosEvidence {
-    pub(super) schema: &'static str,
+    pub(super) schema: String,
     pub(super) policy: replay::GraphOosPolicy,
     pub(super) train: OosTrainEvidence,
     pub(super) holdout: OosHoldoutEvidence,
     pub(super) train_range: EvidenceRange,
     pub(super) holdout_range: EvidenceRange,
-    pub(super) selection: &'static str,
+    pub(super) selection: String,
     pub(super) historical_observed: bool,
 }
 
@@ -98,7 +102,8 @@ pub(super) enum ValidationCoverage {
     },
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct EvidenceRange {
     pub(super) start_ms: u64,
     pub(super) end_ms: u64,
@@ -125,16 +130,17 @@ pub(super) struct ValidationReadback {
 
 // New evidence is published directly from its single typed contract.
 // The store hashes the serialized bytes; no legacy JSON reconstruction.
-#[derive(serde::Serialize)]
-pub(super) struct ReplayManifest<'a> {
-    pub(super) summary: &'a replay::Summary,
-    pub(super) dataset_hash: &'a str,
-    pub(super) hash: &'a str,
-    pub(super) code_version: &'a str,
-    pub(super) dataset_artifact: &'a str,
-    pub(super) experiment_artifact: Option<&'a str>,
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReplayManifest {
+    pub(super) summary: replay::Summary,
+    pub(super) dataset_hash: String,
+    pub(super) hash: String,
+    pub(super) code_version: String,
+    pub(super) dataset_artifact: String,
+    pub(super) experiment_artifact: Option<String>,
     pub(super) economic_audit: Option<ReplayEconomicAudit>,
-    pub(super) producer: Option<&'a crate::producer::Producer>,
+    pub(super) producer: Option<crate::producer::Producer>,
     pub(super) grid: Option<NamedGridEvidence>,
     pub(super) trade_pages: Vec<String>,
     pub(super) equity_curve_pages: Vec<String>,
@@ -143,7 +149,7 @@ pub(super) struct ReplayManifest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) graph_oos: Option<GraphOosEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) graph_signal: Option<&'a okx_research::graph_signal::GraphSignalSpec>,
+    pub(super) graph_signal: Option<okx_research::graph_signal::GraphSignalSpec>,
 }
 
 pub(super) struct ReplayPublication<'a> {
@@ -176,11 +182,11 @@ mod tests {
             assumptions: vec![],
         };
         let manifest = ReplayManifest {
-            summary: &summary,
-            dataset_hash: "dataset",
-            hash: "result",
-            code_version: "v1",
-            dataset_artifact: "sha256:dataset",
+            summary,
+            dataset_hash: "dataset".into(),
+            hash: "result".into(),
+            code_version: "v1".into(),
+            dataset_artifact: "sha256:dataset".into(),
             experiment_artifact: None,
             economic_audit: None,
             producer: None,
@@ -204,6 +210,14 @@ mod tests {
         let (id, path) = store.publish_evidence(&manifest).unwrap();
         assert_eq!(id, okx_research::canonical_sha256(&manifest).unwrap());
         assert_eq!(store.read_evidence(&id).unwrap(), bytes);
+        let decoded: ReplayManifest = store.read_evidence_json(&id).unwrap();
+        assert!(decoded == manifest);
+        let mut malformed = value;
+        malformed["total_trades"] = serde_json::json!("zero");
+        assert!(serde_json::from_value::<ReplayManifest>(malformed).is_err());
+        let mut unknown: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        unknown["unexpected"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ReplayManifest>(unknown).is_err());
         std::fs::write(path, b"corrupt").unwrap();
         assert!(store.read_evidence(&id).is_err());
         drop(store);

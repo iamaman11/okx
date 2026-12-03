@@ -1688,7 +1688,7 @@ impl AnalyticsService {
                             &settlement_currency, warmup, split, &cancelled,
                         )?;
                         let graph_oos = GraphOosEvidence {
-                            schema: "okx.research.graph-oos/v1",
+                            schema: "okx.research.graph-oos/v1".into(),
                             policy: oos.policy,
                             train: OosTrainEvidence {
                                 summary: oos.train.summary.clone(),
@@ -1709,7 +1709,7 @@ impl AnalyticsService {
                                 start_ms: bars[split].time,
                                 end_ms: end,
                             },
-                            selection: "predeclared_graph_no_optimization",
+                            selection: "predeclared_graph_no_optimization".into(),
                             historical_observed: false,
                         };
                         (
