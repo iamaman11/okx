@@ -222,10 +222,10 @@ pub(super) fn verify(
     inputs: &ExperimentInputs,
     manifest: &ReplayManifest,
     bars: &[Bar],
+    pinned: Option<&super::pinned_dataset::PinnedMetadata>,
     work: u64,
 ) -> Result<ReexecutionProof, String> {
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
-    let dataset_id = inputs.dataset_artifact.as_str();
     if bars.len() != inputs.bar_count
         || EvidenceRange::from_bars(bars, inputs.timeframe_ms).map_err(|_| mismatch())?
             != inputs.effective_range
@@ -246,8 +246,14 @@ pub(super) fn verify(
         if let Some(recorded_policy) = inputs.graph_oos_policy {
             let oos = replay::graph_oos(bars, spec, &|| false).map_err(|_| mismatch())?;
             if let Some(evidence) = &inputs.named_graph_evidence {
-                super::named_graph::verify_job_evidence(store, evidence, dataset_id, spec, &oos)
-                    .map_err(|_| mismatch())?;
+                super::named_graph::verify_job_evidence(
+                    evidence,
+                    inputs,
+                    pinned.ok_or_else(mismatch)?,
+                    spec,
+                    &oos,
+                )
+                .map_err(|_| mismatch())?;
             }
             let split = oos.policy.split_index;
             let stored = manifest.graph_oos.as_ref().ok_or_else(mismatch)?;

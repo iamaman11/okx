@@ -2,24 +2,23 @@ use super::*;
 use std::sync::{Arc, Barrier};
 
 fn fixture(service: &AnalyticsService, digit: char) -> (String, String) {
-    let dataset = service
+    use super::super::artifact_job_fixtures::{
+        proof_bars, proof_dataset, proof_experiment, proof_manifest, proof_spot_basis,
+    };
+
+    let basis = proof_spot_basis();
+    let (pages, hash) = proof_bars(&service.artifacts, &[None, None, None]);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 3, false);
+    let mut inputs = proof_experiment(&dataset, basis, 3, false);
+    let spec = inputs.spec.as_mut().unwrap();
+    spec.seed = 7;
+    spec.costs.taker_fee_bps = 2.0;
+    let experiment = inputs.publish(&service.artifacts).unwrap();
+    let result = service
         .artifacts
-        .publish_evidence(&json!({"chunks":[]}))
+        .publish_evidence(&proof_manifest(&dataset, &hash, &experiment))
         .unwrap()
         .0;
-    let experiment = service
-        .artifacts
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1", "dataset_artifact":dataset,
-            "code_version":"decision-fixture", "spec":{"seed":7,"costs":{"taker_fee_bps":2}},
-            "variants":[{"fast":2,"slow":5}]
-        }))
-        .unwrap()
-        .0;
-    let result = service.artifacts.publish_evidence(&json!({
-        "trade_pages":[],"total_trades":0,"equity_curve_pages":[],"total_equity_points":0,
-        "dataset_artifact":dataset,"experiment_artifact":experiment,"code_version":"decision-fixture"
-    })).unwrap().0;
     let job = digit.to_string().repeat(64);
     service
         .jobs
@@ -118,7 +117,7 @@ async fn service_decision_replay_revision_and_real_catalog_reopen_preserve_origi
     let first_id = first["decision_id"].as_str().unwrap().to_owned();
     let original_decision = service.artifacts.read_evidence(&first_id).unwrap();
     assert_eq!(first["experiment"]["spec"]["seed"], 7);
-    assert_eq!(first["experiment"]["spec"]["costs"]["taker_fee_bps"], 2);
+    assert_eq!(first["experiment"]["spec"]["costs"]["taker_fee_bps"], 2.0);
     assert_eq!(first["trading_authority"], false);
     assert_eq!(service.research(first_request).await.unwrap(), first);
     let second = service

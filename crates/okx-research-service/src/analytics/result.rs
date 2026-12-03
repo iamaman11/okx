@@ -99,7 +99,7 @@ struct ExperimentProof {
 }
 
 #[derive(Serialize)]
-struct ExportIntegrity {
+pub(super) struct ExportIntegrity {
     quality: ExportIntegrityQuality,
     evidence_scope: ExportEvidenceScope,
     counts_verified: bool,
@@ -787,7 +787,7 @@ pub(super) fn verify_export_manifest(
     serialize_result_page(verify_export_integrity(store, manifest)?)
 }
 
-fn verify_export_integrity(
+pub(super) fn verify_export_integrity(
     store: &ResearchArtifactStore,
     manifest: &Value,
 ) -> Result<ExportIntegrity, String> {
@@ -835,7 +835,7 @@ fn verify_export_integrity(
             }
             let plan = result_reexecution::plan(&inputs, &replay)?;
             let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
-            let (dataset, bars) = verify_experiment_dataset(
+            let (dataset, bars, pinned) = verify_experiment_dataset(
                 store,
                 &inputs,
                 &replay,
@@ -849,6 +849,7 @@ fn verify_export_integrity(
                     &inputs,
                     &replay,
                     bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
+                    pinned.as_ref(),
                     work,
                 )?,
             };
@@ -1009,6 +1010,7 @@ fn verify_experiment_funding(
 type VerifiedDataset = (
     DatasetProof,
     Option<Vec<okx_research::strategy_registry::Bar>>,
+    Option<pinned_dataset::PinnedMetadata>,
 );
 
 fn verify_experiment_dataset(
@@ -1082,6 +1084,35 @@ fn verify_experiment_dataset(
     {
         return Err(invalid());
     }
+    let pinned = if inputs.named_graph_evidence.is_some() {
+        let pair = okx_research::economics::SpotPair::from_instrument(&inputs.instrument)
+            .map_err(|_| invalid())?;
+        let first = dataset
+            .start_ms
+            .div_ceil(dataset.timeframe_ms)
+            .checked_mul(dataset.timeframe_ms)
+            .ok_or_else(invalid)?;
+        let last = (dataset.end_ms / dataset.timeframe_ms)
+            .checked_mul(dataset.timeframe_ms)
+            .ok_or_else(invalid)?;
+        if *basis != super::economic_basis::EconomicBasis::spot(pair)
+            || observed_funding
+            || pages.bar_count > 10_000
+            || pages.first_bar_ms != Some(first)
+            || pages.last_closed_ms.is_none_or(|close| close < last)
+        {
+            return Err(invalid());
+        }
+        Some(pinned_dataset::PinnedMetadata {
+            dataset_id: id.as_str().into(),
+            dataset_hash: pages.dataset_hash.clone(),
+            bar_count: pages.bar_count,
+            economic_basis: basis.clone(),
+            mechanics: okx_research::strategy_registry::Mechanics::Spot,
+        })
+    } else {
+        None
+    };
     Ok((
         DatasetProof::Verified {
             artifact: id.clone(),
@@ -1094,6 +1125,7 @@ fn verify_experiment_dataset(
             funding_bar_projection_verified: expected_funding.is_some(),
         },
         pages.bars,
+        pinned,
     ))
 }
 

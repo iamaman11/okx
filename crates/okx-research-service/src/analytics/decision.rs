@@ -5,7 +5,7 @@ use super::{
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::verify_grid_train_selection,
     jobs,
-    result::{read_verified_result, verify_export_manifest},
+    result::{read_verified_result, verify_export_integrity},
 };
 use okx_research_protocol::analytics::{ResearchDecisionStatus, ResearchRequest};
 use serde::{Deserialize, Serialize};
@@ -285,8 +285,10 @@ impl AnalyticsService {
                 return Err("DECISION_PROVENANCE_MISMATCH".into());
             }
         } else {
-            // Legacy decision chain preserves the complete existing verifier.
-            verify_export_manifest(&self.artifacts, &manifest)?;
+            // The shared export proof already verifies every source page.
+            // Do not decode the same dataset a second time for annotations.
+            verify_export_integrity(&self.artifacts, &manifest)?;
+            return Ok(experiment.to_owned());
         }
         let dataset = manifest
             .get("dataset_artifact")

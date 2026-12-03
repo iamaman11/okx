@@ -1371,11 +1371,11 @@ fn proof_basis(store: &ResearchArtifactStore) -> (EconomicBasis, String) {
     (basis, id)
 }
 
-fn proof_spot_basis() -> EconomicBasis {
+pub(super) fn proof_spot_basis() -> EconomicBasis {
     EconomicBasis::spot(okx_research::economics::SpotPair::from_instrument("BTC-USDT").unwrap())
 }
 
-fn proof_dataset(
+pub(super) fn proof_dataset(
     store: &ResearchArtifactStore,
     basis: &EconomicBasis,
     pages: Vec<String>,
@@ -1410,7 +1410,7 @@ fn proof_dataset(
         .0
 }
 
-fn proof_experiment(
+pub(super) fn proof_experiment(
     dataset: &str,
     basis: EconomicBasis,
     count: usize,
@@ -1478,7 +1478,7 @@ fn proof_experiment(
     }
 }
 
-fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Value {
+pub(super) fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Value {
     json!(ReplayManifest {
         summary: replay::Summary {
             pnl: 0.0,
@@ -1511,7 +1511,7 @@ fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Value {
     })
 }
 
-fn proof_bars(store: &ResearchArtifactStore, rates: &[Option<f64>]) -> (Vec<String>, String) {
+pub(super) fn proof_bars(store: &ResearchArtifactStore, rates: &[Option<f64>]) -> (Vec<String>, String) {
     let bars = rates
         .iter()
         .enumerate()
