@@ -10,7 +10,6 @@ use super::{
     graph_grid_selection::TrainSelectionSemanticProof,
     result::{read_bounded_evidence, verify_replay_with_input},
 };
-use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
     ResearchArtifactStore,
     graph_grid::{GraphGridAdmission, preflight_graph_grid},
@@ -34,19 +33,14 @@ fn mismatch() -> String {
     "GRAPH_GRID_SEMANTIC_REEXECUTION_MISMATCH".into()
 }
 
-// Recompile each already-admitted concrete variant before any source-page
-// read. Cell count alone understates O(period) rolling-quantile CPU by up to
-// 1,000x. The fourfold factor covers common train, OOS replay and audit work.
+// Admission has already compiled each variant and accounted for weighted
+// operation costs. Reuse that exact work estimate instead of recompiling.
+// Fourfold reservation covers train, OOS replay and audit work.
 fn proof_work(admission: &GraphGridAdmission, bars: u64) -> Option<u64> {
-    admission
-        .candidates()
-        .iter()
-        .try_fold(0u64, |total, candidate| {
-            let checked =
-                CheckedComposition::compile(candidate.graph().graph.clone(), bars).ok()?;
-            total.checked_add(checked.estimated_work_units(bars).ok()?)
-        })?
-        .checked_mul(4)
+    if admission.declared_bars() != bars {
+        return None;
+    }
+    admission.declared_work_units().checked_mul(4)
 }
 
 /// Structural integrity and train-selection semantics are checked by the

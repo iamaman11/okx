@@ -8,7 +8,7 @@ use super::{
     contracts::{GraphGridInputs, GraphGridManifest, GraphGridTrainReport},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     pinned_dataset,
-    result::{graph_grid_row, read_bounded_evidence},
+    result::{graph_grid_rows, read_bounded_evidence},
 };
 use okx_research::{
     ResearchArtifactStore,
@@ -147,11 +147,8 @@ pub(super) fn verify_grid_train_selection(
     if candidates.len() != count {
         return Err(mismatch());
     }
-    let mut rows = Vec::with_capacity(count);
+    let rows = graph_grid_rows(store, root, 0, count)?;
     let mut ids = BTreeSet::new();
-    for index in 0..count {
-        rows.push(graph_grid_row(store, root, index)?);
-    }
     for (index, row) in rows.iter().enumerate() {
         let row_start = row.train.range.start_ms;
         let row_end = row.train.range.end_ms;
@@ -273,13 +270,7 @@ pub(super) fn verify_grid_train_selection_semantics(
     // Count graph evaluation units before opening a single dataset page.
     // The initial admission already bounds these identities and source sizes,
     // but its 8M-cell batch limit is intentionally NOT an export-time budget.
-    let work = admission
-        .candidates()
-        .iter()
-        .try_fold(0u64, |used, candidate| {
-            bars.checked_mul(candidate.graph().graph.steps.len() as u64)
-                .and_then(|amount| used.checked_add(amount))
-        });
+    let work = Some(admission.declared_work_units());
     if !inside_replay_budget(bars, admission.candidates().len() as u64, work) {
         return Ok(TrainSelectionSemanticProof::NotPerformed(
             "TRAIN_SELECTION_REEXECUTION_BUDGET_EXCEEDED",

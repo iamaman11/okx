@@ -1144,38 +1144,54 @@ pub(super) fn read_graph_grid_manifest(
     Ok(manifest)
 }
 
+/// Read each intersecting page exactly once. Validate every stored row in
+/// those pages, including rows outside the requested window.
+pub(super) fn graph_grid_rows(
+    store: &ResearchArtifactStore,
+    manifest: &GraphGridManifest,
+    offset: usize,
+    count: usize,
+) -> Result<Vec<super::contracts::GraphGridRow>, String> {
+    manifest.validate()?;
+    let total = manifest.total_rows;
+    let end = offset.checked_add(count).filter(|end| *end <= total)
+        .ok_or("RESULT_CURSOR_OUT_OF_RANGE")?;
+    if count == 0 || offset >= total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+    }
+    let mut result = Vec::with_capacity(count);
+    for page_index in offset / GRAPH_GRID_PAGE_CAPACITY..=(end - 1) / GRAPH_GRID_PAGE_CAPACITY {
+        let start = page_index * GRAPH_GRID_PAGE_CAPACITY;
+        let rows: Vec<super::contracts::GraphGridRow> =
+            read_bounded_evidence(store, &manifest.row_pages[page_index])?;
+        let expected = (total - start).min(GRAPH_GRID_PAGE_CAPACITY);
+        if rows.len() != expected {
+            return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
+        }
+        for (within, row) in rows.into_iter().enumerate() {
+            row.validate()?;
+            let index = start + within;
+            if manifest.variant_artifacts[index] != row.result_id
+                || manifest.dataset_hash != row.dataset_hash
+            {
+                return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+            }
+            if (offset..end).contains(&index) {
+                result.push(row);
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn graph_grid_row(
     store: &ResearchArtifactStore,
     manifest: &GraphGridManifest,
     index: usize,
 ) -> Result<super::contracts::GraphGridRow, String> {
-    manifest.validate()?;
-    let total = manifest.total_rows;
-    if index >= total {
-        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
-    }
-    let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
-    let rows: Vec<super::contracts::GraphGridRow> =
-        read_bounded_evidence(store, &manifest.row_pages[page_index])?;
-    let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
-    if rows.len() != expected {
-        return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
-    }
-    // Validate all rows in the selected page, not just the requested offset.
-    for (within, row) in rows.iter().enumerate() {
-        row.validate()?;
-        if manifest.variant_artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within]
-            != row.result_id
-            || manifest.dataset_hash != row.dataset_hash
-        {
-            return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
-        }
-    }
-    let row = rows
-        .into_iter()
-        .nth(index % GRAPH_GRID_PAGE_CAPACITY)
-        .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?;
-    Ok(row)
+    graph_grid_rows(store, manifest, index, 1)?
+        .pop()
+        .ok_or_else(|| "GRAPH_GRID_ROW_PAGE_INVALID".into())
 }
 
 #[derive(Serialize)]
@@ -1291,8 +1307,9 @@ fn graph_grid_page(
     // A page contains at most eight rows; overlong rows shrink the response
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
-    for index in offset..(offset + usize::from(limit).min(GRAPH_GRID_PAGE_CAPACITY)).min(total) {
-        let row = graph_grid_row(store, manifest, index)?;
+    let count = usize::from(limit).min(GRAPH_GRID_PAGE_CAPACITY).min(total - offset);
+    for (within, row) in graph_grid_rows(store, manifest, offset, count)?.into_iter().enumerate() {
+        let index = offset + within;
         // A descriptive comparison of already recorded, SHA-bound scores.
         // The common train score is from the train-only selection report, not
         // the variant-specific warmup window in row.train.summary. No result

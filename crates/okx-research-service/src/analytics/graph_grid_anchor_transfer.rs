@@ -28,10 +28,6 @@ fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(invalid)
 }
 
-fn number(value: &Value, field: &str) -> Result<u64, String> {
-    value[field].as_u64().ok_or_else(invalid)
-}
-
 struct VerifiedGrid {
     root: GraphGridManifest,
     selected: GraphGridTrainReport,

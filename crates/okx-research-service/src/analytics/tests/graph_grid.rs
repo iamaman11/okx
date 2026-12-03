@@ -278,6 +278,20 @@ async fn graph_grid_100_variants_share_pinned_source_and_reject_101_before_job()
     assert_eq!(manifest["dataset_artifact"], source);
     assert_eq!(manifest["variant_artifacts"].as_array().unwrap().len(), 100);
     assert!(manifest["row_pages"].as_array().is_some());
+    let typed = super::result::read_graph_grid_manifest(&service.artifacts, &result_id).unwrap();
+    let across = super::result::graph_grid_rows(&service.artifacts, &typed, 7, 3).unwrap();
+    assert_eq!(
+        across.iter().map(|row| row.variant_id.as_str()).collect::<Vec<_>>(),
+        vec!["v007", "v008", "v009"]
+    );
+    let tail = super::result::graph_grid_rows(&service.artifacts, &typed, 98, 2).unwrap();
+    assert_eq!(tail[1].variant_id, "v099");
+    for (offset, count) in [(0, 0), (99, 2), (usize::MAX, 1)] {
+        assert_eq!(
+            super::result::graph_grid_rows(&service.artifacts, &typed, offset, count).unwrap_err(),
+            "RESULT_CURSOR_OUT_OF_RANGE"
+        );
+    }
 
     // The immutable rows are stored in 8-row pages, not the legacy 50-row
     // trade-page format. Exercise offsets beyond two page boundaries and the
