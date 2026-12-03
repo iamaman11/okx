@@ -188,7 +188,9 @@ fn report(
     retryable: bool,
     next: &str,
 ) -> Value {
-    json!(aggregate::ReportHeader::new(stage, reason, scope, blockers, retryable, next))
+    json!(aggregate::ReportHeader::new(
+        stage, reason, scope, blockers, retryable, next
+    ))
 }
 fn safe_code(message: &str, fallback: &str) -> String {
     let code = message.split(':').next().unwrap_or("");

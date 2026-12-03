@@ -1,6 +1,6 @@
 //! Typed read-only reports for the four aggregate diagnostic operations.
 //! Owner snapshots remain typed until the public JSON response.
-use super::{account_snapshot_fresh_at, safe_code, storage_failure_code, DiagnosticBudget};
+use super::{DiagnosticBudget, account_snapshot_fresh_at, safe_code, storage_failure_code};
 use crate::{
     accounts::{AccountResources, SourceCaptureHealth},
     finance_trace::Readback,
@@ -14,11 +14,18 @@ use okx_ipc_contracts::trading::DiagnosticsRequest;
 use okx_market_runtime::{PrivateConnectionState, PrivateWsStatus};
 use okx_trade_execution::{
     StoredIntent,
-    account_worker::{AccountMaintenanceTimingV1, AccountSqlTimingV1, AccountStorageReadback, NativeAccountDiagnosticSnapshot},
+    account_worker::{
+        AccountMaintenanceTimingV1, AccountSqlTimingV1, AccountStorageReadback,
+        NativeAccountDiagnosticSnapshot,
+    },
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::{str::FromStr, sync::Arc, time::{Duration, Instant}};
+use std::{
+    str::FromStr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 fn wire(report: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(report).map_err(|_| "SERIALIZATION_FAILED".into())
@@ -37,8 +44,19 @@ pub(super) struct ReportHeader {
 }
 
 impl ReportHeader {
-    pub(super) fn new(stage: &str, reason: &str, scope: &str, blockers: Vec<String>, retryable: bool, next: &str) -> Self {
-        let quality = if blockers.is_empty() { "complete" } else { "partial" };
+    pub(super) fn new(
+        stage: &str,
+        reason: &str,
+        scope: &str,
+        blockers: Vec<String>,
+        retryable: bool,
+        next: &str,
+    ) -> Self {
+        let quality = if blockers.is_empty() {
+            "complete"
+        } else {
+            "partial"
+        };
         Self {
             stage: stage.into(),
             reason_code: reason.into(),
@@ -74,7 +92,10 @@ impl CentralBudget {
 }
 
 fn diagnostic_only() -> DiagnosticBudget {
-    DiagnosticBudget { state: "NOT_EVALUATED", reason_code: "DIAGNOSTICS_ONLY" }
+    DiagnosticBudget {
+        state: "NOT_EVALUATED",
+        reason_code: "DIAGNOSTICS_ONLY",
+    }
 }
 
 /// The observed variant is a concrete owner projection, never arbitrary JSON.
@@ -83,14 +104,20 @@ fn diagnostic_only() -> DiagnosticBudget {
 #[serde(untagged)]
 enum Observation<T> {
     Observed(T),
-    Busy { state: &'static str, reason_code: &'static str },
+    Busy {
+        state: &'static str,
+        reason_code: &'static str,
+    },
 }
 
 impl<T> Observation<T> {
     fn from_option(value: Option<T>, reason_code: &'static str) -> Self {
         match value {
             Some(value) => Self::Observed(value),
-            None => Self::Busy { state: "NOT_EVALUATED", reason_code },
+            None => Self::Busy {
+                state: "NOT_EVALUATED",
+                reason_code,
+            },
         }
     }
 }
@@ -241,15 +268,31 @@ pub(super) struct DefaultHeader {
     central_budget: CentralBudget,
 }
 
-fn default_header(stage: &str, reason: &str, scope: &str, blockers: Vec<String>, retryable: bool, next: &str) -> DefaultHeader {
+fn default_header(
+    stage: &str,
+    reason: &str,
+    scope: &str,
+    blockers: Vec<String>,
+    retryable: bool,
+    next: &str,
+) -> DefaultHeader {
     DefaultHeader {
         report: ReportHeader::new(stage, reason, scope, blockers, retryable, next),
         central_budget: CentralBudget::not_evaluated(),
     }
 }
 
-pub(super) fn default_report(stage: &str, reason: &str, scope: &str, blockers: Vec<String>, retryable: bool, next: &str) -> DefaultReport {
-    DefaultReport::Header(default_header(stage, reason, scope, blockers, retryable, next))
+pub(super) fn default_report(
+    stage: &str,
+    reason: &str,
+    scope: &str,
+    blockers: Vec<String>,
+    retryable: bool,
+    next: &str,
+) -> DefaultReport {
+    DefaultReport::Header(default_header(
+        stage, reason, scope, blockers, retryable, next,
+    ))
 }
 
 #[derive(Serialize)]
@@ -349,7 +392,10 @@ struct AccountStorageFacts {
 }
 
 impl AccountStorageFacts {
-    fn from_snapshot(facts: NativeAccountDiagnosticSnapshot, account_sql_timing: AccountSqlTimingV1) -> Self {
+    fn from_snapshot(
+        facts: NativeAccountDiagnosticSnapshot,
+        account_sql_timing: AccountSqlTimingV1,
+    ) -> Self {
         let policy = facts.policy;
         Self {
             policy: PolicyObservation {
@@ -360,26 +406,40 @@ impl AccountStorageFacts {
                 campaign_loss_usd: policy.campaign_loss.to_string(),
             },
             stop_count: facts.stop_count,
-            stops: facts.stops.into_iter().map(|stop| StopObservation {
-                id: stop.id,
-                scope: stop.scope,
-                reason_code: safe_code(&stop.reason, "ACCOUNT_STOP"),
-                latched_at_ms: stop.latched_at_ms,
-            }).collect(),
+            stops: facts
+                .stops
+                .into_iter()
+                .map(|stop| StopObservation {
+                    id: stop.id,
+                    scope: stop.scope,
+                    reason_code: safe_code(&stop.reason, "ACCOUNT_STOP"),
+                    latched_at_ms: stop.latched_at_ms,
+                })
+                .collect(),
             sqlite_version: facts.sqlite_version,
             sqlite_source_id: facts.sqlite_source_id,
             database_bytes: None,
             wal_bytes: None,
             storage_size_reason: "NATIVE_FILE_BYTES_NOT_EVALUATED",
             maintenance_error: None,
-            source_coverage: facts.source_coverage.into_iter().map(|(source, partition, cursor)| CoverageObservation {
-                source,
-                partition,
-                state: if cursor.is_some() { "observed" } else { "not_evaluated" },
-                watermark: cursor.as_ref().map(|c| c.watermark),
-                generation: cursor.as_ref().map(|c| c.generation),
-                gaps: cursor.as_ref().map(|c| c.coverage_gaps.chars().take(256).collect()),
-            }).collect(),
+            source_coverage: facts
+                .source_coverage
+                .into_iter()
+                .map(|(source, partition, cursor)| CoverageObservation {
+                    source,
+                    partition,
+                    state: if cursor.is_some() {
+                        "observed"
+                    } else {
+                        "not_evaluated"
+                    },
+                    watermark: cursor.as_ref().map(|c| c.watermark),
+                    generation: cursor.as_ref().map(|c| c.generation),
+                    gaps: cursor
+                        .as_ref()
+                        .map(|c| c.coverage_gaps.chars().take(256).collect()),
+                })
+                .collect(),
             financial_projection: FinancialProjection {
                 owner: "execution.unified_finance",
                 quality: "CURRENT_READ_ONLY_SNAPSHOT_NOT_HISTORICAL_CAUSE",
@@ -387,7 +447,10 @@ impl AccountStorageFacts {
                 nav_complete: facts.financial.nav_complete,
                 coverage: facts.nav_coverage,
                 source_as_of_ms: facts.financial.source_as_of,
-                source_age_ms: facts.observed_at_ms.checked_sub(facts.financial.source_as_of).filter(|age| *age >= 0 && facts.financial.source_as_of > 0),
+                source_age_ms: facts
+                    .observed_at_ms
+                    .checked_sub(facts.financial.source_as_of)
+                    .filter(|age| *age >= 0 && facts.financial.source_as_of > 0),
                 required_max_age_ms: okx_trade_execution::FINANCIAL_SOURCE_MAX_AGE_MS,
                 send_permission: "NOT_GRANTED",
             },
@@ -493,7 +556,10 @@ pub(super) async fn storage_diagnostics(
     let observed = resources.execution.store.diagnostic_storage_snapshot();
     let now = Timestamp::now().as_millisecond();
     let state = resources.private_ws.state();
-    let private = state.try_read().ok().map(|s| PrivateObservation::from(s.status()));
+    let private = state
+        .try_read()
+        .ok()
+        .map(|s| PrivateObservation::from(s.status()));
     let source = resources.latest_snapshot.try_read().ok().map(|s| {
         let time = s
             .as_ref()
@@ -528,7 +594,10 @@ pub(super) async fn storage_diagnostics(
         private_ws: Observation::from_option(private, "PRIVATE_STATE_BUSY"),
         sources: Observation::from_option(source, "SOURCE_SNAPSHOT_BUSY"),
         source_capture: Observation::from_option(health, "HEALTH_BUSY"),
-        access: ctx.finance.trade()?.diagnostic_access_now(&resources.configuration.account_key.wire()),
+        access: ctx
+            .finance
+            .trade()?
+            .diagnostic_access_now(&resources.configuration.account_key.wire()),
         central_budget: CentralBudget::not_evaluated(),
         next_action: "inspect_snapshot_age_and_refresh_pending",
     })
@@ -629,7 +698,10 @@ pub(super) async fn finance_diagnostics(
         account: resources.configuration.account_key.wire(),
         state,
         trace,
-        acceptance_window: Observation::from_option(window.map(FinanceAcceptanceWindow::from), "HEALTH_BUSY"),
+        acceptance_window: Observation::from_option(
+            window.map(FinanceAcceptanceWindow::from),
+            "HEALTH_BUSY",
+        ),
         operational_findings: OperationalFindings {
             sql_maintenance: maintenance,
             maintenance_overlap_ids: overlap_ids,
@@ -727,7 +799,10 @@ pub(super) async fn diagnostics_inner(
                 found.push(r)
             }
             if let Some(code) = error {
-                incomplete.push(UnavailableAccount { account: key, reason_code: code });
+                incomplete.push(UnavailableAccount {
+                    account: key,
+                    reason_code: code,
+                });
             }
         }
         if found.len() > 1 {
@@ -772,7 +847,11 @@ pub(super) async fn diagnostics_inner(
             Some(a) => Some(a.source_identity_ready().await),
             None => None,
         };
-        rows.push(AccountRow { account: key, alias: c.alias, source_identity_ready: ready });
+        rows.push(AccountRow {
+            account: key,
+            alias: c.alias,
+            source_identity_ready: ready,
+        });
     }
     let failures = ctx.finance.accounts()?.failures().await;
     let header = default_header(
@@ -794,10 +873,14 @@ pub(super) async fn diagnostics_inner(
         returned_accounts,
         total_accounts: total,
         omitted_accounts: total.saturating_sub(returned_accounts),
-        unavailable_accounts: failures.keys().take(8).map(|key| UnavailableAccount {
-            account: key.clone(),
-            reason_code: "ACCOUNT_UNAVAILABLE".into(),
-        }).collect(),
+        unavailable_accounts: failures
+            .keys()
+            .take(8)
+            .map(|key| UnavailableAccount {
+                account: key.clone(),
+                reason_code: "ACCOUNT_UNAVAILABLE".into(),
+            })
+            .collect(),
     }))
 }
 async fn account_diagnostics(
@@ -920,7 +1003,9 @@ async fn account_diagnostics(
     // Keep the existing observation and lock order. Copy only published
     // capture fields, not the bounded finance window's internal sample history.
     let capture_health = resources.source_capture_health.read().await;
-    let finance_window = capture_health.finance_window.summary(Timestamp::now().as_millisecond());
+    let finance_window = capture_health
+        .finance_window
+        .summary(Timestamp::now().as_millisecond());
     let source_capture = CaptureObservation::from(&*capture_health);
     drop(capture_health);
     let intent = facts.intent.take().map(IntentObservation::from);
@@ -928,7 +1013,10 @@ async fn account_diagnostics(
     let access = ctx.finance.trade()?.diagnostic_access_typed(&key).await;
     Ok(DefaultReport::Account(Box::new(AccountReport {
         header,
-        account: AccountIdentity { key, alias: resources.configuration.alias.clone() },
+        account: AccountIdentity {
+            key,
+            alias: resources.configuration.alias.clone(),
+        },
         sources: AccountSources {
             identity_generation_verified: identity_ready,
             account_as_of_ms: source_as_of,
@@ -952,12 +1040,18 @@ mod tests {
     #[test]
     fn busy_is_not_a_null_observation() {
         let busy = Observation::<SourceObservation>::from_option(None, "SOURCE_SNAPSHOT_BUSY");
-        assert_eq!(wire(busy).unwrap(), json!({"state":"NOT_EVALUATED","reason_code":"SOURCE_SNAPSHOT_BUSY"}));
+        assert_eq!(
+            wire(busy).unwrap(),
+            json!({"state":"NOT_EVALUATED","reason_code":"SOURCE_SNAPSHOT_BUSY"})
+        );
         let observed = Observation::Observed(SourceObservation {
             account_as_of_ms: None,
             account_fresh: false,
         });
-        assert_eq!(wire(observed).unwrap(), json!({"account_as_of_ms":null,"account_fresh":false}));
+        assert_eq!(
+            wire(observed).unwrap(),
+            json!({"account_as_of_ms":null,"account_fresh":false})
+        );
     }
 
     #[test]
@@ -967,24 +1061,47 @@ mod tests {
             reason_code: Some("FIXTURE".into()),
             ..Default::default()
         };
-        assert_eq!(wire(CaptureObservation::from(&health)).unwrap(), wire(&health).unwrap());
+        assert_eq!(
+            wire(CaptureObservation::from(&health)).unwrap(),
+            wire(&health).unwrap()
+        );
     }
 
     #[test]
     fn aggregate_preserves_explicit_null_and_unavailable_rows() {
         let report = DefaultReport::Aggregate(AggregateReport {
-            header: default_header("engine", "OBSERVED", "engine", vec!["ACCOUNTS_UNAVAILABLE".into()], true, "inspect"),
-            accounts: vec![AccountRow { account: "account-a".into(), alias: "a".into(), source_identity_ready: None }],
+            header: default_header(
+                "engine",
+                "OBSERVED",
+                "engine",
+                vec!["ACCOUNTS_UNAVAILABLE".into()],
+                true,
+                "inspect",
+            ),
+            accounts: vec![AccountRow {
+                account: "account-a".into(),
+                alias: "a".into(),
+                source_identity_ready: None,
+            }],
             returned_accounts: 1,
             total_accounts: 2,
             omitted_accounts: 1,
-            unavailable_accounts: vec![UnavailableAccount { account: "account-b".into(), reason_code: "ACCOUNT_UNAVAILABLE".into() }],
+            unavailable_accounts: vec![UnavailableAccount {
+                account: "account-b".into(),
+                reason_code: "ACCOUNT_UNAVAILABLE".into(),
+            }],
         });
         let value = wire(report).unwrap();
         assert_eq!(value["quality"], "partial");
         assert_eq!(value["central_budget"]["external_calls"], false);
-        assert_eq!(value["accounts"], json!([{"account":"account-a","alias":"a","source_identity_ready":null}]));
-        assert_eq!(value["unavailable_accounts"], json!([{"account":"account-b","reason_code":"ACCOUNT_UNAVAILABLE"}]));
+        assert_eq!(
+            value["accounts"],
+            json!([{"account":"account-a","alias":"a","source_identity_ready":null}])
+        );
+        assert_eq!(
+            value["unavailable_accounts"],
+            json!([{"account":"account-b","reason_code":"ACCOUNT_UNAVAILABLE"}])
+        );
         assert_eq!(value["omitted_accounts"], 1);
         assert!(value.get("intent").is_none());
     }
