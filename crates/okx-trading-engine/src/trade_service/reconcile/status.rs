@@ -428,7 +428,9 @@ impl TradeService {
                     rejection_origin: "CENTRAL",
                     primary_reason: i.incident.as_deref(),
                     finance_state: None,
-                    central_release: CentralRelease::NotRequired { proof: "RESERVE_DENIED" },
+                    central_release: CentralRelease::NotRequired {
+                        proof: "RESERVE_DENIED",
+                    },
                 }),
                 RecoveryOutcome::Settled,
             ));
@@ -452,7 +454,9 @@ impl TradeService {
                     rejection_origin: "LOCAL",
                     primary_reason: i.incident.as_deref(),
                     finance_state: Some("NOT_APPLICABLE"),
-                    central_release: CentralRelease::NotRequired { proof: "PRE_RESERVE_SQL" },
+                    central_release: CentralRelease::NotRequired {
+                        proof: "PRE_RESERVE_SQL",
+                    },
                 }),
                 RecoveryOutcome::Settled,
             ));
@@ -1357,11 +1361,15 @@ mod wire_tests {
             sql_owned_quantity: "1".into(),
             cancel_verified: false,
             outcome: json!({"status":"unknown"}),
-        }).unwrap();
-        assert_eq!(wire, json!({
-            "kind":"source_bound_close","intent_id":"intent",
-            "signed_position":"2","sql_owned_quantity":"1",
-            "cancel_verified":false,"outcome":{"status":"unknown"}
-        }));
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "kind":"source_bound_close","intent_id":"intent",
+                "signed_position":"2","sql_owned_quantity":"1",
+                "cancel_verified":false,"outcome":{"status":"unknown"}
+            })
+        );
     }
 }

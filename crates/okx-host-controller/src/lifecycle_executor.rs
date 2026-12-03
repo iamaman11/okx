@@ -99,9 +99,16 @@ enum ReconcileDetails {
 #[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
 enum AgentLifecycleDetails {
     AlreadyRunning,
-    Started { pid: u32, runtime_root: &'static str },
-    Stopped { auto_close: bool },
-    Restarted { pid: u32 },
+    Started {
+        pid: u32,
+        runtime_root: &'static str,
+    },
+    Stopped {
+        auto_close: bool,
+    },
+    Restarted {
+        pid: u32,
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -134,7 +141,9 @@ struct RuntimeCredentialReceipt {
 #[derive(serde::Serialize)]
 #[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
 enum AcceptanceKillDetails {
-    NoOwnedAgent { desired: AgentDesired },
+    NoOwnedAgent {
+        desired: AgentDesired,
+    },
     OwnedAgentTerminated {
         desired: AgentDesired,
         retry_in_ms: Option<u128>,
@@ -1369,7 +1378,9 @@ impl HostExecutor {
         self.persist_desired(AgentDesiredState::running())?;
         self.terminate_agent_owned()?;
         let pid = self.start_agent_process_inner()?;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Restarted { pid })?)
+        Ok(serde_json::to_value(AgentLifecycleDetails::Restarted {
+            pid,
+        })?)
     }
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
@@ -1501,10 +1512,12 @@ impl HostExecutor {
             self.next_restart_at = Some(Instant::now() + Duration::from_secs(1));
         }
 
-        Ok(serde_json::to_value(AcceptanceKillDetails::OwnedAgentTerminated {
-            desired: self.desired_agent,
-            retry_in_ms: self.retry_in_ms(),
-        })?)
+        Ok(serde_json::to_value(
+            AcceptanceKillDetails::OwnedAgentTerminated {
+                desired: self.desired_agent,
+                retry_in_ms: self.retry_in_ms(),
+            },
+        )?)
     }
 
     fn transport_status(&mut self) -> HostControlResult<Value> {
@@ -2726,7 +2739,8 @@ mod tests {
             serde_json::to_value(AgentLifecycleDetails::Started {
                 pid: 7,
                 runtime_root: RUNTIME_ROOT,
-            }).unwrap(),
+            })
+            .unwrap(),
             json!({"disposition":"STARTED","pid":7,"runtime_root":RUNTIME_ROOT})
         );
         assert_eq!(
@@ -2743,7 +2757,8 @@ mod tests {
                 disposition: "DEGRADED_DESIRED_STATE".into(),
                 desired: AgentDesired::Stopped,
                 error: "bad state".into(),
-            }).unwrap(),
+            })
+            .unwrap(),
             json!({"disposition":"DEGRADED_DESIRED_STATE","desired":desired,"error":"bad state"})
         );
         assert_eq!(
@@ -2753,12 +2768,12 @@ mod tests {
                 running: false,
                 restart_attempt: 0,
                 retry_in_ms: None,
-            }).unwrap(),
+            })
+            .unwrap(),
             json!({"disposition":"NOOP_STOPPED","desired":desired,"running":false,
                 "restart_attempt":0,"retry_in_ms":null})
         );
     }
-
 
     #[test]
     fn identity_operation_receipts_preserve_exact_public_wire() {
