@@ -45,8 +45,8 @@ struct SensitivityRoot<'a> {
     source_proof: &'a str,
     publication_time_verified: bool,
     semantic_reexecution_verified: bool,
-    primary: PinnedPortEvidence<'a>,
-    secondary: PinnedPortEvidence<'a>,
+    primary: PinnedPortEvidence,
+    secondary: PinnedPortEvidence,
     sample_scope: &'a str,
     side_effects: &'a str,
 }
@@ -122,8 +122,8 @@ pub(super) fn publish(
         source_proof: "immutable_sha256_verified_not_publication_time",
         publication_time_verified: false,
         semantic_reexecution_verified: false,
-        primary: PinnedPortEvidence::new(primary, first),
-        secondary: PinnedPortEvidence::new(secondary, second),
+        primary: PinnedPortEvidence::new(primary, first)?,
+        secondary: PinnedPortEvidence::new(secondary, second)?,
         sample_scope: "independently_verified_per_case_first_last",
         side_effects: "none",
     };

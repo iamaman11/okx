@@ -7,7 +7,7 @@ use super::{
     economic_basis::EconomicBasis,
     pinned_dataset::{self, PinnedDataset, PinnedExpected},
 };
-use okx_research::{ResearchArtifactStore, economics::SpotPair};
+use okx_research::{ArtifactId, ResearchArtifactStore, economics::SpotPair};
 use okx_research_protocol::analytics::JointPinnedPort;
 use okx_strategy_core::time_series::ClosedRange;
 
@@ -54,29 +54,32 @@ impl PairStudyKind {
     }
 }
 
-/// Shared source evidence for the three independently computed pair studies.
-#[derive(serde::Serialize)]
-pub(super) struct PinnedPortEvidence<'a> {
-    instrument: &'a str,
-    timeframe_ms: u64,
-    start_ms: u64,
-    end_ms: u64,
-    dataset_artifact: &'a str,
-    dataset_hash: &'a str,
-    economic_basis: &'a EconomicBasis,
+/// One bidirectional source contract shared by Research pair studies.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PinnedPortEvidence {
+    pub(super) instrument: String,
+    pub(super) timeframe_ms: u64,
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) dataset_artifact: ArtifactId,
+    pub(super) dataset_hash: ArtifactId,
+    pub(super) economic_basis: EconomicBasis,
 }
 
-impl<'a> PinnedPortEvidence<'a> {
-    pub(super) fn new(port: &'a JointPinnedPort, dataset: &'a PinnedDataset) -> Self {
-        Self {
-            instrument: &port.instrument,
+impl PinnedPortEvidence {
+    pub(super) fn new(port: &JointPinnedPort, dataset: &PinnedDataset) -> Result<Self, String> {
+        Ok(Self {
+            instrument: port.instrument.clone(),
             timeframe_ms: port.timeframe_ms,
             start_ms: port.start_ms,
             end_ms: port.end_ms,
-            dataset_artifact: &dataset.metadata.dataset_id,
-            dataset_hash: &dataset.metadata.dataset_hash,
-            economic_basis: &dataset.metadata.economic_basis,
-        }
+            dataset_artifact: ArtifactId::try_from(dataset.metadata.dataset_id.as_str())
+                .map_err(|_| "JOINT_RESULT_MANIFEST_INVALID")?,
+            dataset_hash: ArtifactId::try_from(dataset.metadata.dataset_hash.as_str())
+                .map_err(|_| "JOINT_RESULT_MANIFEST_INVALID")?,
+            economic_basis: dataset.metadata.economic_basis.clone(),
+        })
     }
 }
 

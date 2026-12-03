@@ -2,7 +2,7 @@
 //!
 //! This is a descriptive Research study, not a multi-leg backtest. It reuses
 //! the existing checked graph stream, pinned dataset owner and CPU lease.
-use super::*;
+use super::{joint_contracts::*, pair_sources::PinnedPortEvidence, *};
 use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use std::{num::NonZeroU64, sync::atomic::Ordering};
 
@@ -66,8 +66,6 @@ impl AnalyticsService {
                 let second_range = checked.secondary_range;
                 let first = checked.primary;
                 let second = checked.secondary;
-                let first_basis = &first.metadata.economic_basis;
-                let second_basis = &second.metadata.economic_basis;
                 // Comparing native predicates is dimensionless. Even if both
                 // prices use USDT, there is no permission to add BTC+ETH price,
                 // convert cash, or infer a hedge ratio from this predicate.
@@ -121,13 +119,18 @@ impl AnalyticsService {
                         _ => return Err("JOINT_GRAPH_INVALID_BOOLEAN_SIGNAL".into()),
                     }
                 }
-                let sample = evaluated.rows.iter().take(50).map(|row| json!({
-                    "decision_closed_ms":row.closed_ms,
-                    "primary_signal":row.primary_signal,
-                    "secondary_signal":row.secondary_signal,
-                    "combined_signal":row.combined_signal,
-                    "secondary_unavailable_reason":row.secondary_gap.map(|gap|gap.reason_code()),
-                })).collect::<Vec<_>>();
+                let sample = evaluated
+                    .rows
+                    .iter()
+                    .take(SAMPLE_LIMIT)
+                    .map(|row| JointGraphRow {
+                        decision_closed_ms: row.closed_ms,
+                        primary_signal: row.primary_signal,
+                        secondary_signal: row.secondary_signal,
+                        combined_signal: row.combined_signal,
+                        secondary_unavailable_reason: row.secondary_gap.map(JointGap::from),
+                    })
+                    .collect::<Vec<_>>();
                 let page_id = store
                     .publish_evidence(&sample)
                     .map_err(|error| error.to_string())?
@@ -135,68 +138,52 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let quality = "counterfactual_native_closed_graphs_publication_time_unverified";
-                let summary = json!({
-                    "semantics":"descriptive_two_native_graphs_boolean_gate_no_positions_or_trades",
-                    "quality":quality,
-                    "availability_proven":false,
-                    "total_decisions":total_decisions,
-                    "paired_observations":evaluated.coverage.matched,
-                    "missing_no_completed":evaluated.coverage.no_completed,
-                    "missing_no_exact":evaluated.coverage.no_exact,
-                    "missing_value":evaluated.coverage.missing_value,
-                    "stale":evaluated.coverage.stale,
-                    "first_unavailable_ms":evaluated.coverage.first_unavailable_ms,
-                    "combined_true":combined_true,
-                    "combined_false":combined_false,
-                    "combined_unknown":combined_unknown,
-                    "secondary_graph_native_timeframe_ms":secondary.timeframe_ms,
-                    "primary_graph_native_timeframe_ms":primary.timeframe_ms,
-                    "primary_graph_native_warmup_bars":primary_warmup_bars,
-                    "secondary_graph_native_warmup_bars":secondary_warmup_bars,
-                    "missing_policy":"hold_unknown_not_false",
-                    "strategy_signal":null,
-                    "position_model":null,
-                    "trade_count":null,
-                    "portfolio_pnl":null,
-                });
-                let root = json!({
-                    "kind":"joint_graph",
-                    "schema":JOINT_GRAPH_RESULT_SCHEMA,
-                    "code_version":"joint-graph/1.two-native-streams-strict-null",
-                    "quality":quality,
-                    "data_mode":"counterfactual",
-                    "join":join,
-                    "gate":gate,
-                    "summary":summary,
-                    "source_proof":"immutable_sha256_verified_not_publication_time",
-                    "publication_time_verified":false,
-                    "primary_graph":primary_graph,
-                    "secondary_graph":secondary_graph,
-                    "primary":{
-                        "instrument":primary.instrument,
-                        "timeframe_ms":primary.timeframe_ms,
-                        "start_ms":primary.start_ms,
-                        "end_ms":primary.end_ms,
-                        "dataset_artifact":&first.metadata.dataset_id,
-                        "dataset_hash":&first.metadata.dataset_hash,
-                        "economic_basis":first_basis,
-                    },
-                    "secondary":{
-                        "instrument":secondary.instrument,
-                        "timeframe_ms":secondary.timeframe_ms,
-                        "start_ms":secondary.start_ms,
-                        "end_ms":secondary.end_ms,
-                        "dataset_artifact":&second.metadata.dataset_id,
-                        "dataset_hash":&second.metadata.dataset_hash,
-                        "economic_basis":second_basis,
-                    },
-                    "row_pages":[page_id],
-                    "total_rows":sample.len(),
-                    "sample_rows":sample.len(),
-                    "sample_scope":"first_50_decisions_only",
-                    "side_effects":"none",
-                });
+                let summary = JointGraphSummary {
+                    semantics: GRAPH_SEMANTICS.into(),
+                    quality: GRAPH_QUALITY.into(),
+                    availability_proven: false,
+                    total_decisions,
+                    paired_observations: evaluated.coverage.matched,
+                    missing_no_completed: evaluated.coverage.no_completed,
+                    missing_no_exact: evaluated.coverage.no_exact,
+                    missing_value: evaluated.coverage.missing_value,
+                    stale: evaluated.coverage.stale,
+                    first_unavailable_ms: evaluated.coverage.first_unavailable_ms,
+                    combined_true,
+                    combined_false,
+                    combined_unknown,
+                    secondary_graph_native_timeframe_ms: secondary.timeframe_ms,
+                    primary_graph_native_timeframe_ms: primary.timeframe_ms,
+                    primary_graph_native_warmup_bars: primary_warmup_bars,
+                    secondary_graph_native_warmup_bars: secondary_warmup_bars,
+                    missing_policy: "hold_unknown_not_false".into(),
+                    strategy_signal: (),
+                    position_model: (),
+                    trade_count: (),
+                    portfolio_pnl: (),
+                };
+                let root = JointGraphManifest {
+                    kind: "joint_graph".into(),
+                    schema: JOINT_GRAPH_RESULT_SCHEMA.into(),
+                    code_version: "joint-graph/1.two-native-streams-strict-null".into(),
+                    quality: GRAPH_QUALITY.into(),
+                    data_mode,
+                    join,
+                    gate,
+                    summary,
+                    source_proof: SOURCE_PROOF.into(),
+                    publication_time_verified: false,
+                    primary_graph,
+                    secondary_graph,
+                    primary: PinnedPortEvidence::new(&primary, &first)?,
+                    secondary: PinnedPortEvidence::new(&secondary, &second)?,
+                    row_pages: [ArtifactId::try_from(page_id).map_err(|error| error.to_string())?],
+                    total_rows: sample.len(),
+                    sample_rows: sample.len(),
+                    sample_scope: SAMPLE_SCOPE.into(),
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
                 Ok(store
                     .publish_evidence(&root)
                     .map_err(|error| error.to_string())?
