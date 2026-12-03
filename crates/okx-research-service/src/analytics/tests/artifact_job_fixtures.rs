@@ -1861,6 +1861,23 @@ fn c17_export_does_not_claim_complete_on_count_mismatch() {
 }
 
 #[test]
+fn export_rejects_oversized_verified_result_page_before_decode() {
+    let (root, service) = service();
+    let page = service
+        .artifacts
+        .publish_evidence(&vec!["x".repeat(8 * 1024 * 1024)])
+        .unwrap()
+        .0;
+    let manifest = json!({"trade_pages":[page],"total_trades":1});
+    assert_eq!(
+        verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
+        "RESULT_MANIFEST_TOO_LARGE"
+    );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn c17_retention_keeps_shared_pinned_result_and_expires_only_unpinned_job() {
     let (root, service) = super::artifact_job_fixtures::service();
     let page = service

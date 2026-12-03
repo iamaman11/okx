@@ -79,7 +79,10 @@ impl ReexecutionProof {
     }
 
     pub(super) fn verified(&self) -> bool {
-        matches!(&self.outcome, ReexecutionOutcome::VerifiedReexecution { .. })
+        matches!(
+            &self.outcome,
+            ReexecutionOutcome::VerifiedReexecution { .. }
+        )
     }
 }
 
