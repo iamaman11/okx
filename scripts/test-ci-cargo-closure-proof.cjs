@@ -47,8 +47,9 @@ function metadata(workspaceRoot = root) {
 const files = (...names) => [names.map(filename => ({filename, status: 'modified'}))];
 const research = files('crates/okx-research-service/Cargo.toml', 'Cargo.lock');
 const host = files('crates/okx-host-controller/Cargo.toml', 'Cargo.lock');
-const addedNamedGraph = {filename: 'crates/okx-research-protocol/src/named_graph.rs', status: 'added'};
-const namedGraph = [[addedNamedGraph, ...files('crates/okx-research-protocol/src/lib.rs',
+const reviewedNamedAdditions = ['named_graph', 'named_historical'].map(module =>
+  ({filename: `crates/okx-research-protocol/src/${module}.rs`, status: 'added'}));
+const namedDiff = added => [[added, ...files('crates/okx-research-protocol/src/lib.rs',
   'cloudflare/okx-mcp/src/tools.pagination.json')[0]]];
 const head = metadata(), before = metadata(base);
 
@@ -59,22 +60,29 @@ assert.equal(verify(before, head, files('crates/okx-research-protocol/src/analyt
   'research').protected_closures_identical, true);
 assert.equal(verify(before, head, files('crates/okx-research-domain/src/numeric.rs'),
   'research').protected_closures_identical, true);
-assert.equal(verify(before, head, namedGraph, 'research').protected_closures_identical, true);
-for (const unsafePath of [
-  'scripts/check_product_contract.py',
-  'scripts/check_ci_native_scope.py',
-  'scripts/ci-cargo-closure-proof.cjs',
-  'scripts/unknown_checker.py',
-]) {
-  assert.throws(() => verify(before, head,
-    [[...namedGraph[0], {filename: unsafePath, status: 'modified'}]], 'research'),
-  /MIXED_OR_UNSAFE_CARGO_DIFF/);
+for (const added of reviewedNamedAdditions) {
+  const diff = namedDiff(added);
+  assert.equal(verify(before, head, diff, 'research').protected_closures_identical, true);
+  for (const unsafePath of [
+    'scripts/check_product_contract.py',
+    'scripts/check_ci_native_scope.py',
+    'scripts/ci-cargo-closure-proof.cjs',
+    'scripts/unknown_checker.py',
+  ]) {
+    assert.throws(() => verify(before, head,
+      [[...diff[0], {filename: unsafePath, status: 'modified'}]], 'research'),
+    /MIXED_OR_UNSAFE_CARGO_DIFF/);
+  }
+  assert.throws(() => verify(before, head, [[{...added, status: 'removed'}]], 'research'),
+    /CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT/);
+  assert.throws(() => verify(before, head, [[{...added, status: 'modified',
+    previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]], 'research'),
+  /CARGO_DIFF_NOT_VERIFIED/);
+  for (const extra of [
+    {filename: 'crates/okx-trading-engine/src/main.rs', status: 'modified'},
+    {filename: 'crates/okx-research-protocol/src/unreviewed.rs', status: 'added'},
+  ]) assert.throws(() => verify(before, head, [[...diff[0], extra]], 'research'));
 }
-assert.throws(() => verify(before, head, [[{...addedNamedGraph, status: 'removed'}]], 'research'),
-  /CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT/);
-assert.throws(() => verify(before, head, [[{...addedNamedGraph, status: 'modified',
-  previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]], 'research'),
-/CARGO_DIFF_NOT_VERIFIED/);
 // A filename-only list discards GH status and previous_filename provenance;
 // it must never stand in for the verified immutable compare API pages.
 assert.throws(() => verify(before, head,
@@ -225,10 +233,13 @@ for (const [owner, kind] of [
     graph.resolve.nodes.find(node => node.id === owner)
       .deps.push(edge('okx-research-protocol', kind));
   }
-  assert.throws(() => verify(protectedBase, protectedHead, namedGraph, 'research'),
-    /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
-  assert.throws(() => verify(before, protectedHead, namedGraph, 'research'),
-    /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED/);
+  for (const added of reviewedNamedAdditions) {
+    const diff = namedDiff(added);
+    assert.throws(() => verify(protectedBase, protectedHead, diff, 'research'),
+      /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
+    assert.throws(() => verify(before, protectedHead, diff, 'research'),
+      /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED/);
+  }
 }
 // Bridge also consumes the IPC contract and participates in Windows Host
 // regressions. An Engine-independent Research source cannot skip that consumer
