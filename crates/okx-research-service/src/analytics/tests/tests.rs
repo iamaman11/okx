@@ -309,9 +309,36 @@ async fn grid_result_includes_selected_train_test_and_equity() {
         equity: (0..100).map(|i| (i, 10000.0 + i as f64)).collect(),
         trades: vec![],
     };
-    let grid = json!({"selected":{"fast":3,"slow":8},"train":summary,
-            "split_index":70,"selection_warning":"Counterfactual only",
-            "variants":[{"parameters":{"fast":3,"slow":8},"train":summary}]});
+    let parameters =
+        okx_analysis::operators::StrategyParameters::Ema(okx_analysis::operators::EmaParameters {
+            fast: 3,
+            slow: 8,
+        });
+    let grid = NamedGridEvidence {
+        selected: parameters,
+        split_index: 70,
+        train_dataset_hash: "train-dataset-398".into(),
+        train_range: EvidenceRange {
+            start_ms: 8,
+            end_ms: 70,
+        },
+        warmup_bars: 8,
+        seed: 1,
+        strategy_id: "ema_cross_v1".into(),
+        test_range: EvidenceRange {
+            start_ms: 70,
+            end_ms: 100,
+        },
+        train: summary.clone(),
+        variants: vec![replay::GridCandidate {
+            parameters,
+            train: summary,
+            train_result_hash: "train-result-398".into(),
+            test: None,
+            test_fees_x2: None,
+        }],
+        selection_warning: "Counterfactual only".into(),
+    };
     let manifest = publish_replay(
         &service.artifacts,
         &result,

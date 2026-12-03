@@ -49,7 +49,7 @@ fn completed_no_send_rejection(
         primary_reason,
         risk_release_state,
     };
-    serde_json::to_value(data).map(completed).map_err(err)
+    completed_checked(data)
 }
 
 #[derive(serde::Serialize)]
@@ -73,7 +73,7 @@ fn completed_bound_exchange_rejection(
         exchange_code,
         central_reservation,
     };
-    serde_json::to_value(data).map(completed).map_err(err)
+    completed_checked(data)
 }
 
 use okx_api::{

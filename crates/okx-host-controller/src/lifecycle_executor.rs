@@ -36,6 +36,9 @@ use crate::{
     research_supervisor::ResearchSupervisor,
 };
 
+mod contracts;
+use contracts::*;
+
 const CANONICAL_ROOT: &str = okx_host_launcher::WORKSPACE_ROOT;
 const RUNTIME_ROOT: &str = okx_host_launcher::RUNTIME_ROOT;
 const AGENT_MAILBOX_ISSUE: &str = "10";
@@ -75,79 +78,6 @@ struct WorkspaceStatusDetails {
     changes_returned: usize,
     changes: Vec<String>,
     changes_truncated: bool,
-}
-
-// Lifecycle receipts represent only effects already performed by CONTROL.
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum ReconcileDetails {
-    Degraded {
-        disposition: String,
-        desired: AgentDesired,
-        error: String,
-    },
-    Observed {
-        disposition: String,
-        desired: AgentDesired,
-        running: bool,
-        restart_attempt: usize,
-        retry_in_ms: Option<u128>,
-    },
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
-enum AgentLifecycleDetails {
-    AlreadyRunning,
-    Started {
-        pid: u32,
-        runtime_root: &'static str,
-    },
-    Stopped {
-        auto_close: bool,
-    },
-    Restarted {
-        pid: u32,
-    },
-}
-
-#[derive(serde::Serialize)]
-struct SyncDetails {
-    head: String,
-    branch: String,
-    clean: bool,
-}
-
-#[derive(serde::Serialize)]
-struct WorkspaceTestDetails {
-    head: String,
-    workspace_tests: &'static str,
-}
-
-#[derive(serde::Serialize)]
-struct CredentialReceipt {
-    stored: bool,
-    destination: &'static str,
-}
-
-#[derive(serde::Serialize)]
-struct RuntimeCredentialReceipt {
-    stored: bool,
-    destination: &'static str,
-    runtime_id: &'static str,
-    runtime_token_sha256: String,
-}
-
-#[derive(serde::Serialize)]
-#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
-enum AcceptanceKillDetails {
-    NoOwnedAgent {
-        desired: AgentDesired,
-    },
-    OwnedAgentTerminated {
-        desired: AgentDesired,
-        retry_in_ms: Option<u128>,
-    },
 }
 
 /// Native identity is an operation-specific immutable public projection.
@@ -2490,12 +2420,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
                     "bootstrap destination conflicts with the selected release",
                 ));
             }
-            return Ok(json!({
-                "installed": true,
-                "disposition": "EXISTING",
-                "destination": destination,
-                "sha256": expected_hash
-            }));
+            return Ok(serde_json::to_value(BootstrapInstallReceipt {
+                installed: true,
+                disposition: BootstrapInstallDisposition::Existing,
+                destination,
+                sha256: expected_hash,
+            })?);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -2521,12 +2451,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
         ));
     }
 
-    Ok(json!({
-        "installed": true,
-        "disposition": "CREATED",
-        "destination": destination,
-        "sha256": expected_hash
-    }))
+    Ok(serde_json::to_value(BootstrapInstallReceipt {
+        installed: true,
+        disposition: BootstrapInstallDisposition::Created,
+        destination,
+        sha256: expected_hash,
+    })?)
 }
 
 fn write_verified_recovery_copy(
@@ -2648,13 +2578,14 @@ pub fn recover_existing_controller(
         if !previous.is_file() {
             return Err(HostControlError::ControllerUpdateStateInvalid);
         }
-        return Ok(json!({
-            "installed": true,
-            "disposition": "EXISTING_RECOVERED",
-            "destination": destination,
-            "sha256": new_sha,
-            "previous_sha256": expected_old_sha256
-        }));
+        return Ok(serde_json::to_value(
+            ControllerRecoveryReceipt::ExistingRecovered {
+                installed: true,
+                destination,
+                sha256: new_sha,
+                previous_sha256: expected_old_sha256,
+            },
+        )?);
     }
     if installed_sha != expected_old_sha256 {
         return Err(HostControlError::ControllerUpdateHashMismatch);
@@ -2673,15 +2604,16 @@ pub fn recover_existing_controller(
     if okx_host_launcher::sha256_file(destination)? != new_sha {
         return Err(HostControlError::ControllerUpdateHashMismatch);
     }
-    Ok(json!({
-        "installed": true,
-        "disposition": "RECOVERED_LEGACY_CONTROLLER",
-        "destination": destination,
-        "sha256": new_sha,
-        "previous_sha256": expected_old_sha256,
-        "scheduler_changed": false,
-        "agent_started": false
-    }))
+    Ok(serde_json::to_value(
+        ControllerRecoveryReceipt::RecoveredLegacyController {
+            installed: true,
+            destination,
+            sha256: new_sha,
+            previous_sha256: expected_old_sha256,
+            scheduler_changed: false,
+            agent_started: false,
+        },
+    )?)
 }
 
 /// Git is a verification tool, not a separate transport authority. Its origin/main
@@ -2728,6 +2660,39 @@ fn direct_git_command(repo_root: &Path, args: &[&str]) -> std::process::Command 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_receipts_keep_distinct_wire_shapes() {
+        let destination = Path::new("controller.exe");
+        let existing = serde_json::to_value(ControllerRecoveryReceipt::ExistingRecovered {
+            installed: true,
+            destination,
+            sha256: "new".into(),
+            previous_sha256: "old",
+        })
+        .unwrap();
+        assert_eq!(
+            existing,
+            json!({"installed":true,"disposition":"EXISTING_RECOVERED",
+            "destination":"controller.exe","sha256":"new","previous_sha256":"old"})
+        );
+        let recovered =
+            serde_json::to_value(ControllerRecoveryReceipt::RecoveredLegacyController {
+                installed: true,
+                destination,
+                sha256: "new".into(),
+                previous_sha256: "old",
+                scheduler_changed: false,
+                agent_started: false,
+            })
+            .unwrap();
+        assert_eq!(
+            recovered,
+            json!({"installed":true,"disposition":"RECOVERED_LEGACY_CONTROLLER",
+            "destination":"controller.exe","sha256":"new","previous_sha256":"old",
+            "scheduler_changed":false,"agent_started":false})
+        );
+    }
 
     #[test]
     fn lifecycle_receipts_preserve_disposition_and_omission() {

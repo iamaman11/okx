@@ -20,6 +20,7 @@ mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
 pub use graph_signal::CapturedGraphRequest;
+mod contracts;
 pub mod jobs;
 mod joint_graph;
 mod joint_graph_result;
@@ -56,6 +57,7 @@ mod retention_dto;
 pub mod sources;
 mod strategy_signal;
 
+use contracts::*;
 use futures_util::{StreamExt, stream};
 use okx_research::{
     ResearchArtifactStore,
@@ -414,11 +416,15 @@ impl AnalyticsService {
                 ..
             } => {
                 if matches!(data_mode, ResearchDataMode::HistoricalObserved) {
-                    return Ok(
-                        json!({"schema":"okx.research.validation/v1","status":"blocked",
-                        "reason_code":"HISTORICAL_RULES_AND_FEES_UNAVAILABLE",
-                        "side_effects":"none","job_created":false,"quality":"partial"}),
-                    );
+                    return serde_json::to_value(ValidationBlocked {
+                        schema: "okx.research.validation/v1",
+                        status: ValidationStatus::Blocked,
+                        reason_code: "HISTORICAL_RULES_AND_FEES_UNAVAILABLE",
+                        side_effects: "none",
+                        job_created: false,
+                        quality: ValidationQuality::Partial,
+                    })
+                    .map_err(|error| error.to_string());
                 }
                 // Validate the canonical window before any venue I/O.
                 let validation_range = match range_mode {
@@ -463,35 +469,60 @@ impl AnalyticsService {
                             if !evidence.complete {
                                 complete = false;
                             }
-                            rows.push(json!({"instrument":symbol,"source":"confirmed_closed_candles",
-                                "first_candle_ms":bars.first().map(|b|b.time),
-                                "last_candle_ms":bars.last().map(|b|b.time),
-                                "observed_bars":bars.len(),"expected_bars":validation_range.expected_bars,
-                                "coverage":if evidence.complete{"complete"}else{"partial"},
-                                "reason_code":if evidence.complete{None}else{Some("CANDLE_RANGE_INCOMPLETE_OR_GAPPED")},
-                                "time_evidence":evidence}));
+                            rows.push(ValidationCoverage::Observed {
+                                instrument: symbol,
+                                source: "confirmed_closed_candles",
+                                first_candle_ms: bars.first().map(|bar| bar.time),
+                                last_candle_ms: bars.last().map(|bar| bar.time),
+                                observed_bars: bars.len(),
+                                expected_bars: validation_range.expected_bars,
+                                coverage: if evidence.complete {
+                                    CoverageState::Complete
+                                } else {
+                                    CoverageState::Partial
+                                },
+                                reason_code: (!evidence.complete)
+                                    .then_some("CANDLE_RANGE_INCOMPLETE_OR_GAPPED"),
+                                time_evidence: evidence,
+                            });
                         }
                         Err(e) => {
                             complete = false;
-                            rows.push(json!({"instrument":symbol,"coverage":"unavailable",
-                                "reason_code":e}));
+                            rows.push(ValidationCoverage::Unavailable {
+                                instrument: symbol,
+                                coverage: CoverageState::Unavailable,
+                                reason_code: e,
+                            });
                         }
                     }
                 }
-                Ok(json!({"schema":"okx.research.validation/v1",
-                    "status":if complete{"validated"}else{"blocked"},
-                    "quality":if complete{"complete"}else{"partial"},
-                    "data_mode":"counterfactual","historical_rules_and_fees":"not_observed",
-                    "source_coverage":rows,"timeframe_ms":timeframe_ms,
-                    "start_ms":validation_range.start_ms,
-                    "end_ms":validation_range.end_ms,
-                    "requested_range":{"start_ms":start_ms,"end_ms":end_ms},
-                    "range_mode":range_mode,
-                    "range_adjusted":start_ms != validation_range.start_ms
+                serde_json::to_value(ValidationReadback {
+                    schema: "okx.research.validation/v1",
+                    status: if complete {
+                        ValidationStatus::Validated
+                    } else {
+                        ValidationStatus::Blocked
+                    },
+                    quality: if complete {
+                        ValidationQuality::Complete
+                    } else {
+                        ValidationQuality::Partial
+                    },
+                    data_mode: "counterfactual",
+                    historical_rules_and_fees: "not_observed",
+                    source_coverage: rows,
+                    timeframe_ms,
+                    start_ms: validation_range.start_ms,
+                    end_ms: validation_range.end_ms,
+                    requested_range: EvidenceRange { start_ms, end_ms },
+                    range_mode,
+                    range_adjusted: start_ms != validation_range.start_ms
                         || end_ms != validation_range.end_ms,
-                    "expected_bars":validation_range.expected_bars,
-                    "side_effects":"none",
-                    "job_created":false}))
+                    expected_bars: validation_range.expected_bars,
+                    side_effects: "none",
+                    job_created: false,
+                })
+                .map_err(|error| error.to_string())
             }
             ResearchRequest::Status { job_id } => {
                 serde_json::to_value(self.jobs.get_async(job_id).await?).map_err(|e| e.to_string())
@@ -611,15 +642,6 @@ impl AnalyticsService {
     }
 }
 
-struct ReplayPublication<'a> {
-    grid: Option<Value>,
-    graph_oos: Option<Value>,
-    experiment: Option<&'a str>,
-    graph_signal: Option<&'a okx_research::graph_signal::GraphSignalSpec>,
-    economic_audit: Option<Value>,
-    producer: Option<&'a crate::producer::Producer>,
-}
-
 fn publish_replay(
     store: &ResearchArtifactStore,
     result: &replay::ReplayResult,
@@ -649,13 +671,23 @@ fn publish_replay(
         }
         curve_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
     }
-    let mut manifest = json!({"summary":result.summary,"dataset_hash":result.dataset_hash,"hash":result.hash,"code_version":result.code_version,"dataset_artifact":dataset,"experiment_artifact":experiment,"economic_audit":economic_audit,"producer":producer,"grid":grid,"trade_pages":trade_pages,"equity_curve_pages":curve_pages,"total_equity_points":result.equity.len(),"total_trades":result.trades.len()});
-    if let Some(oos) = graph_oos {
-        manifest["graph_oos"] = oos;
-    }
-    if let Some(signal) = graph_signal {
-        manifest["graph_signal"] = json!(signal);
-    }
+    let manifest = ReplayManifest {
+        summary: &result.summary,
+        dataset_hash: &result.dataset_hash,
+        hash: &result.hash,
+        code_version: &result.code_version,
+        dataset_artifact: dataset,
+        experiment_artifact: experiment,
+        economic_audit,
+        producer,
+        grid,
+        trade_pages,
+        equity_curve_pages: curve_pages,
+        total_equity_points: result.equity.len(),
+        total_trades: result.trades.len(),
+        graph_oos,
+        graph_signal,
+    };
     Ok(store
         .publish_evidence(&manifest)
         .map_err(|e| e.to_string())?
