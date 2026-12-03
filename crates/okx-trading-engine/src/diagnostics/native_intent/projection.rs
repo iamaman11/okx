@@ -3,7 +3,9 @@
 use okx_trade_execution::{
     CentralReceipt, EntryAdmissionEvidence, EntryQuoteEvidence, IntentState, ProtectionReceipt,
     SourceCursor, StoredIntent, UnsentSqlReceipt,
-    account_worker::{NativeBudgetDenial, NativeEntrySourceFailure, NativeIntentDiagnosticSnapshot},
+    account_worker::{
+        NativeBudgetDenial, NativeEntrySourceFailure, NativeIntentDiagnosticSnapshot,
+    },
 };
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -620,10 +622,7 @@ mod tests {
         assert_eq!(wire["recorded_incident"], "ENTRY_BUDGET_EXCEEDED");
         assert_eq!(wire["reservation_state"], serde_json::Value::Null);
         assert!(wire.get("reservation_state").is_some());
-        assert_eq!(
-            wire["intent"]["exchange_order_id"],
-            serde_json::Value::Null
-        );
+        assert_eq!(wire["intent"]["exchange_order_id"], serde_json::Value::Null);
         assert_eq!(
             wire["durable_receipt"],
             json!({"state": "NOT_FOUND_IN_ACCOUNT_SQL", "send_permission": "NOT_GRANTED"})
