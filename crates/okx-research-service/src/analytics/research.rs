@@ -1550,7 +1550,7 @@ impl AnalyticsService {
                             return Err("CANCELLED".into());
                         }
                         digest.update(chunk)?;
-                        chunks.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+                        chunks.push(ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0).map_err(|e| e.to_string())?);
                     }
                     let dataset_hash = digest.finish()?;
                     let volume_unit = if economic_basis.product() == "spot" {
@@ -1558,23 +1558,21 @@ impl AnalyticsService {
                     } else {
                         "contracts"
                     };
-                    let source_kind = if execution.costs.observed_funding {
-                        "closed_candles_with_observed_funding_projection"
-                    } else {
-                        pinned_dataset::SOURCE_KIND
-                    };
                     store
-                        .publish_evidence(&json!({
-                            "schema":"okx.research.dataset/398.2",
-                            "instrument":instruments[0],"timeframe_ms":ms,
-                            "start_ms":start,"end_ms":end,"chunks":chunks,
-                            "bar_count":bars.len(),"dataset_hash":dataset_hash,
-                            "bar_time_basis":"utc_open_ms","volume_unit":volume_unit,
-                            "source":{"venue":"okx","kind":source_kind,
-                                "version":pinned_dataset::SOURCE_VERSION,
-                                "availability":pinned_dataset::SOURCE_AVAILABILITY},
-                            "economic_basis":economic_basis,
-                        }))
+                        .publish_evidence(&pinned_dataset::DatasetManifest {
+                            schema: pinned_dataset::DATASET_SCHEMA.into(),
+                            instrument: instruments[0].clone(),
+                            timeframe_ms: ms,
+                            start_ms: start,
+                            end_ms: end,
+                            chunks,
+                            bar_count: bars.len(),
+                            dataset_hash,
+                            bar_time_basis: "utc_open_ms".into(),
+                            volume_unit: volume_unit.into(),
+                            source: pinned_dataset::DatasetSource::candles(execution.costs.observed_funding),
+                            economic_basis: economic_basis.clone(),
+                        })
                         .map_err(|e| e.to_string())?
                         .0
                 };

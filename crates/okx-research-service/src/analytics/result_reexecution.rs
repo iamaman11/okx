@@ -142,12 +142,21 @@ pub(super) fn verify(
     if manifest.dataset_artifact != inputs.dataset_artifact {
         return Err(mismatch());
     }
-    let dataset: Value = read_bounded_evidence(store, &inputs.dataset_artifact)?;
-    let chunks: Vec<ArtifactId> =
-        serde_json::from_value(dataset["chunks"].clone()).map_err(|_| mismatch())?;
+    let dataset: super::pinned_dataset::DatasetManifest =
+        read_bounded_evidence(store, &inputs.dataset_artifact)?;
+    if dataset.schema != super::pinned_dataset::DATASET_SCHEMA
+        || dataset.economic_basis != inputs.economic_basis.dataset_basis()
+        || dataset.bar_count != inputs.bar_count
+        || dataset.instrument != inputs.instrument
+        || dataset.timeframe_ms != inputs.timeframe_ms
+        || dataset.start_ms != inputs.requested_range.start_ms
+        || dataset.end_ms != inputs.requested_range.end_ms
+    {
+        return Err(mismatch());
+    }
     let bars: Vec<Bar> = recorded_pages(
         store,
-        &chunks,
+        &dataset.chunks,
         usize::try_from(count).map_err(|_| mismatch())?,
         4096,
     )?;

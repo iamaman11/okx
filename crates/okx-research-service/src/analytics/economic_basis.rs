@@ -357,6 +357,15 @@ impl EconomicBasis {
         }
     }
 
+    pub(super) fn dataset_basis(&self) -> Self {
+        let mut basis = self.clone();
+        if let Self::LinearSwap(linear) = &mut basis {
+            linear.reference_capture_artifact = None;
+            linear.funding_capture_artifact = None;
+        }
+        basis
+    }
+
     /// Dataset publication deliberately precedes capture-link binding.
     /// A replay experiment, unlike that dataset, must retain its source links.
     pub(super) fn validate_experiment(&self, instrument: &str) -> Result<(), String> {

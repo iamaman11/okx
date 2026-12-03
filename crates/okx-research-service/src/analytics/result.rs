@@ -715,7 +715,8 @@ pub(super) fn verify_export_manifest(
     {
         Some(reference) => {
             let id = reference.as_str().ok_or("EXPORT_MANIFEST_INVALID")?;
-            let inputs: Value = read_verified_result(store, id)?;
+            let experiment_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
+            let inputs: Value = read_bounded_evidence(store, &experiment_id)?;
             if inputs["schema"] != "okx.research.experiment-inputs/v1"
                 || inputs["dataset_artifact"].as_str().is_none()
                 || inputs["dataset_artifact"] != manifest["dataset_artifact"]
@@ -964,7 +965,8 @@ fn verify_experiment_dataset(
     let id = inputs["dataset_artifact"]
         .as_str()
         .ok_or("EXPERIMENT_PROVENANCE_MISMATCH")?;
-    let dataset: Value = read_verified_result(store, id)?;
+    let dataset_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
+    let dataset: Value = read_bounded_evidence(store, &dataset_id)?;
     if dataset["schema"] != "okx.research.dataset/398.1"
         && dataset["schema"] != pinned_dataset::DATASET_SCHEMA
     {
@@ -994,9 +996,34 @@ fn verify_experiment_dataset(
     if expected_funding.is_some_and(|rates| rates.len() != expected) {
         return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
     }
+    let refs = if dataset["schema"] == pinned_dataset::DATASET_SCHEMA {
+        let typed: pinned_dataset::DatasetManifest =
+            serde_json::from_value(dataset.clone()).map_err(|_| invalid())?;
+        let basis: super::economic_basis::EconomicBasis =
+            serde_json::from_value(inputs["economic_basis"].clone()).map_err(|_| invalid())?;
+        if typed.economic_basis != basis.dataset_basis()
+            || typed.bar_count != expected
+            || result["dataset_hash"].as_str() != Some(typed.dataset_hash.as_str())
+            || typed.bar_time_basis != "utc_open_ms"
+            || typed.volume_unit != if basis.product() == "spot" { "base_asset" } else { "contracts" }
+            || typed.source.venue != "okx"
+            || typed.source.version != pinned_dataset::SOURCE_VERSION
+            || typed.source.availability != pinned_dataset::SOURCE_AVAILABILITY
+            || !matches!(typed.source.kind.as_str(), pinned_dataset::SOURCE_KIND | "closed_candles_with_observed_funding_projection")
+        {
+            return Err(invalid());
+        }
+        typed.chunks
+    } else {
+        let chunks = dataset["chunks"].as_array().ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
+        chunks.iter().map(|value| {
+            let id = value.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
+            ArtifactId::try_from(id).map_err(|_| "DATASET_PAGE_ID_INVALID")
+        }).collect::<Result<Vec<_>, _>>()?
+    };
     let pages = pinned_dataset::read_dataset_pages(
         store,
-        &dataset,
+        &refs,
         expected,
         &pinned_dataset::PinnedExpected {
             instrument: inputs["instrument"].as_str().ok_or_else(invalid)?,
