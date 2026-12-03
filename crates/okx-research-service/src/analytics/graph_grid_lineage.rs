@@ -4,35 +4,34 @@
 //! This proves the *identity* of an experiment, not the historical publication
 //! of its source or the mathematical truth of persisted result aggregates.
 use super::{
-    contracts::{EvidenceRange, ExperimentInputs, GraphGridInputs, ReplayManifest},
+    contracts::{EvidenceRange, ExperimentInputs, GraphGridInputs, GraphGridManifest, ReplayManifest},
     pinned_dataset,
     result::{graph_grid_row, read_bounded_evidence},
 };
-use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry};
-use serde_json::{Value, json};
-
-const TRAIN_SELECTION: &str = "train_only_common_window_sharpe_v1";
+use okx_research::{ResearchArtifactStore, strategy_registry};
 
 /// A SHA-verified selected leaf with its complete immutable graph provenance.
-/// Returning the original values lets callers reuse this proof for Export,
-/// comparison and decision annotations without a second verification path.
-#[derive(Debug, Clone)]
+/// Retain the native verified replay and experiment for all consumers.
 pub(super) struct GraphGridVariantLineage {
-    pub leaf: Value,
+    pub leaf: ReplayManifest,
+    pub experiment: ExperimentInputs,
     pub leaf_id: String,
     pub variant_id: String,
     pub graph_hash: String,
 }
 
-fn mismatch() -> String {
-    "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH".into()
+impl std::fmt::Debug for GraphGridVariantLineage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("GraphGridVariantLineage")
+            .field("leaf_id", &self.leaf_id)
+            .field("variant_id", &self.variant_id)
+            .field("graph_hash", &self.graph_hash)
+            .finish_non_exhaustive()
+    }
 }
 
-fn require_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    value[field]
-        .as_str()
-        .filter(|text| !text.is_empty())
-        .ok_or_else(mismatch)
+fn mismatch() -> String {
+    "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH".into()
 }
 
 /// Verify exactly one declared grid variant. All reads are address-verified
@@ -41,24 +40,21 @@ fn require_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
 /// explicit bounded proof stages.
 pub(super) fn verify_graph_grid_variant_lineage(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &GraphGridManifest,
     index: usize,
 ) -> Result<GraphGridVariantLineage, String> {
     let row = graph_grid_row(store, root, index)?;
-    let grid_input_id = require_str(root, "experiment_artifact")?;
-    let grid_address = ArtifactId::try_from(grid_input_id).map_err(|_| mismatch())?;
-    let grid_input: GraphGridInputs =
-        read_bounded_evidence(store, &grid_address).map_err(|_| mismatch())?;
-    if root["schema"] != "okx.research.graph-grid/v2"
-        || grid_input.trading_authority
+    let grid_address = &root.experiment_artifact;
+    let grid_input: GraphGridInputs = read_bounded_evidence(store, grid_address).map_err(|_| mismatch())?;
+    if grid_input.trading_authority
         || grid_input.historical_publication_time_verified
-        || root["dataset_artifact"].as_str() != Some(grid_input.dataset_artifact.as_str())
-        || root["dataset_hash"].as_str() != Some(grid_input.dataset_hash.as_str())
+        || root.dataset_artifact != grid_input.dataset_artifact
+        || root.dataset_hash.as_str() != grid_input.dataset_hash
     {
         return Err(mismatch());
     }
     let variants = &grid_input.variants;
-    let count = root["total_rows"].as_u64().ok_or_else(mismatch)?;
+    let count = root.total_rows as u64;
     if variants.len() as u64 != count || variants.len() > 100 || index >= variants.len() {
         return Err(mismatch());
     }
@@ -74,9 +70,9 @@ pub(super) fn verify_graph_grid_variant_lineage(
             return Err(mismatch());
         }
     }
-    let source_id = require_str(root, "dataset_artifact")?;
-    let dataset_id = ArtifactId::try_from(source_id).map_err(|_| mismatch())?;
-    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, &dataset_id)?;
+    let dataset_id = &root.dataset_artifact;
+    let source_id = dataset_id.as_str();
+    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, dataset_id)?;
     let timeframe = grid_input.timeframe_ms;
     let start = grid_input.range.start_ms;
     let end = grid_input.range.end_ms;
@@ -88,7 +84,7 @@ pub(super) fn verify_graph_grid_variant_lineage(
         || bar_count == 0
         || bar_count > 1_000_000
         || dataset.schema != pinned_dataset::DATASET_SCHEMA
-        || root["dataset_hash"].as_str() != Some(dataset.dataset_hash.as_str())
+        || root.dataset_hash.as_str() != dataset.dataset_hash
         || grid_input.instrument != dataset.instrument
         || dataset.timeframe_ms != timeframe
         || dataset.start_ms != start
@@ -101,11 +97,10 @@ pub(super) fn verify_graph_grid_variant_lineage(
         .and_then(|value| value.checked_mul(count))
         .ok_or_else(mismatch)?;
     let materialized_bar_variants = bar_count.checked_mul(count).ok_or_else(mismatch)?;
-    if root["declared_graph_cells"] != json!(declared_cells)
+    if root.declared_graph_cells != declared_cells
         || declared_cells > okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS
         || materialized_bar_variants > okx_research::graph_grid::MAX_GRAPH_GRID_RESULT_BAR_VARIANTS
-        || root["summary"]["variants_completed"] != json!(count)
-        || root["summary"]["selection"] != TRAIN_SELECTION
+
     {
         return Err(mismatch());
     }
@@ -120,9 +115,9 @@ pub(super) fn verify_graph_grid_variant_lineage(
         return Err(mismatch());
     }
     let leaf_id = row.result_id.as_str().to_owned();
-    let leaf: Value = read_bounded_evidence(store, &row.result_id)?;
-    let typed_leaf: ReplayManifest =
-        serde_json::from_value(leaf.clone()).map_err(|_| mismatch())?;
+    let typed_leaf: ReplayManifest = read_bounded_evidence(store, &row.result_id).map_err(|error| {
+        if error == "ARTIFACT_CORRUPT" { mismatch() } else { error }
+    })?;
     let experiment_id = typed_leaf
         .experiment_artifact
         .as_ref()
@@ -191,12 +186,12 @@ pub(super) fn verify_graph_grid_variant_lineage(
         start_ms: holdout_start,
         end_ms: end,
     };
-    if typed.graph_grid_input.as_ref() != Some(&grid_address)
+    if typed.graph_grid_input.as_ref() != Some(grid_address)
         || typed.variant_id.as_deref() != Some(declared_variant.id.as_str())
         || typed.variant_graph_hash.as_deref() != Some(graph_hash.as_str())
         || graph_spec.graph != graph
         || graph_spec.execution != grid_input.execution
-        || typed.dataset_artifact != dataset_id
+        || &typed.dataset_artifact != dataset_id
         || !matches!(&typed.graph_input, Some(okx_research_protocol::analytics::GraphBacktestInput::PinnedDataset { artifact_id }) if artifact_id.as_str() == source_id)
         || typed.requested_range != range
         || typed.effective_range != range
@@ -205,7 +200,7 @@ pub(super) fn verify_graph_grid_variant_lineage(
         || typed.bar_count as u64 != bar_count
         || typed.economic_basis != dataset.economic_basis
         || typed_leaf.code_version != code_version
-        || typed_leaf.dataset_artifact != dataset_id
+        || &typed_leaf.dataset_artifact != dataset_id
         || typed_leaf.dataset_hash != dataset.dataset_hash
         || typed_leaf.graph_signal.as_ref() != Some(&graph)
         || oos.schema != "okx.research.graph-oos/v1"
@@ -224,7 +219,8 @@ pub(super) fn verify_graph_grid_variant_lineage(
         return Err(mismatch());
     }
     Ok(GraphGridVariantLineage {
-        leaf,
+        leaf: typed_leaf,
+        experiment: typed,
         leaf_id,
         variant_id: declared_variant.id.clone(),
         graph_hash,

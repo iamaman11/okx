@@ -5,21 +5,18 @@
 //! the separate export proof covers all OOS leaves. Neither verifier can
 //! establish historical venue publication time.
 use super::{
-    contracts::{GraphGridInputs, GraphGridTrainReport},
+    contracts::{GraphGridInputs, GraphGridManifest, GraphGridTrainReport},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     pinned_dataset,
     result::{graph_grid_row, read_bounded_evidence},
 };
 use okx_research::{
-    ArtifactId, ResearchArtifactStore,
+    ResearchArtifactStore,
     graph_grid::{preflight_graph_grid, select_graph_grid_train},
     strategy_registry::{self, Mechanics},
 };
-use serde_json::Value;
 use std::{cmp::Ordering, collections::BTreeSet};
 
-const GRID: &str = "okx.research.graph-grid/v2";
-const POLICY: &str = "train_only_common_window_sharpe_v1";
 // Match the bounded on-read replay policy in result_reexecution.rs. This
 // synchronous proof must never turn a cheap export into a second full grid
 // computation. An oversized but otherwise valid report remains readable with
@@ -45,67 +42,40 @@ fn mismatch() -> String {
     "GRAPH_GRID_TRAIN_SELECTION_MISMATCH".into()
 }
 
-fn refs_match(value: &Value, ids: &[ArtifactId]) -> bool {
-    value.as_array().is_some_and(|items| {
-        items.len() == ids.len()
-            && items
-                .iter()
-                .zip(ids)
-                .all(|(item, id)| item.as_str() == Some(id.as_str()))
-    })
-}
-
-fn required_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
-    value[name]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(mismatch)
-}
-
 /// Validate every reported identity, common horizon, rank, no-selection
 /// condition and selected leaf against the exact SHA-verified grid root.
 /// Returns the immutable report for decision and export callers.  The report
 /// deliberately contains no test/OOS metric usable by the selection rule.
 pub(super) fn verify_grid_train_selection(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &GraphGridManifest,
 ) -> Result<GraphGridTrainReport, String> {
-    if root["schema"] != GRID
-        || root["kind"] != "graph_grid"
-        || root["trading_authority"] != false
-        || root["summary"]["selection"] != POLICY
-    {
-        return Err(mismatch());
-    }
-    let artifact = required_str(root, "selection_artifact")?;
-    let address = ArtifactId::try_from(artifact).map_err(|_| mismatch())?;
+    root.validate().map_err(|_| mismatch())?;
     // The strict decoder rejects fields at every nesting level, including
     // attempts to smuggle a holdout metric into the train-only envelope.
-    let report: GraphGridTrainReport = read_bounded_evidence(store, &address).map_err(|error| {
+    let report: GraphGridTrainReport = read_bounded_evidence(store, &root.selection_artifact).map_err(|error| {
         if error == "ARTIFACT_CORRUPT" {
             mismatch()
         } else {
             error
         }
     })?;
-    if root["experiment_artifact"].as_str() != Some(report.grid_input_artifact.as_str())
-        || root["dataset_artifact"].as_str() != Some(report.dataset_artifact.as_str())
-        || root["dataset_hash"].as_str() != Some(report.dataset_hash.as_str())
-        || !refs_match(&root["row_pages"], &report.row_pages)
-        || !refs_match(&root["variant_artifacts"], &report.variant_artifacts)
-        || root["total_rows"].as_u64() != Some(report.total_rows as u64)
-        || root["declared_graph_cells"].as_u64() != Some(report.declared_graph_cells)
+    if root.experiment_artifact != report.grid_input_artifact
+        || root.dataset_artifact != report.dataset_artifact
+        || root.dataset_hash != report.dataset_hash
+        || root.row_pages != report.row_pages
+        || root.variant_artifacts != report.variant_artifacts
+        || root.total_rows != report.total_rows
+        || root.declared_graph_cells != report.declared_graph_cells
         || !report.no_holdout_inputs_used
         || report.semantic_reexecution_verified
         || report.trading_authority
     {
         return Err(mismatch());
     }
-    let input_id =
-        ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
-    let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
-    if root["dataset_artifact"].as_str() != Some(input.dataset_artifact.as_str())
-        || root["dataset_hash"].as_str() != Some(input.dataset_hash.as_str())
+    let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
+    if root.dataset_artifact != input.dataset_artifact
+        || root.dataset_hash.as_str() != input.dataset_hash
         || input.trading_authority
         || input.historical_publication_time_verified
     {
@@ -233,16 +203,16 @@ pub(super) fn verify_grid_train_selection(
             return Err(mismatch());
         }
     }
-    let root_selected = &root["summary"]["selected_variant_id"];
+    let root_selected = &root.summary.selected_variant_id;
     if let Some(first_eligible) = candidates.iter().find(|candidate| candidate.eligible) {
         if report.selected.as_ref() != Some(&first_eligible.identity())
             || report.no_selection_reason.is_some()
-            || root_selected.as_str() != Some(first_eligible.variant_id.as_str())
+            || root_selected.as_deref() != Some(first_eligible.variant_id.as_str())
         {
             return Err(mismatch());
         }
     } else if report.selected.is_some()
-        || !root_selected.is_null()
+        || root_selected.is_some()
         || report.no_selection_reason.as_deref()
             != Some(if enough {
                 "NO_ELIGIBLE_EXECUTED_TRADES"
@@ -266,14 +236,12 @@ pub(super) fn verify_grid_train_selection(
 /// OOS leaf replays. The caller must display that distinction explicitly.
 pub(super) fn verify_grid_train_selection_semantics(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &GraphGridManifest,
 ) -> Result<TrainSelectionSemanticProof, String> {
     // Structural verification is mandatory even when the source is too large
     // to replay. It proves the identity and strict shape of every score row.
     let report = verify_grid_train_selection(store, root)?;
-    let input_id =
-        ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
-    let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
+    let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact).map_err(|_| mismatch())?;
     let start_ms = input.range.start_ms;
     let end_ms = input.range.end_ms;
     let timeframe_ms = input.timeframe_ms;
@@ -321,7 +289,7 @@ pub(super) fn verify_grid_train_selection_semantics(
     for index in 0..admission.candidates().len() {
         let lineage =
             verify_graph_grid_variant_lineage(store, root, index).map_err(|_| mismatch())?;
-        if lineage.leaf["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION {
+        if lineage.leaf.code_version != strategy_registry::CAUSAL_REPLAY_VERSION {
             return Ok(TrainSelectionSemanticProof::NotPerformed(
                 "TRAIN_SELECTION_REPLAY_CODE_VERSION_UNSUPPORTED",
             ));
@@ -329,7 +297,7 @@ pub(super) fn verify_grid_train_selection_semantics(
     }
     let pinned = pinned_dataset::load_pinned_dataset(
         store,
-        required_str(root, "dataset_artifact")?,
+        root.dataset_artifact.as_str(),
         &pinned_dataset::PinnedExpected {
             instrument,
             timeframe_ms,
@@ -338,7 +306,7 @@ pub(super) fn verify_grid_train_selection_semantics(
         },
     )
     .map_err(|_| mismatch())?;
-    if pinned.metadata.dataset_hash != root["dataset_hash"]
+    if pinned.metadata.dataset_hash != root.dataset_hash.as_str()
         || pinned.metadata.bar_count as u64 != bars
     {
         return Err(mismatch());

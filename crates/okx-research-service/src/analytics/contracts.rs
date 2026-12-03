@@ -529,6 +529,29 @@ pub(super) struct GraphGridManifest {
     pub(super) trading_authority: bool,
 }
 
+pub(super) const GRAPH_GRID_PAGE_CAPACITY: usize = 8;
+pub(super) const GRAPH_GRID_MAX_VARIANTS: usize = 100;
+
+impl GraphGridManifest {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.trading_authority
+            || self.total_rows == 0
+            || self.total_rows > GRAPH_GRID_MAX_VARIANTS
+            || self.variant_artifacts.len() != self.total_rows
+            || self.row_pages.len() != self.total_rows.div_ceil(GRAPH_GRID_PAGE_CAPACITY)
+            || self.summary.variants_completed != self.total_rows
+            || self.summary.historical_publication_time_verified
+            || self.summary.train_oos != "fixed_70_30"
+            || self.summary.selection_warning != "exploratory_multiple_comparisons_not_statistical_significance"
+            || self.declared_graph_cells == 0
+            || self.declared_graph_cells > okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_CELLS
+        {
+            return Err("GRAPH_GRID_MANIFEST_INVALID".into());
+        }
+        Ok(())
+    }
+}
+
 // New evidence is published directly from its single typed contract.
 // The store hashes the serialized bytes; no legacy JSON reconstruction.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]

@@ -5,18 +5,17 @@
 //! including its native replay, trade/equity pages and economic cashflow audit.
 //! It does not introduce another replay implementation or change any artifact.
 use super::{
-    contracts::GraphGridInputs,
+    contracts::{GraphGridInputs, GraphGridManifest},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::TrainSelectionSemanticProof,
-    result::{read_bounded_evidence, verify_export_integrity},
+    result::{read_bounded_evidence, verify_replay_with_input},
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
-    ArtifactId, ResearchArtifactStore,
+    ResearchArtifactStore,
     graph_grid::{GraphGridAdmission, preflight_graph_grid},
     strategy_registry,
 };
-use serde_json::Value;
 
 const MAX_BARS: u64 = 8_192;
 const MAX_WORK_UNITS: u64 = 65_536;
@@ -55,15 +54,11 @@ fn proof_work(admission: &GraphGridAdmission, bars: u64) -> Option<u64> {
 /// Budget and version admission precede *all* source-page reads in this stage.
 pub(super) fn verify_grid_semantics(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &GraphGridManifest,
     train_proof: TrainSelectionSemanticProof,
 ) -> Result<GridSemanticProof, String> {
-    if root["schema"] != "okx.research.graph-grid/v2" {
-        return Ok(GridSemanticProof::NotPerformed("GRAPH_GRID_V2_REQUIRED"));
-    }
-    let grid_input_id = root["experiment_artifact"].as_str().ok_or_else(mismatch)?;
-    let input_id = ArtifactId::try_from(grid_input_id).map_err(|_| mismatch())?;
-    let input: GraphGridInputs = read_bounded_evidence(store, &input_id)?;
+    root.validate().map_err(|_| mismatch())?;
+    let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact)?;
     let start = input.range.start_ms;
     let end = input.range.end_ms;
     let step = input.timeframe_ms;
@@ -79,8 +74,8 @@ pub(super) fn verify_grid_semantics(
     let variants = &input.variants;
     let admission =
         preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
-    if root["total_rows"].as_u64() != Some(variants.len() as u64)
-        || root["declared_graph_cells"].as_u64() != Some(admission.declared_cells())
+    if root.total_rows != variants.len()
+        || root.declared_graph_cells != admission.declared_cells()
     {
         return Err(mismatch());
     }
@@ -100,32 +95,26 @@ pub(super) fn verify_grid_semantics(
     let mut leaves = Vec::with_capacity(variants.len());
     for index in 0..variants.len() {
         let lineage = verify_graph_grid_variant_lineage(store, root, index)?;
-        let experiment_id = lineage.leaf["experiment_artifact"]
-            .as_str()
-            .ok_or_else(mismatch)?;
-        let experiment_id = ArtifactId::try_from(experiment_id).map_err(|_| mismatch())?;
-        let experiment: super::contracts::ExperimentInputs =
-            read_bounded_evidence(store, &experiment_id)?;
-        if lineage.leaf["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
-            || experiment.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
+        if lineage.leaf.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
+            || lineage.experiment.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
         {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_REPLAY_CODE_VERSION_UNSUPPORTED",
             ));
         }
-        leaves.push(lineage.leaf);
+        leaves.push(lineage);
     }
     if !matches!(train_proof, TrainSelectionSemanticProof::Verified) {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_TRAIN_SELECTION_REEXECUTION_NOT_PERFORMED",
         ));
     }
-    for leaf in &leaves {
+    for lineage in &leaves {
         // This established verifier checks complete source pages, both OOS
         // segments, all recorded trades/equity and exact economic cashflows.
         // A SHA-valid but semantically forged leaf is an error, never a
         // successful proof or a budget-related NotPerformed.
-        let proof = verify_export_integrity(store, leaf).map_err(|_| mismatch())?;
+        let proof = verify_replay_with_input(store, &lineage.leaf, Some(&lineage.experiment)).map_err(|_| mismatch())?;
         if !proof.semantic_reexecution_verified {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_REEXECUTION_UNAVAILABLE",

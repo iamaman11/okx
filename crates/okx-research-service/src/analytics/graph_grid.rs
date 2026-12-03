@@ -269,7 +269,7 @@ impl AnalyticsService {
                     leaf_ids.push(leaf);
                 }
                 let row_pages = rows
-                    .chunks(8)
+                    .chunks(GRAPH_GRID_PAGE_CAPACITY)
                     .map(|chunk| {
                         store
                             .publish_evidence(&chunk)
@@ -389,6 +389,7 @@ impl AnalyticsService {
                     },
                     trading_authority: false,
                 };
+                manifest.validate()?;
                 store
                     .publish_evidence(&manifest)
                     .map(|pair| pair.0)

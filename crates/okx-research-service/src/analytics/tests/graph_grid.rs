@@ -582,9 +582,29 @@ async fn forged_valid_sha_page_with_swapped_variant_reference_fails_closed() {
     let mut forged_root = original;
     forged_root["row_pages"][0] = json!(changed_page);
     assert_eq!(
-        super::result::graph_grid_row(&service.artifacts, &forged_root, 0).unwrap_err(),
+        super::result::graph_grid_row(&service.artifacts, &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(), 0).unwrap_err(),
         "GRAPH_GRID_ROW_REFERENCE_MISMATCH"
     );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
+async fn graph_grid_root_rejects_foreign_schema_and_claims_before_projection() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    for (field, value) in [
+        ("foreign_field", json!(1)),
+        ("schema", json!("okx.research.graph-grid/v1")),
+        ("trading_authority", json!(true)),
+        ("total_rows", json!(99)),
+    ] {
+        let mut forged = original.clone();
+        forged[field] = value;
+        let id = service.artifacts.publish_evidence(&forged).unwrap().0;
+        assert_eq!(super::result::read_result_document(&service.artifacts, &id).err().unwrap(), "GRAPH_GRID_MANIFEST_INVALID");
+    }
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(root, service).await;
 }
@@ -613,7 +633,7 @@ async fn graph_grid_row_rejects_unknown_fields_and_false_semantic_claim() {
         let mut manifest = original.clone();
         manifest["row_pages"][0] = json!(page);
         assert_eq!(
-            super::result::graph_grid_row(&service.artifacts, &manifest, 0).unwrap_err(),
+            super::result::graph_grid_row(&service.artifacts, &serde_json::from_value::<super::contracts::GraphGridManifest>(manifest.clone()).unwrap(), 0).unwrap_err(),
             reason
         );
     }
@@ -637,7 +657,7 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
             0,
         )
         .unwrap_err(),
@@ -664,7 +684,7 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
             0,
         )
         .unwrap_err(),
@@ -697,7 +717,7 @@ async fn grid_recipe_rejects_unknown_fields_and_unsupported_schema() {
         assert_eq!(
             super::graph_grid_lineage::verify_graph_grid_variant_lineage(
                 &service.artifacts,
-                &changed_root,
+                &serde_json::from_value::<super::contracts::GraphGridManifest>(changed_root.clone()).unwrap(),
                 0,
             )
             .unwrap_err(),
@@ -715,7 +735,7 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
     let valid = super::graph_grid_lineage::verify_graph_grid_variant_lineage(
         &service.artifacts,
-        &original,
+        &serde_json::from_value::<super::contracts::GraphGridManifest>(original.clone()).unwrap(),
         0,
     )
     .unwrap();
@@ -723,7 +743,7 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
         .artifacts
         .read_evidence_json(original["row_pages"][0].as_str().unwrap())
         .unwrap();
-    let mut leaf = valid.leaf;
+    let mut leaf = serde_json::to_value(valid.leaf).unwrap();
     let mut experiment: Value = service
         .artifacts
         .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
@@ -760,7 +780,7 @@ async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     assert_eq!(
         super::graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
-            &forged_root,
+            &serde_json::from_value::<super::contracts::GraphGridManifest>(forged_root.clone()).unwrap(),
             0,
         )
         .unwrap_err(),

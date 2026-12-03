@@ -5,11 +5,10 @@
 //! not rerun a strategy or make a trading or statistical-significance claim.
 
 use super::{
-    contracts::{GraphGridInputs, GraphGridRow, GraphGridTrainReport},
+    contracts::{GraphGridManifest, GraphGridRow, GraphGridTrainReport},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
-    result::read_bounded_evidence,
 };
-use okx_research::{ArtifactId, ResearchArtifactStore, graph_grid::describe_graph_grid_oos};
+use okx_research::{ResearchArtifactStore, graph_grid::describe_graph_grid_oos};
 use serde_json::Value;
 
 fn mismatch() -> String {
@@ -22,14 +21,11 @@ fn mismatch() -> String {
 /// loaded, and no new artifact or Research job is published.
 pub(super) fn describe_grid_row(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &GraphGridManifest,
     index: usize,
     row: &GraphGridRow,
     verified_selection: &GraphGridTrainReport,
 ) -> Result<Value, String> {
-    if root["schema"] != "okx.research.graph-grid/v2" {
-        return Err(mismatch());
-    }
     let lineage = verify_graph_grid_variant_lineage(store, root, index).map_err(|_| mismatch())?;
     if row.variant_id != lineage.variant_id
         || row.graph_hash.as_str() != lineage.graph_hash
@@ -54,7 +50,7 @@ pub(super) fn describe_grid_row(
     let holdout = &row.holdout.summary;
     // The verified lineage is independently read; compare the exact summary
     // with the row supplied by the page owner before displaying diagnostics.
-    if lineage.leaf["summary"] != serde_json::to_value(holdout).map_err(|_| mismatch())? {
+    if &lineage.leaf.summary != holdout {
         return Err(mismatch());
     }
 
@@ -67,11 +63,7 @@ pub(super) fn describe_grid_row(
 
     // Lineage has already checked that this row's holdout window matches the
     // leaf's original typed experiment and its fixed 70/30 OOS policy.
-    let experiment_id = root["experiment_artifact"].as_str().ok_or_else(mismatch)?;
-    let experiment_id = ArtifactId::try_from(experiment_id).map_err(|_| mismatch())?;
-    let input: GraphGridInputs =
-        read_bounded_evidence(store, &experiment_id).map_err(|_| mismatch())?;
-    let timeframe_ms = input.timeframe_ms;
+    let timeframe_ms = lineage.experiment.timeframe_ms;
     if timeframe_ms == 0 {
         return Err(mismatch());
     }

@@ -4,7 +4,7 @@ use super::{
     AnalyticsService,
     contracts::{
         BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
-        ReplayManifest,
+        ReplayManifest, GraphGridManifest, GRAPH_GRID_PAGE_CAPACITY,
     },
     cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
@@ -973,6 +973,7 @@ impl ResultKind {
 pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
+    GraphGrid(Box<GraphGridManifest>),
     Link {
         kind: ResultKind,
         target: ArtifactId,
@@ -988,6 +989,7 @@ impl ResultBody {
         match self {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
+            Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::Link { kind, .. } | Self::Specialized { kind, .. } => *kind,
         }
     }
@@ -1014,6 +1016,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
             batch.validate()?;
             Ok(ResultBody::Batch(Box::new(batch)))
+        }
+        ResultKind::GraphGrid => {
+            let grid: GraphGridManifest = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
+            grid.validate()?;
+            Ok(ResultBody::GraphGrid(Box::new(grid)))
         }
         ResultKind::Wrapper | ResultKind::Market => {
             let target = header
@@ -1060,7 +1068,7 @@ fn read_result_root(
     Ok((target.as_str().to_owned(), leaf))
 }
 
-fn read_batch_leaf(
+pub(super) fn read_batch_leaf(
     store: &ResearchArtifactStore,
     batch: &BatchManifest,
     index: u64,
@@ -1122,65 +1130,33 @@ impl PreparedResult {
 // historical replay pages (capacity fifty), its offset and manifest shape
 // require a dedicated paginator. No grid result can fall through into the
 // ordinary trade-page or one-shot batch-summary presentation.
-const GRAPH_GRID_PAGE_CAPACITY: usize = 8;
-const GRAPH_GRID_MAX_VARIANTS: usize = 100;
 const GRAPH_GRID_MAX_RESPONSE_BYTES: usize = 10_240;
 
-fn graph_grid_layout(manifest: &Value) -> Result<(&[Value], &[Value], usize), String> {
-    if !matches!(
-        manifest["schema"].as_str(),
-        Some("okx.research.graph-grid/v1" | "okx.research.graph-grid/v2")
-    ) || manifest["kind"] != "graph_grid"
-        || manifest["trading_authority"] != false
-    {
-        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
-    }
-    let total = manifest["total_rows"]
-        .as_u64()
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let pages = manifest["row_pages"]
-        .as_array()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let variants = manifest["variant_artifacts"]
-        .as_array()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    if total == 0
-        || total > GRAPH_GRID_MAX_VARIANTS
-        || variants.len() != total
-        || pages.len() != total.div_ceil(GRAPH_GRID_PAGE_CAPACITY)
-        || pages.iter().any(|page| page.as_str().is_none())
-        || variants.iter().any(|variant| variant.as_str().is_none())
-        || manifest["dataset_artifact"].as_str().is_none()
-        || manifest["experiment_artifact"].as_str().is_none()
-        || manifest["dataset_hash"].as_str().is_none()
-        || (manifest["schema"] == "okx.research.graph-grid/v2"
-            && manifest["selection_artifact"].as_str().is_none())
-        || (manifest["schema"] == "okx.research.graph-grid/v1"
-            && !manifest["selection_artifact"].is_null())
-    {
-        return Err("GRAPH_GRID_MANIFEST_INVALID".into());
-    }
-    Ok((pages, variants, total))
+/// A derived Research operation may read only a native Grid v2 manifest.
+/// Never accept an arbitrary specialist result or a wrapper as a grid.
+pub(super) fn read_graph_grid_manifest(
+    store: &ResearchArtifactStore,
+    artifact: &str,
+) -> Result<GraphGridManifest, String> {
+    let id = ArtifactId::try_from(artifact).map_err(artifact_read_error)?;
+    let manifest: GraphGridManifest = read_bounded_evidence(store, &id)?;
+    manifest.validate()?;
+    Ok(manifest)
 }
 
 pub(super) fn graph_grid_row(
     store: &ResearchArtifactStore,
-    manifest: &Value,
+    manifest: &GraphGridManifest,
     index: usize,
 ) -> Result<super::contracts::GraphGridRow, String> {
-    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
+    manifest.validate()?;
+    let total = manifest.total_rows;
     if index >= total {
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
     let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
-    let id = ArtifactId::try_from(
-        pages[page_index]
-            .as_str()
-            .ok_or("GRAPH_GRID_MANIFEST_INVALID")?,
-    )
-    .map_err(artifact_read_error)?;
-    let rows: Vec<super::contracts::GraphGridRow> = read_bounded_evidence(store, &id)?;
+    let rows: Vec<super::contracts::GraphGridRow> =
+        read_bounded_evidence(store, &manifest.row_pages[page_index])?;
     let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
     if rows.len() != expected {
         return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
@@ -1188,9 +1164,8 @@ pub(super) fn graph_grid_row(
     // Validate all rows in the selected page, not just the requested offset.
     for (within, row) in rows.iter().enumerate() {
         row.validate()?;
-        if artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within].as_str()
-            != Some(row.result_id.as_str())
-            || manifest["dataset_hash"].as_str() != Some(row.dataset_hash.as_str())
+        if manifest.variant_artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within] != row.result_id
+            || manifest.dataset_hash != row.dataset_hash
         {
             return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
         }
@@ -1216,13 +1191,14 @@ fn graph_grid_page(
     job_id: &str,
     root: &str,
     expires_at_ms: Option<u64>,
-    manifest: &Value,
+    manifest: &GraphGridManifest,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
-    let (pages, artifacts, total) = graph_grid_layout(manifest)?;
+    manifest.validate()?;
+    let total = manifest.total_rows;
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
@@ -1233,17 +1209,8 @@ fn graph_grid_page(
         for index in 0..total {
             graph_grid_lineage::verify_graph_grid_variant_lineage(store, manifest, index)?;
         }
-        let selection_verified = manifest["schema"] == "okx.research.graph-grid/v2";
-        let train_selection_semantic_reexecution = if selection_verified {
-            // A bounded, fresh replay of the *common train window*, separate
-            // from the fast structural proof required by Decision/v3.
-            // Descriptive holdout ledgers are NOT semantically reexecuted.
-            super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?
-        } else {
-            super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(
-                "TRAIN_SELECTION_REEXECUTION_NOT_APPLICABLE",
-            )
-        };
+        let train_selection_semantic_reexecution =
+            super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?;
         let (train_selection_semantic_reexecution_verified, train_selection_reason) =
             match train_selection_semantic_reexecution {
                 super::graph_grid_selection::TrainSelectionSemanticProof::Verified => {
@@ -1270,17 +1237,17 @@ fn graph_grid_page(
         let exported = json!({
             "view":"export","schema":"okx.research.graph-grid-export/v1",
             "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
-            "dataset_hash":manifest["dataset_hash"],
-            "dataset_artifact":manifest["dataset_artifact"],
-            "experiment_artifact":manifest["experiment_artifact"],
-            "selection_artifact":manifest["selection_artifact"],
+            "dataset_hash":manifest.dataset_hash,
+            "dataset_artifact":manifest.dataset_artifact,
+            "experiment_artifact":manifest.experiment_artifact,
+            "selection_artifact":manifest.selection_artifact,
             "total_rows":total,
             "integrity":{
                 "quality":"partial","checksums_verified":true,
                 "row_references_verified":true,
                 "referenced_replay_roots_verified":true,
                 "variant_lineage_verified":true,
-                "train_selection_lineage_verified":selection_verified,
+                "train_selection_lineage_verified":true,
                 "source_manifest_verified":true,
                 "train_selection_semantic_reexecution_verified":train_selection_semantic_reexecution_verified,
                 "train_selection_semantic_reexecution_reason_code":train_selection_reason,
@@ -1290,9 +1257,9 @@ fn graph_grid_page(
                 "semantic_reexecution_variants_verified":grid_variants_reexecuted,
                 "reason_code":grid_reexecution_reason,
                 "historical_publication_verified":false,
-                "page_refs_sha256":okx_research::canonical_sha256(&pages)
+                "page_refs_sha256":okx_research::canonical_sha256(&manifest.row_pages)
                     .map_err(|e|e.to_string())?,
-                "variant_refs_sha256":okx_research::canonical_sha256(&artifacts)
+                "variant_refs_sha256":okx_research::canonical_sha256(&manifest.variant_artifacts)
                     .map_err(|e|e.to_string())?
             },
             "read_data_via":["summary","variants"],
@@ -1313,9 +1280,7 @@ fn graph_grid_page(
     // Verify the common train ranking once per page (not once per row), so a
     // 100-candidate grid remains bounded and the source-free view has O(N)
     // immutable metadata reads per request rather than O(N^2).
-    let selection_report = if matches!(view, ResearchResultView::Variants)
-        && manifest["schema"] == "okx.research.graph-grid/v2"
-    {
+    let selection_report = if matches!(view, ResearchResultView::Variants) {
         Some(super::graph_grid_selection::verify_grid_train_selection(
             store, manifest,
         )?)
@@ -1325,7 +1290,7 @@ fn graph_grid_page(
     // A page contains at most eight rows; overlong rows shrink the response
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
-    for index in offset..(offset + usize::from(limit).min(8)).min(total) {
+    for index in offset..(offset + usize::from(limit).min(GRAPH_GRID_PAGE_CAPACITY)).min(total) {
         let row = graph_grid_row(store, manifest, index)?;
         // A descriptive comparison of already recorded, SHA-bound scores.
         // The common train score is from the train-only selection report, not
@@ -1346,10 +1311,10 @@ fn graph_grid_page(
     }
     let metadata = json!({
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
-        "summary":manifest["summary"],"dataset_hash":manifest["dataset_hash"],
-        "experiment_artifact":manifest["experiment_artifact"],
-        "selection":manifest["summary"]["selection"],
-        "selection_artifact":manifest["selection_artifact"],
+        "summary":manifest.summary,"dataset_hash":manifest.dataset_hash,
+        "experiment_artifact":manifest.experiment_artifact,
+        "selection":manifest.summary.selection,
+        "selection_artifact":manifest.selection_artifact,
         "semantic_reexecution_verified":false,"trading_authority":false
     });
     while rows.len() > 1
@@ -1475,6 +1440,23 @@ fn replay_page_proof<T: DeserializeOwned>(
 /// The catalog, not the result producer, says whether an authored recipe is
 /// mandatory. A new valid SHA alone cannot silently downgrade a named job
 /// into a legacy flat experiment or substitute an equivalent named recipe.
+pub(super) fn require_grid_lineage(
+    store: &ResearchArtifactStore,
+    job: &jobs::Job,
+    root: &GraphGridManifest,
+) -> Result<(), String> {
+    let Some(lineage) = &job.named_lineage else {
+        return Ok(());
+    };
+    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+    if lineage.kind != jobs::NamedHistoricalKind::GraphGrid {
+        return Err(missing());
+    }
+    let input: super::contracts::GraphGridInputs =
+        read_bounded_evidence(store, &root.experiment_artifact)?;
+    lineage.verify(input.named_grid_recipe.as_ref().ok_or_else(missing)?)
+}
+
 pub(super) fn require_named_lineage(
     store: &ResearchArtifactStore,
     job: &jobs::Job,
@@ -2255,6 +2237,22 @@ impl AnalyticsService {
                     view,
                 );
             }
+            ResultBody::GraphGrid(grid) => {
+                require_grid_lineage(&self.artifacts, &j, grid)?;
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_page(
+                    &self.artifacts, &job_id, &artifact, j.expires_at_ms,
+                    grid, signed.as_ref(), limit, view, &signing_key,
+                );
+            }
             ResultBody::Specialized { .. } => {}
             ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
         }
@@ -2271,8 +2269,7 @@ impl AnalyticsService {
         }
         if matches!(
             kind,
-            ResultKind::GraphGrid
-                | ResultKind::GraphGridCostStress
+            ResultKind::GraphGridCostStress
                 | ResultKind::GraphGridOosCostStress
                 | ResultKind::GraphGridOosTemporalAttribution
                 | ResultKind::GraphGridOosMultiPeriodRobustness
@@ -2295,19 +2292,6 @@ impl AnalyticsService {
         match kind {
             ResultKind::PinnedDataset => {
                 return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-            }
-            ResultKind::GraphGrid => {
-                return graph_grid_page(
-                    &self.artifacts,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
             }
             ResultKind::GraphGridCostStress => {
                 return graph_grid_cost_stress::project(
@@ -2510,7 +2494,7 @@ impl AnalyticsService {
                 );
             }
             ResultKind::MarketPages => {}
-            ResultKind::Replay | ResultKind::Batch | ResultKind::Wrapper | ResultKind::Market => {
+            ResultKind::Replay | ResultKind::Batch | ResultKind::GraphGrid | ResultKind::Wrapper | ResultKind::Market => {
                 return Err("RESULT_MANIFEST_INVALID".into());
             }
         }

@@ -2,12 +2,12 @@
 //! result artifacts and their scientific evidence are never changed.
 use super::{
     AnalyticsService,
-    contracts::{ExperimentInputs, GraphGridInputs},
+    contracts::{ExperimentInputs, GraphGridInputs, GraphGridManifest},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::verify_grid_train_selection,
     jobs, pinned_dataset,
     result::{
-        ResultBody, ResultKind, read_bounded_evidence, read_result_document,
+        ResultBody, read_bounded_evidence, read_result_document,
         require_replay_input_lineage, verify_replay_with_input,
     },
 };
@@ -72,7 +72,7 @@ enum DecisionInputs {
 struct DecisionEvidence {
     experiment: ArtifactId,
     inputs: DecisionInputs,
-    graph_grid: Option<Value>,
+    graph_grid: Option<Box<GraphGridManifest>>,
 }
 
 #[derive(Serialize)]
@@ -128,20 +128,17 @@ impl AnalyticsService {
                     // A GraphGrid decision selects one immutable candidate,
                     // but the SQL CAS always pins the owning ROOT job. No
                     // caller-supplied leaf may replace the root artifact.
-                    let variants = root["variant_artifacts"]
-                        .as_array()
-                        .ok_or("DECISION_GRAPH_GRID_INVALID")?;
+                    let variants = &root.variant_artifacts;
                     let index = variants
                         .iter()
-                        .position(|candidate| candidate.as_str() == Some(result_id.as_str()))
+                        .position(|candidate| candidate.as_str() == result_id.as_str())
                         .ok_or("DECISION_RESULT_MISMATCH")?;
                     let lineage = verify_graph_grid_variant_lineage(&self.artifacts, root, index)?;
                     if lineage.leaf_id != result_id {
                         return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
                     }
                     if let Some(proof_id) = selection_artifact.as_deref() {
-                        if root["schema"] != "okx.research.graph-grid/v2"
-                            || root["selection_artifact"] != proof_id
+                        if root.selection_artifact.as_str() != proof_id
                         {
                             return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
                         }
@@ -340,26 +337,13 @@ impl AnalyticsService {
                     graph_grid: None,
                 })
             }
-            ResultBody::Specialized {
-                kind: ResultKind::GraphGrid,
-                value: manifest,
-            } => {
-                let experiment = ArtifactId::try_from(
-                    manifest["experiment_artifact"]
-                        .as_str()
-                        .ok_or("DECISION_PROVENANCE_UNAVAILABLE")?,
-                )
-                .map_err(|_| "DECISION_PROVENANCE_MISMATCH")?;
+            ResultBody::GraphGrid(manifest) => {
+                let experiment = manifest.experiment_artifact.clone();
                 let inputs: GraphGridInputs = read_bounded_evidence(&self.artifacts, &experiment)?;
-                if manifest["schema"] != "okx.research.graph-grid/v2"
-                    || manifest["trading_authority"] != false
-                    || inputs.trading_authority
+                if inputs.trading_authority
                     || inputs.historical_publication_time_verified
-                    || manifest["dataset_artifact"].as_str()
-                        != Some(inputs.dataset_artifact.as_str())
-                    || manifest["dataset_hash"].as_str() != Some(inputs.dataset_hash.as_str())
-                    || manifest["variant_artifacts"].as_array().is_none()
-                    || manifest["row_pages"].as_array().is_none()
+                    || manifest.dataset_artifact != inputs.dataset_artifact
+                    || manifest.dataset_hash.as_str() != inputs.dataset_hash
                 {
                     return Err("DECISION_PROVENANCE_MISMATCH".into());
                 }
@@ -427,12 +411,10 @@ impl AnalyticsService {
                     }
                 })
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
-            let variants = root["variant_artifacts"]
-                .as_array()
-                .ok_or("DECISION_GRAPH_GRID_INVALID")?;
+            let variants = &root.variant_artifacts;
             let index = variants
                 .iter()
-                .position(|candidate| candidate.as_str() == Some(selected.leaf_result.as_str()))
+                .position(|candidate| candidate.as_str() == selected.leaf_result.as_str())
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
             let lineage = verify_graph_grid_variant_lineage(&self.artifacts, root, index)?;
             let selection_valid = match (
@@ -441,8 +423,7 @@ impl AnalyticsService {
             ) {
                 (GraphVariantSelectionBasis::ManualPostOosAnnotation, None) => true,
                 (GraphVariantSelectionBasis::TrainOnlyDeterministicSelection, Some(proof_id)) => {
-                    if root["schema"] != "okx.research.graph-grid/v2"
-                        || root["selection_artifact"] != proof_id
+                    if root.selection_artifact.as_str() != proof_id
                     {
                         false
                     } else {
