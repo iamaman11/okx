@@ -1304,7 +1304,12 @@ fn c17_verified_export_reads_all_page_checksums_and_exact_rows() {
     let manifest = service
         .artifacts
         .publish_evidence(&fixture_paged_replay(
-            &service.artifacts, vec![page_a, page_b], 51, vec![equity], 2, None,
+            &service.artifacts,
+            vec![page_a, page_b],
+            51,
+            vec![equity],
+            2,
+            None,
         ))
         .unwrap()
         .0;
@@ -1515,7 +1520,12 @@ fn proof_replay_manifest(dataset: &str, hash: &str, experiment: Option<&str>) ->
 
 fn fixture_trade(time: u64) -> replay::Trade {
     replay::Trade {
-        time, side: 1, price: 100.0, quantity: 1.0, fee: 0.0, reason: "fixture".into(),
+        time,
+        side: 1,
+        price: 100.0,
+        quantity: 1.0,
+        fee: 0.0,
+        reason: "fixture".into(),
     }
 }
 
@@ -1530,10 +1540,16 @@ fn fixture_paged_replay(
     let (chunks, hash) = proof_bars(store, &[None, None, None]);
     let dataset = proof_dataset(store, &proof_spot_basis(), chunks, &hash, 3, false);
     let mut manifest = proof_replay_manifest(&dataset, "fixture-dataset", experiment);
-    manifest.trade_pages = pages.into_iter().map(|id| ArtifactId::try_from(id).unwrap()).collect();
+    manifest.trade_pages = pages
+        .into_iter()
+        .map(|id| ArtifactId::try_from(id).unwrap())
+        .collect();
     manifest.total_trades = total;
     manifest.summary.trades = total;
-    manifest.equity_curve_pages = equity.into_iter().map(|id| ArtifactId::try_from(id).unwrap()).collect();
+    manifest.equity_curve_pages = equity
+        .into_iter()
+        .map(|id| ArtifactId::try_from(id).unwrap())
+        .collect();
     manifest.total_equity_points = equity_total;
     manifest
 }
@@ -2012,7 +2028,12 @@ fn c17_retention_keeps_shared_pinned_result_and_expires_only_unpinned_job() {
     let manifest = service
         .artifacts
         .publish_evidence(&fixture_paged_replay(
-            &service.artifacts, vec![page.clone()], 1, vec![], 0, Some(&experiment),
+            &service.artifacts,
+            vec![page.clone()],
+            1,
+            vec![],
+            0,
+            Some(&experiment),
         ))
         .unwrap()
         .0;
@@ -2060,7 +2081,12 @@ fn c17_cursor_survives_catalog_restart_and_is_not_transferable() {
     let manifest = service
         .artifacts
         .publish_evidence(&fixture_paged_replay(
-            &service.artifacts, vec![page], 2, vec![], 0, None,
+            &service.artifacts,
+            vec![page],
+            2,
+            vec![],
+            0,
+            None,
         ))
         .unwrap()
         .0;
@@ -2148,7 +2174,12 @@ fn c17_empty_or_short_manifest_page_fails_without_unbounded_scan() {
     let manifest = service
         .artifacts
         .publish_evidence(&fixture_paged_replay(
-            &service.artifacts, vec![page_id], 2, vec![], 0, None,
+            &service.artifacts,
+            vec![page_id],
+            2,
+            vec![],
+            0,
+            None,
         ))
         .unwrap()
         .0;
@@ -2186,14 +2217,39 @@ fn c17_empty_or_short_manifest_page_fails_without_unbounded_scan() {
 #[test]
 fn native_replay_readback_rejects_non_trade_and_overfull_sha_pages() {
     let (root, service) = service();
-    let malformed = service.artifacts.publish_evidence(&vec![json!({"row":1})]).unwrap().0;
-    let overfull = service.artifacts.publish_evidence(&vec![fixture_trade(1), fixture_trade(2)]).unwrap().0;
-    for (index, page, reason) in [(0, malformed, "ARTIFACT_CORRUPT"), (1, overfull, "RESULT_PAGE_TRUNCATED")] {
+    let malformed = service
+        .artifacts
+        .publish_evidence(&vec![json!({"row":1})])
+        .unwrap()
+        .0;
+    let overfull = service
+        .artifacts
+        .publish_evidence(&vec![fixture_trade(1), fixture_trade(2)])
+        .unwrap()
+        .0;
+    for (index, page, reason) in [
+        (0, malformed, "ARTIFACT_CORRUPT"),
+        (1, overfull, "RESULT_PAGE_TRUNCATED"),
+    ] {
         let manifest = fixture_paged_replay(&service.artifacts, vec![page], 1, vec![], 0, None);
         let id = service.artifacts.publish_evidence(&manifest).unwrap().0;
-        let (job, _, _) = service.jobs.enqueue(format!("native-page-{index}"), format!("{:064x}", index + 10)).unwrap();
-        service.jobs.update(&job.id, jobs::State::Completed, Some(id), None).unwrap();
-        assert_eq!(service.result_page(job.id, None, 1, ResearchResultView::Trades).unwrap_err(), reason);
+        let (job, _, _) = service
+            .jobs
+            .enqueue(
+                format!("native-page-{index}"),
+                format!("{:064x}", index + 10),
+            )
+            .unwrap();
+        service
+            .jobs
+            .update(&job.id, jobs::State::Completed, Some(id), None)
+            .unwrap();
+        assert_eq!(
+            service
+                .result_page(job.id, None, 1, ResearchResultView::Trades)
+                .unwrap_err(),
+            reason
+        );
     }
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
