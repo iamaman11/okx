@@ -149,7 +149,7 @@ async fn risk_book_contract_native_changed_post_held_fee_releases_unsent_and_rep
         fixture.owner.installation_id(),
         &format!("intent:{}", held.intent_id),
     )
-    .await;
+    .await.unwrap();
     assert_eq!(explanation["reason_code"], "POST_ENTRY_FEE_OR_SPEC_CHANGED");
     assert_eq!(explanation["send_state"], "NOT_STARTED_IN_SQL");
     assert_eq!(explanation["reservation_state"], "RELEASED");
