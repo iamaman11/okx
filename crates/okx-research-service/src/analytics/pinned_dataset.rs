@@ -3,12 +3,12 @@
 //! The preflight scans and hashes existing pages with bounded memory before
 //! durable admission. After the resource lease, the same reader materializes
 //! bars for the existing replay kernel. Neither path has a venue/source port.
+use super::economic_basis::EconomicBasis;
 use okx_research::{
     ResearchArtifactStore,
     economics::SpotPair,
     strategy_registry::{Bar, ChunkedDataHash, Mechanics},
 };
-use super::economic_basis::EconomicBasis;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;

@@ -1,8 +1,8 @@
 //! Central operation contracts for Research validation and replay publication.
 //! Business data remains typed through the owner; no dependency on Engine.
+use super::economic_basis::EconomicBasis;
 use okx_research::{economic_audit::ReplayEconomicAudit, strategy_registry as replay};
 use okx_research_protocol::analytics::{GraphBacktestInput, RangeMode};
-use super::economic_basis::EconomicBasis;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,7 +368,9 @@ mod tests {
             }),
             variants: vec![parameters],
             selection_policy: None,
-            economic_basis: EconomicBasis::spot(okx_research::economics::SpotPair::from_instrument("BTC-USDT").unwrap()),
+            economic_basis: EconomicBasis::spot(
+                okx_research::economics::SpotPair::from_instrument("BTC-USDT").unwrap(),
+            ),
             result_role: ExperimentRole::CounterfactualResearchOnly,
             graph_input: None,
             graph_spec: None,

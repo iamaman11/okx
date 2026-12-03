@@ -1470,7 +1470,8 @@ impl AnalyticsService {
                 ))
                 .map_err(|e| e.to_string())?;
                 economic_basis.set_funding_alignment(FundingAlignment::from_allocation(
-                    &allocation, capture_hash.clone(),
+                    &allocation,
+                    capture_hash.clone(),
                 ))?;
                 funding_capture = Some(FundingCapture {
                     schema: FundingCaptureSchema::V1,

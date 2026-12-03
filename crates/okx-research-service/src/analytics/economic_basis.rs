@@ -1,6 +1,8 @@
 //! Research-owned immutable economic provenance. Reuse the existing money
 //! model; these contracts describe its inputs, not a second ledger.
-use okx_research::economics::{FundingBarAllocation, LinearContract, SpotPair, MAX_FUNDING_EVENT_GAP_MS};
+use okx_research::economics::{
+    FundingBarAllocation, LinearContract, MAX_FUNDING_EVENT_GAP_MS, SpotPair,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,7 +237,9 @@ impl FundingAlignment {
             && !self.publication_time_verified
             && !self.mark_price_verified
             && self.max_allowed_gap_ms == MAX_FUNDING_EVENT_GAP_MS
-            && self.attributed_events.checked_add(self.pre_window_events_ignored)
+            && self
+                .attributed_events
+                .checked_add(self.pre_window_events_ignored)
                 == Some(self.observed_events)
             && self.observed_zero_rate_events <= self.attributed_events
             && !self.normalized_source_capture_hash.is_empty()
@@ -258,7 +262,11 @@ impl EconomicBasis {
         })
     }
 
-    pub(super) fn linear(contract: LinearContract, capture: &ReferenceCapture, hash: String) -> Self {
+    pub(super) fn linear(
+        contract: LinearContract,
+        capture: &ReferenceCapture,
+        hash: String,
+    ) -> Self {
         Self::LinearSwap(Box::new(LinearBasis {
             instrument: contract.instrument,
             base_asset: contract.base_asset,
@@ -313,7 +321,10 @@ impl EconomicBasis {
         }
     }
 
-    pub(super) fn set_funding_alignment(&mut self, alignment: FundingAlignment) -> Result<(), String> {
+    pub(super) fn set_funding_alignment(
+        &mut self,
+        alignment: FundingAlignment,
+    ) -> Result<(), String> {
         match self {
             Self::LinearSwap(basis) => {
                 basis.funding_event_alignment = Some(alignment);
@@ -371,12 +382,25 @@ impl EconomicBasis {
                     && basis.quote_currency == contract.quote_currency
                     && basis.contract_value == contract.base_per_contract.to_string()
                     && !basis.reference_generation.is_empty()
-                    && basis.reference_acquired_at_ms.parse::<u64>().is_ok_and(|ms| ms > 0)
+                    && basis
+                        .reference_acquired_at_ms
+                        .parse::<u64>()
+                        .is_ok_and(|ms| ms > 0)
                     && !basis.reference_capture_hash.is_empty()
-                    && basis.reference_capture_artifact.as_ref().is_some_and(|id| !id.is_empty())
-                    && basis.funding_event_alignment.is_some() == basis.funding_capture_artifact.is_some()
-                    && basis.funding_event_alignment.as_ref().is_none_or(FundingAlignment::validate)
-                    && basis.funding_capture_artifact.as_ref().is_none_or(|id| !id.is_empty())
+                    && basis
+                        .reference_capture_artifact
+                        .as_ref()
+                        .is_some_and(|id| !id.is_empty())
+                    && basis.funding_event_alignment.is_some()
+                        == basis.funding_capture_artifact.is_some()
+                    && basis
+                        .funding_event_alignment
+                        .as_ref()
+                        .is_none_or(FundingAlignment::validate)
+                    && basis
+                        .funding_capture_artifact
+                        .as_ref()
+                        .is_none_or(|id| !id.is_empty())
                     && !basis.historical_rules_verified
                     && !basis.historical_fees_verified
             }
@@ -424,13 +448,19 @@ mod tests {
             capture.contract_value.as_deref(),
             capture.contract_value_currency.as_deref(),
             capture.settle_currency.as_deref(),
-        ).unwrap();
+        )
+        .unwrap();
         let mut basis = EconomicBasis::linear(contract, &capture, "reference-hash".into());
         assert!(basis.validate_experiment(&capture.instrument).is_err());
-        basis.bind_reference_capture("reference-artifact".into()).unwrap();
+        basis
+            .bind_reference_capture("reference-artifact".into())
+            .unwrap();
         basis.validate_experiment(&capture.instrument).unwrap();
         let value = serde_json::to_value(&basis).unwrap();
         assert_eq!(value["contract_value"], "0.01");
-        assert_eq!(serde_json::from_value::<EconomicBasis>(value).unwrap(), basis);
+        assert_eq!(
+            serde_json::from_value::<EconomicBasis>(value).unwrap(),
+            basis
+        );
     }
 }
