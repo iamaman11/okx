@@ -1797,6 +1797,17 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "request_fields":["idempotency_key","recipe"],
             "definition_snapshot":"immutable_sha256_exact_revisions",
             "source":"sha256_pinned_spot",
+            "dataset_reference":{
+                "capture_action":"pin_dataset",
+                "read_request":{"action":"result","view":"summary","limit":1},
+                "read_job_id_from":"status.data.id",
+                "dataset_manifest_from":"result.data.dataset_artifact",
+                "job_result_wrapper_from":"status.data.artifact",
+                "wrapper_is_dataset_manifest":false,
+                "recipe_fields":{"named_graph_backtest":"recipe.dataset_artifact_id",
+                    "named_graph_grid":"recipe.template.dataset_artifact_id",
+                    "named_portfolio_backtest":["recipe.primary.artifact_id","recipe.secondary.artifact_id"]}
+            },
             "data_mode":"counterfactual",
             "historical_publication_verified":false,
             "result_proof":"authored_recipe_and_existing_semantic_export",
@@ -1912,6 +1923,12 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "closed_candles_only":true,
             "max_bars":8192,
             "max_artifact_page_bars":4096,
+            "result_identity":{
+                "status_artifact":"job_result_wrapper",
+                "dataset_manifest":"result.data.dataset_artifact",
+                "read_request":{"action":"result","view":"summary","limit":1},
+                "wrapper_is_dataset_manifest":false
+            },
             "historical_publication_verified":false,
             "trading_authority":false,
         })
