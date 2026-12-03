@@ -5,9 +5,9 @@ extend Engine or authorize trading. Preserve previous acceptance registers.
 
 | Action | Code | Draft CI witnesses | Ready CI | Installed | Physical MCP |
 | --- | --- | --- | --- | --- | --- |
-| `research.named_graph_backtest` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
-| `research.named_graph_grid` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
-| `research.named_portfolio_backtest` | Y | S+F | PASS | PASS | Canary PASS; restart/cancel pending |
+| `research.named_graph_backtest` | Y | S+F | PASS | PASS | Scoped physical PASS |
+| `research.named_graph_grid` | Y | S+F | PASS | PASS | Scoped physical PASS |
+| `research.named_portfolio_backtest` | Y | S+F | PASS | PASS | Scoped physical PASS |
 
 Y = source contract. S+F = strict positive/negative schema fixtures and
 Worker routing fixtures passed on [draft run 46986878829](https://github.com/iamaman11/okx/actions/runs/46986878829),
@@ -42,7 +42,7 @@ Previously saved legacy jobs retain their existing contract.
 Bounded export can reexecute the existing numerical and economic kernels;
 a structural hash match is not a full replay or historical publication proof.
 
-## Remaining acceptance
+## Original acceptance criteria (scope of this wave)
 
 1. Exact candidate GitHub Ready CI, including native IPC/Edge and Worker
    contracts, architecture, dependency closure and owner-specific Windows gates.
@@ -62,4 +62,33 @@ a structural hash match is not a full replay or historical publication proof.
 - [CONTROL installation PASS](https://github.com/iamaman11/okx/issues/12#issuecomment-7374750190), Research SHA `7c6607e0ab05a492e1d18c2ec5883624b84d73353b26e5fb5395bdfd4518579d`. Running physical canaries and exact export evidence: [#537 comment](https://github.com/iamaman11/okx/issues/537#issuecomment-7375062477). All three completed, semantic reexecution verified; one grid candidate. Engine PID/SHA/WSS generation unchanged during canaries, not independent pre/post-install proof. No trade operations.
 - Discovery is already complete via `research(action=capabilities, section=overview)` (31 sections) and `section=named_historical` (three actions). No-section legacy manifest intentionally remains stable; do not extend it.
 - After `pin_dataset`, wait for completed status, then use `research(action=result, job_id=<id>, view=summary, limit=1)`. The source identifier is **data.dataset_artifact**, not **status.data.artifact**, which identifies the durable job-result wrapper. All three named actions correctly reject the wrapper as PINNED_DATASET_UNVERIFIED. Preserve this fail-closed behavior; do not silently resolve or substitute IDs.
-- Remaining acceptance: physical cancel under actual work, independent numeric oracle, version/restart and retained replay, CONTROL attestation and independent installation identity proof. Historical publication and significance remain unverified. Keep #537 open.
+- At this first observation, physical active cancellation, independent numerical oracle, upgrade/replay and CONTROL attestation remained open. The subsequent closeout below records their evidence.
+
+## Final scoped acceptance — 3 December 2026
+
+**MAIN / INSTALLED / PHYSICAL: PASS for the named historical wave.** The
+umbrella #537 remains open. This register does not grant trading authority or
+claim all Research T01–T15, historical availability, statistical significance,
+performance SLO, or production strategy profitability.
+
+| Criterion | Evidence |
+| --- | --- |
+| Exact Ready CI and independent release scope | [#767 Ready](https://github.com/iamaman11/okx/actions/runs/47079616750), [#769 Ready](https://github.com/iamaman11/okx/actions/runs/47085802540); Engine/Host and trade regression jobs skipped |
+| Accepted main and immutable release | [#769 main CI](https://github.com/iamaman11/okx/actions/runs/47087108275), main `42f582f7ab1587e915da1899779896abb0134412`, exact tree `7a85ab410c17e4d545ef52556364536d9ad775f6`, accepted artifact 15709405820 |
+| Research-only physical upgrade and independent Engine identity | [#12 receipt](https://github.com/iamaman11/okx/issues/12#issuecomment-7375463935), [independent process and image evidence, retained replay](https://github.com/iamaman11/okx/issues/537#issuecomment-7375509206) |
+| Three physical actions, immutable input, typed rejection and idempotency | [Physical canaries](https://github.com/iamaman11/okx/issues/537#issuecomment-7375062477), [live discovery and 60 variants](https://github.com/iamaman11/okx/issues/537#issuecomment-7375141407) |
+| Active cancellation | [100 variants / 4000 candles, 52 completed, 67%, no result](https://github.com/iamaman11/okx/issues/537#issuecomment-7375266289); terminal cancelled state preserved after upgrade |
+| Independent graph oracle | [SMA2/SMA3, independent decimal replay](https://github.com/iamaman11/okx/issues/537#issuecomment-7375358664); 18/18 OOS fills match |
+| Independent portfolio oracle | [Full ledger proof](https://github.com/iamaman11/okx/issues/537#issuecomment-7375595646); 121/121 fills, 118/118 equity points, zero monetary mismatches; drawdown within 1e-14 |
+| Retained result replay and new calculation | [After version change](https://github.com/iamaman11/okx/issues/537#issuecomment-7375509206); all three semantic exports verified and fresh same-recipe Backtest mathematical hash unchanged |
+| Live CONTROL and Edge attestation | [PASS/PASS](https://github.com/iamaman11/okx/issues/537#issuecomment-7375509206); existing Edge unchanged for Research-only update |
+| Capability atlas | [#684 scoped evidence update](https://github.com/iamaman11/okx/issues/684#issuecomment-7375605164) |
+
+Physical tests establish the specified bounded SPOT scenario; they do not
+establish worst-case resource use, historical publication time, complete
+revision migration semantics, automatic discovery after artifact expiration,
+or the umbrella project's financial-path acceptance. The independent
+portfolio oracle used prior closed-bar SMA predicates, shared cash, lot
+rounding, next-open executions and exact decimal fees; no exchange order was
+sent. CI latency remains a separate #599 issue. No broad T01–T15 checkbox
+is closed on the strength of these narrower proofs.
