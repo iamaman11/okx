@@ -20,8 +20,8 @@ use okx_research::{
     ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay,
 };
 use okx_research_protocol::analytics::{
-    JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights,
-    ResearchRequest, ResearchResultView, TargetExposureV1,
+    JointBooleanGate, JointGatePortfolioTargets, PortfolioSignalWeights, ResearchRequest,
+    ResearchResultView, TargetExposureV1,
 };
 use okx_research_protocol::research_ipc::ResearchSha256Ref;
 use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};

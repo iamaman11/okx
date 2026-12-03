@@ -904,13 +904,26 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
             .jobs
             .update(&job.id, jobs::State::Completed, Some(root_id.clone()), None)
             .unwrap();
-        let prepared = service
-            .prepare_result(&job.id, ResearchResultView::Export, None)
-            .unwrap();
-        assert_eq!(prepared.export_mib, mib);
-        assert_eq!(prepared.root_id, root_id);
-        assert_eq!(prepared.leaf_id, leaf_id);
-        assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
+        let prepared = service.prepare_result(&job.id, ResearchResultView::Export, None);
+        // A kind-only fixture is no longer sufficient for a native portfolio
+        // root. It must fail before reserving replay resources.
+        match leaf_kind {
+            "portfolio_backtest" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_RESULT_MANIFEST_INVALID"),
+            ),
+            "joint_gate_portfolio_backtest" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"),
+            ),
+            _ => {
+                let prepared = prepared.unwrap();
+                assert_eq!(prepared.export_mib, mib);
+                assert_eq!(prepared.root_id, root_id);
+                assert_eq!(prepared.leaf_id, leaf_id);
+                assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
+            }
+        }
         // A tagged specialist cannot also act as a wrapper.
         let mixed = service
             .artifacts
