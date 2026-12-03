@@ -907,19 +907,29 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         assert_eq!(prepared.leaf_id, leaf_id);
         assert_eq!(prepared.value["kind"], leaf_kind);
         // A tagged specialist cannot also act as a wrapper.
-        let mixed = service.artifacts.publish_evidence(&json!({
-            "kind":"portfolio_backtest","result_artifact":leaf_id
-        })).unwrap().0;
+        let mixed = service
+            .artifacts
+            .publish_evidence(&json!({
+                "kind":"portfolio_backtest","result_artifact":leaf_id
+            }))
+            .unwrap()
+            .0;
         let (mixed_job, _, _) = service
             .jobs
-            .enqueue(format!("export-mixed-{index}"), format!("{:064x}", index + 10))
+            .enqueue(
+                format!("export-mixed-{index}"),
+                format!("{:064x}", index + 10),
+            )
             .unwrap();
         service
             .jobs
             .update(&mixed_job.id, jobs::State::Completed, Some(mixed), None)
             .unwrap();
         assert_eq!(
-            service.prepare_result(&mixed_job.id, ResearchResultView::Export, None).err().as_deref(),
+            service
+                .prepare_result(&mixed_job.id, ResearchResultView::Export, None)
+                .err()
+                .as_deref(),
             Some("RESULT_MANIFEST_INVALID")
         );
     }
