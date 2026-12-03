@@ -730,7 +730,7 @@ fn project_replay(
                 graph_oos: replay.graph_oos.as_ref(),
             })
         }
-        _ => Err("RESULT_VIEW_UNSUPPORTED".into()),
+
     }
 }
 

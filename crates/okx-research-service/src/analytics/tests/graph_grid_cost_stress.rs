@@ -220,7 +220,7 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
     );
     let selection =
         graph_grid_selection::verify_grid_train_selection(&service.artifacts, &root).unwrap();
-    assert!(selection["selected"]["variant_id"].is_string());
+    assert!(selection.selected.is_some());
     let export = service
         .research(ResearchRequest::Result {
             job_id: job_id.into(),
@@ -276,8 +276,8 @@ async fn named_grid_preserves_train_ranking_and_reuses_cost_stress() {
         okx_research::graph_grid::run_graph_grid(&pinned.bars, &execution, &admission, &|| false)
             .unwrap();
     assert_eq!(
-        json!(original.selection.selected_variant_id),
-        selection["selected"]["variant_id"]
+        original.selection.selected_variant_id.as_ref(),
+        selection.selected.as_ref().map(|winner| &winner.variant_id)
     );
     let mut changed = pinned.bars.as_ref().clone();
     for bar in &mut changed[original.selection.split_index..] {
