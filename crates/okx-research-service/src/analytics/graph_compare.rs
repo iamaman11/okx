@@ -387,7 +387,7 @@ mod tests {
         let mut manifest: ReplayManifest = serde_json::from_value(proof_manifest(
             &source,
             "dataset-sha",
-            &format!("sha256:{99:064x}"),
+            &format!("sha256:{:064x}", 99),
         ))
         .unwrap();
         let row = audited_batch_row(0, "USDT", "0", "0", "0", "0", "0");
