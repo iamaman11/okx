@@ -436,6 +436,11 @@ async fn prior_bar_model_is_causal_and_reports_unverified_publication_time() {
     forged_sample["row_pages"][0] = json!("f".repeat(64));
     assert_eq!(
         project_lagged_root_for_test(&service, &job_id, &root_id, &forged_sample).unwrap_err(),
+        "PAIR_LAGGED_RESULT_MANIFEST_INVALID"
+    );
+    forged_sample["row_pages"][0] = json!(format!("sha256:{}", "f".repeat(64)));
+    assert_eq!(
+        project_lagged_root_for_test(&service, &job_id, &root_id, &forged_sample).unwrap_err(),
         "PAIR_LAGGED_RESULT_SAMPLE_INVALID"
     );
 }
