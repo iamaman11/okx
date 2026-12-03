@@ -146,9 +146,10 @@ impl AnalyticsService {
                             return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
                         }
                         let proof = verify_grid_train_selection(&self.artifacts, root)?;
-                        if proof["selected"]["leaf_result"] != result_id
-                            || proof["selected"]["variant_id"] != lineage.variant_id
-                            || proof["selected"]["graph_hash"] != lineage.graph_hash
+                        if proof.selected.as_ref().is_none_or(|selected|
+                            selected.leaf_result.as_str() != result_id
+                            || selected.variant_id != lineage.variant_id
+                            || selected.graph_hash.as_str() != lineage.graph_hash)
                         {
                             return Err("DECISION_TRAIN_SELECTION_MISMATCH".into());
                         }
@@ -446,9 +447,10 @@ impl AnalyticsService {
                         false
                     } else {
                         let proof = verify_grid_train_selection(&self.artifacts, root)?;
-                        proof["selected"]["leaf_result"] == selected.leaf_result
-                            && proof["selected"]["variant_id"] == selected.variant_id
-                            && proof["selected"]["graph_hash"] == selected.graph_hash
+                        proof.selected.as_ref().is_some_and(|winner|
+                            winner.leaf_result.as_str() == selected.leaf_result
+                            && winner.variant_id == selected.variant_id
+                            && winner.graph_hash.as_str() == selected.graph_hash)
                     }
                 }
                 _ => false,

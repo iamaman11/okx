@@ -5,13 +5,13 @@
 //! not rerun a strategy or make a trading or statistical-significance claim.
 
 use super::{
-    contracts::{GraphGridInputs, GraphGridRow},
+    contracts::{GraphGridInputs, GraphGridRow, GraphGridTrainReport},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     result::read_bounded_evidence,
 };
 use okx_research::{
     ArtifactId, ResearchArtifactStore,
-    graph_grid::{GraphGridTrainCandidate, describe_graph_grid_oos},
+    graph_grid::describe_graph_grid_oos,
 };
 use serde_json::Value;
 
@@ -28,7 +28,7 @@ pub(super) fn describe_grid_row(
     root: &Value,
     index: usize,
     row: &GraphGridRow,
-    verified_selection: &Value,
+    verified_selection: &GraphGridTrainReport,
 ) -> Result<Value, String> {
     if root["schema"] != "okx.research.graph-grid/v2" {
         return Err(mismatch());
@@ -45,20 +45,13 @@ pub(super) fn describe_grid_row(
     // GraphGrid row pages preserve declared variant order. Never zip by index.
     // The caller verified this selection report exactly once for the whole
     // result page. Rechecking all variants for every row would be quadratic.
-    let candidates = verified_selection["candidates"]
-        .as_array()
+    let scored = verified_selection.candidates.iter()
+        .find(|candidate| candidate.variant_id == row.variant_id)
         .ok_or_else(mismatch)?;
-    let scored = candidates
-        .iter()
-        .find(|candidate| candidate["variant_id"].as_str() == Some(row.variant_id.as_str()))
-        .ok_or_else(mismatch)?;
-    if scored["graph_hash"].as_str() != Some(row.graph_hash.as_str())
-        || scored["leaf_result"].as_str() != Some(row.result_id.as_str())
-    {
+    if scored.graph_hash != row.graph_hash || scored.leaf_result != row.result_id {
         return Err(mismatch());
     }
-    let train: GraphGridTrainCandidate =
-        serde_json::from_value(scored.clone()).map_err(|_| mismatch())?;
+    let train = scored.native_score();
     let holdout = &row.holdout.summary;
     // The verified lineage is independently read; compare the exact summary
     // with the row supplied by the page owner before displaying diagnostics.
@@ -66,15 +59,8 @@ pub(super) fn describe_grid_row(
         return Err(mismatch());
     }
 
-    let start_index = verified_selection["common_train"]["start_index"]
-        .as_u64()
-        .ok_or_else(mismatch)?;
-    let split_index = verified_selection["common_train"]["split_index"]
-        .as_u64()
-        .ok_or_else(mismatch)?;
-    let common_train_bars = split_index
-        .checked_sub(start_index)
-        .and_then(|count| usize::try_from(count).ok())
+    let common_train_bars = verified_selection.common_train.split_index
+        .checked_sub(verified_selection.common_train.start_index)
         .filter(|count| *count > 0)
         .ok_or_else(mismatch)?;
 

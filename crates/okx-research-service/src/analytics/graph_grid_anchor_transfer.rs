@@ -42,7 +42,7 @@ fn money(value: &Value, field: &str) -> Result<f64, String> {
 #[derive(Clone)]
 struct VerifiedGrid {
     root: Value,
-    selected: Value,
+    selected: GraphGridTrainReport,
     input: Value,
     dataset: Value,
     reference: CompareResultRef,
@@ -104,18 +104,18 @@ impl AnalyticsService {
         anchor_variant_id: &str,
         anchor_graph_hash: &str,
     ) -> Result<GraphGridAnchorTransferSource, String> {
-        let candidates = grid.selected["candidates"].as_array().ok_or_else(invalid)?;
+        let candidates = &grid.selected.candidates;
         let rank_index = candidates
             .iter()
-            .position(|row| row["variant_id"] == anchor_variant_id)
+            .position(|row| row.variant_id == anchor_variant_id)
             .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_CANDIDATE_MISSING")?;
-        if candidates[rank_index]["graph_hash"] != anchor_graph_hash {
+        if candidates[rank_index].graph_hash.as_str() != anchor_graph_hash {
             return Err("GRAPH_GRID_ANCHOR_TRANSFER_ANCHOR_GRAPH_MISMATCH".into());
         }
         // Ranked selection order differs from the original Grid row order.
         // Lineage indexes the ORIGINAL row; map by the SHA-bound leaf identity,
         // never by the train rank to avoid silently evaluating another graph.
-        let selected_leaf = required(&candidates[rank_index], "leaf_result")?;
+        let selected_leaf = candidates[rank_index].leaf_result.as_str();
         let index = grid.root["variant_artifacts"]
             .as_array()
             .and_then(|items| items.iter().position(|id| id == selected_leaf))
@@ -127,7 +127,7 @@ impl AnalyticsService {
         )?;
         if lineage.variant_id != anchor_variant_id
             || lineage.graph_hash != anchor_graph_hash
-            || candidates[rank_index]["leaf_result"] != lineage.leaf_id
+            || candidates[rank_index].leaf_result.as_str() != lineage.leaf_id
         {
             return Err(invalid());
         }
@@ -160,15 +160,9 @@ impl AnalyticsService {
         {
             return Err(invalid());
         }
-        let local = &grid.selected["selected"];
-        let (local_selected_variant_id, local_selected_graph_hash) = if local.is_null() {
-            (None, None)
-        } else {
-            (
-                Some(required(local, "variant_id")?.to_owned()),
-                Some(required(local, "graph_hash")?.to_owned()),
-            )
-        };
+        let local = grid.selected.selected.as_ref();
+        let local_selected_variant_id = local.map(|selected| selected.variant_id.clone());
+        let local_selected_graph_hash = local.map(|selected| selected.graph_hash.as_str().to_owned());
         Ok(GraphGridAnchorTransferSource {
             source_job_id: grid.reference.job_id.clone(),
             source_artifact: grid.reference.result_id.clone(),
@@ -221,11 +215,10 @@ impl AnalyticsService {
             }
             grids.push(grid);
         }
-        let selected = &grids[0].selected["selected"];
-        let anchor_variant_id = required(selected, "variant_id")
-            .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
-        let anchor_graph_hash = required(selected, "graph_hash")
-            .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
+        let selected = grids[0].selected.selected.as_ref()
+            .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
+        let anchor_variant_id = selected.variant_id.as_str();
+        let anchor_graph_hash = selected.graph_hash.as_str();
         // The original training decision predates ALL target source windows.
         let anchor_end = number(&grids[0].dataset, "end_ms")?;
         let earliest_target = grids

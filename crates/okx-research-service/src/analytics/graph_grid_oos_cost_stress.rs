@@ -105,16 +105,13 @@ pub(super) fn verify_archived_oos_source(
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
-    if selection["selected"]["variant_id"] != report["frozen_selected_variant_id"]
-        || selection["common_train"]["split_index"] != report["split_index"]
-        || selection["common_train"]["train_dataset_hash"] != stress["report"]["train_dataset_hash"]
+    if selection.selected.as_ref().map(|selected| selected.variant_id.as_str()) != report["frozen_selected_variant_id"].as_str()
+        || Some(selection.common_train.split_index as u64) != report["split_index"].as_u64()
+        || Some(selection.common_train.train_dataset_hash.as_str()) != stress["report"]["train_dataset_hash"].as_str()
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
-    let count = selection["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .len();
+    let count = selection.candidates.len();
     let mut found_selected = false;
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
@@ -127,7 +124,7 @@ pub(super) fn verify_archived_oos_source(
         }
         if report["frozen_selected_variant_id"].as_str() == Some(lineage.variant_id.as_str()) {
             if found_selected
-                || selection["selected"]["leaf_result"].as_str() != Some(lineage.leaf_id.as_str())
+                || selection.selected.as_ref().map(|selected| selected.leaf_result.as_str()) != Some(lineage.leaf_id.as_str())
                 || report["frozen_selected_graph_hash"].as_str()
                     != Some(lineage.graph_hash.as_str())
                 || lineage.leaf["hash"] != report["baseline_holdout_result_hash"]

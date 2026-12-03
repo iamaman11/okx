@@ -383,8 +383,8 @@ async fn immutable_report_binds_common_train_scores_and_order_independent_choice
     assert!(first_report["selected"]["leaf_result"].as_str().is_some());
     assert_eq!(first_report["candidates"].as_array().unwrap().len(), 2);
     assert_eq!(
-        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &first)
-            .unwrap(),
+        serde_json::to_value(super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &first)
+            .unwrap()).unwrap(),
         first_report
     );
     assert!(matches!(
@@ -672,6 +672,24 @@ async fn sha_valid_forged_selection_report_fails_semantic_root_binding() {
         .unwrap_err(),
         "GRAPH_GRID_TRAIN_SELECTION_MISMATCH"
     );
+    for field in ["common_train", "candidates"] {
+        let (_, mut contaminated) = report(&service, &original);
+        if field == "common_train" {
+            contaminated[field]["holdout_sharpe"] = json!(999.0);
+        } else {
+            contaminated[field][0]["holdout_sharpe"] = json!(999.0);
+        }
+        let id = service.artifacts.publish_evidence(&contaminated).unwrap().0;
+        let mut changed_root = original.clone();
+        changed_root["selection_artifact"] = json!(id);
+        assert_eq!(super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &changed_root).unwrap_err(), "GRAPH_GRID_TRAIN_SELECTION_MISMATCH");
+    }
+    let (_, mut missing_rank) = report(&service, &original);
+    missing_rank["candidates"][0].as_object_mut().unwrap().remove("rank");
+    let id = service.artifacts.publish_evidence(&missing_rank).unwrap().0;
+    let mut changed_root = original.clone();
+    changed_root["selection_artifact"] = json!(id);
+    assert_eq!(super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &changed_root).unwrap_err(), "GRAPH_GRID_TRAIN_SELECTION_MISMATCH");
     // A self-consistent timestamp rewrite cannot move the common score
     // horizon away from the actual maximum typed graph warmup.
     let (_, mut shifted) = report(&service, &original);
@@ -795,7 +813,7 @@ async fn deep_grid_proof_rejects_sha_valid_holdout_metrics_with_intact_train_win
     let forged_choice =
         super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &forged)
             .unwrap();
-    assert_eq!(forged_choice["selected"]["variant_id"], original_choice);
+    assert_eq!(json!(forged_choice.selected.as_ref().map(|selected| &selected.variant_id)), original_choice);
     assert_eq!(
         super::graph_grid_deep_proof::verify_grid_semantics(
             &service.artifacts,

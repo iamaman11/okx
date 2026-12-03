@@ -297,7 +297,7 @@ pub(super) enum GraphGridInputSchema {
     V2,
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(super) enum GraphGridSelection {
     #[serde(rename = "train_only_common_window_sharpe_v1")]
     TrainOnlyCommonWindowSharpe,
@@ -364,6 +364,162 @@ impl GraphGridRow {
         }
         Ok(())
     }
+}
+
+// Null is an explicit recorded outcome; omission is not a valid proof.
+fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    serde::Deserialize::deserialize(deserializer)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridTrainSchema {
+    #[serde(rename = "okx.research.graph-grid-train-selection/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridScorePolicy {
+    #[serde(rename = "sharpe_desc_turnover_asc_variant_id_asc")]
+    SharpeTurnoverId,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridCommonTrain {
+    pub(super) start_index: usize,
+    pub(super) start_ms: u64,
+    pub(super) split_index: usize,
+    pub(super) end_ms: u64,
+    pub(super) train_dataset_hash: ArtifactId,
+    pub(super) score_policy: GraphGridScorePolicy,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridSelected {
+    pub(super) variant_id: String,
+    pub(super) graph_hash: ArtifactId,
+    pub(super) leaf_result: ArtifactId,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridRankedCandidate {
+    pub(super) variant_id: String,
+    pub(super) graph_hash: ArtifactId,
+    pub(super) leaf_result: ArtifactId,
+    pub(super) sharpe: f64,
+    pub(super) turnover: f64,
+    pub(super) trades: usize,
+    pub(super) train_result_hash: ArtifactId,
+    pub(super) eligible: bool,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) rank: Option<usize>,
+}
+
+impl GraphGridRankedCandidate {
+    pub(super) fn identity(&self) -> GraphGridSelected {
+        GraphGridSelected {
+            variant_id: self.variant_id.clone(),
+            graph_hash: self.graph_hash.clone(),
+            leaf_result: self.leaf_result.clone(),
+        }
+    }
+
+    pub(super) fn native_score(&self) -> okx_research::graph_grid::GraphGridTrainCandidate {
+        okx_research::graph_grid::GraphGridTrainCandidate {
+            variant_id: self.variant_id.clone(),
+            graph_hash: self.graph_hash.as_str().to_owned(),
+            sharpe: self.sharpe,
+            turnover: self.turnover,
+            trades: self.trades,
+            train_result_hash: self.train_result_hash.as_str().to_owned(),
+            eligible: self.eligible,
+            rank: self.rank,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridTrainReport {
+    pub(super) schema: GraphGridTrainSchema,
+    pub(super) grid_input_artifact: ArtifactId,
+    pub(super) dataset_artifact: ArtifactId,
+    pub(super) dataset_hash: ArtifactId,
+    pub(super) row_pages: Vec<ArtifactId>,
+    pub(super) variant_artifacts: Vec<ArtifactId>,
+    pub(super) total_rows: usize,
+    pub(super) declared_graph_cells: u64,
+    pub(super) common_train: GraphGridCommonTrain,
+    pub(super) candidates: Vec<GraphGridRankedCandidate>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) selected: Option<GraphGridSelected>,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) no_selection_reason: Option<String>,
+    pub(super) no_holdout_inputs_used: bool,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) trading_authority: bool,
+}
+
+impl GraphGridTrainReport {
+    pub(super) fn frozen_selection(&self) -> okx_research::graph_grid::GraphGridTrainSelection {
+        okx_research::graph_grid::GraphGridTrainSelection {
+            common_train_start: self.common_train.start_index,
+            split_index: self.common_train.split_index,
+            train_dataset_hash: self.common_train.train_dataset_hash.as_str().to_owned(),
+            ranked: self.candidates.iter().map(GraphGridRankedCandidate::native_score).collect(),
+            selected_variant_id: self.selected.as_ref().map(|selected| selected.variant_id.clone()),
+            no_selection_reason: self.no_selection_reason.clone(),
+        }
+    }
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridSchema {
+    #[serde(rename = "okx.research.graph-grid/v2")]
+    V2,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridKind {
+    #[serde(rename = "graph_grid")]
+    Grid,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridSummary {
+    pub(super) variants_completed: usize,
+    pub(super) selection: GraphGridSelection,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) selected_variant_id: Option<String>,
+    pub(super) selection_warning: String,
+    pub(super) train_oos: String,
+    pub(super) cross_variant_pnl_total: (),
+    pub(super) historical_publication_time_verified: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridManifest {
+    pub(super) schema: GraphGridSchema,
+    pub(super) kind: GraphGridKind,
+    pub(super) producer: Option<crate::producer::Producer>,
+    pub(super) experiment_artifact: ArtifactId,
+    pub(super) dataset_artifact: ArtifactId,
+    pub(super) dataset_hash: ArtifactId,
+    pub(super) row_pages: Vec<ArtifactId>,
+    pub(super) variant_artifacts: Vec<ArtifactId>,
+    pub(super) selection_artifact: ArtifactId,
+    pub(super) total_rows: usize,
+    pub(super) declared_graph_cells: u64,
+    pub(super) summary: GraphGridSummary,
+    pub(super) trading_authority: bool,
 }
 
 // New evidence is published directly from its single typed contract.

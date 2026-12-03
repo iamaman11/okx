@@ -40,52 +40,6 @@ fn field_str<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
         .ok_or_else(invalid)
 }
 
-fn field_usize(value: &Value, field: &str) -> Result<usize, String> {
-    value[field]
-        .as_u64()
-        .and_then(|number| usize::try_from(number).ok())
-        .ok_or_else(invalid)
-}
-
-fn frozen_selection(report: &Value) -> Result<GraphGridTrainSelection, String> {
-    let common = &report["common_train"];
-    let ranked = report["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|candidate| {
-            let rank = candidate["rank"]
-                .as_u64()
-                .map(|rank| usize::try_from(rank).map_err(|_| invalid()))
-                .transpose()?;
-            Ok(GraphGridTrainCandidate {
-                variant_id: field_str(candidate, "variant_id")?.to_owned(),
-                graph_hash: field_str(candidate, "graph_hash")?.to_owned(),
-                sharpe: candidate["sharpe"]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(invalid)?,
-                turnover: candidate["turnover"]
-                    .as_f64()
-                    .filter(|x| x.is_finite())
-                    .ok_or_else(invalid)?,
-                trades: field_usize(candidate, "trades")?,
-                train_result_hash: field_str(candidate, "train_result_hash")?.to_owned(),
-                eligible: candidate["eligible"].as_bool().ok_or_else(invalid)?,
-                rank,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(GraphGridTrainSelection {
-        common_train_start: field_usize(common, "start_index")?,
-        split_index: field_usize(common, "split_index")?,
-        train_dataset_hash: field_str(common, "train_dataset_hash")?.to_owned(),
-        ranked,
-        selected_variant_id: report["selected"]["variant_id"].as_str().map(str::to_owned),
-        no_selection_reason: report["no_selection_reason"].as_str().map(str::to_owned),
-    })
-}
-
 pub(super) struct VerifiedSource {
     pub(super) source_job_id: String,
     pub(super) source_root_id: String,
@@ -128,10 +82,7 @@ fn verify_archived_stress_source(
         return Err("GRAPH_GRID_COST_STRESS_SOURCE_MISMATCH".into());
     }
     let selection = graph_grid_selection::verify_grid_train_selection(&service.artifacts, &grid)?;
-    let count = selection["candidates"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .len();
+    let count = selection.candidates.len();
     for index in 0..count {
         let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
             &service.artifacts,
@@ -176,7 +127,7 @@ impl AnalyticsService {
         // Verify every original variant's experiment/input lineage before we
         // advertise source-manifest integrity, including in a large stress
         // report whose optional second semantic replay is out of budget.
-        let ranked_leaves = selection["candidates"].as_array().ok_or_else(invalid)?;
+        let ranked_leaves = &selection.candidates;
         for index in 0..ranked_leaves.len() {
             let lineage = graph_grid_lineage::verify_graph_grid_variant_lineage(
                 &self.artifacts,
@@ -195,8 +146,8 @@ impl AnalyticsService {
         if grid_input["schema"] != INPUT_SCHEMA
             || grid_input["dataset_artifact"] != dataset_id
             || grid_input["dataset_hash"] != root["dataset_hash"]
-            || selection["grid_input_artifact"] != grid_input_id
-            || selection["dataset_artifact"] != dataset_id
+            || selection.grid_input_artifact.as_str() != grid_input_id
+            || selection.dataset_artifact.as_str() != dataset_id
             || dataset["schema"] != pinned_dataset::DATASET_SCHEMA
             || dataset["dataset_hash"] != root["dataset_hash"]
             || dataset["source"]["kind"] != pinned_dataset::SOURCE_KIND
@@ -250,7 +201,7 @@ impl AnalyticsService {
         }
         let admission = preflight_graph_grid(&graph, &variants, declared_bars)?;
         preflight_graph_grid_cost_stress(&admission, scenarios.len())?;
-        let frozen = frozen_selection(&selection)?;
+        let frozen = selection.frozen_selection();
         if frozen.ranked.len() != admission.candidates().len()
             || frozen.split_index >= declared_bars as usize
         {
