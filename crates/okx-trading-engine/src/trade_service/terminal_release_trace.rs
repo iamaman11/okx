@@ -3,7 +3,6 @@
 use super::terminal_release::TerminalReleaseStage;
 use jiff::Timestamp;
 use serde::Serialize;
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{
     RwLock,
@@ -83,6 +82,74 @@ pub(crate) struct TerminalReleaseTrace {
     evicted: AtomicU64,
     superseded: AtomicU64,
     restoration: AtomicU8,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ObservationState {
+    Observed,
+    NotObserved,
+    NotEvaluated,
+}
+
+#[derive(Serialize)]
+struct TraceHealth {
+    scope: &'static str,
+    capacity: usize,
+    volatile_since_process_start: bool,
+    history_complete: &'static str,
+    durable_state: &'static str,
+    initiator: &'static str,
+    dropped_event_count: u64,
+    evicted_operation_count: u64,
+    superseded_event_count: u64,
+    restoration: &'static str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TerminalReleaseRead {
+    state: ObservationState,
+    trace_health: TraceHealth,
+    quality: &'static str,
+    next_action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<&'static str>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    observation: Option<TerminalObservation>,
+}
+
+#[derive(Serialize)]
+struct TerminalObservation {
+    snapshot: Row,
+    age_ms: i64,
+    required_evidence: &'static str,
+    diagnostic_reference: String,
+}
+
+impl TerminalReleaseRead {
+    pub(crate) fn state(&self) -> &'static str {
+        match self.state {
+            ObservationState::Observed => "OBSERVED",
+            ObservationState::NotObserved => "NOT_OBSERVED",
+            ObservationState::NotEvaluated => "NOT_EVALUATED",
+        }
+    }
+
+    fn unavailable(
+        state: ObservationState,
+        trace_health: TraceHealth,
+        reason_code: &'static str,
+        next_action: &'static str,
+    ) -> Self {
+        Self {
+            state,
+            trace_health,
+            quality: "partial",
+            next_action,
+            reason_code: Some(reason_code),
+            observation: None,
+        }
+    }
 }
 
 impl TerminalReleaseTrace {
@@ -267,42 +334,72 @@ impl TerminalReleaseTrace {
         );
     }
 
-    pub(crate) fn read(&self, intent: &str) -> Value {
-        let mut health = json!({
-            "scope":"this_account_terminal_release_projection",
-            "capacity":Self::CAPACITY,"volatile_since_process_start":true,
-            "history_complete":"UNKNOWN","durable_state":"NOT_READ",
-            "initiator":"NOT_RECORDED","dropped_event_count":self.dropped.load(Ordering::Relaxed),
-            "evicted_operation_count":self.evicted.load(Ordering::Relaxed),
-            "superseded_event_count":self.superseded.load(Ordering::Relaxed)
-            ,"restoration":match self.restoration.load(Ordering::Acquire) {
-                1=>"PENDING",2=>"BOUNDED_SQL_SUBSET",3=>"FAILED",_=>"NOT_STARTED"
-            }
-        });
+    pub(crate) fn read_projection(&self, intent: &str) -> TerminalReleaseRead {
+        let mut health = TraceHealth {
+            scope: "this_account_terminal_release_projection",
+            capacity: Self::CAPACITY,
+            volatile_since_process_start: true,
+            history_complete: "UNKNOWN",
+            durable_state: "NOT_READ",
+            initiator: "NOT_RECORDED",
+            dropped_event_count: self.dropped.load(Ordering::Relaxed),
+            evicted_operation_count: self.evicted.load(Ordering::Relaxed),
+            superseded_event_count: self.superseded.load(Ordering::Relaxed),
+            restoration: match self.restoration.load(Ordering::Acquire) {
+                1 => "PENDING",
+                2 => "BOUNDED_SQL_SUBSET",
+                3 => "FAILED",
+                _ => "NOT_STARTED",
+            },
+        };
         let Ok(rows) = self.rows.try_read() else {
-            return json!({"state":"NOT_EVALUATED","reason_code":"TERMINAL_RELEASE_TRACE_BUSY",
-                "quality":"partial","trace_health":health,"next_action":"retry_read_only_diagnostic"});
+            return TerminalReleaseRead::unavailable(
+                ObservationState::NotEvaluated,
+                health,
+                "TERMINAL_RELEASE_TRACE_BUSY",
+                "retry_read_only_diagnostic",
+            );
         };
         let Some(row) = rows.get(intent) else {
-            return json!({"state":"NOT_OBSERVED","reason_code":"VOLATILE_PROJECTION_UNAVAILABLE",
-                "quality":"partial","trace_health":health,"next_action":"trade.status"});
+            return TerminalReleaseRead::unavailable(
+                ObservationState::NotObserved,
+                health,
+                "VOLATILE_PROJECTION_UNAVAILABLE",
+                "trade.status",
+            );
         };
-        health["initiator"] = json!(if row.invocation.is_some() {
-            "OBSERVED_CALLER"
-        } else {
-            "NOT_RECORDED"
-        });
-        if row.outcome == "restored_durable" {
-            health["durable_state"] = json!("OBSERVED_AT_STARTUP_NOT_CURRENT_READ");
+        if row.invocation.is_some() {
+            health.initiator = "OBSERVED_CALLER";
         }
-        json!({"state":"OBSERVED","snapshot":row,"trace_health":health,
-            "age_ms":Timestamp::now().as_millisecond().saturating_sub(row.observed_at_ms).max(0),
-            "quality":"partial","next_action":match row.outcome {
-                "running"=>"wait_for_owner_or_inspect_missing_source",
-                "blocked"=>"obtain_required_evidence_then_trade.status",
-                _=>"read_trade_status_for_authoritative_result"
-            },"required_evidence":required_evidence(row.stage),
-            "diagnostic_reference":Self::reference(intent)})
+        if row.outcome == "restored_durable" {
+            health.durable_state = "OBSERVED_AT_STARTUP_NOT_CURRENT_READ";
+        }
+        TerminalReleaseRead {
+            state: ObservationState::Observed,
+            trace_health: health,
+            quality: "partial",
+            next_action: match row.outcome {
+                "running" => "wait_for_owner_or_inspect_missing_source",
+                "blocked" => "obtain_required_evidence_then_trade.status",
+                _ => "read_trade_status_for_authoritative_result",
+            },
+            reason_code: None,
+            observation: Some(TerminalObservation {
+                snapshot: row.clone(),
+                age_ms: Timestamp::now()
+                    .as_millisecond()
+                    .saturating_sub(row.observed_at_ms)
+                    .max(0),
+                required_evidence: required_evidence(row.stage),
+                diagnostic_reference: Self::reference(intent),
+            }),
+        }
+    }
+
+    // Existing wire regression tests serialize the same typed production snapshot.
+    #[cfg(test)]
+    pub(crate) fn read(&self, intent: &str) -> serde_json::Value {
+        serde_json::to_value(self.read_projection(intent)).unwrap()
     }
 }
 
