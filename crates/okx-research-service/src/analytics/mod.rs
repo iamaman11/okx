@@ -23,6 +23,7 @@ mod graph_signal;
 pub use graph_signal::CapturedGraphRequest;
 mod contracts;
 pub mod jobs;
+mod joint_contracts;
 mod joint_graph;
 mod joint_graph_result;
 mod joint_result;

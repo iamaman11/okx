@@ -10,7 +10,9 @@ use super::{
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
+    graph_grid_oos_temporal_attribution, jobs,
+    joint_contracts::{JointGraphManifest, JointSeriesManifest},
+    joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
@@ -986,6 +988,8 @@ pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     GraphGrid(Box<GraphGridManifest>),
+    JointSeries(Box<JointSeriesManifest>),
+    JointGraph(Box<JointGraphManifest>),
     Link {
         kind: ResultKind,
         target: ArtifactId,
@@ -1002,6 +1006,8 @@ impl ResultBody {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
+            Self::JointSeries(_) => ResultKind::JointSeries,
+            Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Link { kind, .. } | Self::Specialized { kind, .. } => *kind,
         }
     }
@@ -1034,6 +1040,18 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
             grid.validate()?;
             Ok(ResultBody::GraphGrid(Box::new(grid)))
+        }
+        ResultKind::JointSeries => {
+            let root: JointSeriesManifest =
+                serde_json::from_slice(&bytes).map_err(|_| "JOINT_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::JointSeries(Box::new(root)))
+        }
+        ResultKind::JointGraph => {
+            let root: JointGraphManifest =
+                serde_json::from_slice(&bytes).map_err(|_| "JOINT_GRAPH_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::JointGraph(Box::new(root)))
         }
         ResultKind::Wrapper | ResultKind::Market => {
             let target = header
@@ -2299,6 +2317,34 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
+            ResultBody::JointSeries(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return joint_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
+            ResultBody::JointGraph(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return joint_graph_result::project(
+                    &self.artifacts,
+                    &job_id,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    cursor.as_deref(),
+                    view,
+                );
+            }
             ResultBody::Specialized { .. } => {}
             ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
         }
@@ -2402,28 +2448,6 @@ impl AnalyticsService {
                     limit,
                     view,
                     &signing_key,
-                );
-            }
-            ResultKind::JointSeries => {
-                return joint_result::project(
-                    &self.artifacts,
-                    &job_id,
-                    &leaf_artifact,
-                    j.expires_at_ms,
-                    &value,
-                    cursor.as_deref(),
-                    view,
-                );
-            }
-            ResultKind::JointGraph => {
-                return joint_graph_result::project(
-                    &self.artifacts,
-                    &job_id,
-                    &leaf_artifact,
-                    j.expires_at_ms,
-                    &value,
-                    cursor.as_deref(),
-                    view,
                 );
             }
             ResultKind::PortfolioValidation => {
@@ -2543,6 +2567,8 @@ impl AnalyticsService {
             ResultKind::Replay
             | ResultKind::Batch
             | ResultKind::GraphGrid
+            | ResultKind::JointSeries
+            | ResultKind::JointGraph
             | ResultKind::Wrapper
             | ResultKind::Market => {
                 return Err("RESULT_MANIFEST_INVALID".into());

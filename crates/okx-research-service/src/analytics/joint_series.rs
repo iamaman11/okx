@@ -3,7 +3,7 @@
 //! The existing Research resource lease and CPU executor own this operation.
 //! It never turns aligned prices into a spread, position, portfolio, trade,
 //! historical publication claim, or Engine decision.
-use super::*;
+use super::{joint_contracts::*, pair_sources::PinnedPortEvidence, *};
 use okx_strategy_core::joint_series::{
     ClosedJoinPolicy, ClosedSeries, join_closed_series, paired_return_pearson,
 };
@@ -51,8 +51,6 @@ impl AnalyticsService {
                 let second_range = checked.secondary_range;
                 let first = checked.primary;
                 let second = checked.secondary;
-                let first_basis = &first.metadata.economic_basis;
-                let second_basis = &second.metadata.economic_basis;
                 // Same quote does NOT mean prices of different base assets
                 // can be added. This action only aligns two independently
                 // typed observations; hedge ratios and FX need later contracts.
@@ -102,16 +100,13 @@ impl AnalyticsService {
                 let sample = first
                     .bars
                     .iter()
-                    .take(50)
+                    .take(SAMPLE_LIMIT)
                     .enumerate()
-                    .map(|(index, bar)| {
-                        json!({
-                            "decision_closed_ms":bar.time + primary.timeframe_ms,
-                            "primary_close":bar.close,
-                            "secondary_close":projection.values[index],
-                            "secondary_unavailable_reason":projection.gaps[index]
-                                .map(|gap| gap.reason_code()),
-                        })
+                    .map(|(index, bar)| JointSeriesRow {
+                        decision_closed_ms: bar.time + primary.timeframe_ms,
+                        primary_close: bar.close,
+                        secondary_close: projection.values[index],
+                        secondary_unavailable_reason: projection.gaps[index].map(JointGap::from),
                     })
                     .collect::<Vec<_>>();
                 let page_id = store
@@ -121,62 +116,51 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let quality = "counterfactual_closed_bar_only_publication_time_unverified";
-                let summary = json!({
-                    "semantics":"descriptive_two_port_join_no_positions_or_trades",
-                    "quality":quality,
-                    "availability_proven":false,
-                    "paired_observations":projection.coverage.matched,
-                    "total_decisions":projection.coverage.decisions,
-                    "missing_no_completed":projection.coverage.no_completed,
-                    "missing_no_exact":projection.coverage.no_exact,
-                    "missing_value":projection.coverage.missing_value,
-                    "stale":projection.coverage.stale,
-                    "first_unavailable_ms":projection.coverage.first_unavailable_ms,
-                    "correlation":pearson.as_ref().and_then(|stat|stat.correlation),
-                    "paired_returns":pearson.as_ref().map(|stat|stat.paired_returns),
-                    "correlation_reason_code":pearson.as_ref()
-                        .and_then(|stat|stat.reason_code)
-                        .or_else(||pearson.is_none().then_some("JOINT_CORRELATION_REQUIRES_SAME_TF_EXACT")),
-                    "strategy_signal":null,
-                    "position_model":null,
-                    "trade_count":null,
-                    "portfolio_pnl":null,
-                });
-                let root = json!({
-                    "kind":"joint_series",
-                    "schema":JOINT_RESULT_SCHEMA,
-                    "code_version":"joint-series/1.counterfactual-closed",
-                    "quality":quality,
-                    "data_mode":"counterfactual",
-                    "join":join,
-                    "summary":summary,
-                    "source_proof":"immutable_sha256_verified_not_publication_time",
-                    "publication_time_verified":false,
-                    "primary":{
-                        "instrument":primary.instrument,
-                        "timeframe_ms":primary.timeframe_ms,
-                        "start_ms":primary.start_ms,
-                        "end_ms":primary.end_ms,
-                        "dataset_artifact":&first.metadata.dataset_id,
-                        "dataset_hash":&first.metadata.dataset_hash,
-                        "economic_basis":first_basis,
-                    },
-                    "secondary":{
-                        "instrument":secondary.instrument,
-                        "timeframe_ms":secondary.timeframe_ms,
-                        "start_ms":secondary.start_ms,
-                        "end_ms":secondary.end_ms,
-                        "dataset_artifact":&second.metadata.dataset_id,
-                        "dataset_hash":&second.metadata.dataset_hash,
-                        "economic_basis":second_basis,
-                    },
-                    "row_pages":[page_id],
-                    "total_rows":sample.len(),
-                    "sample_rows":sample.len(),
-                    "sample_scope":"first_50_decisions_only",
-                    "side_effects":"none",
-                });
+                let summary = JointSeriesSummary {
+                    semantics: SERIES_SEMANTICS.into(),
+                    quality: SERIES_QUALITY.into(),
+                    availability_proven: false,
+                    total_decisions: projection.coverage.decisions,
+                    paired_observations: projection.coverage.matched,
+                    missing_no_completed: projection.coverage.no_completed,
+                    missing_no_exact: projection.coverage.no_exact,
+                    missing_value: projection.coverage.missing_value,
+                    stale: projection.coverage.stale,
+                    first_unavailable_ms: projection.coverage.first_unavailable_ms,
+                    correlation: pearson.as_ref().and_then(|stat| stat.correlation),
+                    paired_returns: pearson.as_ref().map(|stat| stat.paired_returns),
+                    correlation_reason_code: pearson
+                        .as_ref()
+                        .and_then(|stat| stat.reason_code)
+                        .or_else(|| {
+                            pearson.is_none().then_some("JOINT_CORRELATION_REQUIRES_SAME_TF_EXACT")
+                        })
+                        .map(CorrelationReason::try_from)
+                        .transpose()?,
+                    strategy_signal: (),
+                    position_model: (),
+                    trade_count: (),
+                    portfolio_pnl: (),
+                };
+                let root = JointSeriesManifest {
+                    kind: "joint_series".into(),
+                    schema: JOINT_RESULT_SCHEMA.into(),
+                    code_version: "joint-series/1.counterfactual-closed".into(),
+                    quality: SERIES_QUALITY.into(),
+                    data_mode,
+                    join,
+                    summary,
+                    source_proof: SOURCE_PROOF.into(),
+                    publication_time_verified: false,
+                    primary: PinnedPortEvidence::new(&primary, &first)?,
+                    secondary: PinnedPortEvidence::new(&secondary, &second)?,
+                    row_pages: [ArtifactId::try_from(page_id).map_err(|error| error.to_string())?],
+                    total_rows: sample.len(),
+                    sample_rows: sample.len(),
+                    sample_scope: SAMPLE_SCOPE.into(),
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
                 Ok(store
                     .publish_evidence(&root)
                     .map_err(|error| error.to_string())?
