@@ -1778,62 +1778,7 @@ mod t09_currency_batch_tests {
         );
     }
 
-    fn audited_batch_row(
-        index: usize,
-        currency: &str,
-        gross: &str,
-        fees: &str,
-        funding_cost: &str,
-        income: &str,
-        net: &str,
-    ) -> BatchInstrument {
-        use okx_research::economic_audit::{REPLAY_ECONOMIC_AUDIT_VERSION, ReplayEconomicAudit};
-        BatchInstrument::Completed(Box::new(BatchCompleted {
-            index,
-            instrument: format!("BTC-{currency}"),
-            artifact: ArtifactId::try_from(format!("sha256:{index:064x}")).unwrap(),
-            quote_currency: currency.into(),
-            product: BatchProduct::Spot,
-            summary: replay::Summary {
-                pnl: 0.0,
-                pnl_exact: net.into(),
-                fees_exact: fees.into(),
-                funding_exact: income.into(),
-                max_drawdown: 0.0,
-                sharpe: 0.0,
-                trades: 0,
-                turnover: 0.0,
-                fees: 0.0,
-                funding: 0.0,
-                benchmark: 0.0,
-                assumptions: vec![],
-            },
-            economic_audit: ReplayEconomicAudit {
-                schema: REPLAY_ECONOMIC_AUDIT_VERSION.into(),
-                result_hash: "fixture-result".into(),
-                dataset_hash: "fixture-dataset".into(),
-                settlement_currency: currency.into(),
-                gross_exact: gross.into(),
-                fees_exact: fees.into(),
-                funding_cost_exact: funding_cost.into(),
-                funding_income_exact: income.into(),
-                net_exact: net.into(),
-                trade_entries_checked: 0,
-                equity_points_checked: 0,
-                score_start_index: 0,
-                score_end_index: 1,
-                accounting_identity: "fixture".into(),
-                trade_price_basis: "fixture".into(),
-                funding_price_basis: "fixture".into(),
-                historical_rules_verified: false,
-                historical_fees_verified: false,
-                historical_publication_time_verified: false,
-            },
-            dataset_hash: "fixture-dataset".into(),
-            grid: None,
-            trades_cursor: format!("instrument:{index}:0"),
-        }))
-    }
+    use super::super::artifact_job_fixtures::audited_batch_row;
 
     #[test]
     fn partial_batch_aggregates_only_completed_exact_same_currency_pnl() {

@@ -2,7 +2,7 @@
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
     AnalyticsService,
-    contracts::{ExperimentInputs, ReplayManifest},
+    contracts::{BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs, ReplayManifest},
     cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
@@ -197,41 +197,71 @@ impl<'a> ResultMetadata<'a> {
 
 #[derive(Serialize)]
 struct BatchSummaryRow<'a> {
-    index: Option<&'a Value>,
-    instrument: Option<&'a Value>,
-    product: Option<&'a Value>,
-    quote_currency: Option<&'a Value>,
-    net_pnl_exact: Option<&'a Value>,
-    economic_audit: Option<&'a Value>,
-    state: Option<&'a Value>,
-    reason_code: Option<&'a Value>,
-    artifact: Option<&'a Value>,
-    dataset_hash: Option<&'a Value>,
-    trades_cursor: Option<&'a Value>,
+    index: usize,
+    instrument: &'a str,
+    product: Option<&'a BatchProduct>,
+    quote_currency: Option<&'a str>,
+    net_pnl_exact: Option<&'a str>,
+    economic_audit: Option<&'a okx_research::economic_audit::ReplayEconomicAudit>,
+    state: &'static str,
+    reason_code: Option<&'a str>,
+    artifact: Option<&'a ArtifactId>,
+    dataset_hash: Option<&'a str>,
+    trades_cursor: Option<&'a str>,
 }
 
 impl<'a> BatchSummaryRow<'a> {
-    fn from_manifest(row: &'a Value) -> Self {
-        Self {
-            index: row.get("index"),
-            instrument: row.get("instrument"),
-            product: row.get("product"),
-            quote_currency: row.get("quote_currency"),
-            net_pnl_exact: row.pointer("/summary/pnl_exact"),
-            economic_audit: row.get("economic_audit"),
-            state: row.get("state"),
-            reason_code: row.get("reason_code"),
-            artifact: row.get("artifact"),
-            dataset_hash: row.get("dataset_hash"),
-            trades_cursor: row.get("trades_cursor"),
+    fn from_row(row: &'a BatchInstrument) -> Self {
+        match row {
+            BatchInstrument::Completed(row) => Self {
+                index: row.index,
+                instrument: &row.instrument,
+                product: Some(&row.product),
+                quote_currency: Some(&row.quote_currency),
+                net_pnl_exact: Some(&row.summary.pnl_exact),
+                economic_audit: Some(&row.economic_audit),
+                state: "completed",
+                reason_code: None,
+                artifact: Some(&row.artifact),
+                dataset_hash: Some(&row.dataset_hash),
+                trades_cursor: Some(&row.trades_cursor),
+            },
+            BatchInstrument::Failed(row) => Self {
+                index: row.index,
+                instrument: &row.instrument,
+                product: None,
+                quote_currency: None,
+                net_pnl_exact: None,
+                economic_audit: None,
+                state: "failed",
+                reason_code: Some(&row.reason_code),
+                artifact: None,
+                dataset_hash: None,
+                trades_cursor: None,
+            },
         }
     }
 }
 
 #[derive(Serialize)]
-struct ResultPage<'a, R: Serialize> {
+struct BatchResultMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: &'a BatchSummary,
+    producer: Option<&'a crate::producer::Producer>,
+    economic_audit: (),
+    grid: (),
+    dataset_hash: (),
+    code_version: (),
+    result_hash: (),
+    experiment_artifact: (),
+}
+
+#[derive(Serialize)]
+struct ResultPage<R: Serialize, M: Serialize> {
     view: &'static str,
-    metadata: ResultMetadata<'a>,
+    metadata: M,
     rows: R,
     total_rows: usize,
     returned_rows: usize,
@@ -253,7 +283,7 @@ struct TradesPage<'a> {
 }
 
 #[derive(Serialize)]
-struct ExportPage<'a> {
+struct ExportPage<'a, P: Serialize, S: Serialize> {
     view: &'static str,
     schema: &'static str,
     job_id: &'a str,
@@ -265,13 +295,100 @@ struct ExportPage<'a> {
     result_hash: Option<&'a Value>,
     economic_audit: Option<&'a Value>,
     code_version: Option<&'a Value>,
-    producer: Option<&'a Value>,
+    producer: Option<&'a P>,
     experiment_artifact: Option<&'a Value>,
-    batch_summary: Option<&'a Value>,
+    batch_summary: Option<&'a S>,
     read_data_via: &'static [&'static str],
     side_effects: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     graph_oos: Option<&'a Value>,
+}
+
+fn project_batch(
+    store: &ResearchArtifactStore,
+    batch: &BatchManifest,
+    job_id: &str,
+    root_id: &str,
+    leaf_id: &str,
+    expires_at_ms: Option<u64>,
+    cursor: Option<&str>,
+    view: ResearchResultView,
+) -> Result<Value, String> {
+    if cursor.is_some() {
+        return Err("INVALID_CURSOR".into());
+    }
+    let rows: Vec<BatchInstrument> = read_bounded_evidence(store, &batch.row_pages[0])?;
+    if rows != batch.instruments {
+        return Err("BATCH_PAGE_CONTENT_MISMATCH".into());
+    }
+    match view {
+        ResearchResultView::Summary => {
+            let metadata = BatchResultMetadata {
+                job_id,
+                artifact: root_id,
+                expires_at_ms,
+                summary: &batch.summary,
+                producer: batch.producer.as_ref(),
+                economic_audit: (),
+                grid: (),
+                dataset_hash: (),
+                code_version: (),
+                result_hash: (),
+                experiment_artifact: (),
+            };
+            let rows = batch.instruments.iter().map(BatchSummaryRow::from_row).collect::<Vec<_>>();
+            serialize_result_page(ResultPage {
+                view: "summary",
+                metadata,
+                total_rows: rows.len(),
+                returned_rows: rows.len(),
+                rows,
+                next_cursor: None,
+            })
+        }
+        ResearchResultView::Export => serialize_result_page(
+            ExportPage::<crate::producer::Producer, BatchSummary> {
+                view: "export",
+                schema: "okx.research.export/448.1",
+                job_id,
+                result_id: root_id,
+                leaf_id,
+                expires_at_ms,
+                integrity: ExportIntegrity {
+                    quality: ExportIntegrityQuality::Partial,
+                    evidence_scope: ExportEvidenceScope::PartialSources,
+                    counts_verified: true,
+                    checksums_verified: true,
+                    dataset_verified: false,
+                    funding_capture_verified: false,
+                    sources_verified: false,
+                    summary_trades_reconciled: false,
+                    semantic_reexecution_verified: false,
+                    trades: None,
+                    rows: Some(PageProof {
+                        rows: batch.total_rows as u64,
+                        pages: batch.row_pages.len(),
+                        page_refs_sha256: okx_research::canonical_sha256(&batch.row_pages)
+                            .map_err(|error| error.to_string())?,
+                    }),
+                    equity: None,
+                    experiment: None,
+                    reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
+                },
+                dataset_hash: None,
+                result_hash: None,
+                economic_audit: None,
+                code_version: None,
+                producer: batch.producer.as_ref(),
+                experiment_artifact: None,
+                batch_summary: Some(&batch.summary),
+                read_data_via: &["summary"],
+                side_effects: "none",
+                graph_oos: None,
+            },
+        ),
+        _ => Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into()),
+    }
 }
 
 fn serialize_result_page(payload: impl Serialize) -> Result<Value, String> {
@@ -493,6 +610,25 @@ fn read_result_root(
     Ok((id.to_owned(), leaf, kind))
 }
 
+fn checked_batch(kind: ResultKind, root: &Value) -> Result<Option<BatchManifest>, String> {
+    if kind != ResultKind::Batch {
+        return Ok(None);
+    }
+    let batch: BatchManifest =
+        serde_json::from_value(root.clone()).map_err(|_| "RESULT_MANIFEST_INVALID")?;
+    batch.validate()?;
+    Ok(Some(batch))
+}
+
+fn batch_artifact(batch: &BatchManifest, index: u64) -> Result<&ArtifactId, String> {
+    batch.instruments.iter()
+        .find(|row| row.index() as u64 == index)
+        .ok_or("INVALID_CURSOR")?
+        .completed()
+        .map(|row| &row.artifact)
+        .ok_or_else(|| "INSTRUMENT_RESULT_UNAVAILABLE".into())
+}
+
 /// One SQL job row, immutable root identity and its (optional) verified leaf.
 /// This owned snapshot is prepared only after Export acquires Research's
 /// existing shared heavy/RAM lease, then consumed in the same CPU task.
@@ -502,6 +638,7 @@ pub(super) struct PreparedResult {
     pub(super) leaf_id: String,
     pub(super) value: Value,
     selected_instrument: Option<(u64, String, Value)>,
+    batch: Option<BatchManifest>,
     kind: ResultKind,
     pub(super) export_mib: u32,
 }
@@ -1305,6 +1442,7 @@ impl AnalyticsService {
             return Err("RESULT_NOT_READY".into());
         }
         let export_mib = kind.export_mib();
+        let batch = checked_batch(kind, &value)?;
         // The existing public instrument:INDEX:0 selector permits a batch
         // Export of exactly one leaf. Verify that leaf under the same RAM
         // reservation now, rather than reading it a second time in projection.
@@ -1318,19 +1456,12 @@ impl AnalyticsService {
                     return Err("INVALID_CURSOR".into());
                 }
                 let index = parts[1].parse::<u64>().map_err(|_| "INVALID_CURSOR")?;
-                let row = value
-                    .get("instruments")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| rows.iter().find(|row| row["index"].as_u64() == Some(index)))
-                    .ok_or("INVALID_CURSOR")?;
-                let id = row["artifact"]
-                    .as_str()
-                    .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
-                let child = read_bounded_export_manifest(&self.artifacts, id)?;
+                let id = batch_artifact(batch.as_ref().ok_or("INVALID_CURSOR")?, index)?;
+                let child = read_bounded_export_manifest(&self.artifacts, id.as_str())?;
                 if ResultKind::from_manifest(&child)? != ResultKind::Replay {
                     return Err("RESULT_MANIFEST_INVALID".into());
                 }
-                Some((index, id.to_owned(), child))
+                Some((index, id.as_str().to_owned(), child))
             }
             None => None,
         };
@@ -1340,6 +1471,7 @@ impl AnalyticsService {
             leaf_id,
             value,
             selected_instrument,
+            batch,
             kind,
             export_mib,
         })
@@ -1412,6 +1544,7 @@ impl AnalyticsService {
                         prepared.value,
                         prepared.selected_instrument,
                         prepared.kind,
+                        prepared.batch,
                     )),
                 )
             }
@@ -1460,16 +1593,17 @@ impl AnalyticsService {
             Some(_) => return Err("INVALID_CURSOR".into()),
             None => None,
         };
-        let (mut leaf_artifact, mut value, mut selected_cache, kind) = match cached {
-            Some((root_id, leaf_id, value, selected, kind)) => {
+        let (mut leaf_artifact, mut value, mut selected_cache, kind, batch_manifest) = match cached {
+            Some((root_id, leaf_id, value, selected, kind, batch)) => {
                 if root_id != artifact {
                     return Err("RESULT_NOT_READY".into());
                 }
-                (leaf_id, value, selected, kind)
+                (leaf_id, value, selected, kind, batch)
             }
             None => {
                 let (leaf_id, value, kind) = read_result_root(&self.artifacts, &artifact)?;
-                (leaf_id, value, None, kind)
+                let batch = checked_batch(kind, &value)?;
+                (leaf_id, value, None, kind, batch)
             }
         };
         if failed_batch_diagnostic && kind != ResultKind::Batch {
@@ -1730,12 +1864,7 @@ impl AnalyticsService {
             ResultKind::Wrapper => return Err("RESULT_MANIFEST_INVALID".into()),
         }
         if failed_batch_diagnostic
-            && (kind != ResultKind::Batch
-                || value["summary"]["completed"] != 0
-                || value["total_rows"].as_u64().is_none_or(|n| n == 0 || n > 8)
-                || value["summary"]["failed"] != value["total_rows"]
-                || value["instruments"].as_array().map_or(0, Vec::len) as u64
-                    != value["total_rows"].as_u64().unwrap_or(0))
+            && batch_manifest.as_ref().is_none_or(|batch| batch.summary.completed != 0)
         {
             return Err("RESULT_NOT_READY".into());
         }
@@ -1751,14 +1880,8 @@ impl AnalyticsService {
             if !batch {
                 return Err("INVALID_CURSOR".into());
             }
-            let row = value
-                .get("instruments")
-                .and_then(Value::as_array)
-                .and_then(|rows| rows.iter().find(|r| r["index"].as_u64() == Some(index)))
-                .ok_or("INVALID_CURSOR")?;
-            let id = row["artifact"]
-                .as_str()
-                .ok_or("INSTRUMENT_RESULT_UNAVAILABLE")?;
+            let id = batch_artifact(batch_manifest.as_ref().ok_or("INVALID_CURSOR")?, index)?;
+            let id = id.as_str();
             leaf_artifact = id.to_owned();
             value = if let Some((cached_index, cached_id, cached_value)) = selected_cache.take() {
                 if cached_index != index || cached_id != id {
@@ -1791,12 +1914,18 @@ impl AnalyticsService {
         {
             return Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into());
         }
+        if let Some(batch) = batch_manifest.as_ref().filter(|_| instrument_index.is_none()) {
+            return project_batch(
+                &self.artifacts, batch, &job_id, &artifact, &leaf_artifact,
+                j.expires_at_ms, cursor.as_deref(), view,
+            );
+        }
         let offset = signed.as_ref().map_or(0, |s| s.offset);
         if matches!(view, ResearchResultView::Export) {
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            return serialize_result_page(ExportPage {
+            return serialize_result_page(ExportPage::<Value, Value> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: &job_id,
@@ -1825,28 +1954,6 @@ impl AnalyticsService {
         // The metadata and page shapes are fixed owner-owned DTOs; the
         // immutable, versioned result body remains verified artifact JSON.
         let metadata = ResultMetadata::new(&job_id, &artifact, j.expires_at_ms, &value);
-        // A batch summary is a compact overview, NOT a trade-page of bulky
-        // per-instrument grid payloads. Drill down via an instrument cursor.
-        if matches!(view, ResearchResultView::Summary) && batch && instrument_index.is_none() {
-            if cursor.is_some() {
-                return Err("INVALID_CURSOR".into());
-            }
-            let items = value["instruments"]
-                .as_array()
-                .ok_or("RESULT_MANIFEST_INVALID")?;
-            let rows = items
-                .iter()
-                .map(BatchSummaryRow::from_manifest)
-                .collect::<Vec<_>>();
-            return serialize_result_page(ResultPage {
-                view: "summary",
-                metadata,
-                total_rows: rows.len(),
-                returned_rows: rows.len(),
-                rows,
-                next_cursor: None,
-            });
-        }
         if matches!(view, ResearchResultView::Summary) {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
@@ -2026,14 +2133,15 @@ mod presentation_wire_tests {
             "graph_signal":{"signal_step":"enter"},
             "graph_oos":null
         });
-        let row = json!({
-            "index":1,"instrument":"BTC-USDT-SWAP",
-            "summary":{"pnl_exact":"5"},"state":"completed"
+        let row = BatchInstrument::Failed(super::super::contracts::BatchFailed {
+            index: 1,
+            instrument: "BTC-USDT-SWAP".into(),
+            reason_code: "SOURCE_UNAVAILABLE".into(),
         });
         let wire = serialize_result_page(ResultPage {
             view: "summary",
             metadata: ResultMetadata::new("j", "sha256:root", None, &manifest),
-            rows: vec![BatchSummaryRow::from_manifest(&row)],
+            rows: vec![BatchSummaryRow::from_row(&row)],
             total_rows: 1,
             returned_rows: 1,
             next_cursor: None,
@@ -2059,8 +2167,8 @@ mod presentation_wire_tests {
                 },
                 "rows":[{
                     "index":1,"instrument":"BTC-USDT-SWAP",
-                    "product":null,"quote_currency":null,"net_pnl_exact":"5",
-                    "economic_audit":null,"state":"completed","reason_code":null,
+                    "product":null,"quote_currency":null,"net_pnl_exact":null,
+                    "economic_audit":null,"state":"failed","reason_code":"SOURCE_UNAVAILABLE",
                     "artifact":null,"dataset_hash":null,"trades_cursor":null
                 }],
                 "total_rows":1,"returned_rows":1,"next_cursor":null
@@ -2076,7 +2184,7 @@ mod presentation_wire_tests {
             "graph_oos":{"policy":{"split_index":7}}
         });
         let render = |graph_oos: Option<&Value>| {
-            serialize_result_page(ExportPage {
+            serialize_result_page(ExportPage::<Value, Value> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: "job",
@@ -2247,6 +2355,32 @@ mod presentation_wire_tests {
 #[cfg(test)]
 mod result_kind_tests {
     use super::*;
+
+    #[test]
+    fn batch_rejects_forged_totals_and_different_sha_page() {
+        let (root, service) = super::super::artifact_job_fixtures::service();
+        let store = &service.artifacts;
+        let row = super::super::artifact_job_fixtures::audited_batch_row(
+            0, "USDT", "1", "0", "0", "0", "1",
+        );
+        let (_, id) = BatchManifest::publish(store, None, vec![row]).unwrap();
+        let address = ArtifactId::try_from(id).unwrap();
+        let mut batch: BatchManifest = read_bounded_evidence(store, &address).unwrap();
+        batch.summary.completed = 0;
+        assert_eq!(batch.validate().unwrap_err(), "BATCH_MANIFEST_MISMATCH");
+        batch.summary.completed = 1;
+        let different = super::super::artifact_job_fixtures::audited_batch_row(
+            0, "USDT", "2", "0", "0", "0", "2",
+        );
+        batch.row_pages[0] = ArtifactId::try_from(store.publish_evidence(&vec![different]).unwrap().0).unwrap();
+        batch.validate().unwrap();
+        assert_eq!(
+            project_batch(store, &batch, "job", "root", "leaf", None, None, ResearchResultView::Export).unwrap_err(),
+            "BATCH_PAGE_CONTENT_MISMATCH"
+        );
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rejects_unknown_tags_and_mixed_manifest_routes() {

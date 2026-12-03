@@ -944,14 +944,11 @@ fn prepared_instrument_export_rejects_foreign_selected_leaf() {
         .artifacts
         .publish_evidence(&json!({"kind":"portfolio_anchor_transfer"}))
         .unwrap();
-    let (manifest, _) = service
-        .artifacts
-        .publish_evidence(&json!({
-            "kind":"research_batch",
-            "schema":"okx.research.batch/518.1",
-            "instruments":[{"index":0,"artifact":child}]
-        }))
-        .unwrap();
+    let mut row = artifact_job_fixtures::audited_batch_row(0, "USDT", "0", "0", "0", "0", "0");
+    if let BatchInstrument::Completed(completed) = &mut row {
+        completed.artifact = ArtifactId::try_from(child).unwrap();
+    }
+    let (_, manifest) = BatchManifest::publish(&service.artifacts, None, vec![row]).unwrap();
     let (job, _, _) = service
         .jobs
         .enqueue("export-selected-leaf-admission".into(), "8".repeat(64))
