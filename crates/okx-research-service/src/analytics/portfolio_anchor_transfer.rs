@@ -6,7 +6,7 @@
 use super::{
     AnalyticsService, cpu_executor, economic_basis::EconomicBasis, jobs, pair_sources,
     pinned_dataset, portfolio_backtest, portfolio_contracts::*, portfolio_validation,
-    result::read_verified_result,
+    result::read_bounded_evidence,
 };
 use okx_research::{ArtifactId, portfolio_replay};
 use okx_research_protocol::analytics::{
@@ -18,7 +18,6 @@ use okx_strategy_core::{
     portfolio_validation::{PortfolioCandidateScore, selected_portfolio_index},
 };
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
 use std::{
     str::FromStr,
     sync::{Arc, atomic::Ordering},
@@ -37,7 +36,7 @@ struct AnchorBinding {
     weights: [PortfolioSignalWeights; 2],
     primary_basis: EconomicBasis,
     secondary_basis: EconomicBasis,
-    root: Value,
+    root: ValidationRoot,
 }
 
 pub(super) struct TransferComputed {
@@ -54,10 +53,9 @@ fn bad_target() -> String {
     "PORTFOLIO_ANCHOR_TRANSFER_TARGET_INVALID".into()
 }
 
-fn exact(text: &Value) -> Result<&str, String> {
-    let value = text.as_str().ok_or_else(bad_anchor)?;
-    Decimal::from_str(value).map_err(|_| bad_anchor())?;
-    Ok(value)
+fn exact(text: &str) -> Result<&str, String> {
+    Decimal::from_str(text).map_err(|_| bad_anchor())?;
+    Ok(text)
 }
 
 fn typed_anchor(
@@ -70,25 +68,11 @@ fn typed_anchor(
     {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_JOB_MISMATCH".into());
     }
-    let root: Value = read_verified_result(&service.artifacts, &reference.result_id)?;
-    if root["kind"] != "portfolio_validation"
-        || root["schema"] != portfolio_validation::ROOT_SCHEMA
-        || root["trading_authority"] != false
-        || root["side_effects"] != "none"
-        || root["historical_publication_verified"] != false
-        || root["semantic_reexecution_supported"] != true
-        || root["computed"]["train_selection"] != "prefix_only"
-    {
-        return Err(bad_anchor());
-    }
-    let request: ResearchRequest =
-        serde_json::from_value(root["request"].clone()).map_err(|_| bad_anchor())?;
-    request
-        .validate_portfolio_backtest()
-        .map_err(|_| bad_anchor())?;
+    let id = ArtifactId::try_from(reference.result_id.as_str()).map_err(|_| bad_anchor())?;
+    let root: ValidationRoot = read_bounded_evidence(&service.artifacts, &id)?;
+    root.validate().map_err(|_| bad_anchor())?;
+    let request = root.request.clone();
     let ResearchRequest::PortfolioBacktest {
-        primary,
-        secondary,
         primary_weights,
         secondary_weights,
         validation: Some(PortfolioValidationSpec::ExpandingWalkForward { candidates, .. }),
@@ -97,24 +81,11 @@ fn typed_anchor(
     else {
         return Err(bad_anchor());
     };
-    if root["primary"]["dataset_artifact"] != primary.artifact_id
-        || root["secondary"]["dataset_artifact"] != secondary.artifact_id
-        || root["primary"] != root["computed"]["primary"]
-        || root["secondary"] != root["computed"]["secondary"]
-    {
-        return Err(bad_anchor());
-    }
-    let folds = root["computed"]["folds"]
-        .as_array()
-        .ok_or_else(bad_anchor)?;
-    let leaves = root["fold_artifacts"].as_array().ok_or_else(bad_anchor)?;
-    if !(2..=4).contains(&folds.len()) || leaves.len() != folds.len() {
-        return Err(bad_anchor());
-    }
+    let folds = &root.computed.folds;
     let last_fold_index = folds.len() - 1;
     let selected = &folds[last_fold_index];
-    let selected_id = selected["selected_id"].as_str().ok_or_else(bad_anchor)?;
-    let scores = selected["candidates"].as_array().ok_or_else(bad_anchor)?;
+    let selected_id = selected.selected_id.as_str();
+    let scores = &selected.candidates;
     if scores.len() != candidates.len() + 1 {
         return Err(bad_anchor());
     }
@@ -122,12 +93,9 @@ fn typed_anchor(
         .iter()
         .map(|score| {
             Ok(PortfolioCandidateScore {
-                id: score["id"].as_str().ok_or_else(bad_anchor)?,
-                train_pnl_exact: exact(&score["train_net_pnl_exact"])?,
-                train_max_drawdown_fraction: score["train_max_drawdown_fraction"]
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(bad_anchor)?,
+                id: &score.id,
+                train_pnl_exact: exact(&score.train_net_pnl_exact)?,
+                train_max_drawdown_fraction: score.train_max_drawdown_fraction,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -144,25 +112,9 @@ fn typed_anchor(
             .ok_or_else(bad_anchor)?;
         [candidate.primary_weights, candidate.secondary_weights]
     };
-    // Pre-SQL must inspect only the *small root* and SHA pointer syntax.
-    // These full ledger leaves can each hold many thousands of rows; do not
-    // materialize them before the heavy/RAM resource admission.
-    for (index, leaf) in leaves.iter().enumerate() {
-        let id = leaf.as_str().ok_or_else(bad_anchor)?;
-        if id.len() != 71
-            || !id.starts_with("sha256:")
-            || !id[7..]
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || folds[index]["fold_index"] != index as u64
-        {
-            return Err(bad_anchor());
-        }
-    }
-    let primary_basis = serde_json::from_value(root["primary"]["economic_basis"].clone())
-        .map_err(|_| bad_anchor())?;
-    let secondary_basis = serde_json::from_value(root["secondary"]["economic_basis"].clone())
-        .map_err(|_| bad_anchor())?;
+    // Only the small SHA-verified root is read before heavy admission.
+    let primary_basis = root.primary.economic_basis.clone();
+    let secondary_basis = root.secondary.economic_basis.clone();
     Ok(AnchorBinding {
         request,
         selected_id: selected_id.to_owned(),
@@ -303,9 +255,9 @@ impl AnalyticsService {
         else {
             return Err(bad_anchor());
         };
-        for (side, port, basis) in [
-            ("primary", primary, &binding.primary_basis),
-            ("secondary", secondary, &binding.secondary_basis),
+        for (saved, port, basis) in [
+            (&binding.root.primary, primary, &binding.primary_basis),
+            (&binding.root.secondary, secondary, &binding.secondary_basis),
         ] {
             let metadata = pinned_dataset::verify_pinned_dataset(
                 &self.artifacts,
@@ -313,7 +265,7 @@ impl AnalyticsService {
                 &expected(port),
             )?;
             if &metadata.economic_basis != basis
-                || metadata.dataset_hash != binding.root[side]["dataset_hash"]
+                || metadata.dataset_hash != saved.dataset_hash.as_str()
             {
                 return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SOURCE_MISMATCH".into());
             }
@@ -351,14 +303,10 @@ fn fully_verified_anchor(
     // against both original sources, exactly as full P1-C1 Export does.
     let recomputed =
         portfolio_validation::recompute(&service.artifacts, &binding.request, cancelled)?;
-    let expected_summary: ValidationSummary =
-        serde_json::from_value(binding.root["computed"].clone()).map_err(|_| bad_anchor())?;
-    if recomputed.summary != expected_summary {
+    if recomputed.summary != binding.root.computed {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
     }
-    let artifacts = binding.root["fold_artifacts"]
-        .as_array()
-        .ok_or_else(bad_anchor)?;
+    let artifacts = &binding.root.fold_artifacts;
     if artifacts.len() != recomputed.fold_evidence.len() {
         return Err(bad_anchor());
     }
@@ -366,8 +314,7 @@ fn fully_verified_anchor(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let saved: ValidationFoldEvidence =
-            read_verified_result(&service.artifacts, id.as_str().ok_or_else(bad_anchor)?)?;
+        let saved: ValidationFoldEvidence = read_bounded_evidence(&service.artifacts, id)?;
         if &saved != expected {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
         }
@@ -638,29 +585,26 @@ impl AnalyticsService {
                     if cancelled() {
                         return Err("CANCELLED".into());
                     }
-                    target_artifacts.push(
-                        service
-                            .artifacts
-                            .publish_evidence(leaf)
-                            .map_err(|error| error.to_string())?
-                            .0,
-                    );
+                    let id = service.artifacts.publish_evidence(leaf)
+                        .map_err(|error| error.to_string())?.0;
+                    target_artifacts.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 }
-                service
-                    .artifacts
-                    .publish_evidence(&json!({
-                        "kind":"portfolio_anchor_transfer",
-                        "schema":ROOT_SCHEMA,
-                        "producer":service.producer,
-                        "request":request,
-                        "anchor":result.anchor,
-                        "computed":result.summary,
-                        "target_artifacts":target_artifacts,
-                        "data_mode":"counterfactual",
-                        "historical_publication_verified":false,
-                        "semantic_reexecution_supported":true,
-                        "trading_authority":false,"side_effects":"none",
-                    }))
+                let root = TransferRoot {
+                    kind: "portfolio_anchor_transfer".into(),
+                    schema: ROOT_SCHEMA.into(),
+                    producer: service.producer,
+                    request,
+                    anchor: result.anchor,
+                    computed: result.summary,
+                    target_artifacts,
+                    data_mode: "counterfactual".into(),
+                    historical_publication_verified: false,
+                    semantic_reexecution_supported: true,
+                    trading_authority: false,
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
+                service.artifacts.publish_evidence(&root)
                     .map_err(|error| error.to_string())
                     .map(|(id, _)| id)
             })

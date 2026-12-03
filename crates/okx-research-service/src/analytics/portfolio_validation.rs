@@ -5,7 +5,7 @@
 use super::{
     AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, portfolio_contracts::*,
 };
-use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
+use okx_research::{ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
 use okx_research_protocol::analytics::{
     PortfolioSignalWeights, PortfolioValidationSpec, ResearchRequest, TargetExposureV1,
 };
@@ -16,7 +16,6 @@ use okx_strategy_core::{
     },
 };
 use rust_decimal::Decimal;
-use serde_json::json;
 use std::{
     str::FromStr,
     sync::{Arc, atomic::Ordering},
@@ -445,24 +444,26 @@ impl AnalyticsService {
                     if cancelled() {
                         return Err("CANCELLED".into());
                     }
-                    fold_artifacts.push(store.publish_evidence(fold).map_err(|e| e.to_string())?.0);
+                    let id = store.publish_evidence(fold).map_err(|e| e.to_string())?.0;
+                    fold_artifacts.push(ArtifactId::try_from(id).map_err(|e| e.to_string())?);
                 }
-                store
-                    .publish_evidence(&json!({
-                        "kind":"portfolio_validation",
-                        "schema":ROOT_SCHEMA,
-                        "producer":producer,
-                        "request":request,
-                        "primary":computed.summary.primary,
-                        "secondary":computed.summary.secondary,
-                        "computed":computed.summary,
-                        "fold_artifacts":fold_artifacts,
-                        "data_mode":"counterfactual",
-                        "historical_publication_verified":false,
-                        "semantic_reexecution_supported":true,
-                        "trading_authority":false,
-                        "side_effects":"none",
-                    }))
+                let root = ValidationRoot {
+                    kind: "portfolio_validation".into(),
+                    schema: ROOT_SCHEMA.into(),
+                    producer,
+                    request,
+                    primary: computed.summary.primary.clone(),
+                    secondary: computed.summary.secondary.clone(),
+                    computed: computed.summary,
+                    fold_artifacts,
+                    data_mode: "counterfactual".into(),
+                    historical_publication_verified: false,
+                    semantic_reexecution_supported: true,
+                    trading_authority: false,
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
+                store.publish_evidence(&root)
                     .map_err(|e| e.to_string())
                     .map(|(id, _)| id)
             })

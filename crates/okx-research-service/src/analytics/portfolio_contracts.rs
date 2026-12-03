@@ -399,3 +399,187 @@ pub(super) struct TransferSummary {
     pub(super) trading_authority: bool,
     pub(super) side_effects: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ValidationRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) producer: Option<Producer>,
+    pub(super) request: ResearchRequest,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) computed: ValidationSummary,
+    pub(super) fold_artifacts: Vec<ArtifactId>,
+    pub(super) data_mode: String,
+    pub(super) historical_publication_verified: bool,
+    pub(super) semantic_reexecution_supported: bool,
+    pub(super) trading_authority: bool,
+    pub(super) side_effects: String,
+}
+
+fn port_matches(actual: &PinnedPortEvidence, expected: &JointPinnedPort) -> bool {
+    actual.instrument == expected.instrument
+        && actual.timeframe_ms == expected.timeframe_ms
+        && actual.start_ms == expected.start_ms
+        && actual.end_ms == expected.end_ms
+        && actual.dataset_artifact.as_str() == expected.artifact_id
+}
+
+impl ValidationRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        use okx_research_protocol::analytics::PortfolioValidationSpec;
+        use okx_strategy_core::portfolio_validation::expanding_portfolio_folds;
+        let bad = "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID";
+        self.request.validate_portfolio_backtest().map_err(|_| bad)?;
+        let ResearchRequest::PortfolioBacktest {
+            primary, secondary,
+            validation: Some(PortfolioValidationSpec::ExpandingWalkForward {
+                train_fraction_bps, folds, candidates,
+            }), ..
+        } = &self.request else {
+            return Err(bad.into());
+        };
+        let computed = &self.computed;
+        if self.kind != "portfolio_validation"
+            || self.schema != super::portfolio_validation::ROOT_SCHEMA
+            || self.data_mode != "counterfactual"
+            || self.historical_publication_verified
+            || !self.semantic_reexecution_supported
+            || self.trading_authority
+            || self.side_effects != "none"
+            || self.primary != computed.primary
+            || self.secondary != computed.secondary
+            || !port_matches(&self.primary, primary)
+            || !port_matches(&self.secondary, secondary)
+            || computed.schema != "okx.research.spot-portfolio-validation-computed/v1"
+            || computed.mode != "expanding_walk_forward"
+            || computed.train_selection != "prefix_only"
+            || computed.fold_capital != "independent_10000_quote_each"
+            || computed.statistical_significance != "not_evaluated"
+            || computed.historical_publication_verified
+            || computed.trading_authority
+            || computed.side_effects != "none"
+            || computed.quote_currency != self.primary.economic_basis.quote_currency()
+            || computed.quote_currency != self.secondary.economic_basis.quote_currency()
+            || computed.fold_count != usize::from(*folds)
+            || computed.folds.len() != computed.fold_count
+            || self.fold_artifacts.len() != computed.fold_count
+            || computed.candidate_count != candidates.len() + 1
+            || computed.tested_candidate_count != computed.candidate_count
+            || computed.positive_oos_folds > computed.fold_count
+            || computed.beat_buy_hold_folds > computed.fold_count
+        {
+            return Err(bad.into());
+        }
+        let count = usize::try_from((primary.end_ms - primary.start_ms) / primary.timeframe_ms)
+            .map_err(|_| bad)?;
+        let plan = expanding_portfolio_folds(count, *train_fraction_bps, *folds)
+            .map_err(|_| bad)?;
+        for (index, (fold, planned)) in computed.folds.iter().zip(plan).enumerate() {
+            if fold.fold_index != index
+                || fold.train_start_index != computed.warmup_bars
+                || fold.train_end_index != planned.train_end_index
+                || fold.oos_start_index != planned.oos_start_index
+                || fold.oos_end_index != planned.oos_end_index
+                || fold.train_end_index.saturating_sub(fold.train_start_index) < 60
+                || fold.candidates.len() != computed.candidate_count
+                || fold.cash_oos_return_fraction != 0.0
+                || fold.selection_basis != "train_net_pnl_desc_drawdown_asc_id_asc"
+                || fold.selection_uses_holdout
+                || fold.stress.len() != 3
+                || self.fold_artifacts[..index].contains(&self.fold_artifacts[index])
+            {
+                return Err(bad.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferRoot {
+    pub(super) kind: String,
+    pub(super) schema: String,
+    #[serde(deserialize_with = "required_option")]
+    pub(super) producer: Option<Producer>,
+    pub(super) request: ResearchRequest,
+    pub(super) anchor: TransferAnchor,
+    pub(super) computed: TransferSummary,
+    pub(super) target_artifacts: Vec<ArtifactId>,
+    pub(super) data_mode: String,
+    pub(super) historical_publication_verified: bool,
+    pub(super) semantic_reexecution_supported: bool,
+    pub(super) trading_authority: bool,
+    pub(super) side_effects: String,
+}
+
+impl TransferRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let bad = "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID";
+        self.request.validate_portfolio_anchor_transfer().map_err(|_| bad)?;
+        let ResearchRequest::PortfolioAnchorTransfer { anchor, targets, .. } = &self.request else {
+            return Err(bad.into());
+        };
+        let computed = &self.computed;
+        if self.kind != "portfolio_anchor_transfer"
+            || self.schema != super::portfolio_anchor_transfer::ROOT_SCHEMA
+            || self.data_mode != "counterfactual"
+            || self.historical_publication_verified
+            || !self.semantic_reexecution_supported
+            || self.trading_authority
+            || self.side_effects != "none"
+            || self.anchor.job_id != anchor.job_id
+            || self.anchor.result_id.as_str() != anchor.result_id
+            || self.anchor.selection_basis != "last_fold_train_only"
+            || self.anchor.last_fold_index >= 4
+            || self.anchor.selected_id.is_empty()
+            || self.anchor.selected_id.len() > 32
+            || computed.schema != "okx.research.spot-portfolio-anchor-transfer-computed/v1"
+            || computed.selection != "frozen_last_anchor_train_winner"
+            || computed.target_selection_performed
+            || computed.target_period_capital != "independent_10000_quote_each"
+            || computed.pooled_statistical_significance
+            || computed.target_durations != "reported_individually_not_normalized"
+            || computed.historical_publication_verified
+            || computed.trading_authority
+            || computed.side_effects != "none"
+            || computed.target_count != targets.len()
+            || computed.targets.len() != targets.len()
+            || self.target_artifacts.len() != targets.len()
+            || computed.positive_target_periods > targets.len()
+            || computed.beat_buy_hold_target_periods > targets.len()
+        {
+            return Err(bad.into());
+        }
+        let mut previous_end = self.anchor.anchor_dataset_end_ms;
+        for (index, (period, target)) in computed.targets.iter().zip(targets).enumerate() {
+            if period.index != index
+                || !port_matches(&period.primary, &target.primary)
+                || !port_matches(&period.secondary, &target.secondary)
+                || period.primary.economic_basis.quote_currency() != computed.quote_currency
+                || period.secondary.economic_basis.quote_currency() != computed.quote_currency
+                || period.start_ms != target.primary.start_ms
+                || period.end_ms != target.primary.end_ms
+                || period.start_ms < previous_end
+                || period.selected_id != self.anchor.selected_id
+                || period.local_selection_performed
+                || period.initial_capital_quote != "10000"
+                || period.cash_return_fraction != 0.0
+                || period.score_start_index == 0
+                || period.score_end_index != period.raw_bars
+                || period.raw_bars > okx_research::portfolio_replay::MAX_PORTFOLIO_BARS
+                || period.score_end_index.checked_sub(period.score_start_index) != Some(period.scored_bars)
+                || period.scored_bars < 30
+                || period.stress.len() != 3
+                || self.target_artifacts[..index].contains(&self.target_artifacts[index])
+            {
+                return Err(bad.into());
+            }
+            previous_end = period.end_ms;
+        }
+        Ok(())
+    }
+}
