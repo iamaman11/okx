@@ -1,3 +1,4 @@
+use okx_research::ArtifactId;
 //! Central operation contracts for Research validation and replay publication.
 //! Business data remains typed through the owner; no dependency on Engine.
 use super::economic_basis::EconomicBasis;
@@ -134,7 +135,7 @@ pub(super) struct ValidationReadback {
 #[serde(deny_unknown_fields)]
 pub(super) struct ExperimentInputs {
     pub(super) schema: ExperimentSchema,
-    pub(super) dataset_artifact: String,
+    pub(super) dataset_artifact: ArtifactId,
     pub(super) instrument: String,
     pub(super) requested_range: EvidenceRange,
     pub(super) effective_range: EvidenceRange,
@@ -159,7 +160,7 @@ pub(super) struct ExperimentInputs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) named_graph_evidence: Option<super::named_graph::PinnedNamedGraphBacktestEvidence>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) graph_grid_input: Option<String>,
+    pub(super) graph_grid_input: Option<ArtifactId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) variant_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,8 +193,7 @@ impl EvidenceRange {
 impl ExperimentInputs {
     pub(super) fn validate(&self) -> Result<(), String> {
         let invalid = || "REPLAY_INPUTS_INVALID".to_owned();
-        if self.dataset_artifact.is_empty()
-            || self.instrument.is_empty()
+        if self.instrument.is_empty()
             || self.timeframe_ms == 0
             || self.bar_count == 0
             || self.requested_range.start_ms >= self.requested_range.end_ms
@@ -209,7 +209,7 @@ impl ExperimentInputs {
         self.economic_basis.validate_experiment(&self.instrument)?;
         let pinned = match &self.graph_input {
             Some(GraphBacktestInput::PinnedDataset { artifact_id }) => {
-                if artifact_id != &self.dataset_artifact {
+                if artifact_id.as_str() != self.dataset_artifact.as_str() {
                     return Err(invalid());
                 }
                 true
@@ -222,8 +222,7 @@ impl ExperimentInputs {
             &self.variant_graph_hash,
         ) {
             (None, None, None) => false,
-            (Some(recipe), Some(id), Some(hash))
-                if !recipe.is_empty() && !id.is_empty() && !hash.is_empty() && pinned =>
+            (Some(_), Some(id), Some(hash)) if !id.is_empty() && !hash.is_empty() && pinned =>
             {
                 true
             }
@@ -299,13 +298,13 @@ pub(super) struct ReplayManifest {
     pub(super) dataset_hash: String,
     pub(super) hash: String,
     pub(super) code_version: String,
-    pub(super) dataset_artifact: String,
-    pub(super) experiment_artifact: Option<String>,
+    pub(super) dataset_artifact: ArtifactId,
+    pub(super) experiment_artifact: Option<ArtifactId>,
     pub(super) economic_audit: Option<ReplayEconomicAudit>,
     pub(super) producer: Option<crate::producer::Producer>,
     pub(super) grid: Option<NamedGridEvidence>,
-    pub(super) trade_pages: Vec<String>,
-    pub(super) equity_curve_pages: Vec<String>,
+    pub(super) trade_pages: Vec<ArtifactId>,
+    pub(super) equity_curve_pages: Vec<ArtifactId>,
     pub(super) total_equity_points: usize,
     pub(super) total_trades: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,7 +333,7 @@ mod tests {
         );
         let mut input = ExperimentInputs {
             schema: ExperimentSchema::V1,
-            dataset_artifact: format!("sha256:{}", "a".repeat(64)),
+            dataset_artifact: ArtifactId::try_from(format!("sha256:{}", "a".repeat(64))).unwrap(),
             instrument: "BTC-USDT".into(),
             requested_range: EvidenceRange {
                 start_ms: 0,
@@ -435,7 +434,7 @@ mod tests {
             dataset_hash: "dataset".into(),
             hash: "result".into(),
             code_version: "v1".into(),
-            dataset_artifact: "sha256:dataset".into(),
+            dataset_artifact: ArtifactId::try_from(format!("sha256:{}", "a".repeat(64))).unwrap(),
             experiment_artifact: None,
             economic_audit: None,
             producer: None,

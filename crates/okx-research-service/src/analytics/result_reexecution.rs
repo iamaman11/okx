@@ -3,11 +3,11 @@
 //! It must never turn export into an unbounded second grid computation.
 use super::{
     contracts::{EvidenceRange, ExperimentInputs, ReplayManifest},
-    result::read_verified_result,
+    result::read_bounded_evidence,
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     economic_audit::{REPLAY_ECONOMIC_AUDIT_VERSION, audit_graph_replay},
     graph_signal::GraphSignalSpec,
     strategy_registry::{self as replay, Bar, ReplayExecution},
@@ -64,16 +64,21 @@ fn replay_proof_work(
 
 fn recorded_pages<T: serde::de::DeserializeOwned>(
     store: &ResearchArtifactStore,
-    references: &[String],
+    references: &[ArtifactId],
     expected: usize,
+    capacity: usize,
 ) -> Result<Vec<T>, String> {
-    if references.len() > expected {
+    if references.len() != expected.div_ceil(capacity) {
         return Err(mismatch());
     }
     let mut rows = Vec::new();
-    for id in references {
-        let mut chunk: Vec<T> = read_verified_result(store, id)?;
-        if chunk.is_empty() || chunk.len() > expected.saturating_sub(rows.len()) {
+    for (index, id) in references.iter().enumerate() {
+        let mut chunk: Vec<T> = read_bounded_evidence(store, id)?;
+        if chunk.is_empty()
+            || chunk.len() > capacity
+            || (index + 1 < references.len() && chunk.len() != capacity)
+            || chunk.len() > expected.saturating_sub(rows.len())
+        {
             return Err(mismatch());
         }
         rows.append(&mut chunk);
@@ -134,16 +139,17 @@ pub(super) fn verify(
         serde_json::from_value(manifest.clone()).map_err(|_| mismatch())?;
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
     let dataset_id = inputs.dataset_artifact.as_str();
-    if manifest.dataset_artifact != dataset_id {
+    if manifest.dataset_artifact != inputs.dataset_artifact {
         return Err(mismatch());
     }
-    let dataset: Value = read_verified_result(store, dataset_id)?;
-    let chunks: Vec<String> =
+    let dataset: Value = read_bounded_evidence(store, &inputs.dataset_artifact)?;
+    let chunks: Vec<ArtifactId> =
         serde_json::from_value(dataset["chunks"].clone()).map_err(|_| mismatch())?;
     let bars: Vec<Bar> = recorded_pages(
         store,
         &chunks,
         usize::try_from(count).map_err(|_| mismatch())?,
+        4096,
     )?;
     if EvidenceRange::from_bars(&bars, inputs.timeframe_ms).map_err(|_| mismatch())?
         != inputs.effective_range
@@ -262,12 +268,13 @@ pub(super) fn verify(
         || manifest.summary != result.summary
         || manifest.total_trades != result.trades.len()
         || manifest.total_equity_points != result.equity.len()
-        || recorded_pages::<replay::Trade>(store, &manifest.trade_pages, manifest.total_trades)?
+        || recorded_pages::<replay::Trade>(store, &manifest.trade_pages, manifest.total_trades, 50)?
             != result.trades
         || recorded_pages::<(u64, f64)>(
             store,
             &manifest.equity_curve_pages,
             manifest.total_equity_points,
+            4096,
         )? != result.equity
     {
         return Err(mismatch());

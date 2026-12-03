@@ -60,6 +60,7 @@ mod strategy_signal;
 
 use contracts::*;
 use economic_basis::*;
+use okx_research::ArtifactId;
 use futures_util::{StreamExt, stream};
 use okx_research::{
     ResearchArtifactStore,
@@ -665,21 +666,21 @@ fn publish_replay(
         if cancel() {
             return Err("CANCELLED".into());
         }
-        trade_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+        trade_pages.push(ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0).map_err(|e| e.to_string())?);
     }
     for chunk in result.equity.chunks(4096) {
         if cancel() {
             return Err("CANCELLED".into());
         }
-        curve_pages.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+        curve_pages.push(ArtifactId::try_from(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0).map_err(|e| e.to_string())?);
     }
     let manifest = ReplayManifest {
         summary: result.summary.clone(),
         dataset_hash: result.dataset_hash.clone(),
         hash: result.hash.clone(),
         code_version: result.code_version.clone(),
-        dataset_artifact: dataset.to_owned(),
-        experiment_artifact: experiment.map(str::to_owned),
+        dataset_artifact: ArtifactId::try_from(dataset).map_err(|e| e.to_string())?,
+        experiment_artifact: experiment.map(ArtifactId::try_from).transpose().map_err(|e| e.to_string())?,
         economic_audit,
         producer: producer.cloned(),
         grid,

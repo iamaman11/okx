@@ -5,7 +5,7 @@
 //! bars for the existing replay kernel. Neither path has a venue/source port.
 use super::economic_basis::EconomicBasis;
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     economics::SpotPair,
     strategy_registry::{Bar, ChunkedDataHash, Mechanics},
 };
@@ -60,7 +60,7 @@ struct PinnedManifest {
     end_ms: u64,
     bar_count: usize,
     dataset_hash: String,
-    chunks: Vec<String>,
+    chunks: Vec<ArtifactId>,
     bar_time_basis: String,
     volume_unit: String,
     source: PinnedSource,
@@ -113,9 +113,8 @@ pub(super) fn read_dataset_pages(
     if funding_projection.is_some_and(|rates| rates.len() != expected_bars) {
         return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
     }
-    let refs = manifest["chunks"]
-        .as_array()
-        .ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
+    let refs: Vec<ArtifactId> = serde_json::from_value(manifest["chunks"].clone())
+        .map_err(|_| "DATASET_PAGE_ID_INVALID")?;
     if refs.len() != expected_bars.div_ceil(4096) {
         return Err("DATASET_PAGE_COUNT_MISMATCH".into());
     }
@@ -125,8 +124,17 @@ pub(super) fn read_dataset_pages(
     let mut first = None;
     let mut count = 0usize;
     for (index, reference) in refs.iter().enumerate() {
-        let id = reference.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
-        let bars: Vec<Bar> = read_artifact(store, id)?;
+        let bytes = store.read_evidence_bounded(reference, 8 * 1024 * 1024)
+            .map_err(|error| match error {
+                okx_research::ResearchError::Io(ref source)
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    "DATASET_ARTIFACT_NOT_FOUND".to_owned()
+                }
+                _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
+            })?;
+        let bars: Vec<Bar> = serde_json::from_slice(&bytes)
+            .map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
         if bars.is_empty() || bars.len() > 4096 || (index + 1 < refs.len() && bars.len() != 4096) {
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }

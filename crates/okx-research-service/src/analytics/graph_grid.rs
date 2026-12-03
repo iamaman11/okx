@@ -193,7 +193,7 @@ impl AnalyticsService {
                     };
                     let experiment_inputs = ExperimentInputs {
                         schema: ExperimentSchema::V1,
-                        dataset_artifact: dataset_id.clone(),
+                        dataset_artifact: ArtifactId::try_from(dataset_id.clone()).map_err(|e| e.to_string())?,
                         instrument: instrument.clone(),
                         requested_range: EvidenceRange { start_ms, end_ms },
                         effective_range: EvidenceRange::from_bars(&bars, timeframe_ms)?,
@@ -216,7 +216,7 @@ impl AnalyticsService {
                             .as_ref()
                             .map(|named| named.candidate_evidence(&candidate.id, &graph_signal, &oos))
                             .transpose()?,
-                        graph_grid_input: Some(grid_input.clone()),
+                        graph_grid_input: Some(ArtifactId::try_from(grid_input.clone()).map_err(|e| e.to_string())?),
                         variant_id: Some(candidate.id.clone()),
                         variant_graph_hash: Some(candidate.graph_hash.clone()),
                     };

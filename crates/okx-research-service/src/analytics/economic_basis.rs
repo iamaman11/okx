@@ -1,5 +1,6 @@
 //! Research-owned immutable economic provenance. Reuse the existing money
 //! model; these contracts describe its inputs, not a second ledger.
+use okx_research::ArtifactId;
 use okx_research::economics::{
     FundingBarAllocation, LinearContract, MAX_FUNDING_EVENT_GAP_MS, SpotPair,
 };
@@ -144,11 +145,11 @@ pub(super) struct LinearBasis {
     historical_rules_verified: bool,
     historical_fees_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reference_capture_artifact: Option<String>,
+    reference_capture_artifact: Option<ArtifactId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     funding_event_alignment: Option<FundingAlignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    funding_capture_artifact: Option<String>,
+    funding_capture_artifact: Option<ArtifactId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,7 +338,7 @@ impl EconomicBasis {
     pub(super) fn bind_reference_capture(&mut self, id: String) -> Result<(), String> {
         match self {
             Self::LinearSwap(basis) => {
-                basis.reference_capture_artifact = Some(id);
+                basis.reference_capture_artifact = Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 Ok(())
             }
             Self::Spot(_) => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
@@ -347,7 +348,7 @@ impl EconomicBasis {
     pub(super) fn bind_funding_capture(&mut self, id: String) -> Result<(), String> {
         match self {
             Self::LinearSwap(basis) if basis.funding_event_alignment.is_some() => {
-                basis.funding_capture_artifact = Some(id);
+                basis.funding_capture_artifact = Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 Ok(())
             }
             _ => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
@@ -387,20 +388,13 @@ impl EconomicBasis {
                         .parse::<u64>()
                         .is_ok_and(|ms| ms > 0)
                     && !basis.reference_capture_hash.is_empty()
-                    && basis
-                        .reference_capture_artifact
-                        .as_ref()
-                        .is_some_and(|id| !id.is_empty())
+                    && basis.reference_capture_artifact.is_some()
                     && basis.funding_event_alignment.is_some()
                         == basis.funding_capture_artifact.is_some()
                     && basis
                         .funding_event_alignment
                         .as_ref()
                         .is_none_or(FundingAlignment::validate)
-                    && basis
-                        .funding_capture_artifact
-                        .as_ref()
-                        .is_none_or(|id| !id.is_empty())
                     && !basis.historical_rules_verified
                     && !basis.historical_fees_verified
             }
@@ -453,7 +447,7 @@ mod tests {
         let mut basis = EconomicBasis::linear(contract, &capture, "reference-hash".into());
         assert!(basis.validate_experiment(&capture.instrument).is_err());
         basis
-            .bind_reference_capture("reference-artifact".into())
+            .bind_reference_capture(format!("sha256:{}", "a".repeat(64)))
             .unwrap();
         basis.validate_experiment(&capture.instrument).unwrap();
         let value = serde_json::to_value(&basis).unwrap();

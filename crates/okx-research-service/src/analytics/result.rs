@@ -8,7 +8,8 @@ use super::{
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
-use okx_research::ResearchArtifactStore;
+use okx_research::{ArtifactId, ResearchArtifactStore};
+use super::economic_basis::{ReferenceCapture, FundingCapture, FundingAlignment};
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -244,6 +245,7 @@ fn artifact_read_error(error: okx_research::ResearchError) -> String {
     match error {
         okx_research::ResearchError::ArtifactIdentityMismatch
         | okx_research::ResearchError::InvalidArtifactId
+        | okx_research::ResearchError::StorageUnsafeEntry
         | okx_research::ResearchError::Serialization(_) => "ARTIFACT_CORRUPT".into(),
         okx_research::ResearchError::Io(ref source)
             if source.kind() == std::io::ErrorKind::NotFound =>
@@ -258,32 +260,31 @@ fn artifact_read_error(error: okx_research::ResearchError) -> String {
 // to any larger semantic replay. Bound each verified JSON allocation before
 // parsing; the full immutable SHA digest is still checked by the store.
 const MAX_EXPORT_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) fn read_bounded_evidence<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    artifact: &ArtifactId,
+) -> Result<T, String> {
+    let bytes = bounded_evidence_bytes(store, artifact)?;
+    serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
+}
+
+fn bounded_evidence_bytes(
+    store: &ResearchArtifactStore,
+    artifact: &ArtifactId,
+) -> Result<Vec<u8>, String> {
+    store.read_evidence_bounded(artifact, MAX_EXPORT_MANIFEST_BYTES)
+        .map_err(|error| match error {
+            okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
+            other => artifact_read_error(other),
+        })
+}
+
 fn read_bounded_export_manifest(
     store: &ResearchArtifactStore,
     artifact: &str,
 ) -> Result<Value, String> {
-    let hex = artifact
-        .strip_prefix("sha256:")
-        .filter(|hex| {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        })
-        .ok_or("ARTIFACT_CORRUPT")?;
-    let path = store.evidence_dir().join(format!("{hex}.json"));
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| "ARTIFACT_CORRUPT")?;
-    if !metadata.file_type().is_file() {
-        return Err("ARTIFACT_CORRUPT".into());
-    }
-    if metadata.len() > MAX_EXPORT_MANIFEST_BYTES {
-        return Err("RESULT_MANIFEST_TOO_LARGE".into());
-    }
-    let bytes = store.read_evidence(artifact).map_err(artifact_read_error)?;
-    if bytes.len() as u64 > MAX_EXPORT_MANIFEST_BYTES {
-        return Err("RESULT_MANIFEST_TOO_LARGE".into());
-    }
-    serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
+    let id = ArtifactId::try_from(artifact).map_err(artifact_read_error)?;
+    read_bounded_evidence(store, &id)
 }
 
 /// The replay's memory requirement is determined by the verified immutable
@@ -727,22 +728,22 @@ pub(super) fn verify_export_manifest(
                 return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
             }
             if let Some(reference_id) = reference_id {
-                let captured: Value = read_verified_result(store, reference_id)?;
-                if captured["schema"] != "okx.research.reference-capture/v1"
-                    || captured["instrument"] != inputs["instrument"]
-                    || captured["reference_generation"] != basis["reference_generation"]
-                    || captured["acquired_at_ms"] != basis["reference_acquired_at_ms"]
-                    || captured["contract_value_currency"] != basis["source_ct_val_ccy"]
-                    || captured["contract_type"] != basis["source_ct_type"]
-                    || captured["settle_currency"] != basis["source_settle_currency"]
-                    || captured["contract_value"] != basis["source_ct_val"]
+                let reference = ArtifactId::try_from(reference_id).map_err(artifact_read_error)?;
+                let captured: ReferenceCapture = serde_json::from_slice(
+                    &bounded_evidence_bytes(store, &reference)?,
+                ).map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
+                    || basis["reference_generation"].as_str() != Some(captured.reference_generation.as_str())
+                    || basis["reference_acquired_at_ms"].as_str() != Some(captured.acquired_at_ms.as_str())
+                    || basis["source_ct_val_ccy"].as_str() != captured.contract_value_currency.as_deref()
+                    || basis["source_ct_type"].as_str() != captured.contract_type.as_deref()
+                    || basis["source_settle_currency"].as_str() != captured.settle_currency.as_deref()
+                    || basis["source_ct_val"].as_str() != captured.contract_value.as_deref()
                 {
                     return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
                 }
-                let raw: Vec<u8> = serde_json::from_value(captured["raw_body"].clone())
-                    .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
                 let recomputed =
-                    okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &raw))
+                    okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &captured.raw_body))
                         .map_err(|error| error.to_string())?;
                 if basis["reference_capture_hash"] != recomputed {
                     return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
@@ -850,8 +851,11 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
             None,
         ));
     };
-    let captured: Value = read_verified_result(store, id)?;
     let reason = "EXPERIMENT_FUNDING_MISMATCH";
+    let capture_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
+    let captured: FundingCapture = serde_json::from_slice(
+        &bounded_evidence_bytes(store, &capture_id)?,
+    ).map_err(|_| reason)?;
     let end = inputs["effective_range"]["end_ms"]
         .as_u64()
         .and_then(|value| value.checked_add(1))
@@ -859,17 +863,13 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     let start = inputs["requested_range"]["start_ms"]
         .as_u64()
         .ok_or(reason)?;
-    if captured["schema"] != "okx.research.funding-event-capture/v1"
-        || captured["instrument"] != inputs["instrument"]
-        || captured["source"] != "okx/funding-rate-history"
-        || captured["rate_basis"] != "realized_settlement_rate"
-        || captured["start_ms"] != start
-        || captured["end_exclusive_ms"] != end
+    if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
+        || captured.start_ms != start
+        || captured.end_exclusive_ms != end
     {
         return Err(reason.into());
     }
-    let events: Vec<(u64, f64)> =
-        serde_json::from_value(captured["events"].clone()).map_err(|_| reason)?;
+    let events = captured.events;
     let mut previous = None;
     for &(time, rate) in &events {
         if time < start
@@ -889,7 +889,7 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
         &events,
     ))
     .map_err(|error| error.to_string())?;
-    if captured["normalized_capture_hash"] != hash
+    if captured.normalized_capture_hash != hash
         || alignment["normalized_source_capture_hash"] != hash
         || alignment["observed_events"] != events.len()
     {
@@ -918,18 +918,6 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
         || timeframe == 0
         || first_bar.checked_add((bar_count as u64).checked_mul(timeframe).ok_or(reason)?)
             != Some(last_close)
-        || alignment["join_semantics"]
-            != "funding_event_at_preceding_closed_bar_end_no_forward_fill"
-        || alignment["source"] != "okx/funding-rate-history"
-        || alignment["rate_basis"] != "realized_settlement_rate"
-        || alignment["valuation_price"] != "candle_close_proxy_not_venue_mark_price"
-        || alignment["absence_semantics"] != "no_observed_settlement_event_not_observed_zero_rate"
-        || alignment["arithmetic_projection"]
-            != "unobserved_settlement_contributes_zero_cashflow_not_zero_rate_evidence"
-        || !alignment["expected_events"].is_null()
-        || alignment["publication_time_verified"] != false
-        || alignment["mark_price_verified"] != false
-        || alignment["historical_cadence_verified"] != false
     {
         return Err(reason.into());
     }
@@ -939,15 +927,9 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     let allocation =
         okx_research::economics::allocate_funding_at_bar_close(&bar_opens, timeframe, &events)
             .map_err(|_| reason)?;
-    if alignment["attributed_events"] != allocation.attributed_events
-        || alignment["pre_window_events_ignored"] != allocation.pre_window_events
-        || alignment["observed_zero_rate_events"] != allocation.observed_zero_rate_events
-        || alignment["bars_without_settlement"] != allocation.bars_without_settlement
-        || alignment["first_event_ms"] != json!(allocation.first_event_ms)
-        || alignment["last_event_ms"] != json!(allocation.last_event_ms)
-        || alignment["max_observed_event_gap_ms"] != json!(allocation.max_observed_gap_ms)
-        || alignment["max_allowed_gap_ms"] != okx_research::economics::MAX_FUNDING_EVENT_GAP_MS
-    {
+    let typed_alignment: FundingAlignment =
+        serde_json::from_value(alignment.clone()).map_err(|_| reason)?;
+    if typed_alignment != FundingAlignment::from_allocation(&allocation, hash.clone()) {
         return Err(reason.into());
     }
     Ok((
