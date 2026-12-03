@@ -5,8 +5,13 @@
 //! same Research heavy memory lease as P1-C1, never using live orders.
 
 use super::{
-    AnalyticsService, cursor, pair_sources::PinnedPortEvidence, portfolio_anchor_transfer,
-    portfolio_contracts::{TransferPeriodEvidence, TransferRoot, STRESS_IDS, read_portfolio_leaf, replay_matches, stress_matches},
+    AnalyticsService, cursor,
+    pair_sources::PinnedPortEvidence,
+    portfolio_anchor_transfer,
+    portfolio_contracts::{
+        STRESS_IDS, TransferPeriodEvidence, TransferRoot, read_portfolio_leaf, replay_matches,
+        stress_matches,
+    },
     result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
@@ -137,8 +142,20 @@ fn checked_target_at(
     let end = expected.score_end_index;
     if leaf.index != index
         || leaf.selected_id != root.anchor.selected_id
-        || !replay_matches(&leaf.selected, &expected.selected_summary, &expected.selected_hash, start, end)
-        || !replay_matches(&leaf.buy_hold, &expected.buy_hold_summary, &expected.buy_hold_hash, start, end)
+        || !replay_matches(
+            &leaf.selected,
+            &expected.selected_summary,
+            &expected.selected_hash,
+            start,
+            end,
+        )
+        || !replay_matches(
+            &leaf.buy_hold,
+            &expected.buy_hold_summary,
+            &expected.buy_hold_hash,
+            start,
+            end,
+        )
         || !stress_matches(&leaf.stress, &expected.stress, start, end)
     {
         return Err(BAD_ECONOMICS.into());
@@ -153,7 +170,10 @@ fn page_rows(
     offset: usize,
     limit: usize,
 ) -> Result<(Vec<Value>, usize), String> {
-    if !matches!(view, ResearchResultView::Trades | ResearchResultView::Equity) {
+    if !matches!(
+        view,
+        ResearchResultView::Trades | ResearchResultView::Equity
+    ) {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_RESULT_VIEW_UNSUPPORTED".into());
     }
     let periods = &root.computed.targets;
@@ -188,7 +208,11 @@ fn page_rows(
         }
         let leaf = checked_target_at(store, root, target_index)?;
         let result = &leaf.selected;
-        let actual = if view == ResearchResultView::Trades { result.trades.len() } else { result.equity.len() };
+        let actual = if view == ResearchResultView::Trades {
+            result.trades.len()
+        } else {
+            result.equity.len()
+        };
         if actual != count {
             return Err(BAD_ECONOMICS.into());
         }
@@ -257,7 +281,8 @@ pub(super) fn project(
             // This reruns the entire referenced P1-C1 anchor (all candidate
             // folds, no future selection), and then every later selected,
             // buy/hold and frozen-cost scenario from the exact source bytes.
-            let fresh = portfolio_anchor_transfer::recompute_transfer(service, &root.request, || false)?;
+            let fresh =
+                portfolio_anchor_transfer::recompute_transfer(service, &root.request, || false)?;
             if fresh.anchor != root.anchor
                 || fresh.summary != root.computed
                 || fresh.target_evidence.len() != periods.len()
@@ -454,7 +479,8 @@ mod tests {
         );
 
         let original = root.target_artifacts[1].clone();
-        root.target_artifacts[1] = okx_research::ArtifactId::try_from(format!("sha256:{}", "f".repeat(64))).unwrap();
+        root.target_artifacts[1] =
+            okx_research::ArtifactId::try_from(format!("sha256:{}", "f".repeat(64))).unwrap();
         assert_eq!(
             page_rows(&store, &root, ResearchResultView::Equity, 0, 1)
                 .unwrap()

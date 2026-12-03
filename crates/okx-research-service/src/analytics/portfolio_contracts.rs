@@ -426,7 +426,10 @@ fn port_matches(actual: &PinnedPortEvidence, expected: &JointPinnedPort) -> bool
         && actual.end_ms == expected.end_ms
         && actual.dataset_artifact.as_str() == expected.artifact_id
         && actual.economic_basis.product() == "spot"
-        && actual.economic_basis.validate_experiment(&actual.instrument).is_ok()
+        && actual
+            .economic_basis
+            .validate_experiment(&actual.instrument)
+            .is_ok()
 }
 
 impl ValidationRoot {
@@ -606,7 +609,8 @@ pub(super) fn read_portfolio_leaf<T: serde::de::DeserializeOwned>(
     store: &okx_research::ResearchArtifactStore,
     id: &ArtifactId,
 ) -> Result<T, String> {
-    let bytes = store.read_evidence_bounded(id, 64 * 1024 * 1024)
+    let bytes = store
+        .read_evidence_bounded(id, 64 * 1024 * 1024)
         .map_err(|error| match error {
             okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
             _ => "ARTIFACT_CORRUPT".to_owned(),
@@ -628,7 +632,8 @@ pub(super) fn replay_matches(
         && replay.hash == hash
         && ResearchSha256Ref::new(replay.hash.clone()).is_ok()
         && end.checked_sub(start).is_some_and(|count| {
-            count > 0 && count <= okx_research::portfolio_replay::MAX_PORTFOLIO_BARS
+            count > 0
+                && count <= okx_research::portfolio_replay::MAX_PORTFOLIO_BARS
                 && replay.equity.len() == count
                 && replay.trades.len() <= count.saturating_mul(2)
         })
@@ -645,8 +650,19 @@ pub(super) fn stress_matches(
 ) -> bool {
     actual.len() == STRESS_IDS.len()
         && expected.len() == STRESS_IDS.len()
-        && actual.iter().zip(expected).zip(STRESS_IDS).all(|((actual, expected), id)| {
-            actual.id == id && expected.id == id
-                && replay_matches(&actual.result, &expected.oos_summary, &expected.oos_hash, start, end)
-        })
+        && actual
+            .iter()
+            .zip(expected)
+            .zip(STRESS_IDS)
+            .all(|((actual, expected), id)| {
+                actual.id == id
+                    && expected.id == id
+                    && replay_matches(
+                        &actual.result,
+                        &expected.oos_summary,
+                        &expected.oos_hash,
+                        start,
+                        end,
+                    )
+            })
 }

@@ -2465,7 +2465,15 @@ impl AnalyticsService {
                     }
                 }
                 return portfolio_validation_result::project(
-                    self, &job_id, &artifact, j.expires_at_ms, root, signed.as_ref(), limit, view, &signing_key,
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
                 );
             }
             ResultBody::PortfolioTransfer(root) => {
@@ -2482,7 +2490,15 @@ impl AnalyticsService {
                     }
                 }
                 return portfolio_anchor_transfer_result::project(
-                    self, &job_id, &artifact, j.expires_at_ms, root, signed.as_ref(), limit, view, &signing_key,
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
                 );
             }
             ResultBody::PairResidual(root) => {
