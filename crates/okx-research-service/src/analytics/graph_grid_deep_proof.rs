@@ -5,18 +5,17 @@
 //! including its native replay, trade/equity pages and economic cashflow audit.
 //! It does not introduce another replay implementation or change any artifact.
 use super::{
+    contracts::GraphGridInputs,
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     graph_grid_selection::TrainSelectionSemanticProof,
-    result::{read_verified_result, verify_export_manifest},
+    result::{read_bounded_evidence, verify_export_manifest},
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     graph_grid::{GraphGridAdmission, preflight_graph_grid},
-    graph_signal::GraphSignalSpec,
     strategy_registry,
 };
-use okx_research_protocol::strategy_contract::GraphVariant;
 use serde_json::Value;
 
 const MAX_BARS: u64 = 8_192;
@@ -63,26 +62,23 @@ pub(super) fn verify_grid_semantics(
         return Ok(GridSemanticProof::NotPerformed("GRAPH_GRID_V2_REQUIRED"));
     }
     let grid_input_id = root["experiment_artifact"].as_str().ok_or_else(mismatch)?;
-    let input: Value = read_verified_result(store, grid_input_id)?;
-    let start = input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?;
-    let end = input["range"]["end_ms"].as_u64().ok_or_else(mismatch)?;
-    let step = input["timeframe_ms"]
-        .as_u64()
-        .filter(|n| *n > 0)
-        .ok_or_else(mismatch)?;
+    let input_id = ArtifactId::try_from(grid_input_id).map_err(|_| mismatch())?;
+    let input: GraphGridInputs = read_bounded_evidence(store, &input_id)?;
+    let start = input.range.start_ms;
+    let end = input.range.end_ms;
+    let step = input.timeframe_ms;
+    if step == 0 {
+        return Err(mismatch());
+    }
     let bars = end
         .checked_sub(start)
         .filter(|n| *n > 0)
         .filter(|n| n % step == 0)
         .map(|n| n / step)
         .ok_or_else(mismatch)?;
-    let template: GraphSignalSpec =
-        serde_json::from_value(input["graph_signal"].clone()).map_err(|_| mismatch())?;
-    let variants: Vec<GraphVariant> =
-        serde_json::from_value(input["variants"].clone()).map_err(|_| mismatch())?;
-    let admission = preflight_graph_grid(&template, &variants, bars).map_err(|_| mismatch())?;
-    if input["schema"] != "okx.research.graph-grid-input/v2"
-        || root["total_rows"].as_u64() != Some(variants.len() as u64)
+    let variants = &input.variants;
+    let admission = preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
+    if root["total_rows"].as_u64() != Some(variants.len() as u64)
         || root["declared_graph_cells"].as_u64() != Some(admission.declared_cells())
     {
         return Err(mismatch());
@@ -106,9 +102,10 @@ pub(super) fn verify_grid_semantics(
         let experiment_id = lineage.leaf["experiment_artifact"]
             .as_str()
             .ok_or_else(mismatch)?;
-        let experiment: Value = read_verified_result(store, experiment_id)?;
+        let experiment_id = ArtifactId::try_from(experiment_id).map_err(|_| mismatch())?;
+        let experiment: super::contracts::ExperimentInputs = read_bounded_evidence(store, &experiment_id)?;
         if lineage.leaf["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
-            || experiment["code_version"] != strategy_registry::CAUSAL_REPLAY_VERSION
+            || experiment.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
         {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_REPLAY_CODE_VERSION_UNSUPPORTED",
@@ -150,6 +147,8 @@ pub(super) fn verify_grid_semantics(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+    use okx_research::graph_signal::GraphSignalSpec;
+    use okx_research_protocol::strategy_contract::GraphVariant;
     use serde_json::json;
 
     fn graph(op: &str, period: u16, quantile: Option<u16>) -> GraphSignalSpec {

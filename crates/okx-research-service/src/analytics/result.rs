@@ -1163,32 +1163,40 @@ pub(super) fn graph_grid_row(
     store: &ResearchArtifactStore,
     manifest: &Value,
     index: usize,
-) -> Result<Value, String> {
+) -> Result<super::contracts::GraphGridRow, String> {
     let (pages, artifacts, total) = graph_grid_layout(manifest)?;
     if index >= total {
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
     let page_index = index / GRAPH_GRID_PAGE_CAPACITY;
-    let id = pages[page_index]
-        .as_str()
-        .ok_or("GRAPH_GRID_MANIFEST_INVALID")?;
-    let rows: Vec<Value> = read_verified_result(store, id)?;
+    let id = ArtifactId::try_from(
+        pages[page_index].as_str().ok_or("GRAPH_GRID_MANIFEST_INVALID")?,
+    ).map_err(artifact_read_error)?;
+    let rows: Vec<super::contracts::GraphGridRow> = read_bounded_evidence(store, &id)?;
     let expected = (total - page_index * GRAPH_GRID_PAGE_CAPACITY).min(GRAPH_GRID_PAGE_CAPACITY);
     if rows.len() != expected {
         return Err("GRAPH_GRID_ROW_PAGE_INVALID".into());
     }
-    let row = rows[index % GRAPH_GRID_PAGE_CAPACITY].clone();
-    if row["result_id"] != artifacts[index]
-        || row["dataset_hash"] != manifest["dataset_hash"]
-        || row["graph_hash"].as_str().is_none()
-        || row["variant_id"].as_str().is_none()
-        || row["holdout"]["summary"].is_null()
-        || row["holdout"]["range"].is_null()
-        || row["train"]["summary"].is_null()
-    {
-        return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+    // Validate all rows in the selected page, not just the requested offset.
+    for (within, row) in rows.iter().enumerate() {
+        row.validate()?;
+        if artifacts[page_index * GRAPH_GRID_PAGE_CAPACITY + within].as_str() != Some(row.result_id.as_str())
+            || manifest["dataset_hash"].as_str() != Some(row.dataset_hash.as_str())
+        {
+            return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+        }
     }
+    let row = rows.into_iter().nth(index % GRAPH_GRID_PAGE_CAPACITY)
+        .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?;
     Ok(row)
+}
+
+#[derive(Serialize)]
+struct GraphGridProjectedRow {
+    #[serde(flatten)]
+    row: super::contracts::GraphGridRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oos_comparison: Option<Value>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1307,20 +1315,15 @@ fn graph_grid_page(
     // before issuing a signed cursor. No source or leaf execution happens.
     let mut rows = Vec::new();
     for index in offset..(offset + usize::from(limit).min(8)).min(total) {
-        let mut row = graph_grid_row(store, manifest, index)?;
+        let row = graph_grid_row(store, manifest, index)?;
         // A descriptive comparison of already recorded, SHA-bound scores.
         // The common train score is from the train-only selection report, not
         // the variant-specific warmup window in row.train.summary. No result
         // artifact is rewritten and no heavy replay runs on this paged route.
-        if let Some(report) = &selection_report {
-            let comparison = super::graph_grid_oos_diagnostics::describe_grid_row(
-                store, manifest, index, &row, report,
-            )?;
-            row.as_object_mut()
-                .ok_or("GRAPH_GRID_ROW_PAGE_INVALID")?
-                .insert("oos_comparison".into(), comparison);
-        }
-        rows.push(row);
+        let comparison = selection_report.as_ref().map(|report| {
+            super::graph_grid_oos_diagnostics::describe_grid_row(store, manifest, index, &row, report)
+        }).transpose()?;
+        rows.push(GraphGridProjectedRow { row, oos_comparison: comparison });
     }
     let metadata = json!({
         "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,

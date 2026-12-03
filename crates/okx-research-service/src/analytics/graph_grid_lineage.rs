@@ -116,12 +116,11 @@ pub(super) fn verify_graph_grid_variant_lineage(
         .instantiate(template)
         .map_err(|_| mismatch())?;
     let graph_hash = okx_research::canonical_sha256(&graph).map_err(|_| mismatch())?;
-    if row["variant_id"] != declared_variant.id || row["graph_hash"] != graph_hash {
+    if row.variant_id != declared_variant.id || row.graph_hash.as_str() != graph_hash {
         return Err(mismatch());
     }
-    let leaf_id = require_str(&row, "result_id")?.to_owned();
-    let leaf_address = ArtifactId::try_from(leaf_id.as_str()).map_err(|_| mismatch())?;
-    let leaf: Value = read_bounded_evidence(store, &leaf_address)?;
+    let leaf_id = row.result_id.as_str().to_owned();
+    let leaf: Value = read_bounded_evidence(store, &row.result_id)?;
     let typed_leaf: ReplayManifest =
         serde_json::from_value(leaf.clone()).map_err(|_| mismatch())?;
     let experiment_id = typed_leaf
@@ -192,14 +191,6 @@ pub(super) fn verify_graph_grid_variant_lineage(
         start_ms: holdout_start,
         end_ms: end,
     };
-    let train_summary: strategy_registry::Summary =
-        serde_json::from_value(row["train"]["summary"].clone()).map_err(|_| mismatch())?;
-    let holdout_summary: strategy_registry::Summary =
-        serde_json::from_value(row["holdout"]["summary"].clone()).map_err(|_| mismatch())?;
-    let row_train_range: EvidenceRange =
-        serde_json::from_value(row["train"]["range"].clone()).map_err(|_| mismatch())?;
-    let row_holdout_range: EvidenceRange =
-        serde_json::from_value(row["holdout"]["range"].clone()).map_err(|_| mismatch())?;
     if typed.graph_grid_input.as_ref() != Some(&grid_address)
         || typed.variant_id.as_deref() != Some(declared_variant.id.as_str())
         || typed.variant_graph_hash.as_deref() != Some(graph_hash.as_str())
@@ -222,13 +213,13 @@ pub(super) fn verify_graph_grid_variant_lineage(
         || typed_leaf.summary != oos.holdout.summary
         || typed_leaf.hash != oos.holdout.result_hash
         || typed_leaf.dataset_hash != oos.holdout.dataset_hash
-        || typed_leaf.summary != holdout_summary
-        || oos.train.summary != train_summary
+        || typed_leaf.summary != row.holdout.summary
+        || oos.train.summary != row.train.summary
         || typed_leaf.total_trades != typed_leaf.summary.trades
-        || row_train_range != train_range
-        || row_holdout_range != holdout_range
-        || oos.train_range != row_train_range
-        || oos.holdout_range != row_holdout_range
+        || row.train.range != train_range
+        || row.holdout.range != holdout_range
+        || oos.train_range != row.train.range
+        || oos.holdout_range != row.holdout.range
     {
         return Err(mismatch());
     }

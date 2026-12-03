@@ -590,6 +590,28 @@ async fn forged_valid_sha_page_with_swapped_variant_reference_fails_closed() {
 }
 
 #[tokio::test]
+async fn graph_grid_row_rejects_unknown_fields_and_false_semantic_claim() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let rows: Vec<Value> = service.artifacts.read_evidence_json(original["row_pages"][0].as_str().unwrap()).unwrap();
+    for (field, value, reason) in [
+        ("foreign_metric", json!(1), "ARTIFACT_CORRUPT"),
+        ("semantic_reexecution_verified", json!(true), "GRAPH_GRID_ROW_REFERENCE_MISMATCH"),
+        ("proof", json!("verified"), "ARTIFACT_CORRUPT"),
+    ] {
+        let mut forged = rows.clone();
+        forged[0][field] = value;
+        let page = service.artifacts.publish_evidence(&forged).unwrap().0;
+        let mut manifest = original.clone();
+        manifest["row_pages"][0] = json!(page);
+        assert_eq!(super::result::graph_grid_row(&service.artifacts, &manifest, 0).unwrap_err(), reason);
+    }
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
 async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
     let (root, service, transport, source) = pinned_source().await;
     let (_, result_id) = completed(&service, grid_request(&source, 2)).await;

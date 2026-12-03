@@ -5,22 +5,20 @@
 //! the separate export proof covers all OOS leaves. Neither verifier can
 //! establish historical venue publication time.
 use super::{
+    contracts::GraphGridInputs,
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     pinned_dataset,
-    result::{graph_grid_row, read_verified_result},
+    result::{graph_grid_row, read_bounded_evidence},
 };
 use okx_research::{
-    ResearchArtifactStore,
+    ArtifactId, ResearchArtifactStore,
     graph_grid::{preflight_graph_grid, select_graph_grid_train},
-    graph_signal::GraphSignalSpec,
-    strategy_registry::{self, Mechanics, ReplayExecution},
+    strategy_registry::{self, Mechanics},
 };
-use okx_research_protocol::strategy_contract::GraphVariant;
 use serde_json::{Value, json};
 use std::{cmp::Ordering, collections::BTreeSet};
 
 const GRID: &str = "okx.research.graph-grid/v2";
-const INPUT: &str = "okx.research.graph-grid-input/v2";
 const SELECTION: &str = "okx.research.graph-grid-train-selection/v1";
 const POLICY: &str = "train_only_common_window_sharpe_v1";
 const SCORE: &str = "sharpe_desc_turnover_asc_variant_id_asc";
@@ -50,11 +48,7 @@ fn mismatch() -> String {
 }
 
 fn digest(value: &Value) -> bool {
-    value.as_str().is_some_and(|id| {
-        id.len() == 71
-            && id.starts_with("sha256:")
-            && id[7..].bytes().all(|c| c.is_ascii_hexdigit())
-    })
+    value.as_str().is_some_and(|id| ArtifactId::try_from(id).is_ok())
 }
 
 fn required_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -91,7 +85,8 @@ pub(super) fn verify_grid_train_selection(
     if !digest(&json!(artifact)) {
         return Err(mismatch());
     }
-    let report: Value = read_verified_result(store, artifact)?;
+    let address = ArtifactId::try_from(artifact).map_err(|_| mismatch())?;
+    let report: Value = read_bounded_evidence(store, &address)?;
     // A future field must get a new schema, otherwise an OOS metric could be
     // smuggled into what is advertised as a train-only selection report.
     let report_fields = [
@@ -130,12 +125,11 @@ pub(super) fn verify_grid_train_selection(
     {
         return Err(mismatch());
     }
-    let input: Value = read_verified_result(store, required_str(root, "experiment_artifact")?)?;
-    if input["schema"] != INPUT
-        || input["selection"] != POLICY
-        || input["dataset_artifact"] != root["dataset_artifact"]
-        || input["dataset_hash"] != root["dataset_hash"]
-        || input["trading_authority"] != false
+    let input_id = ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
+    let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
+    if root["dataset_artifact"].as_str() != Some(input.dataset_artifact.as_str())
+        || root["dataset_hash"].as_str() != Some(input.dataset_hash.as_str())
+        || input.trading_authority || input.historical_publication_time_verified
     {
         return Err(mismatch());
     }
@@ -143,18 +137,14 @@ pub(super) fn verify_grid_train_selection(
     let times = &report["common_train"];
     let first = times["start_index"].as_u64().ok_or_else(mismatch)?;
     let split = times["split_index"].as_u64().ok_or_else(mismatch)?;
-    let elapsed = input["range"]["end_ms"]
-        .as_u64()
-        .ok_or_else(mismatch)?
-        .checked_sub(input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?)
-        .ok_or_else(mismatch)?;
-    let start_ms = input["range"]["start_ms"].as_u64().ok_or_else(mismatch)?;
-    let step = input["timeframe_ms"]
-        .as_u64()
-        .filter(|step| *step > 0)
-        .ok_or_else(mismatch)?;
+    let elapsed = input.range.end_ms.checked_sub(input.range.start_ms).ok_or_else(mismatch)?;
+    let start_ms = input.range.start_ms;
+    let step = input.timeframe_ms;
+    if step == 0 {
+        return Err(mismatch());
+    }
     let total = elapsed / step;
-    let dataset: Value = read_verified_result(store, required_str(root, "dataset_artifact")?)?;
+    let dataset: pinned_dataset::DatasetManifest = read_bounded_evidence(store, &input.dataset_artifact)?;
     let expected_first_ms = first
         .checked_mul(step)
         .and_then(|ms| ms.checked_add(start_ms));
@@ -166,13 +156,13 @@ pub(super) fn verify_grid_train_selection(
         || total == 0
         || total > 1_000_000
         || elapsed % step != 0
-        || dataset["schema"] != pinned_dataset::DATASET_SCHEMA
-        || dataset["dataset_hash"] != root["dataset_hash"]
-        || dataset["bar_count"] != json!(total)
-        || dataset["start_ms"] != json!(start_ms)
-        || dataset["end_ms"] != input["range"]["end_ms"]
-        || dataset["timeframe_ms"] != json!(step)
-        || dataset["instrument"] != input["instrument"]
+        || dataset.schema != pinned_dataset::DATASET_SCHEMA
+        || dataset.dataset_hash != input.dataset_hash
+        || dataset.bar_count as u64 != total
+        || dataset.start_ms != start_ms
+        || dataset.end_ms != input.range.end_ms
+        || dataset.timeframe_ms != step
+        || dataset.instrument != input.instrument
         || first >= split
         || split != total * 7 / 10
         || split >= total
@@ -186,11 +176,7 @@ pub(super) fn verify_grid_train_selection(
     // Reconstruct *admitted* warmups from the typed grid declaration, not from
     // the self-reported common-start or scored rows. A self-consistent forged
     // row page must not be able to move the common train horizon earlier.
-    let template: GraphSignalSpec =
-        serde_json::from_value(input["graph_signal"].clone()).map_err(|_| mismatch())?;
-    let variants: Vec<GraphVariant> =
-        serde_json::from_value(input["variants"].clone()).map_err(|_| mismatch())?;
-    let admission = preflight_graph_grid(&template, &variants, total).map_err(|_| mismatch())?;
+    let admission = preflight_graph_grid(&input.graph_signal, &input.variants, total).map_err(|_| mismatch())?;
     let actual_max_warmup = admission
         .candidates()
         .iter()
@@ -213,18 +199,14 @@ pub(super) fn verify_grid_train_selection(
         rows.push(graph_grid_row(store, root, index)?);
     }
     for (index, row) in rows.iter().enumerate() {
-        let row_start = row["train"]["range"]["start_ms"]
-            .as_u64()
-            .ok_or_else(mismatch)?;
-        let row_end = row["train"]["range"]["end_ms"]
-            .as_u64()
-            .ok_or_else(mismatch)?;
+        let row_start = row.train.range.start_ms;
+        let row_end = row.train.range.end_ms;
         let offset = row_start.checked_sub(start_ms).ok_or_else(mismatch)?;
         if offset % step != 0
             || row_end != expected_split_ms.ok_or_else(mismatch)?
             || offset / step != admission.candidates()[index].warmup_bars() as u64
-            || row["variant_id"] != admission.candidates()[index].variant_id()
-            || row["graph_hash"] != admission.candidates()[index].graph_hash()
+            || row.variant_id != admission.candidates()[index].variant_id()
+            || row.graph_hash.as_str() != admission.candidates()[index].graph_hash()
         {
             return Err(mismatch());
         }
@@ -259,7 +241,7 @@ pub(super) fn verify_grid_train_selection(
             || !digest(&candidate["leaf_result"])
             || !digest(&candidate["train_result_hash"])
             || !rows.iter().any(|row| {
-                row["variant_id"] == id && row["graph_hash"] == hash && row["result_id"] == leaf
+                row.variant_id == id && row.graph_hash.as_str() == hash && row.result_id.as_str() == leaf
             })
         {
             return Err(mismatch());
@@ -357,12 +339,12 @@ pub(super) fn verify_grid_train_selection_semantics(
     // Structural verification is mandatory even when the source is too large
     // to replay. It proves the identity and strict shape of every score row.
     let report = verify_grid_train_selection(store, root)?;
-    let input: Value = read_verified_result(store, required_str(root, "experiment_artifact")?)?;
-    let range = &input["range"];
-    let start_ms = range["start_ms"].as_u64().ok_or_else(mismatch)?;
-    let end_ms = range["end_ms"].as_u64().ok_or_else(mismatch)?;
-    let timeframe_ms = input["timeframe_ms"].as_u64().ok_or_else(mismatch)?;
-    let instrument = required_str(&input, "instrument")?;
+    let input_id = ArtifactId::try_from(required_str(root, "experiment_artifact")?).map_err(|_| mismatch())?;
+    let input: GraphGridInputs = read_bounded_evidence(store, &input_id).map_err(|_| mismatch())?;
+    let start_ms = input.range.start_ms;
+    let end_ms = input.range.end_ms;
+    let timeframe_ms = input.timeframe_ms;
+    let instrument = input.instrument.as_str();
     let bars = end_ms
         .checked_sub(start_ms)
         .and_then(|span| span.checked_div(timeframe_ms))
@@ -370,13 +352,8 @@ pub(super) fn verify_grid_train_selection_semantics(
     if timeframe_ms == 0 || bars == 0 {
         return Err(mismatch());
     }
-    let template: GraphSignalSpec =
-        serde_json::from_value(input["graph_signal"].clone()).map_err(|_| mismatch())?;
-    let variants: Vec<GraphVariant> =
-        serde_json::from_value(input["variants"].clone()).map_err(|_| mismatch())?;
-    let admission = preflight_graph_grid(&template, &variants, bars).map_err(|_| mismatch())?;
-    let execution: ReplayExecution =
-        serde_json::from_value(input["execution"].clone()).map_err(|_| mismatch())?;
+    let admission = preflight_graph_grid(&input.graph_signal, &input.variants, bars).map_err(|_| mismatch())?;
+    let execution = &input.execution;
     if !matches!(&execution.mechanics, Mechanics::Spot)
         || execution.timeframe_ms != timeframe_ms
         || execution.historical_observed
@@ -432,7 +409,7 @@ pub(super) fn verify_grid_train_selection_semantics(
     {
         return Err(mismatch());
     }
-    let replayed = select_graph_grid_train(&pinned.bars, &execution, &admission, &|| false)
+    let replayed = select_graph_grid_train(&pinned.bars, execution, &admission, &|| false)
         .map_err(|_| mismatch())?;
     let train = &report["common_train"];
     let first_time = pinned

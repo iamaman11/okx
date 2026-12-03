@@ -103,7 +103,7 @@ pub(super) enum ValidationCoverage {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EvidenceRange {
     pub(super) start_ms: u64,
@@ -322,6 +322,47 @@ pub(super) struct GraphGridInputs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) named_grid_recipe:
         Option<okx_research_protocol::named_historical::PinnedNamedGraphGridSpec>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridRowProof {
+    #[serde(rename = "verify_on_export_with_bounded_reexecution")]
+    VerifyOnExport,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridWindow {
+    pub(super) summary: replay::Summary,
+    pub(super) range: EvidenceRange,
+}
+
+/// A candidate row is immutable descriptive evidence, never a proof of
+/// semantic execution. Both publication and page reading use this contract.
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridRow {
+    pub(super) variant_id: String,
+    pub(super) graph_hash: ArtifactId,
+    pub(super) result_id: ArtifactId,
+    pub(super) dataset_hash: ArtifactId,
+    pub(super) holdout: GraphGridWindow,
+    pub(super) train: GraphGridWindow,
+    pub(super) semantic_reexecution_verified: bool,
+    pub(super) proof: GraphGridRowProof,
+}
+
+impl GraphGridRow {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.variant_id.is_empty() || self.semantic_reexecution_verified
+            || self.train.range.start_ms >= self.train.range.end_ms
+            || self.holdout.range.start_ms >= self.holdout.range.end_ms
+            || self.train.range.end_ms != self.holdout.range.start_ms
+        {
+            return Err("GRAPH_GRID_ROW_REFERENCE_MISMATCH".into());
+        }
+        Ok(())
+    }
 }
 
 // New evidence is published directly from its single typed contract.

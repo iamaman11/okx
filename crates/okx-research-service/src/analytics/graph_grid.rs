@@ -237,19 +237,24 @@ impl AnalyticsService {
                         },
                         &cancelled,
                     )?;
-                    rows.push(json!({
-                        "variant_id":candidate.id,
-                        "graph_hash":candidate.graph_hash,
-                        "result_id":leaf,
-                        "dataset_hash":dataset_hash,
-                        "holdout":{"summary":oos.test.summary,
-                            "range":{"start_ms":bars[split].time,"end_ms":end_ms}},
-                        "train":{"summary":oos.train.summary,
-                            "range":{"start_ms":bars[candidate.warmup].time,
-                                "end_ms":bars[split].time}},
-                        "semantic_reexecution_verified":false,
-                        "proof":"verify_on_export_with_bounded_reexecution",
-                    }));
+                    let row = GraphGridRow {
+                        variant_id: candidate.id,
+                        graph_hash: ArtifactId::try_from(candidate.graph_hash).map_err(|e| e.to_string())?,
+                        result_id: ArtifactId::try_from(leaf.as_str()).map_err(|e| e.to_string())?,
+                        dataset_hash: ArtifactId::try_from(dataset_hash.as_str()).map_err(|e| e.to_string())?,
+                        holdout: GraphGridWindow {
+                            summary: oos.test.summary,
+                            range: EvidenceRange { start_ms: bars[split].time, end_ms },
+                        },
+                        train: GraphGridWindow {
+                            summary: oos.train.summary,
+                            range: EvidenceRange { start_ms: bars[candidate.warmup].time, end_ms: bars[split].time },
+                        },
+                        semantic_reexecution_verified: false,
+                        proof: GraphGridRowProof::VerifyOnExport,
+                    };
+                    row.validate()?;
+                    rows.push(row);
                     leaf_ids.push(leaf);
                 }
                 let row_pages = rows.chunks(8).map(|chunk| {
@@ -270,8 +275,8 @@ impl AnalyticsService {
                 }
                 let candidates = train.ranked.iter().map(|candidate| {
                     let position = rows.iter().position(|row| {
-                        row["variant_id"].as_str() == Some(candidate.variant_id.as_str())
-                            && row["graph_hash"].as_str() == Some(candidate.graph_hash.as_str())
+                        row.variant_id == candidate.variant_id
+                            && row.graph_hash.as_str() == candidate.graph_hash
                     }).ok_or("GRAPH_GRID_TRAIN_SELECTION_INVALID")?;
                     Ok(json!({
                         "variant_id":candidate.variant_id,
