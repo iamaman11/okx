@@ -3,7 +3,10 @@
 //! The ordinary Research preflight still verifies both source trees before
 //! durable SQL admission. This second check happens inside the existing CPU
 //! lease, so an evicted/replaced artifact cannot silently enter execution.
-use super::pinned_dataset::{self, PinnedDataset, PinnedExpected};
+use super::{
+    economic_basis::EconomicBasis,
+    pinned_dataset::{self, PinnedDataset, PinnedExpected},
+};
 use okx_research::{ResearchArtifactStore, economics::SpotPair};
 use okx_research_protocol::analytics::JointPinnedPort;
 use okx_strategy_core::time_series::ClosedRange;
@@ -47,6 +50,32 @@ impl PairStudyKind {
             Self::Joint => "JOINT_ECONOMIC_BASIS_MISMATCH",
             Self::JointGraph | Self::Portfolio => "JOINT_GRAPH_ECONOMIC_BASIS_MISMATCH",
             Self::PairResidual => "PAIR_RESIDUAL_ECONOMIC_BASIS_MISMATCH",
+        }
+    }
+}
+
+/// Shared source evidence for the three independently computed pair studies.
+#[derive(serde::Serialize)]
+pub(super) struct PinnedPortEvidence<'a> {
+    instrument: &'a str,
+    timeframe_ms: u64,
+    start_ms: u64,
+    end_ms: u64,
+    dataset_artifact: &'a str,
+    dataset_hash: &'a str,
+    economic_basis: &'a EconomicBasis,
+}
+
+impl<'a> PinnedPortEvidence<'a> {
+    pub(super) fn new(port: &'a JointPinnedPort, dataset: &'a PinnedDataset) -> Self {
+        Self {
+            instrument: &port.instrument,
+            timeframe_ms: port.timeframe_ms,
+            start_ms: port.start_ms,
+            end_ms: port.end_ms,
+            dataset_artifact: &dataset.metadata.dataset_id,
+            dataset_hash: &dataset.metadata.dataset_hash,
+            economic_basis: &dataset.metadata.economic_basis,
         }
     }
 }

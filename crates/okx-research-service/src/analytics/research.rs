@@ -1037,7 +1037,7 @@ impl AnalyticsService {
                             let result:Value=store.read_evidence_json(&artifact).map_err(|e|e.to_string())?;
                             let experiment_id=result["experiment_artifact"].as_str().ok_or("REPLAY_EXPERIMENT_MISSING")?;
                             let experiment:ExperimentInputs=store.read_evidence_json(experiment_id).map_err(|e|e.to_string())?;
-                            if experiment.instrument!=instrument || experiment.economic_basis.instrument()!=instrument {
+                            if experiment.instrument!=instrument || experiment.economic_basis.instrument_id()!=instrument {
                                 return Err("REPLAY_ECONOMIC_INSTRUMENT_MISMATCH".into());
                             }
                             experiment.validate()?;

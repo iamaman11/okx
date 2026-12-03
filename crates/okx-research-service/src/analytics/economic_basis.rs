@@ -290,7 +290,7 @@ impl EconomicBasis {
         }))
     }
 
-    pub(super) fn instrument(&self) -> &str {
+    pub(super) fn instrument_id(&self) -> &str {
         match self {
             Self::Spot(basis) => &basis.instrument,
             Self::LinearSwap(basis) => &basis.instrument,
@@ -358,7 +358,7 @@ impl EconomicBasis {
     /// A replay experiment, unlike that dataset, must retain its source links.
     pub(super) fn validate_experiment(&self, instrument: &str) -> Result<(), String> {
         let invalid = || "REPLAY_ECONOMIC_BASIS_MISMATCH".to_owned();
-        if self.instrument() != instrument {
+        if self.instrument_id() != instrument {
             return Err(invalid());
         }
         let valid = match self {

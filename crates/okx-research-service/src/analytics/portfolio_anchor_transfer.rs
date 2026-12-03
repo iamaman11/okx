@@ -4,8 +4,8 @@
 //! Source verification, jobs and bounded CPU/RAM remain in Research only.
 
 use super::{
-    AnalyticsService, cpu_executor, jobs, pair_sources, pinned_dataset, portfolio_backtest,
-    portfolio_validation, result::read_verified_result,
+    AnalyticsService, cpu_executor, economic_basis::EconomicBasis, jobs, pair_sources,
+    pinned_dataset, portfolio_backtest, portfolio_validation, result::read_verified_result,
 };
 use okx_research::portfolio_replay;
 use okx_research_protocol::analytics::{
@@ -34,6 +34,8 @@ struct AnchorBinding {
     selected_id: String,
     last_fold_index: usize,
     weights: [PortfolioSignalWeights; 2],
+    primary_basis: EconomicBasis,
+    secondary_basis: EconomicBasis,
     root: Value,
 }
 
@@ -156,17 +158,19 @@ fn typed_anchor(
             return Err(bad_anchor());
         }
     }
+    let primary_basis = serde_json::from_value(root["primary"]["economic_basis"].clone())
+        .map_err(|_| bad_anchor())?;
+    let secondary_basis = serde_json::from_value(root["secondary"]["economic_basis"].clone())
+        .map_err(|_| bad_anchor())?;
     Ok(AnchorBinding {
         request,
         selected_id: selected_id.to_owned(),
         last_fold_index,
         weights,
+        primary_basis,
+        secondary_basis,
         root,
     })
-}
-
-fn source_basis<'a>(root: &'a Value, side: &str) -> &'a Value {
-    &root[side]["economic_basis"]
 }
 
 fn check_periods(
@@ -298,29 +302,32 @@ impl AnalyticsService {
         else {
             return Err(bad_anchor());
         };
-        for (side, port) in [("primary", primary), ("secondary", secondary)] {
+        for (side, port, basis) in [
+            ("primary", primary, &binding.primary_basis),
+            ("secondary", secondary, &binding.secondary_basis),
+        ] {
             let metadata = pinned_dataset::verify_pinned_dataset(
                 &self.artifacts,
                 &port.artifact_id,
                 &expected(port),
             )?;
-            if metadata.economic_basis != *source_basis(&binding.root, side)
+            if &metadata.economic_basis != basis
                 || metadata.dataset_hash != binding.root[side]["dataset_hash"]
             {
                 return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SOURCE_MISMATCH".into());
             }
         }
         for target in targets {
-            for (side, port) in [
-                ("primary", &target.primary),
-                ("secondary", &target.secondary),
+            for (port, basis) in [
+                (&target.primary, &binding.primary_basis),
+                (&target.secondary, &binding.secondary_basis),
             ] {
                 let metadata = pinned_dataset::verify_pinned_dataset(
                     &self.artifacts,
                     &port.artifact_id,
                     &expected(port),
                 )?;
-                if metadata.economic_basis != *source_basis(&binding.root, side) {
+                if &metadata.economic_basis != basis {
                     return Err("PORTFOLIO_ANCHOR_TRANSFER_ECONOMIC_BASIS_MISMATCH".into());
                 }
             }
@@ -423,8 +430,11 @@ pub(super) fn recompute_transfer(
         if count > MAX_TARGET_BARS || count.saturating_sub(warmup) < MIN_SCORED_BARS {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_TARGET_BARS_MISMATCH".into());
         }
-        for (side, source) in [("primary", &pair.primary), ("secondary", &pair.secondary)] {
-            if source.metadata.economic_basis != *source_basis(&binding.root, side) {
+        for (source, basis) in [
+            (&pair.primary, &binding.primary_basis),
+            (&pair.secondary, &binding.secondary_basis),
+        ] {
+            if &source.metadata.economic_basis != basis {
                 return Err("PORTFOLIO_ANCHOR_TRANSFER_ECONOMIC_BASIS_MISMATCH".into());
             }
         }
