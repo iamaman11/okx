@@ -262,8 +262,8 @@ impl ExperimentInputs {
                     return Err(invalid());
                 }
                 if let Some(policy) = self.graph_oos_policy {
-                    let expected = replay::graph_oos_policy(self.bar_count, warmup)
-                        .map_err(|_| invalid())?;
+                    let expected =
+                        replay::graph_oos_policy(self.bar_count, warmup).map_err(|_| invalid())?;
                     if policy != expected {
                         return Err(invalid());
                     }
@@ -279,7 +279,10 @@ impl ExperimentInputs {
         Ok(())
     }
 
-    pub(super) fn publish(&self, store: &okx_research::ResearchArtifactStore) -> Result<String, String> {
+    pub(super) fn publish(
+        &self,
+        store: &okx_research::ResearchArtifactStore,
+    ) -> Result<String, String> {
         self.validate()?;
         store
             .publish_evidence(self)
@@ -334,8 +337,14 @@ mod tests {
             schema: ExperimentSchema::V1,
             dataset_artifact: format!("sha256:{}", "a".repeat(64)),
             instrument: "BTC-USDT".into(),
-            requested_range: EvidenceRange { start_ms: 0, end_ms: 120_000 },
-            effective_range: EvidenceRange { start_ms: 0, end_ms: 120_000 },
+            requested_range: EvidenceRange {
+                start_ms: 0,
+                end_ms: 120_000,
+            },
+            effective_range: EvidenceRange {
+                start_ms: 0,
+                end_ms: 120_000,
+            },
             bar_count: 120,
             timeframe_ms: 1000,
             code_version: replay::CAUSAL_REPLAY_VERSION.into(),
