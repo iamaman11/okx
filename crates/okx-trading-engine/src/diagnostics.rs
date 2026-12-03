@@ -1082,6 +1082,31 @@ mod tests {
             "UNKNOWN_AFTER_RESTART_OR_EVICTION"
         );
         assert_eq!(cold["trace_health"]["history_complete"], "UNKNOWN");
+        assert!(cold.get("operation").is_none());
+        assert!(cold.get("family").is_none());
+        assert!(cold.get("central_budget").is_none());
+
+        let terminal = make_request(
+            "operation-explain-terminal-001",
+            "fixture-a",
+            "terminal_release:unknown-after-restart",
+        );
+        let terminal = query::dispatch(&ctx, &terminal).await.result.unwrap();
+        assert_eq!(terminal["family"], "terminal_release");
+        assert_eq!(terminal["state"], "NOT_OBSERVED");
+        assert_eq!(terminal["operation"]["state"], terminal["state"]);
+        assert_eq!(
+            terminal["operation"]["reason_code"],
+            "VOLATILE_PROJECTION_UNAVAILABLE"
+        );
+        assert_eq!(
+            terminal["operation"]["trace_health"]["history_complete"],
+            "UNKNOWN"
+        );
+        assert!(terminal["operation"].get("snapshot").is_none());
+        assert!(terminal["operation"].get("required_evidence").is_none());
+        assert_eq!(terminal["read_only"], true);
+        assert_eq!(terminal["central_budget"]["state"], "NOT_EVALUATED");
 
         assert_eq!(feed_a.requests.lock().unwrap().clone(), http_a_before.0);
         assert_eq!(
