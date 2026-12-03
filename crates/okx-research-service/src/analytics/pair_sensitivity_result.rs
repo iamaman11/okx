@@ -1,7 +1,9 @@
 //! Bounded independent sensitivity evidence; no inter-case ranking.
 use super::{
     pair_contracts::{SensitivityRoot, WalkForwardRoot},
-    pair_sensitivity, pair_walk_forward_result, result::read_bounded_evidence, result_integrity,
+    pair_sensitivity, pair_walk_forward_result,
+    result::read_bounded_evidence,
+    result_integrity,
 };
 use okx_research::ResearchArtifactStore;
 use okx_research_protocol::analytics::{PairResidualModel, ResearchResultView};
@@ -21,7 +23,8 @@ pub(super) fn validate(root: &SensitivityRoot) -> Result<(), String> {
         || root.semantic_reexecution_verified
         || root.side_effects != "none"
         || root.sample_scope != "independently_verified_per_case_first_last"
-        || root.summary.semantics != "independent_expanding_return_ols_sensitivity_no_selection_or_trades"
+        || root.summary.semantics
+            != "independent_expanding_return_ols_sensitivity_no_selection_or_trades"
         || root.summary.selection != "none"
         || root.summary.comparability != "not_proven_distinct_train_and_holdout_clocks"
         || root.summary.forecast_verified
@@ -58,7 +61,8 @@ pub(super) fn project(
     let selected_case = match cursor {
         None => None,
         Some(token) => Some(
-            token.strip_prefix("case:")
+            token
+                .strip_prefix("case:")
                 .filter(|value| value.len() == 1 && value.as_bytes()[0].is_ascii_digit())
                 .and_then(|value| value.parse::<usize>().ok())
                 .filter(|index| *index < 8)
@@ -77,12 +81,16 @@ pub(super) fn project(
     let checked_secondary = result_integrity::checked_typed_port(store, &root.secondary)?;
     let mut details = Vec::with_capacity(count);
     for (index, case) in root.cases.iter().enumerate() {
-        let child: WalkForwardRoot = read_bounded_evidence(store, &case.result_artifact)
-            .map_err(|_| INVALID)?;
-        if child.model != (PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
-            train_fraction_bps: case.train_fraction_bps,
-            folds: case.folds,
-        }) || child.primary != root.primary || child.secondary != root.secondary {
+        let child: WalkForwardRoot =
+            read_bounded_evidence(store, &case.result_artifact).map_err(|_| INVALID)?;
+        if child.model
+            != (PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+                train_fraction_bps: case.train_fraction_bps,
+                folds: case.folds,
+            })
+            || child.primary != root.primary
+            || child.secondary != root.secondary
+        {
             return Err(INVALID.into());
         }
         // Verify each child natively. Never parse a public Summary to obtain

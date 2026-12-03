@@ -114,7 +114,8 @@ pub(super) fn publish(
         _ => None,
     };
     let summary = WalkForwardSummary {
-        semantics: "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades".into(),
+        semantics:
+            "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades".into(),
         quality: quality.into(),
         availability_proven: false,
         forecast_verified: false,

@@ -5,7 +5,9 @@ use okx_research::ArtifactId;
 use okx_research_protocol::analytics::PairResidualModel;
 use okx_strategy_core::{
     joint_series::PairResidualGap,
-    pair_models::{TrainPrefixOlsApplicabilityStatus, TrainPrefixOlsFitIssue, TrainPrefixOlsRowGap},
+    pair_models::{
+        TrainPrefixOlsApplicabilityStatus, TrainPrefixOlsFitIssue, TrainPrefixOlsRowGap,
+    },
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -35,7 +37,9 @@ impl From<TrainPrefixOlsFitIssue> for FitIssue {
     fn from(issue: TrainPrefixOlsFitIssue) -> Self {
         match issue {
             TrainPrefixOlsFitIssue::InsufficientTrainPairs => Self::InsufficientTrainPairs,
-            TrainPrefixOlsFitIssue::DegenerateSecondaryVariance => Self::DegenerateSecondaryVariance,
+            TrainPrefixOlsFitIssue::DegenerateSecondaryVariance => {
+                Self::DegenerateSecondaryVariance
+            }
         }
     }
 }
@@ -112,12 +116,12 @@ impl TryFrom<TrainPrefixOlsRowGap> for RowGap {
             TrainPrefixOlsRowGap::Source(PairResidualGap::CurrentSecondary(_)) => {
                 Ok(Self::CurrentSourceUnavailable)
             }
-            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::InsufficientTrainPairs) => {
-                Ok(Self::InsufficientTrainPairs)
-            }
-            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::DegenerateSecondaryVariance) => {
-                Ok(Self::DegenerateSecondaryVariance)
-            }
+            TrainPrefixOlsRowGap::FitUnavailable(
+                TrainPrefixOlsFitIssue::InsufficientTrainPairs,
+            ) => Ok(Self::InsufficientTrainPairs),
+            TrainPrefixOlsRowGap::FitUnavailable(
+                TrainPrefixOlsFitIssue::DegenerateSecondaryVariance,
+            ) => Ok(Self::DegenerateSecondaryVariance),
             _ => Err("PAIR_HOLDOUT_GAP_INVALID"),
         }
     }
@@ -252,7 +256,6 @@ pub(super) struct WalkForwardRoot {
     pub(super) sample_scope: String,
     pub(super) side_effects: String,
 }
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SensitivityCaseReference {

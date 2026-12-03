@@ -313,7 +313,7 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
                     None,
                     &typed,
                     None,
-                    ResearchResultView::Summary
+                    ResearchResultView::Summary,
                 )
             })
             .unwrap_err(),

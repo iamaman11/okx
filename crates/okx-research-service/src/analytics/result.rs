@@ -14,10 +14,9 @@ use super::{
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result,
     pair_contracts::{SensitivityRoot, WalkForwardRoot},
-    pair_lagged_result, pair_residual_result,
-    pair_sensitivity_result, pair_walk_forward_result, pin_dataset, pinned_dataset,
-    portfolio_anchor_transfer_result, portfolio_backtest, portfolio_joint_gate,
-    portfolio_validation_result, result_reexecution,
+    pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
+    pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
+    portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as replay};
 use okx_research_protocol::analytics::ResearchResultView;

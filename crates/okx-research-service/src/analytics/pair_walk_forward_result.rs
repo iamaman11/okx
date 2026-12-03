@@ -25,14 +25,22 @@ fn nonnegative(value: Option<f64>) -> bool {
 fn checked_applicability(fold: &FoldEvidence, fit_available: bool) -> bool {
     let a = &fold.applicability;
     let scored = a.holdout_scored_pairs;
-    if ![a.train_r_squared, a.train_mean_primary_return, a.holdout_r_squared_vs_train_mean]
-        .into_iter().all(finite)
-        || ![a.holdout_baseline_rms, a.holdout_model_rms].into_iter().all(nonnegative)
+    if ![
+        a.train_r_squared,
+        a.train_mean_primary_return,
+        a.holdout_r_squared_vs_train_mean,
+    ]
+    .into_iter()
+    .all(finite)
+        || ![a.holdout_baseline_rms, a.holdout_model_rms]
+            .into_iter()
+            .all(nonnegative)
         || fold.holdout_paired_returns != scored
         || fold.rms_residual != a.holdout_model_rms
         || fit_available != a.train_mean_primary_return.is_some()
         || (!fit_available && a.train_r_squared.is_some())
-        || a.train_r_squared.is_some_and(|n| !(0.0..=1.0 + 1e-9).contains(&n))
+        || a.train_r_squared
+            .is_some_and(|n| !(0.0..=1.0 + 1e-9).contains(&n))
         || (scored == 0 && (a.holdout_baseline_rms.is_some() || a.holdout_model_rms.is_some()))
         || (scored > 0 && (a.holdout_baseline_rms.is_none() || a.holdout_model_rms.is_none()))
     {
@@ -54,11 +62,13 @@ fn checked_applicability(fold: &FoldEvidence, fit_available: bool) -> bool {
                 })
         }
         HoldoutStatus::InsufficientHoldoutPairs => {
-            fit_available && scored < MIN_HOLDOUT_APPLICABILITY_PAIRS
+            fit_available
+                && scored < MIN_HOLDOUT_APPLICABILITY_PAIRS
                 && a.holdout_r_squared_vs_train_mean.is_none()
         }
         HoldoutStatus::DegenerateBaseline => {
-            fit_available && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS
+            fit_available
+                && scored >= MIN_HOLDOUT_APPLICABILITY_PAIRS
                 && a.holdout_baseline_rms.is_some_and(|n| n <= 1e-12)
                 && a.holdout_r_squared_vs_train_mean.is_none()
         }
@@ -69,7 +79,11 @@ fn checked_applicability(fold: &FoldEvidence, fit_available: bool) -> bool {
 }
 
 pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
-    let PairResidualModel::ExpandingWalkForwardReturnOlsV1 { train_fraction_bps, folds } = root.model else {
+    let PairResidualModel::ExpandingWalkForwardReturnOlsV1 {
+        train_fraction_bps,
+        folds,
+    } = root.model
+    else {
         return Err(INVALID.into());
     };
     root.model.validate().map_err(|_| INVALID)?;
@@ -85,7 +99,8 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
         || root.semantic_reexecution_verified
         || root.side_effects != "none"
         || root.sample_scope != "per_fold_head4_tail4"
-        || summary.semantics != "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades"
+        || summary.semantics
+            != "contemporaneous_return_explanation_expanding_walk_forward_no_forecast_or_trades"
         || summary.availability_proven
         || summary.forecast_verified
         || summary.stationarity != "not_tested"
@@ -107,9 +122,12 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
     if timeframe == 0 || root.secondary.timeframe_ms != timeframe {
         return Err(INVALID.into());
     }
-    let total = first.end_ms.checked_sub(first.start_ms)
+    let total = first
+        .end_ms
+        .checked_sub(first.start_ms)
         .filter(|n| *n > 0 && *n % timeframe == 0)
-        .ok_or(INVALID)? / timeframe;
+        .ok_or(INVALID)?
+        / timeframe;
     let total = usize::try_from(total).map_err(|_| INVALID)?;
     if summary.total_decisions != total
         || summary.total_bars != total
@@ -129,8 +147,10 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
         return Err(INVALID.into());
     }
     let folds = usize::from(folds);
-    let split = total.checked_mul(usize::from(train_fraction_bps))
-        .map(|n| n / 10_000).ok_or(INVALID)?;
+    let split = total
+        .checked_mul(usize::from(train_fraction_bps))
+        .map(|n| n / 10_000)
+        .ok_or(INVALID)?;
     let remaining = total.checked_sub(split).ok_or(INVALID)?;
     let minimum = PairResidualModel::MIN_TRAIN_PAIRS as usize;
     if split <= minimum
@@ -167,14 +187,18 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
             || !nonnegative(fold.rms_residual)
             || !nonnegative(fold.max_abs_residual)
             || fold.fit_status != FitStatus::from_issue(fold.fit_issue)
-            || (fit_available && (
-                fold.fitted_alpha.is_none_or(|n| !n.is_finite())
-                || fold.fitted_beta.is_none_or(|n| !n.is_finite() || n.abs() > PairResidualModel::MAX_ABS_BETA)
-                || train_valid_pairs < minimum
-            ))
-            || (!fit_available && (fold.fitted_alpha.is_some() || fold.fitted_beta.is_some() || paired != 0))
-            || (fold.fit_issue == Some(FitIssue::InsufficientTrainPairs) && train_valid_pairs >= minimum)
-            || (fold.fit_issue == Some(FitIssue::DegenerateSecondaryVariance) && train_valid_pairs < minimum)
+            || (fit_available
+                && (fold.fitted_alpha.is_none_or(|n| !n.is_finite())
+                    || fold.fitted_beta.is_none_or(|n| {
+                        !n.is_finite() || n.abs() > PairResidualModel::MAX_ABS_BETA
+                    })
+                    || train_valid_pairs < minimum))
+            || (!fit_available
+                && (fold.fitted_alpha.is_some() || fold.fitted_beta.is_some() || paired != 0))
+            || (fold.fit_issue == Some(FitIssue::InsufficientTrainPairs)
+                && train_valid_pairs >= minimum)
+            || (fold.fit_issue == Some(FitIssue::DegenerateSecondaryVariance)
+                && train_valid_pairs < minimum)
             || (paired == 0 && stats.into_iter().any(|n| n.is_some()))
             || (paired > 0 && stats.into_iter().any(|n| n.is_none()))
             || !checked_applicability(fold, fit_available)
@@ -218,8 +242,8 @@ pub(super) fn checked_sample(
     if root.folds.len().checked_mul(8) != Some(count) || root.total_rows != count {
         return Err(BAD_SAMPLE.into());
     }
-    let rows: Vec<FoldSample> = read_bounded_evidence(store, &root.row_pages[0])
-        .map_err(|_| BAD_SAMPLE)?;
+    let rows: Vec<FoldSample> =
+        read_bounded_evidence(store, &root.row_pages[0]).map_err(|_| BAD_SAMPLE)?;
     if rows.len() != count {
         return Err(BAD_SAMPLE.into());
     }
@@ -233,23 +257,37 @@ pub(super) fn checked_sample(
             fold.holdout_start_index.checked_add(local_index)
         } else {
             fold.holdout_end_index.checked_sub(8 - local_index)
-        }.ok_or(BAD_SAMPLE)?;
-        let expected_close = (expected_source as u64).checked_add(1)
+        }
+        .ok_or(BAD_SAMPLE)?;
+        let expected_close = (expected_source as u64)
+            .checked_add(1)
             .and_then(|n| n.checked_mul(timeframe))
             .and_then(|n| n.checked_add(first_ms))
             .ok_or(BAD_SAMPLE)?;
-        let source_missing = matches!(row.unavailable_reason,
-            Some(RowGap::PreviousSourceUnavailable | RowGap::CurrentSourceUnavailable));
+        let source_missing = matches!(
+            row.unavailable_reason,
+            Some(RowGap::PreviousSourceUnavailable | RowGap::CurrentSourceUnavailable)
+        );
         if usize::from(row.fold_index) != fold_index
             || row.source_index != expected_source
             || row.decision_closed_ms != expected_close
-            || ![row.primary_return, row.secondary_return, row.residual_return].into_iter().all(finite)
-            || row.unavailable_reason.and_then(RowGap::fit_issue).is_some_and(|issue| Some(issue) != fold.fit_issue)
+            || ![
+                row.primary_return,
+                row.secondary_return,
+                row.residual_return,
+            ]
+            .into_iter()
+            .all(finite)
+            || row
+                .unavailable_reason
+                .and_then(RowGap::fit_issue)
+                .is_some_and(|issue| Some(issue) != fold.fit_issue)
             || source_missing != row.secondary_source_gap.is_some()
             || row.residual_return.is_none() == row.unavailable_reason.is_none()
-            || (row.residual_return.is_some() && (
-                row.primary_return.is_none() || row.secondary_return.is_none() || row.secondary_source_gap.is_some()
-            ))
+            || (row.residual_return.is_some()
+                && (row.primary_return.is_none()
+                    || row.secondary_return.is_none()
+                    || row.secondary_source_gap.is_some()))
         {
             return Err(BAD_SAMPLE.into());
         }
@@ -259,9 +297,7 @@ pub(super) fn checked_sample(
             let alpha = fold.fitted_alpha.ok_or(BAD_SAMPLE)?;
             let beta = fold.fitted_beta.ok_or(BAD_SAMPLE)?;
             let expected = y - alpha - beta * x;
-            if !expected.is_finite()
-                || (actual - expected).abs() > 1e-9 * (1.0 + expected.abs())
-            {
+            if !expected.is_finite() || (actual - expected).abs() > 1e-9 * (1.0 + expected.abs()) {
                 return Err(BAD_SAMPLE.into());
             }
         }
