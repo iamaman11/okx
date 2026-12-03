@@ -514,46 +514,40 @@ pub(super) fn prepare_grid_job_input(
 /// Bind the retained authored grid to its ordinary flat lineage and the
 /// exact candidate receipt. Full economic verification stays in export.
 pub(super) fn verify_grid_candidate_lineage(
-    grid_input: &serde_json::Value,
-    experiment: &serde_json::Value,
-    template: &GraphSignalSpec,
+    grid_input: &super::contracts::GraphGridInputs,
+    experiment: &super::contracts::ExperimentInputs,
     variant: &GraphVariant,
 ) -> Result<(), String> {
     let mismatch = || "NAMED_GRID_LINEAGE_MISMATCH".to_owned();
     match (
-        grid_input.get("named_grid_recipe"),
-        experiment.get("named_graph_evidence"),
+        &grid_input.named_grid_recipe,
+        &experiment.named_graph_evidence,
     ) {
         (None, None) => Ok(()),
         (Some(recipe), Some(evidence)) => {
-            let recipe: PinnedNamedGraphGridSpec =
-                serde_json::from_value(recipe.clone()).map_err(|_| mismatch())?;
-            let evidence: PinnedNamedGraphBacktestEvidence =
-                serde_json::from_value(evidence.clone()).map_err(|_| mismatch())?;
             let (compiled, _) = prepare_pinned_graph(&recipe.template)?;
-            if serde_json::to_value(&compiled.expanded).map_err(|_| mismatch())?
-                != serde_json::to_value(template).map_err(|_| mismatch())?
-                || grid_input["variants"] != serde_json::json!(recipe.variants)
-                || grid_input["dataset_artifact"] != recipe.template.dataset_artifact_id.as_str()
-                || grid_input["execution"]
-                    != serde_json::json!(pinned_execution(&recipe.template, Mechanics::Spot))
-                || grid_input["instrument"] != recipe.template.instrument
-                || grid_input["timeframe_ms"] != recipe.template.timeframe_ms
-                || grid_input["range"]["start_ms"] != recipe.template.start_ms
-                || grid_input["range"]["end_ms"] != recipe.template.end_ms
-                || !grid_input["fragment"].is_null()
+            if compiled.expanded != grid_input.graph_signal
+                || grid_input.variants != recipe.variants
+                || grid_input.dataset_artifact.as_str() != recipe.template.dataset_artifact_id.as_str()
+                || grid_input.execution != pinned_execution(&recipe.template, Mechanics::Spot)
+                || grid_input.instrument != recipe.template.instrument
+                || grid_input.timeframe_ms != recipe.template.timeframe_ms
+                || grid_input.range.start_ms != recipe.template.start_ms
+                || grid_input.range.end_ms != recipe.template.end_ms
+                || grid_input.fragment.is_some()
             {
                 return Err(mismatch());
             }
-            let candidate = candidate(&recipe, variant, template)?;
+            let candidate = candidate(recipe, variant, &grid_input.graph_signal)?;
             let expected = pinned_evidence(
                 &candidate.request,
                 candidate.fingerprint,
                 evidence.receipt.result_sha256.clone(),
-                grid_input["dataset_hash"].as_str().ok_or_else(mismatch)?,
+                &grid_input.dataset_hash,
             )?;
-            if serde_json::to_value(expected).map_err(|_| mismatch())?
-                != serde_json::to_value(evidence).map_err(|_| mismatch())?
+            if expected.schema != evidence.schema
+                || expected.request != evidence.request
+                || expected.receipt != evidence.receipt
             {
                 return Err(mismatch());
             }
@@ -593,11 +587,8 @@ pub(super) fn verify_job_evidence(
         || request.dataset_artifact_id.as_str() != dataset_id
         || metadata.bar_count as u64 != range.expected_bars
         || metadata.dataset_hash != result.test.dataset_hash
-        || serde_json::to_value(&compiled.expanded).map_err(|e| e.to_string())?
-            != serde_json::to_value(&spec.graph).map_err(|e| e.to_string())?
-        || serde_json::to_value(pinned_execution(request, metadata.mechanics))
-            .map_err(|e| e.to_string())?
-            != serde_json::to_value(&spec.execution).map_err(|e| e.to_string())?
+        || compiled.expanded != spec.graph
+        || pinned_execution(request, metadata.mechanics) != spec.execution
         || input.evidence(result)?.receipt != evidence.receipt
     {
         return Err("PINNED_NAMED_GRAPH_BACKTEST_REPLAY_MISMATCH".into());

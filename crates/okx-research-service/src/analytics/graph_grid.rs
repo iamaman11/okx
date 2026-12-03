@@ -110,24 +110,23 @@ impl AnalyticsService {
                         }
                     },
                 )?;
-                let mut grid_recipe = json!({
-                        "schema":"okx.research.graph-grid-input/v2",
-                        "dataset_artifact":dataset_id,
-                        "instrument":instrument,
-                        "timeframe_ms":timeframe_ms,
-                        "range":{"start_ms":start_ms,"end_ms":end_ms},
-                        "dataset_hash":dataset_hash,
-                        "graph_signal":graph_signal,
-                        "variants":variants,
-                        "fragment":fragment,
-                        "execution":execution,
-                        "selection":"train_only_common_window_sharpe_v1",
-                        "historical_publication_time_verified":false,
-                        "trading_authority":false,
-                    });
-                if let Some(named) = &named {
-                    grid_recipe["named_grid_recipe"] = json!(named.request);
-                }
+                let grid_recipe = contracts::GraphGridInputs {
+                    schema: contracts::GraphGridInputSchema::V2,
+                    dataset_artifact: ArtifactId::try_from(dataset_id.as_str())
+                        .map_err(|error| error.to_string())?,
+                    instrument: instrument.clone(),
+                    timeframe_ms,
+                    range: EvidenceRange { start_ms, end_ms },
+                    dataset_hash: dataset_hash.clone(),
+                    graph_signal: graph_signal.clone(),
+                    variants: variants.clone(),
+                    fragment: fragment.clone(),
+                    execution: execution.clone(),
+                    selection: contracts::GraphGridSelection::TrainOnlyCommonWindowSharpe,
+                    historical_publication_time_verified: false,
+                    trading_authority: false,
+                    named_grid_recipe: named.as_ref().map(|named| named.request.clone()),
+                };
                 let grid_input = store
                     .publish_evidence(&grid_recipe)
                     .map_err(|error| error.to_string())?

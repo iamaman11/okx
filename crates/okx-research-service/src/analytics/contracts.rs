@@ -285,6 +285,40 @@ impl ExperimentInputs {
     }
 }
 
+/// The immutable GraphGrid recipe is shared by publication and all lineage
+/// readers. The selection rule and schema are closed, not arbitrary strings.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridInputSchema {
+    #[serde(rename = "okx.research.graph-grid-input/v2")]
+    V2,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(super) enum GraphGridSelection {
+    #[serde(rename = "train_only_common_window_sharpe_v1")]
+    TrainOnlyCommonWindowSharpe,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GraphGridInputs {
+    pub(super) schema: GraphGridInputSchema,
+    pub(super) dataset_artifact: ArtifactId,
+    pub(super) instrument: String,
+    pub(super) timeframe_ms: u64,
+    pub(super) range: EvidenceRange,
+    pub(super) dataset_hash: String,
+    pub(super) graph_signal: okx_research_protocol::strategy_contract::GraphSignalSpec,
+    pub(super) variants: Vec<okx_research_protocol::strategy_contract::GraphVariant>,
+    pub(super) fragment: Option<okx_research_protocol::strategy_contract::GraphFragment>,
+    pub(super) execution: replay::ReplayExecution,
+    pub(super) selection: GraphGridSelection,
+    pub(super) historical_publication_time_verified: bool,
+    pub(super) trading_authority: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) named_grid_recipe: Option<okx_research_protocol::named_historical::PinnedNamedGraphGridSpec>,
+}
+
 // New evidence is published directly from its single typed contract.
 // The store hashes the serialized bytes; no legacy JSON reconstruction.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]

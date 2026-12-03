@@ -644,6 +644,38 @@ async fn typed_lineage_refuses_forged_row_identity_and_leaf_experiment() {
 }
 
 #[tokio::test]
+async fn grid_recipe_rejects_unknown_fields_and_unsupported_schema() {
+    let (root, service, transport, source) = pinned_source().await;
+    let (_, result_id) = completed(&service, grid_request(&source, 2)).await;
+    let original: Value = service.artifacts.read_evidence_json(&result_id).unwrap();
+    let recipe: Value = service.artifacts
+        .read_evidence_json(original["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+    for (field, value) in [
+        ("unknown_business_field", json!(true)),
+        ("schema", json!("okx.research.graph-grid-input/v999")),
+        ("selection", json!("holdout_ranked")),
+    ] {
+        let mut forged = recipe.clone();
+        forged[field] = value;
+        let id = service.artifacts.publish_evidence(&forged).unwrap().0;
+        let mut changed_root = original.clone();
+        changed_root["experiment_artifact"] = json!(id);
+        assert_eq!(
+            super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+                &service.artifacts,
+                &changed_root,
+                0,
+            )
+            .unwrap_err(),
+            "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH"
+        );
+    }
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(root, service).await;
+}
+
+#[tokio::test]
 async fn archived_code_version_cannot_forge_a_non_70_30_oos_split() {
     let (root, service, transport, source) = pinned_source().await;
     let (_, result_id) = completed(&service, grid_request(&source, 2)).await;

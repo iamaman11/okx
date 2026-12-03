@@ -653,41 +653,32 @@ pub(super) fn require_named_lineage(
     root: &Value,
 ) -> Result<(), String> {
     use jobs::NamedHistoricalKind as Kind;
-    use okx_research_protocol::named_historical::{
-        PinnedNamedGraphBacktestSpec, PinnedNamedGraphGridSpec, PinnedNamedPortfolioSpec,
-    };
+    use super::contracts::{ExperimentInputs, GraphGridInputs};
+    use okx_research_protocol::named_historical::PinnedNamedPortfolioSpec;
     let Some(lineage) = &job.named_lineage else {
         return Ok(());
     };
     let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
     match lineage.kind {
         Kind::GraphBacktest | Kind::GraphGrid => {
-            let input: Value = read_verified_result(
-                store,
-                root["experiment_artifact"].as_str().ok_or_else(missing)?,
-            )?;
+            let id = root["experiment_artifact"].as_str().ok_or_else(missing)?;
+            let id = ArtifactId::try_from(id).map_err(|_| missing())?;
             if lineage.kind == Kind::GraphGrid {
-                if root["kind"] != "graph_grid"
-                    || input["schema"] != "okx.research.graph-grid-input/v2"
-                {
+                if root["kind"] != "graph_grid" {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphGridSpec =
-                    serde_json::from_value(input["named_grid_recipe"].clone())
-                        .map_err(|_| missing())?;
-                lineage.verify(&recipe)
+                let input: GraphGridInputs = read_bounded_evidence(store, &id)?;
+                lineage.verify(input.named_grid_recipe.as_ref().ok_or_else(missing)?)
             } else {
-                if !root["graph_oos"].is_object()
-                    || input["schema"] != "okx.research.experiment-inputs/v1"
-                    || input["named_graph_evidence"]["schema"]
-                        != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA
-                {
+                if !root["graph_oos"].is_object() {
                     return Err(missing());
                 }
-                let recipe: PinnedNamedGraphBacktestSpec =
-                    serde_json::from_value(input["named_graph_evidence"]["request"].clone())
-                        .map_err(|_| missing())?;
-                lineage.verify(&recipe)
+                let input: ExperimentInputs = read_bounded_evidence(store, &id)?;
+                let evidence = input.named_graph_evidence.as_ref().ok_or_else(missing)?;
+                if evidence.schema != super::named_graph::PinnedNamedGraphBacktestEvidence::SCHEMA {
+                    return Err(missing());
+                }
+                lineage.verify(&evidence.request)
             }
         }
         Kind::PortfolioBacktest => {
