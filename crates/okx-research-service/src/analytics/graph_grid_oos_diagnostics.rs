@@ -9,10 +9,7 @@ use super::{
     graph_grid_lineage::verify_graph_grid_variant_lineage,
     result::read_bounded_evidence,
 };
-use okx_research::{
-    ArtifactId, ResearchArtifactStore,
-    graph_grid::describe_graph_grid_oos,
-};
+use okx_research::{ArtifactId, ResearchArtifactStore, graph_grid::describe_graph_grid_oos};
 use serde_json::Value;
 
 fn mismatch() -> String {
@@ -45,7 +42,9 @@ pub(super) fn describe_grid_row(
     // GraphGrid row pages preserve declared variant order. Never zip by index.
     // The caller verified this selection report exactly once for the whole
     // result page. Rechecking all variants for every row would be quadratic.
-    let scored = verified_selection.candidates.iter()
+    let scored = verified_selection
+        .candidates
+        .iter()
         .find(|candidate| candidate.variant_id == row.variant_id)
         .ok_or_else(mismatch)?;
     if scored.graph_hash != row.graph_hash || scored.leaf_result != row.result_id {
@@ -59,7 +58,9 @@ pub(super) fn describe_grid_row(
         return Err(mismatch());
     }
 
-    let common_train_bars = verified_selection.common_train.split_index
+    let common_train_bars = verified_selection
+        .common_train
+        .split_index
         .checked_sub(verified_selection.common_train.start_index)
         .filter(|count| *count > 0)
         .ok_or_else(mismatch)?;

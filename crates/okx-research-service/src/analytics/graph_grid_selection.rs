@@ -46,8 +46,13 @@ fn mismatch() -> String {
 }
 
 fn refs_match(value: &Value, ids: &[ArtifactId]) -> bool {
-    value.as_array().is_some_and(|items| items.len() == ids.len()
-        && items.iter().zip(ids).all(|(item, id)| item.as_str() == Some(id.as_str())))
+    value.as_array().is_some_and(|items| {
+        items.len() == ids.len()
+            && items
+                .iter()
+                .zip(ids)
+                .all(|(item, id)| item.as_str() == Some(id.as_str()))
+    })
 }
 
 fn required_str<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -76,8 +81,13 @@ pub(super) fn verify_grid_train_selection(
     let address = ArtifactId::try_from(artifact).map_err(|_| mismatch())?;
     // The strict decoder rejects fields at every nesting level, including
     // attempts to smuggle a holdout metric into the train-only envelope.
-    let report: GraphGridTrainReport = read_bounded_evidence(store, &address)
-        .map_err(|error| if error == "ARTIFACT_CORRUPT" { mismatch() } else { error })?;
+    let report: GraphGridTrainReport = read_bounded_evidence(store, &address).map_err(|error| {
+        if error == "ARTIFACT_CORRUPT" {
+            mismatch()
+        } else {
+            error
+        }
+    })?;
     if root["experiment_artifact"].as_str() != Some(report.grid_input_artifact.as_str())
         || root["dataset_artifact"].as_str() != Some(report.dataset_artifact.as_str())
         || root["dataset_hash"].as_str() != Some(report.dataset_hash.as_str())
@@ -185,10 +195,15 @@ pub(super) fn verify_grid_train_selection(
     }
     let enough = split - first >= 20;
     for candidate in candidates {
-        if candidate.variant_id.is_empty() || !ids.insert(candidate.variant_id.as_str())
-            || !rows.iter().any(|row| row.variant_id == candidate.variant_id
-                && row.graph_hash == candidate.graph_hash && row.result_id == candidate.leaf_result)
-            || !candidate.sharpe.is_finite() || !candidate.turnover.is_finite()
+        if candidate.variant_id.is_empty()
+            || !ids.insert(candidate.variant_id.as_str())
+            || !rows.iter().any(|row| {
+                row.variant_id == candidate.variant_id
+                    && row.graph_hash == candidate.graph_hash
+                    && row.result_id == candidate.leaf_result
+            })
+            || !candidate.sharpe.is_finite()
+            || !candidate.turnover.is_finite()
             || candidate.turnover < 0.0
             || candidate.eligible != (enough && candidate.trades > 0)
         {
@@ -226,12 +241,14 @@ pub(super) fn verify_grid_train_selection(
         {
             return Err(mismatch());
         }
-    } else if report.selected.is_some() || !root_selected.is_null()
-        || report.no_selection_reason.as_deref() != Some(if enough {
-            "NO_ELIGIBLE_EXECUTED_TRADES"
-        } else {
-            "INSUFFICIENT_COMMON_TRAIN_BARS"
-        })
+    } else if report.selected.is_some()
+        || !root_selected.is_null()
+        || report.no_selection_reason.as_deref()
+            != Some(if enough {
+                "NO_ELIGIBLE_EXECUTED_TRADES"
+            } else {
+                "INSUFFICIENT_COMMON_TRAIN_BARS"
+            })
     {
         return Err(mismatch());
     }
@@ -345,7 +362,11 @@ pub(super) fn verify_grid_train_selection_semantics(
         || train.end_ms != split_time
         || train.train_dataset_hash.as_str() != replayed.train_dataset_hash
         || report.no_selection_reason != replayed.no_selection_reason
-        || report.selected.as_ref().map(|selected| &selected.variant_id) != replayed.selected_variant_id.as_ref()
+        || report
+            .selected
+            .as_ref()
+            .map(|selected| &selected.variant_id)
+            != replayed.selected_variant_id.as_ref()
     {
         return Err(mismatch());
     }

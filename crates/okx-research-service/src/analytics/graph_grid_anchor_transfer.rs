@@ -162,7 +162,8 @@ impl AnalyticsService {
         }
         let local = grid.selected.selected.as_ref();
         let local_selected_variant_id = local.map(|selected| selected.variant_id.clone());
-        let local_selected_graph_hash = local.map(|selected| selected.graph_hash.as_str().to_owned());
+        let local_selected_graph_hash =
+            local.map(|selected| selected.graph_hash.as_str().to_owned());
         Ok(GraphGridAnchorTransferSource {
             source_job_id: grid.reference.job_id.clone(),
             source_artifact: grid.reference.result_id.clone(),
@@ -215,7 +216,10 @@ impl AnalyticsService {
             }
             grids.push(grid);
         }
-        let selected = grids[0].selected.selected.as_ref()
+        let selected = grids[0]
+            .selected
+            .selected
+            .as_ref()
             .ok_or("GRAPH_GRID_ANCHOR_TRANSFER_NO_TRAIN_WINNER")?;
         let anchor_variant_id = selected.variant_id.as_str();
         let anchor_graph_hash = selected.graph_hash.as_str();

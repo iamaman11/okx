@@ -472,8 +472,15 @@ impl GraphGridTrainReport {
             common_train_start: self.common_train.start_index,
             split_index: self.common_train.split_index,
             train_dataset_hash: self.common_train.train_dataset_hash.as_str().to_owned(),
-            ranked: self.candidates.iter().map(GraphGridRankedCandidate::native_score).collect(),
-            selected_variant_id: self.selected.as_ref().map(|selected| selected.variant_id.clone()),
+            ranked: self
+                .candidates
+                .iter()
+                .map(GraphGridRankedCandidate::native_score)
+                .collect(),
+            selected_variant_id: self
+                .selected
+                .as_ref()
+                .map(|selected| selected.variant_id.clone()),
             no_selection_reason: self.no_selection_reason.clone(),
         }
     }
