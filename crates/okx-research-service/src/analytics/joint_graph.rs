@@ -142,7 +142,7 @@ impl AnalyticsService {
                     semantics: GRAPH_SEMANTICS.into(),
                     quality: GRAPH_QUALITY.into(),
                     availability_proven: false,
-                    total_decisions: total_decisions,
+                    total_decisions,
                     paired_observations: evaluated.coverage.matched,
                     missing_no_completed: evaluated.coverage.no_completed,
                     missing_no_exact: evaluated.coverage.no_exact,
