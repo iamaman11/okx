@@ -5,7 +5,9 @@
 use super::{
     AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, portfolio_contracts::*,
 };
-use okx_research::{ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
+use okx_research::{
+    ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay,
+};
 use okx_research_protocol::analytics::{
     PortfolioSignalWeights, PortfolioValidationSpec, ResearchRequest, TargetExposureV1,
 };
@@ -463,7 +465,8 @@ impl AnalyticsService {
                     side_effects: "none".into(),
                 };
                 root.validate()?;
-                store.publish_evidence(&root)
+                store
+                    .publish_evidence(&root)
                     .map_err(|e| e.to_string())
                     .map(|(id, _)| id)
             })

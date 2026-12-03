@@ -432,13 +432,21 @@ impl ValidationRoot {
         use okx_research_protocol::analytics::PortfolioValidationSpec;
         use okx_strategy_core::portfolio_validation::expanding_portfolio_folds;
         let bad = "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID";
-        self.request.validate_portfolio_backtest().map_err(|_| bad)?;
+        self.request
+            .validate_portfolio_backtest()
+            .map_err(|_| bad)?;
         let ResearchRequest::PortfolioBacktest {
-            primary, secondary,
-            validation: Some(PortfolioValidationSpec::ExpandingWalkForward {
-                train_fraction_bps, folds, candidates,
-            }), ..
-        } = &self.request else {
+            primary,
+            secondary,
+            validation:
+                Some(PortfolioValidationSpec::ExpandingWalkForward {
+                    train_fraction_bps,
+                    folds,
+                    candidates,
+                }),
+            ..
+        } = &self.request
+        else {
             return Err(bad.into());
         };
         let computed = &self.computed;
@@ -475,8 +483,8 @@ impl ValidationRoot {
         }
         let count = usize::try_from((primary.end_ms - primary.start_ms) / primary.timeframe_ms)
             .map_err(|_| bad)?;
-        let plan = expanding_portfolio_folds(count, *train_fraction_bps, *folds)
-            .map_err(|_| bad)?;
+        let plan =
+            expanding_portfolio_folds(count, *train_fraction_bps, *folds).map_err(|_| bad)?;
         for (index, (fold, planned)) in computed.folds.iter().zip(plan).enumerate() {
             if fold.fold_index != index
                 || fold.train_start_index != computed.warmup_bars
@@ -519,8 +527,13 @@ pub(super) struct TransferRoot {
 impl TransferRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         let bad = "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID";
-        self.request.validate_portfolio_anchor_transfer().map_err(|_| bad)?;
-        let ResearchRequest::PortfolioAnchorTransfer { anchor, targets, .. } = &self.request else {
+        self.request
+            .validate_portfolio_anchor_transfer()
+            .map_err(|_| bad)?;
+        let ResearchRequest::PortfolioAnchorTransfer {
+            anchor, targets, ..
+        } = &self.request
+        else {
             return Err(bad.into());
         };
         let computed = &self.computed;
@@ -571,7 +584,8 @@ impl TransferRoot {
                 || period.score_start_index == 0
                 || period.score_end_index != period.raw_bars
                 || period.raw_bars > okx_research::portfolio_replay::MAX_PORTFOLIO_BARS
-                || period.score_end_index.checked_sub(period.score_start_index) != Some(period.scored_bars)
+                || period.score_end_index.checked_sub(period.score_start_index)
+                    != Some(period.scored_bars)
                 || period.scored_bars < 30
                 || period.stress.len() != 3
                 || self.target_artifacts[..index].contains(&self.target_artifacts[index])

@@ -585,9 +585,13 @@ impl AnalyticsService {
                     if cancelled() {
                         return Err("CANCELLED".into());
                     }
-                    let id = service.artifacts.publish_evidence(leaf)
-                        .map_err(|error| error.to_string())?.0;
-                    target_artifacts.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+                    let id = service
+                        .artifacts
+                        .publish_evidence(leaf)
+                        .map_err(|error| error.to_string())?
+                        .0;
+                    target_artifacts
+                        .push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 }
                 let root = TransferRoot {
                     kind: "portfolio_anchor_transfer".into(),
@@ -604,7 +608,9 @@ impl AnalyticsService {
                     side_effects: "none".into(),
                 };
                 root.validate()?;
-                service.artifacts.publish_evidence(&root)
+                service
+                    .artifacts
+                    .publish_evidence(&root)
                     .map_err(|error| error.to_string())
                     .map(|(id, _)| id)
             })
