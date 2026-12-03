@@ -2412,10 +2412,26 @@ impl AnalyticsService {
                 }
                 return match root.kind {
                     PortfolioKind::PortfolioBacktest => portfolio_backtest::project(
-                        self, &job_id, &artifact, j.expires_at_ms, root, signed.as_ref(), limit, view, &signing_key,
+                        self,
+                        &job_id,
+                        &artifact,
+                        j.expires_at_ms,
+                        root,
+                        signed.as_ref(),
+                        limit,
+                        view,
+                        &signing_key,
                     ),
                     PortfolioKind::JointGatePortfolioBacktest => portfolio_joint_gate::project(
-                        self, &job_id, &artifact, j.expires_at_ms, root, signed.as_ref(), limit, view, &signing_key,
+                        self,
+                        &job_id,
+                        &artifact,
+                        j.expires_at_ms,
+                        root,
+                        signed.as_ref(),
+                        limit,
+                        view,
+                        &signing_key,
                     ),
                 };
             }

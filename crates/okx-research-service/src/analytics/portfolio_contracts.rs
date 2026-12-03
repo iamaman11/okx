@@ -4,8 +4,10 @@ use super::{named_portfolio::NamedPortfolioEvidence, pair_sources::PinnedPortEvi
 use crate::producer::Producer;
 use okx_research::{ArtifactId, portfolio_replay::PortfolioReplaySummary};
 use okx_research_protocol::{
-    analytics::{JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, ResearchRequest,
-        TargetExposureV1},
+    analytics::{
+        JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, ResearchRequest,
+        TargetExposureV1,
+    },
     research_ipc::ResearchSha256Ref,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -28,7 +30,11 @@ pub(super) struct AchievedWeights {
 
 impl AchievedWeights {
     fn valid(&self) -> bool {
-        let weights = [self.primary_fraction, self.secondary_fraction, self.cash_fraction];
+        let weights = [
+            self.primary_fraction,
+            self.secondary_fraction,
+            self.cash_fraction,
+        ];
         weights.iter().all(|n| n.is_finite() && *n >= 0.0)
             && (weights.iter().sum::<f64>() - 1.0).abs() <= 1e-10
             && self.basis == "final_closed_bar_mark_to_market"
@@ -140,15 +146,24 @@ impl PortfolioRoot {
     pub(super) fn bad_root(&self) -> &'static str {
         match self.kind {
             PortfolioKind::PortfolioBacktest => "PORTFOLIO_RESULT_MANIFEST_INVALID",
-            PortfolioKind::JointGatePortfolioBacktest => "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID",
+            PortfolioKind::JointGatePortfolioBacktest => {
+                "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"
+            }
         }
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
         let bad = self.bad_root();
         let (primary, secondary) = match (&self.kind, &self.request) {
-            (PortfolioKind::PortfolioBacktest, ResearchRequest::PortfolioBacktest { primary, secondary, .. }) => {
-                self.request.validate_portfolio_backtest().map_err(|_| bad)?;
+            (
+                PortfolioKind::PortfolioBacktest,
+                ResearchRequest::PortfolioBacktest {
+                    primary, secondary, ..
+                },
+            ) => {
+                self.request
+                    .validate_portfolio_backtest()
+                    .map_err(|_| bad)?;
                 if self.schema != super::portfolio_backtest::ROOT_SCHEMA
                     || self.gate_provenance.is_some()
                     || self.gate_decisions_artifact.is_some()
@@ -158,12 +173,23 @@ impl PortfolioRoot {
                 }
                 (primary, secondary)
             }
-            (PortfolioKind::JointGatePortfolioBacktest, ResearchRequest::JointGatePortfolioBacktest { primary, secondary, .. }) => {
-                self.request.validate_joint_gate_portfolio_backtest().map_err(|_| bad)?;
+            (
+                PortfolioKind::JointGatePortfolioBacktest,
+                ResearchRequest::JointGatePortfolioBacktest {
+                    primary, secondary, ..
+                },
+            ) => {
+                self.request
+                    .validate_joint_gate_portfolio_backtest()
+                    .map_err(|_| bad)?;
                 if self.schema != super::portfolio_joint_gate::ROOT_SCHEMA
                     || self.named_portfolio_evidence.is_some()
                     || self.gate_decisions_artifact.is_none()
-                    || self.gate_provenance.as_ref() != Some(&super::portfolio_joint_gate::provenance(&self.request).map_err(|_| bad)?)
+                    || self.gate_provenance.as_ref()
+                        != Some(
+                            &super::portfolio_joint_gate::provenance(&self.request)
+                                .map_err(|_| bad)?,
+                        )
                 {
                     return Err(bad.into());
                 }
@@ -178,7 +204,8 @@ impl PortfolioRoot {
                 && actual.end_ms == expected.end_ms
                 && actual.dataset_artifact.as_str() == expected.artifact_id
         };
-        if !bound(&self.primary, primary) || !bound(&self.secondary, secondary)
+        if !bound(&self.primary, primary)
+            || !bound(&self.secondary, secondary)
             || primary.timeframe_ms == 0
             || self.data_mode != "counterfactual"
             || self.historical_publication_verified
@@ -196,10 +223,14 @@ impl PortfolioRoot {
         let count = usize::try_from((primary.end_ms - primary.start_ms) / primary.timeframe_ms)
             .map_err(|_| bad)?;
         if !(1..=okx_research::portfolio_replay::MAX_PORTFOLIO_BARS).contains(&count)
-            || self.warmup_bars == 0 || self.warmup_bars >= self.split_index
+            || self.warmup_bars == 0
+            || self.warmup_bars >= self.split_index
             || self.split_index >= count
-            || self.known_decisions.checked_add(self.unknown_decisions)
-                .and_then(|n| n.checked_add(self.no_trade_decisions)) != Some(count)
+            || self
+                .known_decisions
+                .checked_add(self.unknown_decisions)
+                .and_then(|n| n.checked_add(self.no_trade_decisions))
+                != Some(count)
             || (self.kind == PortfolioKind::JointGatePortfolioBacktest
                 && self.gate_decisions_count != Some(count))
         {

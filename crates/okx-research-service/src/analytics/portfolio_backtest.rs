@@ -13,13 +13,17 @@ use super::{
     result::read_bounded_evidence,
     result_integrity,
 };
-use okx_research::{ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
-use okx_research::portfolio_replay::{PortfolioReplayResult, PortfolioReplaySummary, PORTFOLIO_REPLAY_VERSION};
-use okx_research_protocol::research_ipc::ResearchSha256Ref;
+use okx_research::portfolio_replay::{
+    PORTFOLIO_REPLAY_VERSION, PortfolioReplayResult, PortfolioReplaySummary,
+};
+use okx_research::{
+    ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay,
+};
 use okx_research_protocol::analytics::{
     JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights,
     ResearchRequest, ResearchResultView, TargetExposureV1,
 };
+use okx_research_protocol::research_ipc::ResearchSha256Ref;
 use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
@@ -109,9 +113,13 @@ fn ledger_target(target: TargetExposureV1) -> portfolio_replay::PortfolioTargetE
 
 /// Presentation only; exact cash/base/NAV remain in each Rust Decimal ledger.
 /// These achieved shares make rounding and minimum-notional effects visible.
-fn achieved_weights(summary: &PortfolioReplaySummary, marks: [f64; 2]) -> Result<AchievedWeights, String> {
+fn achieved_weights(
+    summary: &PortfolioReplaySummary,
+    marks: [f64; 2],
+) -> Result<AchievedWeights, String> {
     let value = |exact: &str| -> Result<f64, String> {
-        let number = exact.parse::<f64>()
+        let number = exact
+            .parse::<f64>()
             .map_err(|_| "PORTFOLIO_EXACT_SUMMARY_INVALID")?;
         if !number.is_finite() || number < 0.0 {
             return Err("PORTFOLIO_EXACT_SUMMARY_INVALID".into());
@@ -414,8 +422,10 @@ fn compute_with_proof(
             second[policy.split_index - 1].close,
         ],
     )?;
-    let oos_achieved_weights =
-        achieved_weights(&oos.summary, [first[count - 1].close, second[count - 1].close])?;
+    let oos_achieved_weights = achieved_weights(
+        &oos.summary,
+        [first[count - 1].close, second[count - 1].close],
+    )?;
     Ok(ComputedPortfolio {
         primary: PinnedPortEvidence::new(primary, &checked.primary)?,
         secondary: PinnedPortEvidence::new(secondary, &checked.secondary)?,
@@ -444,14 +454,21 @@ impl ComputedPortfolio {
         oos_result_artifact: String,
     ) -> Result<PortfolioRoot, String> {
         let (kind, schema) = match &request {
-            ResearchRequest::PortfolioBacktest { .. } => (PortfolioKind::PortfolioBacktest, ROOT_SCHEMA),
-            ResearchRequest::JointGatePortfolioBacktest { .. } =>
-                (PortfolioKind::JointGatePortfolioBacktest, super::portfolio_joint_gate::ROOT_SCHEMA),
+            ResearchRequest::PortfolioBacktest { .. } => {
+                (PortfolioKind::PortfolioBacktest, ROOT_SCHEMA)
+            }
+            ResearchRequest::JointGatePortfolioBacktest { .. } => (
+                PortfolioKind::JointGatePortfolioBacktest,
+                super::portfolio_joint_gate::ROOT_SCHEMA,
+            ),
             _ => return Err(BAD_ROOT.into()),
         };
         let hash = |value: &str| ResearchSha256Ref::new(value.to_owned()).map_err(str::to_owned);
         Ok(PortfolioRoot {
-            kind, schema: schema.into(), producer, request,
+            kind,
+            schema: schema.into(),
+            producer,
+            request,
             primary: self.primary.clone(),
             secondary: self.secondary.clone(),
             split_index: self.split_index,
@@ -459,7 +476,8 @@ impl ComputedPortfolio {
             known_decisions: self.known_decisions,
             unknown_decisions: self.unknown_decisions,
             no_trade_decisions: self.no_trade_decisions,
-            train_result_artifact: ArtifactId::try_from(train_result_artifact).map_err(|_| BAD_ROOT)?,
+            train_result_artifact: ArtifactId::try_from(train_result_artifact)
+                .map_err(|_| BAD_ROOT)?,
             oos_result_artifact: ArtifactId::try_from(oos_result_artifact).map_err(|_| BAD_ROOT)?,
             train_summary: self.train.summary.clone(),
             oos_summary: self.oos.summary.clone(),
@@ -468,7 +486,10 @@ impl ComputedPortfolio {
             train_achieved_weights: self.train_achieved_weights.clone(),
             oos_achieved_weights: self.oos_achieved_weights.clone(),
             baselines: PortfolioBaselines {
-                all_cash: CashBaseline { train_return_fraction: 0.0, oos_return_fraction: 0.0 },
+                all_cash: CashBaseline {
+                    train_return_fraction: 0.0,
+                    oos_return_fraction: 0.0,
+                },
                 equal_weight_50_50_buy_and_hold: BuyHoldBaseline {
                     train: self.train_buy_hold.summary.clone(),
                     oos: self.oos_buy_hold.summary.clone(),
@@ -489,10 +510,17 @@ impl ComputedPortfolio {
         })
     }
 
-    pub(super) fn matches_replay(&self, root: &PortfolioRoot, train: &PortfolioReplayResult, oos: &PortfolioReplayResult) -> bool {
+    pub(super) fn matches_replay(
+        &self,
+        root: &PortfolioRoot,
+        train: &PortfolioReplayResult,
+        oos: &PortfolioReplayResult,
+    ) -> bool {
         let baseline = &root.baselines.equal_weight_50_50_buy_and_hold;
-        self.primary == root.primary && self.secondary == root.secondary
-            && &self.train == train && &self.oos == oos
+        self.primary == root.primary
+            && self.secondary == root.secondary
+            && &self.train == train
+            && &self.oos == oos
             && self.train_achieved_weights == root.train_achieved_weights
             && self.oos_achieved_weights == root.oos_achieved_weights
             && self.train_buy_hold.summary == baseline.train
@@ -571,18 +599,32 @@ pub(super) fn checked_leaf(
     root: &PortfolioRoot,
     phase: Phase,
 ) -> Result<PortfolioReplayResult, String> {
-    let count = usize::try_from((root.primary.end_ms - root.primary.start_ms) / root.primary.timeframe_ms)
-        .map_err(|_| BAD_ROOT)?;
+    let count =
+        usize::try_from((root.primary.end_ms - root.primary.start_ms) / root.primary.timeframe_ms)
+            .map_err(|_| BAD_ROOT)?;
     let (id, summary, hash, start, end) = match phase {
-        Phase::Train => (&root.train_result_artifact, &root.train_summary, &root.train_hash, root.warmup_bars, root.split_index),
-        Phase::Oos => (&root.oos_result_artifact, &root.oos_summary, &root.oos_hash, root.split_index, count),
+        Phase::Train => (
+            &root.train_result_artifact,
+            &root.train_summary,
+            &root.train_hash,
+            root.warmup_bars,
+            root.split_index,
+        ),
+        Phase::Oos => (
+            &root.oos_result_artifact,
+            &root.oos_summary,
+            &root.oos_hash,
+            root.split_index,
+            count,
+        ),
     };
     let leaf: PortfolioReplayResult = read_bounded_evidence(store, id)?;
     let scored = end.checked_sub(start).ok_or(BAD_ROOT)?;
     if &leaf.summary != summary
         || leaf.hash != hash.as_str()
         || leaf.code_version != PORTFOLIO_REPLAY_VERSION
-        || leaf.score_start != start || leaf.score_end != end
+        || leaf.score_start != start
+        || leaf.score_end != end
         || leaf.trades.len() != summary.trades
         || leaf.equity.len() != scored
         || leaf.trades.len() > scored.saturating_mul(2)
@@ -624,13 +666,22 @@ pub(super) fn paged_rows(
         };
         let (mut row, time, key) = if view == ResearchResultView::Trades {
             let item = &value.trades[index];
-            (json!({"phase":phase.label(),"index":index,"row":item}), item.time_ms, "executed_gate_decision")
+            (
+                json!({"phase":phase.label(),"index":index,"row":item}),
+                item.time_ms,
+                "executed_gate_decision",
+            )
         } else {
             let item = &value.equity[index];
-            (json!({"phase":phase.label(),"index":index,"row":item}), item.time_ms, "next_open_gate_decision")
+            (
+                json!({"phase":phase.label(),"index":index,"row":item}),
+                item.time_ms,
+                "next_open_gate_decision",
+            )
         };
         if let Some(trace) = trace {
-            let at = trace.binary_search_by_key(&time, |row| row.closed_ms)
+            let at = trace
+                .binary_search_by_key(&time, |row| row.closed_ms)
                 .map_err(|_| "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
             row[key] = json!(&trace[at]);
         }
@@ -699,9 +750,9 @@ pub(super) fn project(
             // The 8,192-bar admission bound makes semantic proof total, not
             // conditional on an unadvertised runtime resource decision.
             let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
-            let secondary = result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
-            let fresh =
-                compute_with_proof(&service.artifacts, request, || false, named.is_some())?;
+            let secondary =
+                result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
+            let fresh = compute_with_proof(&service.artifacts, request, || false, named.is_some())?;
             if let Some(evidence) = &named
                 && fresh.decision_proof.as_ref() != Some(&evidence.decisions)
             {

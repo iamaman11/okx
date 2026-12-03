@@ -6,16 +6,18 @@
 //! No Engine, account ledger, venue writes or financial SQLite are touched.
 
 use super::{
-    AnalyticsService, cpu_executor, cursor, portfolio_backtest::{self, Phase},
-    portfolio_contracts::*, result::read_bounded_evidence,
+    AnalyticsService, cpu_executor, cursor,
+    portfolio_backtest::{self, Phase},
+    portfolio_contracts::*,
+    result::read_bounded_evidence,
     result_integrity,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, portfolio_replay::PortfolioReplayResult};
-use okx_research_protocol::research_ipc::ResearchSha256Ref;
 use okx_research_protocol::analytics::{
     JOINT_GATE_PORTFOLIO_BACKTEST_VERSION, JointBooleanGate, ResearchRequest, ResearchResultView,
     TargetExposureV1,
 };
+use okx_research_protocol::research_ipc::ResearchSha256Ref;
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -38,8 +40,12 @@ pub(super) fn provenance(request: &ResearchRequest) -> Result<GateProvenance, St
         version: JOINT_GATE_PORTFOLIO_BACKTEST_VERSION.into(),
         gate: *gate,
         targets: *targets,
-        primary_graph_sha256: hash(okx_research::canonical_sha256(primary_graph).map_err(|error| error.to_string())?)?,
-        secondary_graph_sha256: hash(okx_research::canonical_sha256(secondary_graph).map_err(|error| error.to_string())?)?,
+        primary_graph_sha256: hash(
+            okx_research::canonical_sha256(primary_graph).map_err(|error| error.to_string())?,
+        )?,
+        secondary_graph_sha256: hash(
+            okx_research::canonical_sha256(secondary_graph).map_err(|error| error.to_string())?,
+        )?,
         input_signal: "evaluate_joint_graph.combined_signal".into(),
         native_join: "exact_closed".into(),
         native_graphs: "causal_closed_boolean_or_event".into(),
@@ -89,10 +95,12 @@ impl AnalyticsService {
                 }
                 let mut root = result.manifest(request, producer, train_artifact, oos_artifact)?;
                 root.gate_provenance = Some(gate_provenance);
-                root.gate_decisions_artifact = Some(ArtifactId::try_from(gate_decisions_artifact).map_err(|_| BAD_ROOT)?);
+                root.gate_decisions_artifact =
+                    Some(ArtifactId::try_from(gate_decisions_artifact).map_err(|_| BAD_ROOT)?);
                 root.gate_decisions_count = Some(gate_decisions_count);
                 root.validate()?;
-                store.publish_evidence(&root)
+                store
+                    .publish_evidence(&root)
                     .map_err(|e| e.to_string())
                     .map(|(id, _)| id)
             })
@@ -100,7 +108,11 @@ impl AnalyticsService {
     }
 }
 
-fn checked_leaf(store: &ResearchArtifactStore, root: &PortfolioRoot, phase: Phase) -> Result<PortfolioReplayResult, String> {
+fn checked_leaf(
+    store: &ResearchArtifactStore,
+    root: &PortfolioRoot,
+    phase: Phase,
+) -> Result<PortfolioReplayResult, String> {
     portfolio_backtest::checked_leaf(store, root, phase).map_err(|error| {
         if error == "PORTFOLIO_RESULT_ECONOMIC_MISMATCH" {
             "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH".into()
@@ -257,12 +269,15 @@ pub(super) fn project(
                 return Err("INVALID_CURSOR".into());
             }
             let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
-            let secondary = result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
+            let secondary =
+                result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
             // Full immutable semantic proof, including both pinned SHA sources,
             // native graph gates, strict-null target mapping, two independent
             // OOS/train Decimal windows and buy/hold counterfactuals.
             let fresh = portfolio_backtest::compute(&service.artifacts, request, || false)?;
-            if !fresh.matches_replay(root, &train, &oos) || fresh.gate_decisions.as_ref() != Some(&trace) {
+            if !fresh.matches_replay(root, &train, &oos)
+                || fresh.gate_decisions.as_ref() != Some(&trace)
+            {
                 return Err("JOINT_GATE_PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH".into());
             }
             Ok(json!({
@@ -293,7 +308,14 @@ pub(super) fn project(
         }
         ResearchResultView::Trades | ResearchResultView::Equity => {
             let offset = signed.map(|token| token.offset).unwrap_or(0);
-            let (rows, total) = portfolio_backtest::paged_rows(&train, &oos, view, offset, usize::from(limit), Some(&trace))?;
+            let (rows, total) = portfolio_backtest::paged_rows(
+                &train,
+                &oos,
+                view,
+                offset,
+                usize::from(limit),
+                Some(&trace),
+            )?;
             let end = offset + rows.len();
             let next_cursor = if end < total {
                 Some(

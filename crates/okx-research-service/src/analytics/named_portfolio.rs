@@ -224,9 +224,7 @@ pub(super) fn verify_root(
     };
     let (expanded, prepared) =
         prepare_job_input(idempotency_key.clone(), evidence.request.clone())?;
-    if &expanded != execution
-        || prepared.evidence(root, evidence.decisions.clone())? != *evidence
-    {
+    if &expanded != execution || prepared.evidence(root, evidence.decisions.clone())? != *evidence {
         return Err(MISMATCH.into());
     }
     Ok(Some(evidence.clone()))
