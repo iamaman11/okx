@@ -1,7 +1,9 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService, cursor, graph_grid_anchor_transfer, graph_grid_cost_stress,
+    AnalyticsService, cursor,
+    economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
+    graph_grid_anchor_transfer, graph_grid_cost_stress,
     graph_grid_lineage, graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs, joint_graph_result, joint_result,
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
@@ -9,7 +11,6 @@ use super::{
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore};
-use super::economic_basis::{ReferenceCapture, FundingCapture, FundingAlignment};
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -272,7 +273,8 @@ fn bounded_evidence_bytes(
     store: &ResearchArtifactStore,
     artifact: &ArtifactId,
 ) -> Result<Vec<u8>, String> {
-    store.read_evidence_bounded(artifact, MAX_EXPORT_MANIFEST_BYTES)
+    store
+        .read_evidence_bounded(artifact, MAX_EXPORT_MANIFEST_BYTES)
         .map_err(|error| match error {
             okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
             other => artifact_read_error(other),
@@ -729,9 +731,9 @@ pub(super) fn verify_export_manifest(
             }
             if let Some(reference_id) = reference_id {
                 let reference = ArtifactId::try_from(reference_id).map_err(artifact_read_error)?;
-                let captured: ReferenceCapture = serde_json::from_slice(
-                    &bounded_evidence_bytes(store, &reference)?,
-                ).map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+                let captured: ReferenceCapture =
+                    serde_json::from_slice(&bounded_evidence_bytes(store, &reference)?)
+                        .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
                 if inputs["instrument"].as_str() != Some(captured.instrument.as_str())
                     || basis["reference_generation"].as_str() != Some(captured.reference_generation.as_str())
                     || basis["reference_acquired_at_ms"].as_str() != Some(captured.acquired_at_ms.as_str())
@@ -853,9 +855,8 @@ fn verify_experiment_funding(store: &ResearchArtifactStore, inputs: &Value) -> F
     };
     let reason = "EXPERIMENT_FUNDING_MISMATCH";
     let capture_id = ArtifactId::try_from(id).map_err(artifact_read_error)?;
-    let captured: FundingCapture = serde_json::from_slice(
-        &bounded_evidence_bytes(store, &capture_id)?,
-    ).map_err(|_| reason)?;
+    let captured: FundingCapture =
+        serde_json::from_slice(&bounded_evidence_bytes(store, &capture_id)?).map_err(|_| reason)?;
     let end = inputs["effective_range"]["end_ms"]
         .as_u64()
         .and_then(|value| value.checked_add(1))

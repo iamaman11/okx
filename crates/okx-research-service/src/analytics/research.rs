@@ -1612,7 +1612,8 @@ impl AnalyticsService {
                 let settlement_currency = economic_basis.quote_currency().to_owned();
                 let mut experiment_inputs = ExperimentInputs {
                     schema: ExperimentSchema::V1,
-                    dataset_artifact: ArtifactId::try_from(dataset.clone()).map_err(|e| e.to_string())?,
+                    dataset_artifact: ArtifactId::try_from(dataset.clone())
+                        .map_err(|e| e.to_string())?,
                     instrument: instruments[0].clone(),
                     requested_range: EvidenceRange {
                         start_ms: start,

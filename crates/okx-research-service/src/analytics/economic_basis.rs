@@ -1,8 +1,8 @@
 //! Research-owned immutable economic provenance. Reuse the existing money
 //! model; these contracts describe its inputs, not a second ledger.
-use okx_research::ArtifactId;
-use okx_research::economics::{
-    FundingBarAllocation, LinearContract, MAX_FUNDING_EVENT_GAP_MS, SpotPair,
+use okx_research::{
+    ArtifactId,
+    economics::{FundingBarAllocation, LinearContract, MAX_FUNDING_EVENT_GAP_MS, SpotPair},
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,7 +338,8 @@ impl EconomicBasis {
     pub(super) fn bind_reference_capture(&mut self, id: String) -> Result<(), String> {
         match self {
             Self::LinearSwap(basis) => {
-                basis.reference_capture_artifact = Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+                basis.reference_capture_artifact =
+                    Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 Ok(())
             }
             Self::Spot(_) => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),
@@ -348,7 +349,8 @@ impl EconomicBasis {
     pub(super) fn bind_funding_capture(&mut self, id: String) -> Result<(), String> {
         match self {
             Self::LinearSwap(basis) if basis.funding_event_alignment.is_some() => {
-                basis.funding_capture_artifact = Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+                basis.funding_capture_artifact =
+                    Some(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 Ok(())
             }
             _ => Err("REPLAY_ECONOMIC_BASIS_MISMATCH".into()),

@@ -802,7 +802,9 @@ mod artifact_id_tests {
         let id = ArtifactId::try_from(text.as_str()).unwrap();
         let bytes = store.read_evidence(id.as_str()).unwrap();
         assert_eq!(
-            store.read_evidence_bounded(&id, bytes.len() as u64).unwrap(),
+            store
+                .read_evidence_bounded(&id, bytes.len() as u64)
+                .unwrap(),
             bytes
         );
         assert!(matches!(
@@ -811,7 +813,11 @@ mod artifact_id_tests {
         ));
         let wire = serde_json::to_string(&id).unwrap();
         assert_eq!(serde_json::from_str::<ArtifactId>(&wire).unwrap(), id);
-        for bad in ["sha256:short".to_owned(), text.to_uppercase(), format!("sha256:{}", "g".repeat(64))] {
+        for bad in [
+            "sha256:short".to_owned(),
+            text.to_uppercase(),
+            format!("sha256:{}", "g".repeat(64)),
+        ] {
             assert!(ArtifactId::try_from(bad.as_str()).is_err());
             assert!(serde_json::from_value::<ArtifactId>(serde_json::json!(bad)).is_err());
         }

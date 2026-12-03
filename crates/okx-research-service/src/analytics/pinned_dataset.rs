@@ -113,8 +113,16 @@ pub(super) fn read_dataset_pages(
     if funding_projection.is_some_and(|rates| rates.len() != expected_bars) {
         return Err("EXPERIMENT_FUNDING_BAR_MISMATCH".into());
     }
-    let refs: Vec<ArtifactId> = serde_json::from_value(manifest["chunks"].clone())
-        .map_err(|_| "DATASET_PAGE_ID_INVALID")?;
+    let chunks = manifest["chunks"]
+        .as_array()
+        .ok_or("DATASET_PAGE_COUNT_MISMATCH")?;
+    let refs: Vec<ArtifactId> = chunks
+        .iter()
+        .map(|value| {
+            let id = value.as_str().ok_or("DATASET_PAGE_ID_INVALID")?;
+            ArtifactId::try_from(id).map_err(|_| "DATASET_PAGE_ID_INVALID")
+        })
+        .collect::<Result<_, _>>()?;
     if refs.len() != expected_bars.div_ceil(4096) {
         return Err("DATASET_PAGE_COUNT_MISMATCH".into());
     }
@@ -124,7 +132,8 @@ pub(super) fn read_dataset_pages(
     let mut first = None;
     let mut count = 0usize;
     for (index, reference) in refs.iter().enumerate() {
-        let bytes = store.read_evidence_bounded(reference, 8 * 1024 * 1024)
+        let bytes = store
+            .read_evidence_bounded(reference, 8 * 1024 * 1024)
             .map_err(|error| match error {
                 okx_research::ResearchError::Io(ref source)
                     if source.kind() == std::io::ErrorKind::NotFound =>
@@ -133,8 +142,8 @@ pub(super) fn read_dataset_pages(
                 }
                 _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
             })?;
-        let bars: Vec<Bar> = serde_json::from_slice(&bytes)
-            .map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
+        let bars: Vec<Bar> =
+            serde_json::from_slice(&bytes).map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
         if bars.is_empty() || bars.len() > 4096 || (index + 1 < refs.len() && bars.len() != 4096) {
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }

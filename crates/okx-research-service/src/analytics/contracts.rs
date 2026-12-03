@@ -1,8 +1,7 @@
-use okx_research::ArtifactId;
 //! Central operation contracts for Research validation and replay publication.
 //! Business data remains typed through the owner; no dependency on Engine.
 use super::economic_basis::EconomicBasis;
-use okx_research::{economic_audit::ReplayEconomicAudit, strategy_registry as replay};
+use okx_research::{ArtifactId, economic_audit::ReplayEconomicAudit, strategy_registry as replay};
 use okx_research_protocol::analytics::{GraphBacktestInput, RangeMode};
 
 #[derive(serde::Serialize)]
@@ -222,8 +221,7 @@ impl ExperimentInputs {
             &self.variant_graph_hash,
         ) {
             (None, None, None) => false,
-            (Some(_), Some(id), Some(hash)) if !id.is_empty() && !hash.is_empty() && pinned =>
-            {
+            (Some(_), Some(id), Some(hash)) if !id.is_empty() && !hash.is_empty() && pinned => {
                 true
             }
             _ => return Err(invalid()),
