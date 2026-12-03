@@ -2,10 +2,10 @@
 //! okx_research::portfolio_replay; no second money model is introduced here.
 use super::{named_portfolio::NamedPortfolioEvidence, pair_sources::PinnedPortEvidence};
 use crate::producer::Producer;
-use okx_research::{ArtifactId, portfolio_replay::PortfolioReplaySummary};
+use okx_research::{ArtifactId, portfolio_replay::{PortfolioReplayResult, PortfolioReplaySummary}};
 use okx_research_protocol::{
     analytics::{
-        JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, ResearchRequest,
+        JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights, ResearchRequest,
         TargetExposureV1,
     },
     research_ipc::ResearchSha256Ref,
@@ -238,4 +238,161 @@ impl PortfolioRoot {
         }
         Ok(())
     }
+}
+
+fn required_null<'de, D>(deserializer: D) -> Result<(), D::Error>
+where
+    D: Deserializer<'de>,
+{
+    <()>::deserialize(deserializer)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StressSummary {
+    pub(super) id: String,
+    pub(super) taker_fee_bps: f64,
+    pub(super) slippage_bps: f64,
+    pub(super) oos_summary: PortfolioReplaySummary,
+    pub(super) oos_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StressEvidence {
+    pub(super) id: String,
+    pub(super) result: PortfolioReplayResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CandidateSummary {
+    pub(super) id: String,
+    pub(super) train_net_pnl_exact: String,
+    pub(super) train_max_drawdown_fraction: f64,
+    pub(super) train_hash: String,
+    pub(super) train_summary: PortfolioReplaySummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ValidationFoldSummary {
+    pub(super) fold_index: usize,
+    pub(super) train_start_index: usize,
+    pub(super) train_end_index: usize,
+    pub(super) oos_start_index: usize,
+    pub(super) oos_end_index: usize,
+    pub(super) candidates: Vec<CandidateSummary>,
+    pub(super) selected_id: String,
+    pub(super) selected_train_hash: String,
+    pub(super) selected_oos_hash: String,
+    pub(super) selected_train_summary: PortfolioReplaySummary,
+    pub(super) selected_oos_summary: PortfolioReplaySummary,
+    pub(super) buy_hold_oos_hash: String,
+    pub(super) buy_hold_oos_summary: PortfolioReplaySummary,
+    pub(super) cash_oos_return_fraction: f64,
+    pub(super) stress: Vec<StressSummary>,
+    pub(super) selection_basis: String,
+    pub(super) selection_uses_holdout: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ValidationFoldEvidence {
+    pub(super) fold_index: usize,
+    pub(super) selected_id: String,
+    pub(super) selected_train: PortfolioReplayResult,
+    pub(super) selected_oos: PortfolioReplayResult,
+    pub(super) buy_hold_oos: PortfolioReplayResult,
+    pub(super) stress: Vec<StressEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ValidationSummary {
+    pub(super) schema: String,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) quote_currency: String,
+    pub(super) warmup_bars: usize,
+    pub(super) folds: Vec<ValidationFoldSummary>,
+    pub(super) fold_count: usize,
+    pub(super) candidate_count: usize,
+    pub(super) tested_candidate_count: usize,
+    pub(super) positive_oos_folds: usize,
+    pub(super) beat_buy_hold_folds: usize,
+    pub(super) mode: String,
+    pub(super) train_selection: String,
+    pub(super) fold_capital: String,
+    pub(super) statistical_significance: String,
+    pub(super) historical_publication_verified: bool,
+    pub(super) side_effects: String,
+    pub(super) trading_authority: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferPeriodSummary {
+    pub(super) index: usize,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) raw_bars: usize,
+    pub(super) score_start_index: usize,
+    pub(super) score_end_index: usize,
+    pub(super) scored_bars: usize,
+    pub(super) selected_id: String,
+    pub(super) selected_hash: String,
+    pub(super) selected_summary: PortfolioReplaySummary,
+    pub(super) buy_hold_hash: String,
+    pub(super) buy_hold_summary: PortfolioReplaySummary,
+    pub(super) cash_return_fraction: f64,
+    pub(super) stress: Vec<StressSummary>,
+    pub(super) local_selection_performed: bool,
+    pub(super) initial_capital_quote: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferPeriodEvidence {
+    pub(super) index: usize,
+    pub(super) selected_id: String,
+    pub(super) selected: PortfolioReplayResult,
+    pub(super) buy_hold: PortfolioReplayResult,
+    pub(super) stress: Vec<StressEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferAnchor {
+    pub(super) job_id: String,
+    pub(super) result_id: ArtifactId,
+    pub(super) last_fold_index: usize,
+    pub(super) selected_id: String,
+    pub(super) primary_weights: PortfolioSignalWeights,
+    pub(super) secondary_weights: PortfolioSignalWeights,
+    pub(super) anchor_dataset_end_ms: u64,
+    pub(super) selection_basis: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TransferSummary {
+    pub(super) schema: String,
+    pub(super) quote_currency: String,
+    pub(super) target_count: usize,
+    pub(super) targets: Vec<TransferPeriodSummary>,
+    pub(super) positive_target_periods: usize,
+    pub(super) beat_buy_hold_target_periods: usize,
+    pub(super) selection: String,
+    pub(super) target_selection_performed: bool,
+    pub(super) target_period_capital: String,
+    #[serde(deserialize_with = "required_null")]
+    pub(super) compounded_nav: (),
+    pub(super) pooled_statistical_significance: bool,
+    pub(super) target_durations: String,
+    pub(super) historical_publication_verified: bool,
+    pub(super) trading_authority: bool,
+    pub(super) side_effects: String,
 }

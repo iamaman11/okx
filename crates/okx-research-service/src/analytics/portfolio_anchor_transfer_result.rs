@@ -5,7 +5,7 @@
 //! same Research heavy memory lease as P1-C1, never using live orders.
 
 use super::{
-    AnalyticsService, cursor, portfolio_anchor_transfer, result::read_verified_result,
+    AnalyticsService, cursor, portfolio_anchor_transfer, portfolio_contracts::{TransferAnchor, TransferPeriodEvidence, TransferSummary}, result::read_verified_result,
     result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
@@ -478,14 +478,20 @@ pub(super) fn project(
             // folds, no future selection), and then every later selected,
             // buy/hold and frozen-cost scenario from the exact source bytes.
             let fresh = portfolio_anchor_transfer::recompute_transfer(service, &request, || false)?;
-            if fresh.anchor != root["anchor"]
-                || fresh.summary != root["computed"]
+            let expected_anchor: TransferAnchor =
+                serde_json::from_value(root["anchor"].clone()).map_err(|_| BAD_ROOT)?;
+            let expected_summary: TransferSummary =
+                serde_json::from_value(root["computed"].clone()).map_err(|_| BAD_ROOT)?;
+            if fresh.anchor != expected_anchor
+                || fresh.summary != expected_summary
                 || fresh.target_evidence.len() != periods.len()
             {
                 return Err(BAD_REEXECUTION.into());
             }
             for (index, expected) in fresh.target_evidence.iter().enumerate() {
-                let stored = checked_target_at(&service.artifacts, root, index)?;
+                let stored: TransferPeriodEvidence =
+                    serde_json::from_value(checked_target_at(&service.artifacts, root, index)?)
+                        .map_err(|_| BAD_ECONOMICS)?;
                 if &stored != expected {
                     return Err(BAD_REEXECUTION.into());
                 }

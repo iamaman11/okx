@@ -7,7 +7,7 @@
 //! original source bytes under Research's existing heavy resource lease.
 
 use super::{
-    AnalyticsService, cursor, portfolio_validation, result::read_verified_result, result_integrity,
+    AnalyticsService, cursor, portfolio_contracts::{ValidationFoldEvidence, ValidationSummary}, portfolio_validation, result::read_verified_result, result_integrity,
 };
 use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
 use okx_research_protocol::analytics::{ResearchRequest, ResearchResultView};
@@ -655,11 +655,15 @@ pub(super) fn project(
             let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
             let fresh = portfolio_validation::recompute(&service.artifacts, &request, || false)?;
             let count = root["fold_artifacts"].as_array().ok_or(BAD_ROOT)?.len();
-            if fresh.summary != root["computed"] || fresh.fold_evidence.len() != count {
+            let expected_summary: ValidationSummary =
+                serde_json::from_value(root["computed"].clone()).map_err(|_| BAD_ROOT)?;
+            if fresh.summary != expected_summary || fresh.fold_evidence.len() != count {
                 return Err(BAD_REEXECUTION.into());
             }
             for (index, expected) in fresh.fold_evidence.iter().enumerate() {
-                let stored = checked_fold_at(&service.artifacts, root, index)?;
+                let stored: ValidationFoldEvidence =
+                    serde_json::from_value(checked_fold_at(&service.artifacts, root, index)?)
+                        .map_err(|_| BAD_ECONOMICS)?;
                 if &stored != expected {
                     return Err(BAD_REEXECUTION.into());
                 }

@@ -5,9 +5,9 @@
 
 use super::{
     AnalyticsService, cpu_executor, economic_basis::EconomicBasis, jobs, pair_sources,
-    pinned_dataset, portfolio_backtest, portfolio_validation, result::read_verified_result,
+    pinned_dataset, portfolio_backtest, portfolio_contracts::*, portfolio_validation, result::read_verified_result,
 };
-use okx_research::portfolio_replay;
+use okx_research::{ArtifactId, portfolio_replay};
 use okx_research_protocol::analytics::{
     CompareResultRef, JointPinnedPort, PortfolioSignalWeights, PortfolioTransferTarget,
     PortfolioValidationSpec, ResearchRequest,
@@ -40,9 +40,9 @@ struct AnchorBinding {
 }
 
 pub(super) struct TransferComputed {
-    pub anchor: Value,
-    pub summary: Value,
-    pub target_evidence: Vec<Value>,
+    pub anchor: TransferAnchor,
+    pub summary: TransferSummary,
+    pub target_evidence: Vec<TransferPeriodEvidence>,
 }
 
 fn bad_anchor() -> String {
@@ -350,7 +350,9 @@ fn fully_verified_anchor(
     // against both original sources, exactly as full P1-C1 Export does.
     let recomputed =
         portfolio_validation::recompute(&service.artifacts, &binding.request, cancelled)?;
-    if recomputed.summary != binding.root["computed"] {
+    let expected_summary: ValidationSummary =
+        serde_json::from_value(binding.root["computed"].clone()).map_err(|_| bad_anchor())?;
+    if recomputed.summary != expected_summary {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
     }
     let artifacts = binding.root["fold_artifacts"]
@@ -363,7 +365,7 @@ fn fully_verified_anchor(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let saved: Value =
+        let saved: ValidationFoldEvidence =
             read_verified_result(&service.artifacts, id.as_str().ok_or_else(bad_anchor)?)?;
         if &saved != expected {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
@@ -535,62 +537,73 @@ pub(super) fn recompute_transfer(
                 slippage_bps,
                 &cancelled,
             )?;
-            scenario_summaries.push(json!({
-                "id":id,"taker_fee_bps":taker_fee_bps,
-                "slippage_bps":slippage_bps,
-                "oos_summary":stress.summary,"oos_hash":stress.hash,
-            }));
-            scenario_evidence.push(json!({"id":id,"result":stress}));
+            scenario_summaries.push(StressSummary {
+                id: id.into(),
+                taker_fee_bps,
+                slippage_bps,
+                oos_summary: stress.summary.clone(),
+                oos_hash: stress.hash.clone(),
+            });
+            scenario_evidence.push(StressEvidence { id: id.into(), result: stress });
         }
-        periods.push(json!({
-            "index":index,
-            "primary":super::pair_sources::PinnedPortEvidence::new(&target.primary, &pair.primary)?,
-            "secondary":super::pair_sources::PinnedPortEvidence::new(&target.secondary, &pair.secondary)?,
-            "start_ms":target.primary.start_ms,"end_ms":target.primary.end_ms,
-            "raw_bars":count,"score_start_index":warmup,
-            "score_end_index":count,"scored_bars":count-warmup,
-            "selected_id":binding.selected_id,
-            "selected_hash":selected.hash,"selected_summary":selected.summary,
-            "buy_hold_hash":buy_hold.hash,"buy_hold_summary":buy_hold.summary,
-            "cash_return_fraction":0.0,
-            "stress":scenario_summaries,
-            "local_selection_performed":false,
-            "initial_capital_quote":"10000",
-        }));
-        evidence.push(json!({
-            "index":index,"selected_id":binding.selected_id,
-            "selected":selected,"buy_hold":buy_hold,
-            "stress":scenario_evidence,
-        }));
+        periods.push(TransferPeriodSummary {
+            index,
+            primary: super::pair_sources::PinnedPortEvidence::new(&target.primary, &pair.primary)?,
+            secondary: super::pair_sources::PinnedPortEvidence::new(&target.secondary, &pair.secondary)?,
+            start_ms: target.primary.start_ms,
+            end_ms: target.primary.end_ms,
+            raw_bars: count,
+            score_start_index: warmup,
+            score_end_index: count,
+            scored_bars: count - warmup,
+            selected_id: binding.selected_id.clone(),
+            selected_hash: selected.hash.clone(),
+            selected_summary: selected.summary.clone(),
+            buy_hold_hash: buy_hold.hash.clone(),
+            buy_hold_summary: buy_hold.summary.clone(),
+            cash_return_fraction: 0.0,
+            stress: scenario_summaries,
+            local_selection_performed: false,
+            initial_capital_quote: "10000".into(),
+        });
+        evidence.push(TransferPeriodEvidence {
+            index,
+            selected_id: binding.selected_id.clone(),
+            selected,
+            buy_hold,
+            stress: scenario_evidence,
+        });
     }
-    let anchor_data = json!({
-        "job_id":anchor.job_id,"result_id":anchor.result_id,
-        "last_fold_index":binding.last_fold_index,
-        "selected_id":binding.selected_id,
-        "primary_weights":binding.weights[0],
-        "secondary_weights":binding.weights[1],
-        "anchor_dataset_end_ms":primary.end_ms,
-        "selection_basis":"last_fold_train_only",
-    });
+    let anchor_data = TransferAnchor {
+        job_id: anchor.job_id.clone(),
+        result_id: ArtifactId::try_from(anchor.result_id.as_str()).map_err(|_| bad_anchor())?,
+        last_fold_index: binding.last_fold_index,
+        selected_id: binding.selected_id.clone(),
+        primary_weights: binding.weights[0],
+        secondary_weights: binding.weights[1],
+        anchor_dataset_end_ms: primary.end_ms,
+        selection_basis: "last_fold_train_only".into(),
+    };
     Ok(TransferComputed {
         anchor: anchor_data,
-        summary: json!({
-            "schema":"okx.research.spot-portfolio-anchor-transfer-computed/v1",
-            "quote_currency":primary.instrument.rsplit_once('-')
-                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?.1,
-            "target_count":periods.len(),
-            "targets":periods,
-            "positive_target_periods":positive_periods,
-            "beat_buy_hold_target_periods":beat_buy_hold_periods,
-            "selection":"frozen_last_anchor_train_winner",
-            "target_selection_performed":false,
-            "target_period_capital":"independent_10000_quote_each",
-            "compounded_nav":null,
-            "pooled_statistical_significance":false,
-            "target_durations":"reported_individually_not_normalized",
-            "historical_publication_verified":false,
-            "trading_authority":false,"side_effects":"none",
-        }),
+        summary: TransferSummary {
+            schema: "okx.research.spot-portfolio-anchor-transfer-computed/v1".into(),
+            quote_currency: primary.instrument.rsplit_once('-')
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?.1.into(),
+            target_count: periods.len(),
+            targets: periods,
+            positive_target_periods: positive_periods,
+            beat_buy_hold_target_periods: beat_buy_hold_periods,
+            selection: "frozen_last_anchor_train_winner".into(),
+            target_selection_performed: false,
+            target_period_capital: "independent_10000_quote_each".into(),
+            compounded_nav: (),
+            pooled_statistical_significance: false,
+            target_durations: "reported_individually_not_normalized".into(),
+            historical_publication_verified: false,
+            trading_authority: false,
+            side_effects: "none".into(),
+        },
         target_evidence: evidence,
     })
 }
