@@ -283,9 +283,8 @@ struct UnsentResolutionReadback<'a> {
     send_permission: &'static str,
 }
 
-fn completed(data: impl Serialize) -> Value {
-    // The operation result remains a Value only at the existing public wire boundary.
-    json!(CompletedTradeReadback {
+fn completed_checked(data: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(CompletedTradeReadback {
         status: "completed",
         as_of_ms: now(),
         data: &data,
@@ -294,6 +293,11 @@ fn completed(data: impl Serialize) -> Value {
         },
         warnings: [],
     })
+    .map_err(err)
+}
+fn completed(data: impl Serialize) -> Value {
+    // Preserve the existing infallible adapter for established callers.
+    completed_checked(data).expect("trade readback serialization")
 }
 fn uncertain(intent: &str, reason: &str) -> Value {
     json!(unknown_trade_readback(intent, reason))
@@ -1325,7 +1329,7 @@ impl TradeService {
                         flat_verified: false,
                         reason_code: "ALGO_INTENTS_AND_RESERVATIONS_REQUIRE_INDEPENDENT_READBACK",
                     };
-                    Ok(completed(json!(PreviewOperationReadback {
+                    completed_checked(PreviewOperationReadback {
                         plan: &plan,
                         entry_costs: costs,
                         access: c.access_enabled(),
@@ -1353,7 +1357,7 @@ impl TradeService {
                                 "account"
                             },
                         },
-                    })))
+                    })
                 }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
