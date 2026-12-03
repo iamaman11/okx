@@ -730,7 +730,6 @@ fn project_replay(
                 graph_oos: replay.graph_oos.as_ref(),
             })
         }
-
     }
 }
 
