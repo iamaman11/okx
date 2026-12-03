@@ -376,7 +376,7 @@ impl SqlPolicyReceipt {
 /// serialize the exact versioned JSON shape at the public response boundary.
 #[derive(Serialize)]
 #[serde(untagged)]
-enum DiagnosticAccess {
+pub(crate) enum DiagnosticAccess {
     Configured {
         state: &'static str,
         enabled: bool,
@@ -664,18 +664,18 @@ impl TradeService {
     pub async fn diagnostic_access(&self, key: &str) -> Value {
         json!(self.diagnostic_access_typed(key).await)
     }
-    async fn diagnostic_access_typed(&self, key: &str) -> DiagnosticAccess {
+    pub(crate) async fn diagnostic_access_typed(&self, key: &str) -> DiagnosticAccess {
         let latest = self.governance.read().await;
         Self::diagnostic_access_snapshot(latest.as_ref(), key)
     }
-    pub(crate) fn diagnostic_access_now(&self, key: &str) -> Value {
+    pub(crate) fn diagnostic_access_now(&self, key: &str) -> DiagnosticAccess {
         match self.governance.try_read() {
-            Ok(latest) => json!(Self::diagnostic_access_snapshot(latest.as_ref(), key)),
-            Err(_) => json!(DiagnosticAccess::Busy {
+            Ok(latest) => Self::diagnostic_access_snapshot(latest.as_ref(), key),
+            Err(_) => DiagnosticAccess::Busy {
                 state: "not_evaluated",
                 reason_code: "AUTHORITY_SNAPSHOT_BUSY",
                 quality: "partial",
-            }),
+            },
         }
     }
     fn diagnostic_access_snapshot(
