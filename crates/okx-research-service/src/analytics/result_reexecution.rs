@@ -196,14 +196,16 @@ pub(super) fn verify(
                 || stored.holdout.summary != oos.test.summary
                 || stored.holdout.result_hash != oos.test.hash
                 || stored.holdout.dataset_hash != oos.test.dataset_hash
-                || stored.train_range != (EvidenceRange {
-                    start_ms: bars[start].time,
-                    end_ms: bars[split].time,
-                })
-                || stored.holdout_range != (EvidenceRange {
-                    start_ms: bars[split].time,
-                    end_ms: requested_end,
-                })
+                || stored.train_range
+                    != (EvidenceRange {
+                        start_ms: bars[start].time,
+                        end_ms: bars[split].time,
+                    })
+                || stored.holdout_range
+                    != (EvidenceRange {
+                        start_ms: bars[split].time,
+                        end_ms: requested_end,
+                    })
                 || stored.selection != "predeclared_graph_no_optimization"
                 || stored.historical_observed
             {
