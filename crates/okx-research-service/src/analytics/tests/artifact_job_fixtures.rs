@@ -1481,6 +1481,23 @@ pub(super) fn proof_experiment(
     }
 }
 
+/// Shared immutable, strictly typed decision evidence for the service and
+/// real loopback MCP consumer tests. No network or trading authority.
+pub(crate) fn decision_fixture_result(store: &ResearchArtifactStore) -> String {
+    let basis = proof_spot_basis();
+    let (pages, hash) = proof_bars(store, &[None, None, None]);
+    let dataset = proof_dataset(store, &basis, pages, &hash, 3, false);
+    let mut inputs = proof_experiment(&dataset, basis, 3, false);
+    let spec = inputs.spec.as_mut().unwrap();
+    spec.seed = 7;
+    spec.costs.taker_fee_bps = 2.0;
+    let experiment = inputs.publish(store).unwrap();
+    store
+        .publish_evidence(&proof_replay_manifest(&dataset, &hash, Some(&experiment)))
+        .unwrap()
+        .0
+}
+
 pub(super) fn proof_manifest(dataset: &str, hash: &str, experiment: &str) -> Value {
     json!(proof_replay_manifest(dataset, hash, Some(experiment)))
 }

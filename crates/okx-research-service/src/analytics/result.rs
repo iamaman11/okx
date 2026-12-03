@@ -313,16 +313,28 @@ struct ExportPage<'a, P: Serialize, S: Serialize> {
     graph_oos: Option<&'a Value>,
 }
 
+struct BatchProjection<'a> {
+    job_id: &'a str,
+    root_id: &'a str,
+    leaf_id: &'a str,
+    expires_at_ms: Option<u64>,
+    cursor: Option<&'a str>,
+    view: ResearchResultView,
+}
+
 fn project_batch(
     store: &ResearchArtifactStore,
     batch: &BatchManifest,
-    job_id: &str,
-    root_id: &str,
-    leaf_id: &str,
-    expires_at_ms: Option<u64>,
-    cursor: Option<&str>,
-    view: ResearchResultView,
+    projection: BatchProjection<'_>,
 ) -> Result<Value, String> {
+    let BatchProjection {
+        job_id,
+        root_id,
+        leaf_id,
+        expires_at_ms,
+        cursor,
+        view,
+    } = projection;
     if cursor.is_some() {
         return Err("INVALID_CURSOR".into());
     }
@@ -2254,12 +2266,14 @@ impl AnalyticsService {
                 return project_batch(
                     &self.artifacts,
                     batch,
-                    &job_id,
-                    &artifact,
-                    &leaf_artifact,
-                    j.expires_at_ms,
-                    cursor.as_deref(),
-                    view,
+                    BatchProjection {
+                        job_id: &job_id,
+                        root_id: &artifact,
+                        leaf_id: &leaf_artifact,
+                        expires_at_ms: j.expires_at_ms,
+                        cursor: cursor.as_deref(),
+                        view,
+                    },
                 );
             }
             ResultBody::GraphGrid(grid) => {
@@ -2895,12 +2909,14 @@ mod result_kind_tests {
             project_batch(
                 store,
                 &batch,
-                "job",
-                "root",
-                "leaf",
-                None,
-                None,
-                ResearchResultView::Export
+                BatchProjection {
+                    job_id: "job",
+                    root_id: "root",
+                    leaf_id: "leaf",
+                    expires_at_ms: None,
+                    cursor: None,
+                    view: ResearchResultView::Export,
+                }
             )
             .unwrap_err(),
             "BATCH_PAGE_CONTENT_MISMATCH"

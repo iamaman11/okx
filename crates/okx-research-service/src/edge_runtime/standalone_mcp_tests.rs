@@ -41,19 +41,7 @@ async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
     let public = Arc::new(IndependentOkxPublicSource::new().unwrap());
     let source = PublicSourceClient::new(public.clone());
     let store = ResearchArtifactStore::at(root.path().to_path_buf());
-    let dataset = store.publish_evidence(&json!({"chunks":[]})).unwrap().0;
-    let experiment = store
-        .publish_evidence(&json!({
-            "schema":"okx.research.experiment-inputs/v1", "dataset_artifact":dataset,
-            "code_version":"decision-fixture", "spec":{"seed":7,"costs":{"taker_fee_bps":2}},
-            "variants":[{"fast":2,"slow":5}]
-        }))
-        .unwrap()
-        .0;
-    let result = store.publish_evidence(&json!({
-        "trade_pages":[],"total_trades":0,"equity_curve_pages":[],"total_equity_points":0,
-        "dataset_artifact":dataset,"experiment_artifact":experiment,"code_version":"decision-fixture"
-    })).unwrap().0;
+    let result = crate::analytics::artifact_job_fixtures::decision_fixture_result(&store);
     let job = "a".repeat(64);
     let jobs = Jobs::open_scoped(root.path().join("research-catalog.sqlite"), &scope).unwrap();
     jobs.enqueue("standalone-fixture".into(), job.clone())
@@ -79,6 +67,9 @@ async fn standalone_catalog_reopens_through_real_mcp_do_websocket() {
         reason: "Await independent evidence".into(),
     };
     let expected_decision = old.research(record.clone()).await.unwrap();
+    assert_eq!(expected_decision["experiment"]["spec"]["seed"], 7);
+    assert_eq!(expected_decision["experiment"]["spec"]["costs"]["taker_fee_bps"], 2.0);
+    assert_eq!(expected_decision["trading_authority"], false);
     let status_request = ResearchRequest::Status {
         job_id: job.clone(),
     };

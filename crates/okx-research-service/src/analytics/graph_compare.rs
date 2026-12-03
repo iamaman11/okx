@@ -14,7 +14,6 @@ use super::{
     },
 };
 use okx_analysis::query_plan::CheckedComposition;
-use okx_research::strategy_registry as replay;
 use okx_research_protocol::analytics::{CompareResultRef, GraphBacktestInput};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -353,6 +352,7 @@ mod tests {
         contracts::{EvidenceRange, GraphOosEvidence, OosHoldoutEvidence, OosTrainEvidence},
     };
     use super::*;
+    use okx_research::strategy_registry as replay;
 
     fn signal(period: u16, quantile: bool) -> okx_research::graph_signal::GraphSignalSpec {
         let window = if quantile {

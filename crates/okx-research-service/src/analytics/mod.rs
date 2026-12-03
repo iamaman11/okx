@@ -1292,7 +1292,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "tests/artifact_job_fixtures.rs"]
-mod artifact_job_fixtures;
+pub(crate) mod artifact_job_fixtures;
 
 #[cfg(test)]
 #[path = "tests/pinned_replay.rs"]

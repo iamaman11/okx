@@ -2,23 +2,7 @@ use super::*;
 use std::sync::{Arc, Barrier};
 
 fn fixture(service: &AnalyticsService, digit: char) -> (String, String) {
-    use super::super::artifact_job_fixtures::{
-        proof_bars, proof_dataset, proof_experiment, proof_manifest, proof_spot_basis,
-    };
-
-    let basis = proof_spot_basis();
-    let (pages, hash) = proof_bars(&service.artifacts, &[None, None, None]);
-    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 3, false);
-    let mut inputs = proof_experiment(&dataset, basis, 3, false);
-    let spec = inputs.spec.as_mut().unwrap();
-    spec.seed = 7;
-    spec.costs.taker_fee_bps = 2.0;
-    let experiment = inputs.publish(&service.artifacts).unwrap();
-    let result = service
-        .artifacts
-        .publish_evidence(&proof_manifest(&dataset, &hash, &experiment))
-        .unwrap()
-        .0;
+    let result = super::super::artifact_job_fixtures::decision_fixture_result(&service.artifacts);
     let job = digit.to_string().repeat(64);
     service
         .jobs
@@ -571,7 +555,9 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
     // Balanced tree: 32 steps, depth six, within the compiler's native limit.
     while level.len() > 1 {
         level = level
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 let id = format!("scaled_price_component_{:02}", steps.len());
                 steps.push(json!({"id":id,"op":"add_series","input":pair[0],"other":pair[1]}));

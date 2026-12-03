@@ -84,7 +84,7 @@ pub(super) fn verify_graph_grid_variant_lineage(
     if timeframe == 0
         || end <= start
         || (end - start) / timeframe != bar_count
-        || (end - start) % timeframe != 0
+        || !(end - start).is_multiple_of(timeframe)
         || bar_count == 0
         || bar_count > 1_000_000
         || dataset.schema != pinned_dataset::DATASET_SCHEMA
