@@ -5,9 +5,7 @@ use okx_research::ArtifactId;
 use okx_research_protocol::analytics::PairResidualModel;
 use okx_strategy_core::{
     joint_series::PairResidualGap,
-    pair_models::{
-        TrainPrefixOlsApplicabilityStatus, TrainPrefixOlsFitIssue, TrainPrefixOlsRowGap,
-    },
+    pair_models::{TrainPrefixOlsApplicabilityStatus, TrainPrefixOlsFitIssue, TrainPrefixOlsRowGap},
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -73,7 +71,9 @@ impl From<TrainPrefixOlsApplicabilityStatus> for HoldoutStatus {
         match status {
             TrainPrefixOlsApplicabilityStatus::Available => Self::Available,
             TrainPrefixOlsApplicabilityStatus::ModelUnavailable => Self::ModelUnavailable,
-            TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs => Self::InsufficientHoldoutPairs,
+            TrainPrefixOlsApplicabilityStatus::InsufficientHoldoutPairs => {
+                Self::InsufficientHoldoutPairs
+            }
             TrainPrefixOlsApplicabilityStatus::DegenerateBaseline => Self::DegenerateBaseline,
         }
     }
@@ -106,10 +106,18 @@ impl TryFrom<TrainPrefixOlsRowGap> for RowGap {
 
     fn try_from(gap: TrainPrefixOlsRowGap) -> Result<Self, Self::Error> {
         match gap {
-            TrainPrefixOlsRowGap::Source(PairResidualGap::PreviousSecondary(_)) => Ok(Self::PreviousSourceUnavailable),
-            TrainPrefixOlsRowGap::Source(PairResidualGap::CurrentSecondary(_)) => Ok(Self::CurrentSourceUnavailable),
-            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::InsufficientTrainPairs) => Ok(Self::InsufficientTrainPairs),
-            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::DegenerateSecondaryVariance) => Ok(Self::DegenerateSecondaryVariance),
+            TrainPrefixOlsRowGap::Source(PairResidualGap::PreviousSecondary(_)) => {
+                Ok(Self::PreviousSourceUnavailable)
+            }
+            TrainPrefixOlsRowGap::Source(PairResidualGap::CurrentSecondary(_)) => {
+                Ok(Self::CurrentSourceUnavailable)
+            }
+            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::InsufficientTrainPairs) => {
+                Ok(Self::InsufficientTrainPairs)
+            }
+            TrainPrefixOlsRowGap::FitUnavailable(TrainPrefixOlsFitIssue::DegenerateSecondaryVariance) => {
+                Ok(Self::DegenerateSecondaryVariance)
+            }
             _ => Err("PAIR_HOLDOUT_GAP_INVALID"),
         }
     }
@@ -218,7 +226,7 @@ pub(super) struct WalkForwardSummary {
     pub(super) strategy_signal: (),
     pub(super) position_model: (),
     pub(super) trade_count: (),
-undefined
+    pub(super) portfolio_pnl: (),
 }
 
 #[derive(Clone, Serialize, Deserialize)]

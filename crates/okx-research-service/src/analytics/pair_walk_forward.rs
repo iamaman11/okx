@@ -5,11 +5,11 @@
 //! Contemporaneous return explanation is not a before-close forecast, price
 //! cointegration proof, portfolio valuation or trade execution permission.
 use super::{
+    pair_contracts::*,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
     *,
 };
 use okx_strategy_core::pair_walk_forward::ExpandingWalkForwardReturnOls;
-use super::pair_contracts::*;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-walk-forward-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-walk-forward-export/v1";
@@ -175,6 +175,7 @@ pub(super) fn publish(
     if cancelled() {
         return Err("CANCELLED".into());
     }
+    super::pair_walk_forward_result::validate(&root)?;
     Ok(store
         .publish_evidence(&root)
         .map_err(|error| error.to_string())?

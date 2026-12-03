@@ -303,7 +303,7 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
     let mut tampered = raw.clone();
     tampered["cases"][0]["result_artifact"] = raw["cases"][1]["result_artifact"].clone();
     assert_eq!(
-        serde_json::from_value::<pair_contracts::SensitivityRoot>(tampered.clone())
+        serde_json::from_value::<pair_contracts::SensitivityRoot>(tampered)
             .map_err(|_| "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID".to_owned())
             .and_then(|typed| {
                 pair_sensitivity_result::project(
@@ -316,7 +316,7 @@ async fn sensitivity_cases_are_separate_unranked_and_reachable_after_retention_w
                     ResearchResultView::Summary
                 )
             })
-        .unwrap_err(),
+            .unwrap_err(),
         "PAIR_SENSITIVITY_RESULT_MANIFEST_INVALID"
     );
     let mut broken_ancestor = raw.clone();

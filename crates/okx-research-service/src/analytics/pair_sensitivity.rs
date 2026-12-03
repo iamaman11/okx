@@ -2,11 +2,11 @@
 //! experiments. No OOS winner is selected: different train fractions imply
 //! different holdout clocks and their R² values are not ranked.
 use super::{
+    pair_contracts::*,
     pair_sources::{PinnedPortEvidence, VerifiedPinnedSpotPair},
     *,
 };
 use okx_strategy_core::pair_sensitivity::SensitivityGrid;
-use super::pair_contracts::*;
 
 pub(super) const RESULT_SCHEMA: &str = "okx.research.pair-return-sensitivity-result/v1";
 pub(super) const EXPORT_SCHEMA: &str = "okx.research.pair-return-sensitivity-export/v1";
@@ -53,7 +53,8 @@ pub(super) fn publish(
         cases.push(SensitivityCaseReference {
             train_fraction_bps: case.train_fraction_bps,
             folds: case.folds,
-            result_artifact: ArtifactId::try_from(result_artifact).map_err(|error| error.to_string())?,
+            result_artifact: ArtifactId::try_from(result_artifact)
+                .map_err(|error| error.to_string())?,
         });
     }
     if cancelled() {
@@ -91,5 +92,6 @@ pub(super) fn publish(
     if cancelled() {
         return Err("CANCELLED".into());
     }
+    super::pair_sensitivity_result::validate(&root)?;
     Ok(store.publish_evidence(&root).map_err(|e| e.to_string())?.0)
 }

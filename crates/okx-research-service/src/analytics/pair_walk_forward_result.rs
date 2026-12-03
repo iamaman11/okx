@@ -111,7 +111,21 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
         .filter(|n| *n > 0 && *n % timeframe == 0)
         .ok_or(INVALID)? / timeframe;
     let total = usize::try_from(total).map_err(|_| INVALID)?;
-    if summary.total_decisions != total || summary.total_bars != total {
+    if summary.total_decisions != total
+        || summary.total_bars != total
+        || [
+            summary.exact_closed_observations,
+            summary.missing_no_completed,
+            summary.missing_no_exact,
+            summary.missing_value,
+            summary.stale,
+        ]
+        .into_iter()
+        .try_fold(0usize, usize::checked_add)
+            != Some(total)
+        || summary.first_unavailable_source_ms.is_none()
+            != (summary.exact_closed_observations == total)
+    {
         return Err(INVALID.into());
     }
     let folds = usize::from(folds);
@@ -201,7 +215,7 @@ pub(super) fn checked_sample(
     root: &WalkForwardRoot,
 ) -> Result<Vec<FoldSample>, String> {
     let count = root.sample_rows;
-    if count != root.folds.len() * 8 || root.total_rows != count {
+    if root.folds.len().checked_mul(8) != Some(count) || root.total_rows != count {
         return Err(BAD_SAMPLE.into());
     }
     let rows: Vec<FoldSample> = read_bounded_evidence(store, &root.row_pages[0])
@@ -238,6 +252,18 @@ pub(super) fn checked_sample(
             ))
         {
             return Err(BAD_SAMPLE.into());
+        }
+        if let Some(actual) = row.residual_return {
+            let y = row.primary_return.ok_or(BAD_SAMPLE)?;
+            let x = row.secondary_return.ok_or(BAD_SAMPLE)?;
+            let alpha = fold.fitted_alpha.ok_or(BAD_SAMPLE)?;
+            let beta = fold.fitted_beta.ok_or(BAD_SAMPLE)?;
+            let expected = y - alpha - beta * x;
+            if !expected.is_finite()
+                || (actual - expected).abs() > 1e-9 * (1.0 + expected.abs())
+            {
+                return Err(BAD_SAMPLE.into());
+            }
         }
     }
     Ok(rows)
