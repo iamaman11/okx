@@ -1582,28 +1582,38 @@ impl AnalyticsService {
             .map(|dataset| dataset.metadata.dataset_id.clone());
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
-        let artifact=self.cpu.run(cancel.clone(),move|c|{
-                    let cancelled=||c.load(Ordering::Acquire);
-                    let dataset=if let Some(id)=&pinned_dataset_id {
-                        // Reuse the original immutable input identity; never
-                        // copy candle pages into an unrelated new dataset.
-                        id.clone()
-                    } else {
-                        let mut chunks=Vec::new();
-                        let mut digest=okx_research::strategy_registry::ChunkedDataHash::new(bars.len());
-                        for chunk in bars.chunks(4096) {
-                            if cancelled(){return Err("CANCELLED".into())}
-                            digest.update(chunk)?;
-                            chunks.push(store.publish_evidence(&chunk).map_err(|e|e.to_string())?.0);
+        let artifact = self
+            .cpu
+            .run(cancel.clone(), move |c| {
+                let cancelled = || c.load(Ordering::Acquire);
+                let dataset = if let Some(id) = &pinned_dataset_id {
+                    // Reuse the original immutable input identity; never
+                    // copy candle pages into an unrelated new dataset.
+                    id.clone()
+                } else {
+                    let mut chunks = Vec::new();
+                    let mut digest =
+                        okx_research::strategy_registry::ChunkedDataHash::new(bars.len());
+                    for chunk in bars.chunks(4096) {
+                        if cancelled() {
+                            return Err("CANCELLED".into());
                         }
-                        let dataset_hash=digest.finish()?;
-                        let volume_unit=if economic_basis["product"]=="spot" {"base_asset"} else {"contracts"};
-                        let source_kind=if execution.costs.observed_funding {
-                            "closed_candles_with_observed_funding_projection"
-                        } else {
-                            pinned_dataset::SOURCE_KIND
-                        };
-                        store.publish_evidence(&json!({
+                        digest.update(chunk)?;
+                        chunks.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+                    }
+                    let dataset_hash = digest.finish()?;
+                    let volume_unit = if economic_basis["product"] == "spot" {
+                        "base_asset"
+                    } else {
+                        "contracts"
+                    };
+                    let source_kind = if execution.costs.observed_funding {
+                        "closed_candles_with_observed_funding_projection"
+                    } else {
+                        pinned_dataset::SOURCE_KIND
+                    };
+                    store
+                        .publish_evidence(&json!({
                             "schema":"okx.research.dataset/398.2",
                             "instrument":instruments[0],"timeframe_ms":ms,
                             "start_ms":start,"end_ms":end,"chunks":chunks,
@@ -1613,178 +1623,210 @@ impl AnalyticsService {
                                 "version":pinned_dataset::SOURCE_VERSION,
                                 "availability":pinned_dataset::SOURCE_AVAILABILITY},
                             "economic_basis":economic_basis,
-                        })).map_err(|e|e.to_string())?.0
-                    };
-                    // Persist the exact inputs and selection policy before any
-                    // replay. This is immutable artifact metadata, not another
-                    // job catalog, and its ID comes from the existing store.
-                    let policy = if is_grid {
-                        let named = spec.as_ref().ok_or("REPLAY_NAMED_SPEC_MISSING")?;
-                        Some(replay::grid_policy(
-                            bars.len(),
-                            &named.strategy_id,
-                            &variants,
-                        )?)
-                    } else {
-                        None
-                    };
-                    let graph_oos_policy = graph_warmup
-                        .map(|warmup| replay::graph_oos_policy(bars.len(), warmup))
-                        .transpose()?;
-                    let mut economic_basis = economic_basis;
-                    if let Some(reference_capture) = reference_capture {
-                        let id = store.publish_evidence(&reference_capture).map_err(|e|e.to_string())?.0;
-                        economic_basis["reference_capture_artifact"] = json!(id);
-                    }
-                    if let Some(funding_capture) = funding_capture {
-                        let id = store.publish_evidence(&funding_capture).map_err(|e|e.to_string())?.0;
-                        economic_basis["funding_capture_artifact"] = json!(id);
-                    }
-                    let settlement_currency = economic_basis["quote_currency"]
-                        .as_str()
-                        .ok_or("REPLAY_CURRENCY_MISSING")?
-                        .to_owned();
-                    let mut experiment_inputs = json!({
-                        "schema":"okx.research.experiment-inputs/v1",
-                        "dataset_artifact":dataset,"instrument":instruments[0],
-                        "requested_range":{"start_ms":start,"end_ms":end},
-                        "effective_range":{"start_ms":bars.first().map(|b|b.time),"end_ms":bars.last().map(|b|b.time+ms)},
-                        "bar_count":bars.len(),"timeframe_ms":ms,
-                        "code_version":replay::CAUSAL_REPLAY_VERSION,"producer":producer,"spec":&spec,
-                        "variants":variants,"selection_policy":policy,"economic_basis":economic_basis,
-                        "result_role":"counterfactual_research_only"
-                    });
-                    if pinned_dataset_id.is_some() {
-                        experiment_inputs["graph_input"] = json!({
-                            "kind":"pinned_dataset","artifact_id":dataset
-                        });
-                    }
-                    if let Some(graph) = &graph_spec {
-                        experiment_inputs
-                            .as_object_mut()
-                            .ok_or("REPLAY_INPUTS_INVALID")?
-                            .remove("spec");
-                        experiment_inputs["graph_spec"] = json!(graph);
-                        experiment_inputs["graph_warmup_bars"] =
-                            json!(graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?);
-                        experiment_inputs["graph_oos_policy"] = json!(graph_oos_policy);
-                    }
-                    // Legacy publication is byte-for-byte unchanged. The named
-                    // experiment also binds the final authored replay receipt.
-                    let experiment = if named.is_none() {
-                        Some(store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0)
-                    } else {
-                        None
-                    };
-                    let (result, grid, graph_oos, score_start) = if let Some(graph) = &graph_spec {
-                        let warmup = graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?;
-                        let oos = replay::graph_oos(&bars, graph, &cancelled)?;
-                        if let Some(named) = &named {
-                            experiment_inputs["named_graph_evidence"] = json!(named.evidence(&oos)?);
+                        }))
+                        .map_err(|e| e.to_string())?
+                        .0
+                };
+                // Persist the exact inputs and selection policy before any
+                // replay. This is immutable artifact metadata, not another
+                // job catalog, and its ID comes from the existing store.
+                let policy = if is_grid {
+                    let named = spec.as_ref().ok_or("REPLAY_NAMED_SPEC_MISSING")?;
+                    Some(replay::grid_policy(
+                        bars.len(),
+                        &named.strategy_id,
+                        &variants,
+                    )?)
+                } else {
+                    None
+                };
+                let graph_oos_policy = graph_warmup
+                    .map(|warmup| replay::graph_oos_policy(bars.len(), warmup))
+                    .transpose()?;
+                let mut economic_basis = economic_basis;
+                if let Some(reference_capture) = reference_capture {
+                    let id = store
+                        .publish_evidence(&reference_capture)
+                        .map_err(|e| e.to_string())?
+                        .0;
+                    economic_basis["reference_capture_artifact"] = json!(id);
+                }
+                if let Some(funding_capture) = funding_capture {
+                    let id = store
+                        .publish_evidence(&funding_capture)
+                        .map_err(|e| e.to_string())?
+                        .0;
+                    economic_basis["funding_capture_artifact"] = json!(id);
+                }
+                let settlement_currency = economic_basis["quote_currency"]
+                    .as_str()
+                    .ok_or("REPLAY_CURRENCY_MISSING")?
+                    .to_owned();
+                let mut experiment_inputs = ExperimentInputs {
+                    schema: ExperimentSchema::V1,
+                    dataset_artifact: dataset.clone(),
+                    instrument: instruments[0].clone(),
+                    requested_range: EvidenceRange {
+                        start_ms: start,
+                        end_ms: end,
+                    },
+                    effective_range: EvidenceRange::from_bars(&bars, ms)?,
+                    bar_count: bars.len(),
+                    timeframe_ms: ms,
+                    code_version: replay::CAUSAL_REPLAY_VERSION.into(),
+                    producer: producer.clone(),
+                    spec: spec.clone(),
+                    variants: variants.clone(),
+                    selection_policy: policy,
+                    economic_basis,
+                    result_role: ExperimentRole::CounterfactualResearchOnly,
+                    graph_input: pinned_dataset_id.as_ref().map(|_| {
+                        GraphBacktestInput::PinnedDataset {
+                            artifact_id: dataset.clone(),
                         }
-                        let split = oos.policy.split_index;
-                        let train_audit = okx_research::economic_audit::audit_graph_replay(
-                            &bars[..split], &execution, &oos.train,
-                            &settlement_currency, warmup, split, &cancelled,
+                    }),
+                    graph_spec: graph_spec.clone(),
+                    graph_warmup_bars: graph_warmup,
+                    graph_oos_policy,
+                    named_graph_evidence: None,
+                    graph_grid_input: None,
+                    variant_id: None,
+                    variant_graph_hash: None,
+                };
+                // Named experiments bind the final authored receipt before publication.
+                let experiment = if named.is_none() {
+                    Some(experiment_inputs.publish(&store)?)
+                } else {
+                    None
+                };
+                let (result, grid, graph_oos, score_start) = if let Some(graph) = &graph_spec {
+                    let warmup = graph_warmup.ok_or("GRAPH_WARMUP_MISSING")?;
+                    let oos = replay::graph_oos(&bars, graph, &cancelled)?;
+                    if let Some(named) = &named {
+                        experiment_inputs.named_graph_evidence = Some(named.evidence(&oos)?);
+                    }
+                    let split = oos.policy.split_index;
+                    let train_audit = okx_research::economic_audit::audit_graph_replay(
+                        &bars[..split],
+                        &execution,
+                        &oos.train,
+                        &settlement_currency,
+                        warmup,
+                        split,
+                        &cancelled,
+                    )?;
+                    let graph_oos = GraphOosEvidence {
+                        schema: "okx.research.graph-oos/v1".into(),
+                        policy: oos.policy,
+                        train: OosTrainEvidence {
+                            summary: oos.train.summary.clone(),
+                            result_hash: oos.train.hash.clone(),
+                            dataset_hash: oos.train.dataset_hash.clone(),
+                            economic_audit: train_audit,
+                        },
+                        holdout: OosHoldoutEvidence {
+                            summary: oos.test.summary.clone(),
+                            result_hash: oos.test.hash.clone(),
+                            dataset_hash: oos.test.dataset_hash.clone(),
+                        },
+                        train_range: EvidenceRange {
+                            start_ms: bars[warmup].time,
+                            end_ms: bars[split].time,
+                        },
+                        holdout_range: EvidenceRange {
+                            start_ms: bars[split].time,
+                            end_ms: end,
+                        },
+                        selection: "predeclared_graph_no_optimization".into(),
+                        historical_observed: false,
+                    };
+                    (oos.test, None, Some(graph_oos), split)
+                } else {
+                    let named = spec.as_ref().ok_or("REPLAY_NAMED_SPEC_MISSING")?;
+                    if is_grid {
+                        let g = replay::grid_with_observer(
+                            &bars,
+                            named,
+                            &variants,
+                            &cancelled,
+                            &|value| {
+                                if let Some((tracker, index)) = &observation {
+                                    tracker.observe(*index, value)
+                                }
+                            },
                         )?;
-                        let graph_oos = GraphOosEvidence {
-                            schema: "okx.research.graph-oos/v1".into(),
-                            policy: oos.policy,
-                            train: OosTrainEvidence {
-                                summary: oos.train.summary.clone(),
-                                result_hash: oos.train.hash.clone(),
-                                dataset_hash: oos.train.dataset_hash.clone(),
-                                economic_audit: train_audit,
-                            },
-                            holdout: OosHoldoutEvidence {
-                                summary: oos.test.summary.clone(),
-                                result_hash: oos.test.hash.clone(),
-                                dataset_hash: oos.test.dataset_hash.clone(),
-                            },
-                            train_range: EvidenceRange {
-                                start_ms: bars[warmup].time,
-                                end_ms: bars[split].time,
-                            },
-                            holdout_range: EvidenceRange {
-                                start_ms: bars[split].time,
-                                end_ms: end,
-                            },
-                            selection: "predeclared_graph_no_optimization".into(),
-                            historical_observed: false,
-                        };
+                        let split = g.split_index;
                         (
-                            oos.test,
+                            g.test,
+                            Some(NamedGridEvidence {
+                                selected: g.selected,
+                                split_index: g.split_index,
+                                train_dataset_hash: g.train_dataset_hash,
+                                train_range: EvidenceRange {
+                                    start_ms: bars[g.train_score_start_index].time,
+                                    end_ms: bars[g.split_index].time,
+                                },
+                                warmup_bars: g.train_score_start_index,
+                                seed: named.seed,
+                                strategy_id: named.strategy_id.clone(),
+                                test_range: EvidenceRange {
+                                    start_ms: bars[g.split_index].time,
+                                    end_ms: end,
+                                },
+                                train: g.train,
+                                variants: g.variants,
+                                selection_warning: g.selection_warning,
+                            }),
                             None,
-                            Some(graph_oos),
                             split,
                         )
                     } else {
-                        let named = spec.as_ref().ok_or("REPLAY_NAMED_SPEC_MISSING")?;
-                        if is_grid {
-                            let g = replay::grid_with_observer(
-                                &bars,
-                                named,
-                                &variants,
-                                &cancelled,
-                                &|value| {
-                                    if let Some((tracker, index)) = &observation {
-                                        tracker.observe(*index, value)
-                                    }
-                                },
-                            )?;
-                            let split = g.split_index;
-                            (
-                                g.test,
-                                Some(NamedGridEvidence {
-                                    selected: g.selected,
-                                    split_index: g.split_index,
-                                    train_dataset_hash: g.train_dataset_hash,
-                                    train_range: EvidenceRange {
-                                        start_ms: bars[g.train_score_start_index].time,
-                                        end_ms: bars[g.split_index].time,
-                                    },
-                                    warmup_bars: g.train_score_start_index,
-                                    seed: named.seed,
-                                    strategy_id: named.strategy_id.clone(),
-                                    test_range: EvidenceRange {
-                                        start_ms: bars[g.split_index].time,
-                                        end_ms: end,
-                                    },
-                                    train: g.train,
-                                    variants: g.variants,
-                                    selection_warning: g.selection_warning,
-                                }),
-                                None,
-                                split,
-                            )
-                        } else {
-                            let warmup = first
-                                .ok_or("EMPTY_VARIANTS")?
-                                .warmup_for(&named.strategy_id)?;
-                            (
-                                replay::replay(&bars, named, warmup, bars.len(), &cancelled)?,
-                                None,
-                                None,
-                                warmup,
-                            )
-                        }
-                    };
-                    if pinned_dataset_hash.as_deref().is_some_and(|expected| expected != result.dataset_hash) {
-                        return Err("PINNED_DATASET_INVALID".into());
+                        let warmup = first
+                            .ok_or("EMPTY_VARIANTS")?
+                            .warmup_for(&named.strategy_id)?;
+                        (
+                            replay::replay(&bars, named, warmup, bars.len(), &cancelled)?,
+                            None,
+                            None,
+                            warmup,
+                        )
                     }
-                    let audit = okx_research::economic_audit::audit_graph_replay(
-                        &bars, &execution, &result, &settlement_currency,
-                        score_start, bars.len(), &cancelled,
-                    )?;
-                    let experiment = match experiment {
-                        Some(id) => id,
-                        None => store.publish_evidence(&experiment_inputs).map_err(|e|e.to_string())?.0,
-                    };
-                    publish_replay(&store,&result,&dataset,ReplayPublication {
-                        grid, graph_oos, experiment:Some(&experiment), graph_signal:graph_spec.as_ref().map(|spec| &spec.graph), economic_audit:Some(audit),
-                        producer:producer.as_ref(),
-                    },&cancelled)
-                }).await?;
+                };
+                if pinned_dataset_hash
+                    .as_deref()
+                    .is_some_and(|expected| expected != result.dataset_hash)
+                {
+                    return Err("PINNED_DATASET_INVALID".into());
+                }
+                let audit = okx_research::economic_audit::audit_graph_replay(
+                    &bars,
+                    &execution,
+                    &result,
+                    &settlement_currency,
+                    score_start,
+                    bars.len(),
+                    &cancelled,
+                )?;
+                let experiment = match experiment {
+                    Some(id) => id,
+                    None => experiment_inputs.publish(&store)?,
+                };
+                publish_replay(
+                    &store,
+                    &result,
+                    &dataset,
+                    ReplayPublication {
+                        grid,
+                        graph_oos,
+                        experiment: Some(&experiment),
+                        graph_signal: graph_spec.as_ref().map(|spec| &spec.graph),
+                        economic_audit: Some(audit),
+                        producer: producer.as_ref(),
+                    },
+                    &cancelled,
+                )
+            })
+            .await?;
         Ok::<_, String>(artifact)
     }
 }

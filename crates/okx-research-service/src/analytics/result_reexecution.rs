@@ -2,16 +2,15 @@
 //! original recorded inputs. This has no venue, catalog-write or trade path.
 //! It must never turn export into an unbounded second grid computation.
 use super::{
-    contracts::{EvidenceRange, ReplayManifest},
+    contracts::{EvidenceRange, ExperimentInputs, ReplayManifest},
     result::read_verified_result,
 };
-use okx_analysis::operators::StrategyParameters;
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research::{
     ResearchArtifactStore,
     economic_audit::{REPLAY_ECONOMIC_AUDIT_VERSION, audit_graph_replay},
     graph_signal::GraphSignalSpec,
-    strategy_registry::{self as replay, Bar, GraphReplaySpec, ReplayExecution, ReplaySpec},
+    strategy_registry::{self as replay, Bar, ReplayExecution},
 };
 use serde_json::{Value, json};
 
@@ -41,16 +40,14 @@ fn replay_proof_work(
     bars: u64,
     candidates: u64,
     is_grid: bool,
-    graph: Option<&Value>,
+    graph: Option<&GraphSignalSpec>,
     has_oos: bool,
 ) -> Result<Option<u64>, String> {
     let base = if let Some(graph) = graph {
         if is_grid {
             return Err(mismatch());
         }
-        let signal: GraphSignalSpec =
-            serde_json::from_value(graph["graph"].clone()).map_err(|_| mismatch())?;
-        let checked = match CheckedComposition::compile(signal.graph, bars) {
+        let checked = match CheckedComposition::compile(graph.graph.clone(), bars) {
             Ok(checked) => checked,
             Err(reason) if COMPOSITION_BUDGET_REASONS.contains(&reason.as_str()) => {
                 return Ok(None);
@@ -109,31 +106,34 @@ pub(super) fn verify(
     let count = inputs["bar_count"].as_u64().ok_or_else(mismatch)?;
     let variants = inputs["variants"].as_array().ok_or_else(mismatch)?;
     let is_grid = manifest["grid"].is_object();
-    let graph = inputs.get("graph_spec").filter(|value| value.is_object());
     let candidates = if is_grid { variants.len() as u64 } else { 1 };
-    // Check CPU-aware work before allocation or any immutable source-page
-    // reads; legacy named-grid accounting retains its original four passes.
-    let graph_oos = inputs.get("graph_oos_policy").filter(|v| !v.is_null());
-    let named_evidence = inputs.get("named_graph_evidence");
-    if named_evidence.is_some() && (graph.is_none() || graph_oos.is_none()) {
-        return Err(mismatch());
-    }
+    // Reject oversized work before decoding or opening immutable source pages.
     if count > MAX_BARS || candidates > 64 {
         return Ok(unverified("REEXECUTION_BUDGET_EXCEEDED"));
     }
-    let work = replay_proof_work(count, candidates, is_grid, graph, graph_oos.is_some())?;
+    let inputs: ExperimentInputs =
+        serde_json::from_value(inputs.clone()).map_err(|_| mismatch())?;
+    inputs.validate().map_err(|_| mismatch())?;
+    if is_grid != inputs.selection_policy.is_some() {
+        return Err(mismatch());
+    }
+    let graph = inputs.graph_spec.as_ref();
+    let work = replay_proof_work(
+        count,
+        candidates,
+        is_grid,
+        graph.map(|spec| &spec.graph),
+        inputs.graph_oos_policy.is_some(),
+    )?;
     let Some(work) = work.filter(|n| *n <= MAX_REPLAY_WORK_UNITS) else {
         return Ok(unverified("REEXECUTION_BUDGET_EXCEEDED"));
     };
-    if count == 0 || (graph.is_none() && variants.is_empty()) {
-        return Err(mismatch());
-    }
     // The existing mixed-kind dispatch has verified the artifact identity.
     // Decode its replay contract once, after the inexpensive work budget gate.
     let manifest: ReplayManifest =
         serde_json::from_value(manifest.clone()).map_err(|_| mismatch())?;
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
-    let dataset_id = inputs["dataset_artifact"].as_str().ok_or_else(mismatch)?;
+    let dataset_id = inputs.dataset_artifact.as_str();
     if manifest.dataset_artifact != dataset_id {
         return Err(mismatch());
     }
@@ -145,30 +145,29 @@ pub(super) fn verify(
         &chunks,
         usize::try_from(count).map_err(|_| mismatch())?,
     )?;
-    let (result, score_start, execution) = if let Some(graph) = graph {
-        if is_grid || !variants.is_empty() || inputs.get("spec").is_some() {
-            return Err(mismatch());
-        }
-        let spec: GraphReplaySpec =
-            serde_json::from_value(graph.clone()).map_err(|_| mismatch())?;
+    if EvidenceRange::from_bars(&bars, inputs.timeframe_ms).map_err(|_| mismatch())?
+        != inputs.effective_range
+    {
+        return Err(mismatch());
+    }
+    let (result, score_start, execution) = if let Some(spec) = graph {
         if manifest.graph_signal.as_ref() != Some(&spec.graph) {
             return Err(mismatch());
         }
         let start = okx_research::graph_signal::preflight_graph(&spec.graph, bars.len() as u64)
             .map_err(|_| mismatch())?;
-        if inputs["graph_warmup_bars"].as_u64() != Some(start as u64) {
+        if inputs.graph_warmup_bars != Some(start) {
             return Err(mismatch());
         }
-        if let Some(recorded_policy) = graph_oos {
-            let oos = replay::graph_oos(&bars, &spec, &|| false).map_err(|_| mismatch())?;
-            if let Some(evidence) = named_evidence {
-                let evidence = serde_json::from_value(evidence.clone()).map_err(|_| mismatch())?;
-                super::named_graph::verify_job_evidence(store, &evidence, dataset_id, &spec, &oos)
+        if let Some(recorded_policy) = inputs.graph_oos_policy {
+            let oos = replay::graph_oos(&bars, spec, &|| false).map_err(|_| mismatch())?;
+            if let Some(evidence) = &inputs.named_graph_evidence {
+                super::named_graph::verify_job_evidence(store, evidence, dataset_id, spec, &oos)
                     .map_err(|_| mismatch())?;
             }
             let split = oos.policy.split_index;
             let stored = manifest.graph_oos.as_ref().ok_or_else(mismatch)?;
-            let currency = inputs["economic_basis"]["quote_currency"]
+            let currency = inputs.economic_basis["quote_currency"]
                 .as_str()
                 .ok_or_else(mismatch)?;
             let train_audit = audit_graph_replay(
@@ -181,11 +180,7 @@ pub(super) fn verify(
                 &|| false,
             )
             .map_err(|_| mismatch())?;
-            let recorded_policy: replay::GraphOosPolicy =
-                serde_json::from_value(recorded_policy.clone()).map_err(|_| mismatch())?;
-            let requested_end = inputs["requested_range"]["end_ms"]
-                .as_u64()
-                .ok_or_else(mismatch)?;
+            let requested_end = inputs.requested_range.end_ms;
             if recorded_policy != oos.policy
                 || stored.schema != "okx.research.graph-oos/v1"
                 || stored.policy != oos.policy
@@ -211,26 +206,21 @@ pub(super) fn verify(
             {
                 return Err(mismatch());
             }
-            (oos.test, split, spec.execution)
+            (oos.test, split, spec.execution.clone())
         } else {
             if manifest.graph_oos.is_some() {
                 return Err(mismatch());
             }
-            let result = replay::replay_graph(&bars, &spec, start, bars.len(), &|| false)
+            let result = replay::replay_graph(&bars, spec, start, bars.len(), &|| false)
                 .map_err(|_| mismatch())?;
-            (result, start, spec.execution)
+            (result, start, spec.execution.clone())
         }
     } else {
-        let spec: ReplaySpec =
-            serde_json::from_value(inputs["spec"].clone()).map_err(|_| mismatch())?;
-        let parameters: Vec<StrategyParameters> =
-            serde_json::from_value(inputs["variants"].clone()).map_err(|_| mismatch())?;
-        if spec.parameters != parameters[0] {
-            return Err(mismatch());
-        }
-        let execution = ReplayExecution::from(&spec);
+        let spec = inputs.spec.as_ref().ok_or_else(mismatch)?;
+        let parameters = &inputs.variants;
+        let execution = ReplayExecution::from(spec);
         if is_grid {
-            let grid = replay::grid_with_observer(&bars, &spec, &parameters, &|| false, &|_| {})
+            let grid = replay::grid_with_observer(&bars, spec, parameters, &|| false, &|_| {})
                 .map_err(|_| mismatch())?;
             let stored = manifest.grid.as_ref().ok_or_else(mismatch)?;
             if stored.selected != grid.selected
@@ -239,6 +229,19 @@ pub(super) fn verify(
                 || stored.train != grid.train
                 || stored.variants != grid.variants
                 || stored.warmup_bars != grid.train_score_start_index
+                || stored.seed != spec.seed
+                || stored.strategy_id != spec.strategy_id
+                || stored.selection_warning != grid.selection_warning
+                || stored.train_range
+                    != (EvidenceRange {
+                        start_ms: bars[grid.train_score_start_index].time,
+                        end_ms: bars[grid.split_index].time,
+                    })
+                || stored.test_range
+                    != (EvidenceRange {
+                        start_ms: bars[grid.split_index].time,
+                        end_ms: inputs.requested_range.end_ms,
+                    })
             {
                 return Err(mismatch());
             }
@@ -251,7 +254,7 @@ pub(super) fn verify(
                 .parameters
                 .warmup_for(&spec.strategy_id)
                 .map_err(|_| mismatch())?;
-            let result = replay::replay(&bars, &spec, start, bars.len(), &|| false)
+            let result = replay::replay(&bars, spec, start, bars.len(), &|| false)
                 .map_err(|_| mismatch())?;
             (result, start, execution)
         }
@@ -271,7 +274,7 @@ pub(super) fn verify(
     {
         return Err(mismatch());
     }
-    let currency = inputs["economic_basis"]["quote_currency"]
+    let currency = inputs.economic_basis["quote_currency"]
         .as_str()
         .ok_or_else(mismatch)?;
     let recalculated = audit_graph_replay(
@@ -304,7 +307,7 @@ mod budget_tests {
 
     #[test]
     fn immutable_graph_proof_charges_quantile_period_without_replaying_source() {
-        let mut graph = json!({"graph":{
+        let mut graph = json!({
             "version":"okx.graph-signal/v1",
             "graph":{"version":"okx.market.composition/v1","steps":[
                 {"id":"q50","op":"rolling_quantile","input":"close",
@@ -312,25 +315,28 @@ mod budget_tests {
                 {"id":"above","op":"greater_than_series","input":"close","other":"q50"}
             ],"result_steps":["above"]},
             "signal_step":"above","target_if_true":1,"target_if_false":0,"missing":"hold"
-        }});
-        let expensive = replay_proof_work(8192, 1, false, Some(&graph), true)
+        });
+        let signal: GraphSignalSpec = serde_json::from_value(graph.clone()).unwrap();
+        let expensive = replay_proof_work(8192, 1, false, Some(&signal), true)
             .unwrap()
             .unwrap();
         assert_eq!(expensive, 8192 * 1002 * 2);
         assert!(expensive > MAX_REPLAY_WORK_UNITS);
 
-        graph["graph"]["graph"]["steps"][0] = json!({
+        graph["graph"]["steps"][0] = json!({
             "id":"q50","op":"rolling_mean","input":"close","period":2
         });
-        let cheap = replay_proof_work(4096, 1, false, Some(&graph), true)
+        let signal: GraphSignalSpec = serde_json::from_value(graph.clone()).unwrap();
+        let cheap = replay_proof_work(4096, 1, false, Some(&signal), true)
             .unwrap()
             .unwrap();
         assert_eq!(cheap, 4096 * 5 * 2);
         assert!(cheap <= MAX_REPLAY_WORK_UNITS);
 
-        graph["graph"]["graph"]["steps"][0]["period"] = json!(0);
+        graph["graph"]["steps"][0]["period"] = json!(0);
+        let signal: GraphSignalSpec = serde_json::from_value(graph).unwrap();
         assert_eq!(
-            replay_proof_work(8192, 1, false, Some(&graph), true).unwrap_err(),
+            replay_proof_work(8192, 1, false, Some(&signal), true).unwrap_err(),
             "EXPORT_REEXECUTION_MISMATCH"
         );
         assert_eq!(
