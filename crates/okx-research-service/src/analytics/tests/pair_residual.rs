@@ -279,6 +279,40 @@ async fn exact_native_pairs_have_dimensionless_numeric_oracle_and_immutable_expo
     assert_close(&rows[3]["residual_return"], -0.1);
     assert_close(&projected["summary"]["mean_residual"], 0.0);
 
+    // Rehashed evidence still has to satisfy the native residual contract.
+    let mut missing_null = manifest.clone();
+    missing_null["summary"]
+        .as_object_mut()
+        .unwrap()
+        .remove("portfolio_pnl");
+    assert!(serde_json::from_value::<pair_contracts::ResidualRoot>(missing_null).is_err());
+    let mut wrong_beta = manifest.clone();
+    wrong_beta["summary"]["beta"] = json!(3.0);
+    let wrong_beta: pair_contracts::ResidualRoot = serde_json::from_value(wrong_beta).unwrap();
+    assert_eq!(
+        pair_residual_result::validate(&wrong_beta).unwrap_err(),
+        "PAIR_RESIDUAL_RESULT_MANIFEST_INVALID"
+    );
+    let mut forged_rows = rows.clone();
+    forged_rows[1]["residual_return"] = json!(0.25);
+    let (forged_page, _) = service.artifacts.publish_evidence(&forged_rows).unwrap();
+    let mut forged_root = manifest.clone();
+    forged_root["row_pages"][0] = json!(forged_page);
+    let forged_root: pair_contracts::ResidualRoot = serde_json::from_value(forged_root).unwrap();
+    assert_eq!(
+        pair_residual_result::project(
+            &service.artifacts,
+            &job_id,
+            &artifact,
+            None,
+            &forged_root,
+            None,
+            ResearchResultView::Summary,
+        )
+        .unwrap_err(),
+        "PAIR_RESIDUAL_RESULT_SAMPLE_INVALID"
+    );
+
     let mut ancestors = std::collections::BTreeSet::new();
     service.artifact_graph(&artifact, &mut ancestors).unwrap();
     assert!(ancestors.contains(&primary.artifact_id));
