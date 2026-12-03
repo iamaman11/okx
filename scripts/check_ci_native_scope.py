@@ -26,10 +26,11 @@ _RESEARCH_DIRS = (
 _RESEARCH_PROTECTED_SOURCES = (
     "crates/okx-research-protocol/", "crates/okx-research-domain/",
 )
-# This reviewed module is declared by the Research protocol crate's lib.rs.
-# Its addition may request closure proof, but is never statically Research-only.
+# These reviewed modules are declared by the Research protocol crate's lib.rs.
+# Their additions may request closure proof, but are never statically Research-only.
 _REVIEWED_RESEARCH_SOURCE_ADDITIONS = {
     "crates/okx-research-protocol/src/named_graph.rs",
+    "crates/okx-research-protocol/src/named_historical.rs",
 }
 _ENGINE_DIRS = ("crates/okx-trading-engine/", "crates/okx-trade-execution/")
 _CLOUDFLARE_DIR = "cloudflare/okx-mcp/"
@@ -709,29 +710,36 @@ def _self_test() -> None:
                          "status": "removed"}]]
         assert classify(cross_owner) == "full"
         assert dependency_candidate(cross_owner) == "none"
-    named_graph = [{"filename": "crates/okx-research-protocol/src/named_graph.rs", "status": "added"}]
-    pagination = {"filename": "cloudflare/okx-mcp/src/tools.pagination.json", "status": "modified"}
-    assert classify([[pagination]]) == "cloudflare"
-    assert edge_changed([[pagination]])
-    plan = github_plan([named_graph + [pagination]], allow_dependency_candidate=True)
-    assert plan["scope"] == "full"
-    assert plan["manifest_candidate"] == "research"
-    assert plan["edge_changed"] == "true"
-    assert github_plan([named_graph], allow_dependency_candidate=False)["manifest_candidate"] == "none"
-    assert dependency_candidate([[{**named_graph[0], "status": "removed"}]]) == "none"
-    assert dependency_candidate([[{
-        **named_graph[0], "previous_filename": "crates/okx-trading-engine/src/research_client.rs",
-    }]]) == "none"
-    for path in (
-        "scripts/check_product_contract.py",
-        "scripts/check_ci_native_scope.py",
-        "scripts/ci-cargo-closure-proof.cjs",
-        "scripts/unknown_checker.py",
-        "crates/okx-ipc-contracts/src/lib.rs",
-    ):
-        changed = [named_graph + [pagination, {"filename": path, "status": "modified"}]]
-        assert classify(changed) == "full"
-        assert dependency_candidate(changed) == "none"
+    for module in ("named_graph", "named_historical"):
+        addition = [{"filename": f"crates/okx-research-protocol/src/{module}.rs", "status": "added"}]
+        pagination = {"filename": "cloudflare/okx-mcp/src/tools.pagination.json", "status": "modified"}
+        assert classify([[pagination]]) == "cloudflare"
+        assert edge_changed([[pagination]])
+        plan = github_plan([addition + [pagination]], allow_dependency_candidate=True)
+        assert plan["scope"] == "full"
+        assert plan["manifest_candidate"] == "research"
+        assert plan["edge_changed"] == "true"
+        assert github_plan([addition], allow_dependency_candidate=False)["manifest_candidate"] == "none"
+        assert dependency_candidate([[{**addition[0], "status": "removed"}]]) == "none"
+        assert dependency_candidate([[{
+            **addition[0], "previous_filename": "crates/okx-trading-engine/src/research_client.rs",
+        }]]) == "none"
+        for path in (
+            "scripts/check_product_contract.py",
+            "scripts/check_ci_native_scope.py",
+            "scripts/ci-cargo-closure-proof.cjs",
+            "scripts/unknown_checker.py",
+            "crates/okx-ipc-contracts/src/lib.rs",
+        ):
+            changed = [addition + [pagination, {"filename": path, "status": "modified"}]]
+            assert classify(changed) == "full"
+            assert dependency_candidate(changed) == "none"
+        assert dependency_candidate([addition + [{
+            "filename": "crates/okx-trading-engine/src/main.rs", "status": "modified",
+        }]]) == "none"
+        assert dependency_candidate([addition + [{
+            "filename": "crates/okx-research-protocol/src/unreviewed.rs", "status": "added",
+        }]]) == "none"
     for selection in (
         files("Cargo.lock"), files("Cargo.toml", "crates/okx-research-service/Cargo.toml"),
         files("crates/okx-ipc-contracts/Cargo.toml", "Cargo.lock"),
