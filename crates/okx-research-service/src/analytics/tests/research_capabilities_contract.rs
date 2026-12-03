@@ -57,10 +57,41 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 3
             );
             assert_eq!(response["descriptor"]["data_mode"], "counterfactual");
+            let reference = &response["descriptor"]["dataset_reference"];
+            assert_eq!(
+                reference["dataset_manifest_from"],
+                "result.data.dataset_artifact"
+            );
+            assert_eq!(reference["job_result_wrapper_from"], "status.data.artifact");
+            assert_eq!(reference["wrapper_is_dataset_manifest"], false);
+            assert_eq!(
+                reference["read_request"],
+                json!({"action":"result","view":"summary","limit":1})
+            );
+            assert_eq!(
+                reference["recipe_fields"]["named_graph_backtest"],
+                "recipe.dataset_artifact_id"
+            );
+            assert_eq!(
+                reference["recipe_fields"]["named_graph_grid"],
+                "recipe.template.dataset_artifact_id"
+            );
+            assert_eq!(
+                reference["recipe_fields"]["named_portfolio_backtest"],
+                json!(["recipe.primary.artifact_id", "recipe.secondary.artifact_id"])
+            );
         } else if section == Section::PinDataset {
             assert_eq!(
                 response["descriptor"]["artifact_schema"],
                 pinned_dataset::DATASET_SCHEMA
+            );
+            assert_eq!(
+                response["descriptor"]["result_identity"]["dataset_manifest"],
+                "result.data.dataset_artifact"
+            );
+            assert_eq!(
+                response["descriptor"]["result_identity"]["wrapper_is_dataset_manifest"],
+                false
             );
         } else if section == Section::Retention {
             assert!(legacy.get("retention").is_none());
