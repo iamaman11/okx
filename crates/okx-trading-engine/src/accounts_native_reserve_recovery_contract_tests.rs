@@ -244,7 +244,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
         owner.installation_id(),
         &format!("intent:{}", original.intent_id),
     )
-    .await;
+    .await.unwrap();
     assert_eq!(explanation["state"], "RESERVED");
     assert_eq!(explanation["send_state"], "NOT_STARTED_IN_SQL");
     assert_eq!(explanation["reservation_state"], "HELD");
