@@ -205,16 +205,16 @@ impl AnalyticsService {
                     .rows
                     .iter()
                     .take(50)
-                    .map(|row| {
-                        FixedResidualSample {
-                            decision_closed_ms: row.closed_ms,
-                            primary_return: row.primary_return,
-                            secondary_return: row.secondary_return,
-                            residual_return: row.residual_return,
-                            unavailable_reason: row.unavailable.map(RowGap::from),
-                            secondary_source_gap: row.unavailable.and_then(|gap| gap.source_gap())
-                                .map(super::joint_contracts::JointGap::from),
-                        }
+                    .map(|row| FixedResidualSample {
+                        decision_closed_ms: row.closed_ms,
+                        primary_return: row.primary_return,
+                        secondary_return: row.secondary_return,
+                        residual_return: row.residual_return,
+                        unavailable_reason: row.unavailable.map(RowGap::from),
+                        secondary_source_gap: row
+                            .unavailable
+                            .and_then(|gap| gap.source_gap())
+                            .map(super::joint_contracts::JointGap::from),
                     })
                     .collect::<Vec<_>>();
                 let page_id = store
@@ -227,7 +227,8 @@ impl AnalyticsService {
                 let quality =
                     "counterfactual_exact_closed_pair_returns_publication_time_unverified";
                 let summary = FixedResidualSummary {
-                    semantics: "descriptive_fixed_beta_return_residual_no_positions_or_trades".into(),
+                    semantics: "descriptive_fixed_beta_return_residual_no_positions_or_trades"
+                        .into(),
                     quality: quality.into(),
                     availability_proven: false,
                     total_decisions: evaluated.coverage.decisions,
@@ -337,7 +338,9 @@ fn publish_train_prefix_result(
                 secondary_return: row.secondary_return,
                 residual_return: row.residual_return,
                 unavailable_reason: row.unavailable.map(RowGap::try_from).transpose()?,
-                secondary_source_gap: row.unavailable.and_then(|gap| gap.source_gap())
+                secondary_source_gap: row
+                    .unavailable
+                    .and_then(|gap| gap.source_gap())
                     .map(super::joint_contracts::JointGap::from),
             })
         })
@@ -369,7 +372,8 @@ fn publish_train_prefix_result(
         .find(|row| row.unavailable.is_some())
         .map(|row| row.closed_ms);
     let mut summary = TrainResidualSummary {
-        semantics: "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades".into(),
+        semantics: "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades"
+            .into(),
         quality: quality.into(),
         availability_proven: false,
         total_decisions: evaluated.coverage.decisions,

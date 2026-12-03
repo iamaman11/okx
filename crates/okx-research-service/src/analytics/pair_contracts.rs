@@ -102,7 +102,9 @@ impl RowGap {
         match self {
             Self::InsufficientTrainPairs => Some(FitIssue::InsufficientTrainPairs),
             Self::DegenerateSecondaryVariance => Some(FitIssue::DegenerateSecondaryVariance),
-            Self::FirstBar | Self::PreviousSourceUnavailable | Self::CurrentSourceUnavailable => None,
+            Self::FirstBar | Self::PreviousSourceUnavailable | Self::CurrentSourceUnavailable => {
+                None
+            }
         }
     }
 }
@@ -490,7 +492,8 @@ impl FoldApplicability {
         }
     }
     pub(super) fn claims_absent(&self) -> bool {
-        self.stationarity.is_none() && self.price_cointegration.is_none()
+        self.stationarity.is_none()
+            && self.price_cointegration.is_none()
             && self.trading_profitability.is_none()
     }
 

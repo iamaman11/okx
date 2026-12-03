@@ -145,7 +145,9 @@ pub(super) fn validate(root: &WalkForwardRoot) -> Result<(), String> {
             || (paired == 0 && stats.into_iter().any(|n| n.is_some()))
             || (paired > 0 && stats.into_iter().any(|n| n.is_none()))
             || !fold.applicability.claims_absent()
-            || !fold.applicability.valid_for(paired, fold.rms_residual, fit_available)
+            || !fold
+                .applicability
+                .valid_for(paired, fold.rms_residual, fit_available)
         {
             return Err(INVALID.into());
         }

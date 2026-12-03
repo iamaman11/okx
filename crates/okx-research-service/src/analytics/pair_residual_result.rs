@@ -1,11 +1,11 @@
 //! Explicit, bounded presentation of versioned descriptive return models.
 //! Neither source SHA nor a sample checksum proves complete semantic replay.
 use super::{
+    pair_contracts::*,
     pair_residual::{
         PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA, PAIR_RESIDUAL_RESULT_SCHEMA,
         PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA,
     },
-    pair_contracts::*,
     result::read_bounded_evidence,
     result_integrity,
 };
@@ -45,9 +45,12 @@ fn grid_count(root: &ResidualRoot) -> Result<usize, String> {
     if p.timeframe_ms == 0 || p.timeframe_ms != root.secondary.timeframe_ms {
         return Err(INVALID.into());
     }
-    let count = p.end_ms.checked_sub(p.start_ms)
+    let count = p
+        .end_ms
+        .checked_sub(p.start_ms)
         .filter(|span| *span > 0 && *span % p.timeframe_ms == 0)
-        .ok_or(INVALID)? / p.timeframe_ms;
+        .ok_or(INVALID)?
+        / p.timeframe_ms;
     usize::try_from(count).map_err(|_| INVALID.into())
 }
 
@@ -94,39 +97,72 @@ fn checked_version(root: &ResidualRoot) -> Result<ResultVersion, String> {
                 || s.secondary_return_unit != "ratio"
                 || s.residual_unit != "ratio"
                 || s.beta_unit != "coefficient"
-                || [s.exact_closed_observations, s.missing_no_completed,
-                    s.missing_no_exact, s.missing_value, s.stale]
-                    .into_iter().try_fold(0usize, usize::checked_add) != Some(total)
+                || [
+                    s.exact_closed_observations,
+                    s.missing_no_completed,
+                    s.missing_no_exact,
+                    s.missing_value,
+                    s.stale,
+                ]
+                .into_iter()
+                .try_fold(0usize, usize::checked_add)
+                    != Some(total)
                 || s.paired_returns.checked_add(s.unavailable_returns) != Some(total)
-                || [s.missing_first_bar, s.missing_previous_secondary, s.missing_current_secondary]
-                    .into_iter().try_fold(0usize, usize::checked_add) != Some(s.unavailable_returns)
-                || !stats_valid(s.paired_returns, [s.mean_residual, s.rms_residual, s.max_abs_residual])
+                || [
+                    s.missing_first_bar,
+                    s.missing_previous_secondary,
+                    s.missing_current_secondary,
+                ]
+                .into_iter()
+                .try_fold(0usize, usize::checked_add)
+                    != Some(s.unavailable_returns)
+                || !stats_valid(
+                    s.paired_returns,
+                    [s.mean_residual, s.rms_residual, s.max_abs_residual],
+                )
             {
                 return Err(INVALID.into());
             }
             Ok(ResultVersion::FixedBetaV1)
         }
-        (ResidualSummary::Train(s), PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
-            | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps }) => {
-            let extended = matches!(root.model, PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. });
-            let version = if extended { ResultVersion::ApplicabilityV3 } else { ResultVersion::TrainPrefixV2 };
+        (
+            ResidualSummary::Train(s),
+            PairResidualModel::TrainPrefixReturnOlsV1 { train_fraction_bps }
+            | PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { train_fraction_bps },
+        ) => {
+            let extended = matches!(
+                root.model,
+                PairResidualModel::TrainPrefixReturnOlsDiagnosticsV1 { .. }
+            );
+            let version = if extended {
+                ResultVersion::ApplicabilityV3
+            } else {
+                ResultVersion::TrainPrefixV2
+            };
             let valid_version = if extended {
                 root.schema == PAIR_RESIDUAL_APPLICABILITY_RESULT_SCHEMA
                     && root.code_version == "pair-residual/3.train-prefix-oos-applicability"
-                    && s.semantics == "descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades"
+                    && s.semantics
+                        == "descriptive_train_prefix_return_ols_oos_applicability_no_signals_or_trades"
                     && s.applicability.as_ref().is_some_and(|a| {
-                        a.residual_claims_valid() && a.valid_for(
-                            s.holdout_paired_returns, s.rms_residual, s.fit_issue.is_none()
-                        )
+                        a.residual_claims_valid()
+                            && a.valid_for(
+                                s.holdout_paired_returns,
+                                s.rms_residual,
+                                s.fit_issue.is_none(),
+                            )
                     })
             } else {
                 root.schema == PAIR_RESIDUAL_TRAIN_RESULT_SCHEMA
                     && root.code_version == "pair-residual/2.frozen-train-prefix-return-ols"
-                    && s.semantics == "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades"
+                    && s.semantics
+                        == "descriptive_train_prefix_return_ols_holdout_residual_no_positions_or_trades"
                     && s.applicability.is_none()
             };
-            let split = total.checked_mul(usize::from(train_fraction_bps))
-                .map(|n| n / 10_000).ok_or(INVALID)?;
+            let split = total
+                .checked_mul(usize::from(train_fraction_bps))
+                .map(|n| n / 10_000)
+                .ok_or(INVALID)?;
             let holdout = total.checked_sub(split).ok_or(INVALID)?;
             if !valid_version
                 || root.sample_scope != version.sample_scope()
@@ -136,15 +172,26 @@ fn checked_version(root: &ResidualRoot) -> Result<ResultVersion, String> {
                 || s.train_fraction_bps != train_fraction_bps
                 || s.split_index != split
                 || s.train_valid_pairs >= split
-                || Some(s.split_closed_ms) != (split as u64).checked_mul(root.primary.timeframe_ms)
-                    .and_then(|ms| root.primary.start_ms.checked_add(ms))
+                || Some(s.split_closed_ms)
+                    != (split as u64)
+                        .checked_mul(root.primary.timeframe_ms)
+                        .and_then(|ms| root.primary.start_ms.checked_add(ms))
                 || holdout == 0
                 || root.holdout_rows != Some(holdout)
                 || s.holdout_decisions != holdout
-                || s.holdout_paired_returns.checked_add(s.holdout_unavailable_returns) != Some(holdout)
-                || [s.exact_closed_observations, s.missing_no_completed,
-                    s.missing_no_exact, s.missing_value, s.stale]
-                    .into_iter().try_fold(0usize, usize::checked_add) != Some(total)
+                || s.holdout_paired_returns
+                    .checked_add(s.holdout_unavailable_returns)
+                    != Some(holdout)
+                || [
+                    s.exact_closed_observations,
+                    s.missing_no_completed,
+                    s.missing_no_exact,
+                    s.missing_value,
+                    s.stale,
+                ]
+                .into_iter()
+                .try_fold(0usize, usize::checked_add)
+                    != Some(total)
                 || s.beta_origin != "causally_fitted_train_prefix_only"
                 || s.primary_return_unit != "ratio"
                 || s.secondary_return_unit != "ratio"
@@ -152,17 +199,24 @@ fn checked_version(root: &ResidualRoot) -> Result<ResultVersion, String> {
                 || s.alpha_unit != "ratio"
                 || s.beta_unit != "coefficient"
                 || s.fit_status != FitStatus::from_issue(s.fit_issue)
-                || !stats_valid(s.holdout_paired_returns, [s.mean_residual, s.rms_residual, s.max_abs_residual])
+                || !stats_valid(
+                    s.holdout_paired_returns,
+                    [s.mean_residual, s.rms_residual, s.max_abs_residual],
+                )
             {
                 return Err(INVALID.into());
             }
             if s.fit_issue.is_none() {
                 if s.fitted_alpha.is_none_or(|n| !n.is_finite())
-                    || s.fitted_beta.is_none_or(|n| !n.is_finite() || n.abs() > PairResidualModel::MAX_ABS_BETA)
+                    || s.fitted_beta
+                        .is_none_or(|n| !n.is_finite() || n.abs() > PairResidualModel::MAX_ABS_BETA)
                 {
                     return Err(INVALID.into());
                 }
-            } else if s.fitted_alpha.is_some() || s.fitted_beta.is_some() || s.holdout_paired_returns != 0 {
+            } else if s.fitted_alpha.is_some()
+                || s.fitted_beta.is_some()
+                || s.holdout_paired_returns != 0
+            {
                 return Err(INVALID.into());
             }
             Ok(version)
@@ -188,7 +242,8 @@ impl SampleRows {
 }
 
 fn expected_close(root: &ResidualRoot, index: usize) -> Result<u64, String> {
-    (index as u64).checked_add(1)
+    (index as u64)
+        .checked_add(1)
         .and_then(|n| n.checked_mul(root.primary.timeframe_ms))
         .and_then(|n| n.checked_add(root.primary.start_ms))
         .ok_or_else(|| BAD_SAMPLE.to_owned())
@@ -208,37 +263,57 @@ fn row_valid(
     }
     match reason {
         None => {
-            let (Some(y), Some(x), Some(actual), Some((alpha, beta))) = (y, x, residual, coefficients)
-            else { return false; };
+            let (Some(y), Some(x), Some(actual), Some((alpha, beta))) =
+                (y, x, residual, coefficients)
+            else {
+                return false;
+            };
             let expected = y - alpha - beta * x;
-            source_gap.is_none() && expected.is_finite()
+            source_gap.is_none()
+                && expected.is_finite()
                 && (actual - expected).abs() <= 1e-9 * (1.0 + expected.abs())
         }
         Some(RowGap::FirstBar) => first && residual.is_none() && source_gap.is_none(),
-        Some(RowGap::PreviousSourceUnavailable | RowGap::CurrentSourceUnavailable) =>
-            residual.is_none() && source_gap.is_some(),
-        Some(reason) => reason.fit_issue().is_some() && reason.fit_issue() == fit
-            && residual.is_none() && source_gap.is_none(),
+        Some(RowGap::PreviousSourceUnavailable | RowGap::CurrentSourceUnavailable) => {
+            residual.is_none() && source_gap.is_some()
+        }
+        Some(reason) => {
+            reason.fit_issue().is_some()
+                && reason.fit_issue() == fit
+                && residual.is_none()
+                && source_gap.is_none()
+        }
     }
 }
 
-fn bounded_sample(store: &ResearchArtifactStore, root: &ResidualRoot) -> Result<SampleRows, String> {
+fn bounded_sample(
+    store: &ResearchArtifactStore,
+    root: &ResidualRoot,
+) -> Result<SampleRows, String> {
     let count = root.sample_rows;
     if !(1..=50).contains(&count) || root.total_rows != count {
         return Err(BAD_SAMPLE.into());
     }
     match &root.summary {
         ResidualSummary::Fixed(s) => {
-            let rows: Vec<FixedResidualSample> = read_bounded_evidence(store, &root.row_pages[0])
-                .map_err(|_| BAD_SAMPLE)?;
+            let rows: Vec<FixedResidualSample> =
+                read_bounded_evidence(store, &root.row_pages[0]).map_err(|_| BAD_SAMPLE)?;
             if rows.len() != count || count != s.total_decisions.min(50) {
                 return Err(BAD_SAMPLE.into());
             }
             for (index, row) in rows.iter().enumerate() {
                 if row.decision_closed_ms != expected_close(root, index)?
                     || !row_valid(
-                        [row.primary_return, row.secondary_return, row.residual_return],
-                        row.unavailable_reason, row.secondary_source_gap, None, Some((0.0, s.beta)), index == 0
+                        [
+                            row.primary_return,
+                            row.secondary_return,
+                            row.residual_return,
+                        ],
+                        row.unavailable_reason,
+                        row.secondary_source_gap,
+                        None,
+                        Some((0.0, s.beta)),
+                        index == 0,
                     )
                 {
                     return Err(BAD_SAMPLE.into());
@@ -247,21 +322,32 @@ fn bounded_sample(store: &ResearchArtifactStore, root: &ResidualRoot) -> Result<
             Ok(SampleRows::Fixed(rows))
         }
         ResidualSummary::Train(s) => {
-            let rows: Vec<TrainResidualSample> = read_bounded_evidence(store, &root.row_pages[0])
-                .map_err(|_| BAD_SAMPLE)?;
+            let rows: Vec<TrainResidualSample> =
+                read_bounded_evidence(store, &root.row_pages[0]).map_err(|_| BAD_SAMPLE)?;
             let holdout = s.holdout_decisions;
             if rows.len() != count || count != holdout.min(50) {
                 return Err(BAD_SAMPLE.into());
             }
             for (index, row) in rows.iter().enumerate() {
-                let offset = if holdout <= 50 || index < 25 { index } else { holdout - 50 + index };
+                let offset = if holdout <= 50 || index < 25 {
+                    index
+                } else {
+                    holdout - 50 + index
+                };
                 let expected_index = s.split_index.checked_add(offset).ok_or(BAD_SAMPLE)?;
                 if row.source_index != expected_index
                     || row.decision_closed_ms != expected_close(root, expected_index)?
                     || !row_valid(
-                        [row.primary_return, row.secondary_return, row.residual_return],
-                        row.unavailable_reason, row.secondary_source_gap, s.fit_issue,
-                        s.fitted_alpha.zip(s.fitted_beta), false
+                        [
+                            row.primary_return,
+                            row.secondary_return,
+                            row.residual_return,
+                        ],
+                        row.unavailable_reason,
+                        row.secondary_source_gap,
+                        s.fit_issue,
+                        s.fitted_alpha.zip(s.fitted_beta),
+                        false,
                     )
                 {
                     return Err(BAD_SAMPLE.into());
