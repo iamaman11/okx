@@ -887,6 +887,7 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         (2, "portfolio_anchor_transfer", 3072),
         (3, "portfolio_backtest", 256),
         (4, "joint_gate_portfolio_backtest", 256),
+        (5, "graph_grid_cost_stress", 256),
     ] {
         let (leaf_id, _) = service
             .artifacts
@@ -908,6 +909,10 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         // A kind-only fixture is no longer sufficient for a native portfolio
         // root. It must fail before reserving replay resources.
         match leaf_kind {
+            "portfolio_validation" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID"),
+            ),
             "portfolio_anchor_transfer" => assert_eq!(
                 prepared.err().as_deref(),
                 Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
@@ -984,7 +989,7 @@ fn prepared_instrument_export_rejects_foreign_selected_leaf() {
             .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:0"))
             .err()
             .as_deref(),
-        Some("RESULT_MANIFEST_INVALID")
+        Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")
     );
     assert_eq!(
         service

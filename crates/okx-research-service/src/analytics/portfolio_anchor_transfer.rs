@@ -314,7 +314,7 @@ fn fully_verified_anchor(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let saved: ValidationFoldEvidence = read_bounded_evidence(&service.artifacts, id)?;
+        let saved: ValidationFoldEvidence = read_portfolio_leaf(&service.artifacts, id)?;
         if &saved != expected {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
         }
