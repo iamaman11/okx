@@ -20,7 +20,7 @@ struct Loaded {
 #[path = "market_contracts.rs"]
 mod contracts;
 use contracts::*;
-pub(super) use contracts::{MarketCompleted, MarketPages, MarketRow};
+pub(super) use contracts::{MARKET_RESULT_SCHEMA, MarketCompleted, MarketPages, MarketRow};
 
 #[path = "market_replay_proof.rs"]
 mod replay_proof;
@@ -47,13 +47,13 @@ fn market_job_schema(fields: &[String]) -> &'static str {
     let funding = fields.iter().any(|field| field == "funding_sum");
     let correlation = fields.iter().any(|field| field == "pearson_correlation");
     if funding && correlation {
-        "market/733.typed-result-funding-correlation-v2"
+        "market/733.typed-result-funding-correlation-v3"
     } else if correlation {
-        "market/733.typed-result-correlation-v2"
+        "market/733.typed-result-correlation-v3"
     } else if funding {
-        "market/733.typed-result-funding-v2"
+        "market/733.typed-result-funding-v3"
     } else {
-        "market/733.typed-result-flat-v2"
+        "market/733.typed-result-flat-v3"
     }
 }
 
@@ -66,7 +66,7 @@ fn market_request_schema(
     funding_composition: bool,
 ) -> &'static str {
     if has_composition || oi_composition || funding_composition {
-        "market/733.typed-result-composition-v3"
+        "market/733.typed-result-composition-v4"
     } else {
         market_job_schema(fields)
     }
@@ -76,7 +76,7 @@ fn market_request_fingerprint(
     request: &MarketRequest,
     page: &Option<UniversePage>,
 ) -> Result<String, String> {
-    okx_research::canonical_sha256(&("market/448.cursor-v1", request, page))
+    okx_research::canonical_sha256(&("market/733.cursor-v2", request, page))
         .map_err(|e| e.to_string())
 }
 
@@ -255,15 +255,13 @@ impl AnalyticsService {
                     } else {
                         universe_page
                     };
-                    let expected = value.market_request_fingerprint.as_str();
-                    let mut matches = expected == market_request_fingerprint(&hash_request, &page)?;
-                    if standalone_universe && !matches {
-                        // Standalone scans use reference generation as content identity.
-                        // Older artifacts also used the original receipt timestamp.
+                    if standalone_universe {
                         remove_universe_receipt_time(&mut page);
-                        matches = expected == market_request_fingerprint(&hash_request, &page)?;
                     }
-                    if !matches || value.job_id != job_id {
+                    let expected = market_request_fingerprint(&hash_request, &page)?;
+                    if value.market_request_fingerprint.as_str() != expected
+                        || value.job_id != job_id
+                    {
                         return Err("MARKET_CURSOR_REQUEST_MISMATCH".into());
                     }
                     // A queued request may finish after its live-source time
@@ -506,10 +504,14 @@ impl AnalyticsService {
                 let total = rows.len();
                 let mut row_pages = Vec::new();
                 for chunk in rows.chunks(50) {
+                    for row in chunk {
+                        row.validate_for_sources(&plan.sources)?;
+                    }
                     let id = store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0;
                     row_pages.push(ArtifactId::try_from(id.as_str()).map_err(|e| e.to_string())?);
                 }
                 let manifest = MarketPages {
+                    schema: MarketArtifactSchema::V2,
                     kind: MarketPagesKind::MarketPages,
                     producer,
                     row_pages,
@@ -535,6 +537,7 @@ impl AnalyticsService {
                 }
                 let returned = page.len();
                 let mut completed = MarketCompleted {
+                    schema: MarketArtifactSchema::V2,
                     kind: MarketResultKind::Market,
                     result_artifact: ArtifactId::try_from(result_artifact.as_str())
                         .map_err(|e| e.to_string())?,
@@ -602,6 +605,7 @@ impl AnalyticsService {
             .map(|contract| (contract.id.as_str(), contract.unit))
             .collect::<std::collections::BTreeMap<_, _>>();
         let mut capabilities = json!({"schema":"okx.market.capabilities/v1",
+            "result_schema":MARKET_RESULT_SCHEMA,
             "route_owner":"okx-research-service","compute_owner":"okx-strategy-core",
             "portfolio_scenario":true,
             "strategy_signal_outbox":true,
@@ -921,8 +925,6 @@ type PublishedMarketSource = (&'static str, String, String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum NormalizedSourceSchema {
-    #[serde(rename = "okx.market.normalized-source/v1")]
-    V1,
     #[serde(rename = "okx.market.normalized-source/v2")]
     V2,
 }
@@ -988,14 +990,6 @@ impl NormalizedSourceKind {
     }
 }
 
-fn present_ports<'de, D, P>(deserializer: D) -> Result<Option<P>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    P: Deserialize<'de>,
-{
-    P::deserialize(deserializer).map(Some)
-}
-
 /// One source manifest for publication and readback. The compiler-owned
 /// BoundSeriesSourcePort is serialize-only. Archived port wire values are
 /// compared exactly against its freshly derived representation at this
@@ -1011,12 +1005,7 @@ struct NormalizedSourceManifest<P> {
     timeframe_ms: u64,
     capture_hash: ArtifactId,
     hash_domain: String,
-    #[serde(
-        default,
-        deserialize_with = "present_ports",
-        skip_serializing_if = "Option::is_none"
-    )]
-    source_ports: Option<P>,
+    source_ports: P,
     observed_points: usize,
     chunk_size: usize,
     chunks: Vec<ArtifactId>,
@@ -1037,7 +1026,6 @@ impl<P> NormalizedSourceManifest<P> {
             || self.time_basis != self.source.time_basis()
             || self.availability_assumption != self.source.availability()
             || self.publication_time_verified
-            || (self.schema == NormalizedSourceSchema::V2) != self.source_ports.is_some()
         {
             return Err("COMPOSITION_SOURCE_EVIDENCE_MISMATCH".into());
         }
@@ -1176,14 +1164,10 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
     let invalid = || "COMPOSITION_SOURCE_EVIDENCE_MISMATCH".to_owned();
     let manifest_id = capture.artifact().ok_or_else(invalid)?;
     let (manifest, manifest_bytes) = read_normalized_source(store, manifest_id.as_str())?;
-    let typed_ports_verified = manifest.schema == NormalizedSourceSchema::V2;
-    let ports_match = match &manifest.source_ports {
-        Some(ports) => serde_json::to_value(expected_ports)
-            .map_err(|_| invalid())?
-            .as_array()
-            .is_some_and(|expected| expected == ports),
-        None => manifest.schema == NormalizedSourceSchema::V1,
-    };
+    let ports_match = serde_json::to_value(expected_ports)
+        .map_err(|_| invalid())?
+        .as_array()
+        .is_some_and(|expected| expected == &manifest.source_ports);
     if !ports_match
         || manifest.source != kind
         || manifest.instrument != instrument
@@ -1240,7 +1224,7 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
         pages: ids.len(),
         observed_points: expected,
         capture_hash: manifest.capture_hash,
-        source_port_bindings_verified: typed_ports_verified,
+        source_port_bindings_verified: true,
         publication_time_verified: false,
         verified_storage_io: StorageIo {
             scope: StorageIoScope::SourceHashReconstructionOnly,
@@ -1298,21 +1282,16 @@ fn verify_source_pages(
             )?,
         });
     }
-    let typed_ports_verified = verified
-        .iter()
-        .all(|source| source.source_port_bindings_verified);
     Ok(SourceIntegrity {
         schema: SourceIntegritySchema::V1,
         quality: if !unavailable.is_empty() {
             SourceIntegrityQuality::PartialSourceUnavailable
-        } else if !typed_ports_verified {
-            SourceIntegrityQuality::PartialLegacySourceBindings
         } else {
             SourceIntegrityQuality::VerifiedNormalizedSources
         },
         verified_sources: verified,
         unavailable_sources: unavailable,
-        source_port_bindings_verified: typed_ports_verified,
+        source_port_bindings_verified: true,
         replay_metric_reexecution_verified: false,
         historical_publication_time_verified: false,
         proof: SourceProofKind::BoundedChunkReadIdentityAndReconstructedCanonicalCaptureHash,
@@ -1430,7 +1409,7 @@ fn publish_normalized_source<T: Serialize>(
         timeframe_ms: request.timeframe_ms,
         capture_hash: ArtifactId::try_from(capture_hash.as_str()).map_err(|e| e.to_string())?,
         hash_domain: hash_domain.to_owned(),
-        source_ports: Some(source_ports),
+        source_ports,
         observed_points: observations.len(),
         chunk_size: MARKET_SOURCE_EVIDENCE_CHUNK,
         chunks,

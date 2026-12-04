@@ -32,8 +32,7 @@ fn load_pages<T: DeserializeOwned>(
     let manifest_id = capture.artifact().ok_or_else(invalid)?;
     let (manifest, _) =
         read_normalized_source(store, manifest_id.as_str()).map_err(|_| invalid())?;
-    if manifest.schema != NormalizedSourceSchema::V2
-        || capture.hash() != &manifest.capture_hash
+    if capture.hash() != &manifest.capture_hash
         || capture.kind() != manifest.source
         || capture.count() != manifest.observed_points
         || manifest.observed_points as u64 > MAX_REEXECUTION_OBSERVATIONS
@@ -76,11 +75,6 @@ pub(super) fn verify_metrics(
     need_candles: bool,
     cancel: &super::super::cpu_executor::Cancel,
 ) -> Result<MetricReexecution, String> {
-    if integrity.quality == SourceIntegrityQuality::PartialLegacySourceBindings {
-        return Ok(not_verified(
-            ReexecutionReason::LegacySourcePortBindingUnverified,
-        ));
-    }
     if integrity.quality != SourceIntegrityQuality::VerifiedNormalizedSources {
         return Ok(not_verified(ReexecutionReason::SourceUnavailable));
     }

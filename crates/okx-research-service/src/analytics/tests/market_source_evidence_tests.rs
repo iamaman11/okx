@@ -349,7 +349,7 @@ fn t06_t13_capture_ports_are_bound_independently_per_instrument_and_quote_curren
 }
 
 #[test]
-fn t13_legacy_source_pages_remain_readable_but_cannot_claim_typed_port_replay() {
+fn t13_legacy_source_pages_are_rejected() {
     let (root, service) = super::super::artifact_job_fixtures::service();
     let query = composed_request(8);
     let plan = planner::AnalysisPlan::compile_market(&query).unwrap();
@@ -368,24 +368,11 @@ fn t13_legacy_source_pages_remain_readable_but_cannot_claim_typed_port_replay() 
     legacy.as_object_mut().unwrap().remove("source_ports");
     let legacy_id = service.artifacts.publish_evidence(&legacy).unwrap().0;
     linked["source_captures"]["candles"]["evidence_artifact"] = json!(legacy_id);
-    let integrity =
+    assert_eq!(
         verify_composition_source_pages(&service.artifacts, &linked, &query, &plan, &cancellation)
-            .unwrap();
-    assert_eq!(integrity["quality"], "partial_legacy_source_bindings");
-    assert_eq!(integrity["source_port_bindings_verified"], false);
-    assert_eq!(integrity["verified_sources"].as_array().unwrap().len(), 3);
-    linked["source_integrity"] = integrity;
-    let proof = replay_proof::verify_persisted_market_metrics(
-        &service.artifacts,
-        &linked,
-        &query,
-        &plan,
-        true,
-        &cancellation,
-    )
-    .unwrap();
-    assert_eq!(proof["quality"], "not_verified");
-    assert_eq!(proof["reason"], "LEGACY_SOURCE_PORT_BINDING_UNVERIFIED");
+            .unwrap_err(),
+        "COMPOSITION_SOURCE_EVIDENCE_MISMATCH"
+    );
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -417,7 +404,6 @@ fn t13_market_source_integrity_rejects_rehashed_forged_metadata_or_reordered_pag
         }),
         ("null_port_binding", {
             let mut m = original.clone();
-            m["schema"] = json!("okx.market.normalized-source/v1");
             m["source_ports"] = Value::Null;
             m
         }),

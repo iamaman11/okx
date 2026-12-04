@@ -11,7 +11,7 @@ fn market_row(instrument: String, score: f64) -> Value {
 
 fn market_manifest(pages: Vec<String>, total: usize) -> Value {
     json!({
-        "kind": "market_pages", "producer": null, "row_pages": pages, "total_rows": total,
+        "kind": "market_pages", "schema": market::MARKET_RESULT_SCHEMA, "producer": null, "row_pages": pages, "total_rows": total,
         "sources": ["candles"], "correlation_matrix": null,
         "source_io": crate::source_io::SourceIoMeter::default().snapshot()
     })
@@ -27,13 +27,13 @@ fn completed_market(
 ) -> Value {
     let count = rows.len();
     let mut result = json!({
-        "kind":"market", "result_artifact":artifact, "rows":rows,
+        "kind":"market", "schema":market::MARKET_RESULT_SCHEMA, "result_artifact":artifact, "rows":rows,
         "total_rows":total, "returned_rows":count, "page_limit":count,
         "next_cursor":(count < total).then(|| format!("{job}:{count}")),
         "job_id":job, "sources":["candles"], "correlation_matrix":null,
         "source_io":crate::source_io::SourceIoMeter::default().snapshot(),
         "query_plan":planner::AnalysisPlan::compile_market(request).unwrap(),
-        "market_request_fingerprint":okx_research::canonical_sha256(&("market/448.cursor-v1",request,&page)).unwrap(),
+        "market_request_fingerprint":okx_research::canonical_sha256(&("market/733.cursor-v2",request,&page)).unwrap(),
     });
     if let Some(page) = page {
         result["universe_page"] = page;
@@ -233,7 +233,7 @@ fn t13_t14_retention_traverses_market_source_pages_and_preserves_pinned_twin() {
     let source = service
         .artifacts
         .publish_evidence(&json!({
-            "schema":"okx.market.normalized-source/v1",
+            "schema":"okx.market.normalized-source/v2",
             "source":"open_interest", "chunks":[points], "observed_points":1
         }))
         .unwrap()
@@ -345,6 +345,27 @@ fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
         with_universe_page(json!({"state":"queued"}), Some(&typed)).unwrap()["universe_page"],
         page
     );
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn old_market_result_and_page_contracts_are_rejected() {
+    let (root, service) = super::artifact_job_fixtures::service();
+    let mut manifest = market_manifest(Vec::new(), 0);
+    manifest.as_object_mut().unwrap().remove("schema");
+    let id = service.artifacts.publish_evidence(&manifest).unwrap().0;
+    assert!(market::read_market_pages(&service.artifacts, &id).is_err());
+    let mut result = completed_market(
+        &id,
+        &[],
+        0,
+        &"f".repeat(64),
+        &fixture_request(),
+        None,
+    );
+    result.as_object_mut().unwrap().remove("schema");
+    assert!(serde_json::from_value::<market::MarketCompleted>(result).is_err());
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }

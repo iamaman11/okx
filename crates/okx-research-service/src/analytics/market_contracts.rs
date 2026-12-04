@@ -393,7 +393,6 @@ pub(super) enum MetricTimeBasis {
 #[serde(rename_all = "snake_case")]
 pub(super) enum SourceIntegrityQuality {
     PartialSourceUnavailable,
-    PartialLegacySourceBindings,
     VerifiedNormalizedSources,
 }
 
@@ -422,7 +421,6 @@ pub(super) struct VerifiedSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(super) enum ReexecutionReason {
-    LegacySourcePortBindingUnverified,
     SourceUnavailable,
     UnpersistedTickerSnapshot,
     UnpersistedCorrelationPeer,
@@ -553,7 +551,9 @@ impl TryFrom<String> for MarketGap {
             "OI_PUBLICATION_TIME_UNVERIFIED" => Ok(Self::OiPublicationTimeUnverified),
             "FUNDING_PUBLICATION_TIME_UNVERIFIED" => Ok(Self::FundingPublicationTimeUnverified),
             "FUNDING_SOURCE_UNAVAILABLE" => Ok(Self::FundingSourceUnavailable),
-            "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL" => Ok(Self::SpreadCurrentSnapshotNotHistorical),
+            "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL" => {
+                Ok(Self::SpreadCurrentSnapshotNotHistorical)
+            }
             "FUNDING_REALIZED_RATE_UNAVAILABLE" => Ok(Self::FundingRealizedRateUnavailable),
             "FUNDING_REALIZED_RATE_INVALID" => Ok(Self::FundingRealizedRateInvalid),
             "FUNDING_CONFLICTING_EVENT_TIMESTAMP" => Ok(Self::FundingConflictingEventTimestamp),
@@ -592,7 +592,9 @@ impl From<MarketGap> for String {
             }
             MarketGap::FundingRealizedRateUnavailable => "FUNDING_REALIZED_RATE_UNAVAILABLE".into(),
             MarketGap::FundingRealizedRateInvalid => "FUNDING_REALIZED_RATE_INVALID".into(),
-            MarketGap::FundingConflictingEventTimestamp => "FUNDING_CONFLICTING_EVENT_TIMESTAMP".into(),
+            MarketGap::FundingConflictingEventTimestamp => {
+                "FUNDING_CONFLICTING_EVENT_TIMESTAMP".into()
+            }
             MarketGap::CandleRangeUnavailable => "CANDLE_RANGE_UNAVAILABLE".into(),
             MarketGap::CandleRangeIncomplete => "CANDLE_RANGE_INCOMPLETE".into(),
             MarketGap::CandleSourcePageConflict => "CANDLE_SOURCE_PAGE_CONFLICT".into(),
@@ -718,6 +720,7 @@ impl MarketRow {
                 || capture.artifact().is_none()
                 || capture.hash() != &source.capture_hash
                 || capture.count() != source.observed_points
+                || !source.source_port_bindings_verified
                 || source.publication_time_verified
                 || source.pages
                     != source
@@ -746,19 +749,13 @@ impl MarketRow {
         }) {
             return Err(invalid());
         }
-        let ports_verified = integrity
-            .verified_sources
-            .iter()
-            .all(|source| source.source_port_bindings_verified);
         let quality = if !integrity.unavailable_sources.is_empty() {
             SourceIntegrityQuality::PartialSourceUnavailable
-        } else if !ports_verified {
-            SourceIntegrityQuality::PartialLegacySourceBindings
         } else {
             SourceIntegrityQuality::VerifiedNormalizedSources
         };
         if integrity.quality != quality
-            || integrity.source_port_bindings_verified != ports_verified
+            || !integrity.source_port_bindings_verified
             || integrity.historical_publication_time_verified
         {
             return Err(invalid());
@@ -981,9 +978,18 @@ pub(in crate::analytics) enum MarketPagesKind {
     MarketPages,
 }
 
+pub(in crate::analytics) const MARKET_RESULT_SCHEMA: &str = "okx.market.result/v2";
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum MarketArtifactSchema {
+    #[serde(rename = "okx.market.result/v2")]
+    V2,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::analytics) struct MarketPages {
+    pub(super) schema: MarketArtifactSchema,
     pub(super) kind: MarketPagesKind,
     pub(in crate::analytics) producer: Option<crate::producer::Producer>,
     pub(in crate::analytics) row_pages: Vec<ArtifactId>,
@@ -1034,6 +1040,7 @@ pub(super) struct MarketContext {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::analytics) struct MarketCompleted {
+    pub(super) schema: MarketArtifactSchema,
     pub(super) kind: MarketResultKind,
     pub(super) result_artifact: ArtifactId,
     pub(super) rows: Vec<MarketRow>,

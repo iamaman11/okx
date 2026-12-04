@@ -18,7 +18,7 @@ async fn t14_market_retry_and_cursor_never_publish_cancelled_or_interrupted_part
     assert!(cancelled_request.valid());
     let cancelled_id = make_id(&cancelled_request);
     let fingerprint = okx_research::canonical_sha256(&(
-        "market/448.cursor-v1",
+        "market/733.cursor-v2",
         &cancelled_request,
         &Option::<Value>::None,
     ))

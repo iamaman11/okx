@@ -1012,6 +1012,12 @@ impl ResultKind {
         {
             return Err("RESULT_MANIFEST_INVALID".into());
         }
+        if matches!(kind, Self::Market | Self::MarketPages)
+            && header.schema.as_ref().and_then(Value::as_str)
+                != Some(super::market::MARKET_RESULT_SCHEMA)
+        {
+            return Err("MARKET_RESULT_SCHEMA_UNSUPPORTED".into());
+        }
         if kind == Self::MarketPages
             && (header.row_pages.is_none()
                 || header.total_rows.as_ref().and_then(Value::as_u64).is_none()
@@ -3377,7 +3383,7 @@ mod result_kind_tests {
         );
         let market = store
             .publish_evidence(&json!({
-                "kind":"market","result_artifact":foreign
+                "kind":"market","schema":super::super::market::MARKET_RESULT_SCHEMA,"result_artifact":foreign
             }))
             .unwrap()
             .0;
@@ -3391,7 +3397,7 @@ mod result_kind_tests {
             .0;
         let market = store
             .publish_evidence(&json!({
-                "kind":"market","result_artifact":replay
+                "kind":"market","schema":super::super::market::MARKET_RESULT_SCHEMA,"result_artifact":replay
             }))
             .unwrap()
             .0;
