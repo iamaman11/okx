@@ -200,15 +200,9 @@ impl PortfolioRoot {
             }
             _ => return Err(bad.into()),
         };
-        let bound = |actual: &PinnedPortEvidence, expected: &JointPinnedPort| {
-            actual.instrument == expected.instrument
-                && actual.timeframe_ms == expected.timeframe_ms
-                && actual.start_ms == expected.start_ms
-                && actual.end_ms == expected.end_ms
-                && actual.dataset_artifact.as_str() == expected.artifact_id
-        };
-        if !bound(&self.primary, primary)
-            || !bound(&self.secondary, secondary)
+        if !port_matches(&self.primary, primary)
+            || !port_matches(&self.secondary, secondary)
+            || self.primary.economic_basis.quote_currency() != self.secondary.economic_basis.quote_currency()
             || primary.timeframe_ms == 0
             || self.data_mode != "counterfactual"
             || self.historical_publication_verified
@@ -236,6 +230,10 @@ impl PortfolioRoot {
                 != Some(count)
             || (self.kind == PortfolioKind::JointGatePortfolioBacktest
                 && self.gate_decisions_count != Some(count))
+            || !summary_valid(&self.train_summary)
+            || !summary_valid(&self.oos_summary)
+            || !summary_valid(&self.baselines.equal_weight_50_50_buy_and_hold.train)
+            || !summary_valid(&self.baselines.equal_weight_50_50_buy_and_hold.oos)
         {
             return Err(bad.into());
         }
@@ -449,6 +447,7 @@ impl ValidationRoot {
                     folds,
                     candidates,
                 }),
+            costs,
             ..
         } = &self.request
         else {
@@ -501,7 +500,7 @@ impl ValidationRoot {
                 || fold.cash_oos_return_fraction != 0.0
                 || fold.selection_basis != "train_net_pnl_desc_drawdown_asc_id_asc"
                 || fold.selection_uses_holdout
-                || fold.stress.len() != 3
+                || !fold_valid(fold, candidates, costs.taker_fee_bps, costs.slippage_bps)
                 || self.fold_artifacts[..index].contains(&self.fold_artifacts[index])
             {
                 return Err(bad.into());
@@ -592,7 +591,11 @@ impl TransferRoot {
                 || period.score_end_index.checked_sub(period.score_start_index)
                     != Some(period.scored_bars)
                 || period.scored_bars < 30
-                || period.stress.len() != 3
+                || !summary_valid(&period.selected_summary)
+                || !summary_valid(&period.buy_hold_summary)
+                || !valid_hash(&period.selected_hash)
+                || !valid_hash(&period.buy_hold_hash)
+                || !stress_summaries_valid(&period.stress)
                 || self.target_artifacts[..index].contains(&self.target_artifacts[index])
             {
                 return Err(bad.into());
@@ -665,4 +668,85 @@ pub(super) fn stress_matches(
                         end,
                     )
             })
+}
+
+fn valid_hash(hash: &str) -> bool {
+    ResearchSha256Ref::new(hash.to_owned()).is_ok()
+}
+
+/// The cheap readback must reject impossible exact accounting, without
+/// pretending to have verified the source-dependent replay hash.
+fn summary_valid(summary: &PortfolioReplaySummary) -> bool {
+    use rust_decimal::Decimal;
+    let parse = |value: &str| value.parse::<Decimal>().ok();
+    let (Some(initial), Some(nav), Some(pnl)) = (
+        parse(&summary.initial_nav_exact),
+        parse(&summary.final_nav_exact),
+        parse(&summary.net_pnl_exact),
+    ) else {
+        return false;
+    };
+    initial == Decimal::from(10_000)
+        && nav >= Decimal::ZERO
+        && nav.checked_sub(initial) == Some(pnl)
+        && [
+            &summary.final_cash_exact,
+            &summary.final_primary_base_exact,
+            &summary.final_secondary_base_exact,
+            &summary.fees_exact,
+            &summary.turnover_exact,
+        ].iter().all(|value| parse(value).is_some_and(|number| number >= Decimal::ZERO))
+        && summary.return_fraction.is_finite()
+        && (0.0..=1.0).contains(&summary.max_drawdown_fraction)
+}
+
+fn stress_summaries_valid(stress: &[StressSummary]) -> bool {
+    stress.len() == STRESS_IDS.len()
+        && stress.iter().zip(STRESS_IDS).all(|(scenario, id)| {
+            scenario.id == id
+                && scenario.taker_fee_bps.is_finite()
+                && scenario.slippage_bps.is_finite()
+                && scenario.taker_fee_bps >= 0.0
+                && scenario.slippage_bps >= 0.0
+                && valid_hash(&scenario.oos_hash)
+                && summary_valid(&scenario.oos_summary)
+        })
+}
+
+fn fold_valid(
+    fold: &ValidationFoldSummary,
+    candidates: &[okx_research_protocol::analytics::PortfolioWeightCandidate],
+    taker: f64,
+    slippage: f64,
+) -> bool {
+    use okx_strategy_core::portfolio_validation::{PortfolioCandidateScore, selected_portfolio_index};
+    let expected_ids = std::iter::once("base").chain(candidates.iter().map(|candidate| candidate.id.as_str()));
+    if !fold.candidates.iter().zip(expected_ids).all(|(candidate, id)| {
+        candidate.id == id
+            && candidate.train_net_pnl_exact == candidate.train_summary.net_pnl_exact
+            && candidate.train_max_drawdown_fraction == candidate.train_summary.max_drawdown_fraction
+            && valid_hash(&candidate.train_hash)
+            && summary_valid(&candidate.train_summary)
+    }) || !stress_summaries_valid(&fold.stress)
+        || !fold.stress.iter().zip([(taker + 5.0, slippage), (taker, slippage + 5.0), (taker + 10.0, slippage + 10.0)]).all(|(scenario, (fee, slip))| {
+            scenario.taker_fee_bps == fee && scenario.slippage_bps == slip
+        })
+        || !summary_valid(&fold.selected_oos_summary)
+        || !summary_valid(&fold.buy_hold_oos_summary)
+        || !valid_hash(&fold.selected_oos_hash)
+        || !valid_hash(&fold.buy_hold_oos_hash)
+    {
+        return false;
+    }
+    let ranking = fold.candidates.iter().map(|candidate| PortfolioCandidateScore {
+        id: &candidate.id,
+        train_pnl_exact: &candidate.train_net_pnl_exact,
+        train_max_drawdown_fraction: candidate.train_max_drawdown_fraction,
+    }).collect::<Vec<_>>();
+    selected_portfolio_index(&ranking).is_ok_and(|index| {
+        let winner = &fold.candidates[index];
+        winner.id == fold.selected_id
+            && winner.train_hash == fold.selected_train_hash
+            && winner.train_summary == fold.selected_train_summary
+    })
 }
