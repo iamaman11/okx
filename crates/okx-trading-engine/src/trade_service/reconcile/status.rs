@@ -412,13 +412,13 @@ impl TradeService {
                 i = self.find_intent(r, &i.intent_id).await?;
             } else {
                 return Ok((
-                    TradeOutcome::Status(StatusOutcome::Prepared(Box::new(
-                        completed_readback(PreparedStatus {
+                    TradeOutcome::Status(StatusOutcome::Prepared(Box::new(completed_readback(
+                        PreparedStatus {
                             intent: i,
                             remaining_exposure: "not_evaluated",
                             entry_costs,
-                        }),
-                    ))),
+                        },
+                    )))),
                     RecoveryOutcome::Pending { reason_code: None },
                 ));
             }
@@ -432,19 +432,19 @@ impl TradeService {
             .map_err(err)?;
         if declined_reserve {
             return Ok((
-                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
-                    completed_readback(NoSendStatus {
-                            intent: i.clone(),
-                            send_state: "NOT_STARTED",
-                            entry_costs,
-                            rejection_origin: "CENTRAL",
-                            primary_reason: i.incident.clone(),
-                            finance_state: None,
-                            central_release: CentralRelease::NotRequired {
-                                proof: "RESERVE_DENIED",
-                            },
-                    }),
-                ))),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(completed_readback(
+                    NoSendStatus {
+                        intent: i.clone(),
+                        send_state: "NOT_STARTED",
+                        entry_costs,
+                        rejection_origin: "CENTRAL",
+                        primary_reason: i.incident.clone(),
+                        finance_state: None,
+                        central_release: CentralRelease::NotRequired {
+                            proof: "RESERVE_DENIED",
+                        },
+                    },
+                )))),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -460,19 +460,19 @@ impl TradeService {
             .map_err(err)?;
         if unsent_before_reserve {
             return Ok((
-                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
-                    completed_readback(NoSendStatus {
-                            intent: i.clone(),
-                            send_state: "NOT_STARTED",
-                            entry_costs,
-                            rejection_origin: "LOCAL",
-                            primary_reason: i.incident.clone(),
-                            finance_state: Some("NOT_APPLICABLE"),
-                            central_release: CentralRelease::NotRequired {
-                                proof: "PRE_RESERVE_SQL",
-                            },
-                    }),
-                ))),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(completed_readback(
+                    NoSendStatus {
+                        intent: i.clone(),
+                        send_state: "NOT_STARTED",
+                        entry_costs,
+                        rejection_origin: "LOCAL",
+                        primary_reason: i.incident.clone(),
+                        finance_state: Some("NOT_APPLICABLE"),
+                        central_release: CentralRelease::NotRequired {
+                            proof: "PRE_RESERVE_SQL",
+                        },
+                    },
+                )))),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -507,17 +507,17 @@ impl TradeService {
             };
             let recovery = RecoveryOutcome::from_central_release(&central_release);
             return Ok((
-                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
-                    completed_readback(NoSendStatus {
-                            intent: i.clone(),
-                            send_state: "NOT_STARTED",
-                            entry_costs,
-                            rejection_origin: "LOCAL",
-                            primary_reason: i.incident.clone(),
-                            finance_state: Some("NOT_APPLICABLE"),
-                            central_release,
-                    }),
-                ))),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(completed_readback(
+                    NoSendStatus {
+                        intent: i.clone(),
+                        send_state: "NOT_STARTED",
+                        entry_costs,
+                        rejection_origin: "LOCAL",
+                        primary_reason: i.incident.clone(),
+                        finance_state: Some("NOT_APPLICABLE"),
+                        central_release,
+                    },
+                )))),
                 recovery,
             ));
         }
@@ -780,7 +780,9 @@ impl TradeService {
         // protective blocker immediately; the account background source
         // owner continues capture independently. A later trade.status may
         // perform a source-backed Close, never retry an unknown POST.
-        if protective.as_ref().is_some_and(ProtectionBeforeFinance::is_blocked)
+        if protective
+            .as_ref()
+            .is_some_and(ProtectionBeforeFinance::is_blocked)
         {
             let action = protective.expect("blocked protective outcome exists");
             eprintln!(
@@ -1206,7 +1208,10 @@ impl TradeService {
             warning,
             partial,
         );
-        Ok((TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))), recovery))
+        Ok((
+            TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))),
+            recovery,
+        ))
     }
     /// Public Status, Execute rejection and maintenance share this operation.
     pub(in crate::trade_service) async fn release_unsent(

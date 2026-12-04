@@ -75,9 +75,9 @@ fn completed_bound_exchange_rejection(
         exchange_code: exchange_code.to_owned(),
         central_reservation: central_reservation.cloned(),
     };
-    Ok(TradeOutcome::Execute(ExecuteOutcome::ExchangeRejected(Box::new(
-        completed_readback(data),
-    ))))
+    Ok(TradeOutcome::Execute(ExecuteOutcome::ExchangeRejected(
+        Box::new(completed_readback(data)),
+    )))
 }
 
 #[derive(Serialize)]

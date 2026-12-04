@@ -364,13 +364,13 @@ async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
     let blocked = bounded_protection_before_finance(began, Duration::from_millis(25), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         Ok(status::SourceBoundCloseReadback {
-                kind: "source_bound_close",
-                intent_id: "intent".into(),
-                signed_position: "1".into(),
-                sql_owned_quantity: "1".into(),
-                cancel_verified: true,
-                outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
-            })
+            kind: "source_bound_close",
+            intent_id: "intent".into(),
+            signed_position: "1".into(),
+            sql_owned_quantity: "1".into(),
+            cancel_verified: true,
+            outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
+        })
     })
     .await;
     assert!(blocked.is_blocked());

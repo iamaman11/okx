@@ -1087,8 +1087,8 @@ impl TradeService {
                         quality: "partial",
                     }))
                 }
-                TradeRequest::Status { reference } => {
-                    self.status_intent(
+                TradeRequest::Status { reference } => self
+                    .status_intent(
                         &r,
                         reference,
                         invocation.and_then(|v| {
@@ -1101,8 +1101,7 @@ impl TradeService {
                         }),
                     )
                     .await
-                    .and_then(TradeOutcome::into_wire)
-                }
+                    .and_then(TradeOutcome::into_wire),
                 TradeRequest::Cancel {
                     idempotency_key,
                     reference,
@@ -1114,8 +1113,8 @@ impl TradeService {
                     idempotency_key,
                     reference,
                     expires_in_ms,
-                } => {
-                    self.close(
+                } => self
+                    .close(
                         &r,
                         idempotency_key,
                         reference,
@@ -1124,8 +1123,7 @@ impl TradeService {
                         None,
                     )
                     .await
-                    .and_then(TradeOutcome::into_wire)
-                }
+                    .and_then(TradeOutcome::into_wire),
                 TradeRequest::Preview {
                     operation,
                     strategy_instance,
@@ -1400,8 +1398,8 @@ impl TradeService {
                     .replace(&r, request, governance)
                     .await
                     .and_then(TradeOutcome::into_wire),
-                TradeRequest::Execute { .. } => {
-                    self.execute(
+                TradeRequest::Execute { .. } => self
+                    .execute(
                         &r,
                         request,
                         governance,
@@ -1410,8 +1408,7 @@ impl TradeService {
                             .map(|v| v.request_id),
                     )
                     .await
-                    .and_then(TradeOutcome::into_wire)
-                }
+                    .and_then(TradeOutcome::into_wire),
             }
         }))
     }
@@ -1653,7 +1650,9 @@ mod governance_sql_proof_tests {
                 "warnings":[]
             })
         );
-        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN").into_wire().unwrap();
+        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN")
+            .into_wire()
+            .unwrap();
         let at = wire["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             wire,
