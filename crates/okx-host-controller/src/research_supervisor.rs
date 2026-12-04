@@ -535,7 +535,7 @@ impl ResearchSupervisor {
         &mut self,
         expected_installed_worker_sha256: &str,
         existing_catalog_scope_sha256: Option<&str>,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<ResearchRuntimeStatus> {
         if !cfg!(windows) {
             return Err(HostControlError::UnsupportedPlatform);
         }
@@ -560,7 +560,7 @@ impl ResearchSupervisor {
                 ..self.desired.clone()
             };
             self.persist(next)?;
-            return self.status();
+            return self.status_snapshot();
         }
         let scope = match &self.desired.host_scope {
             Some(scope) => scope.clone(),
@@ -573,7 +573,7 @@ impl ResearchSupervisor {
         next.catalog = Some(catalog);
         self.persist(next)?;
         match self.launch() {
-            Ok(_) => self.status(),
+            Ok(_) => self.status_snapshot(),
             Err(error) => {
                 self.last_error = Some(error.code().into());
                 self.schedule_restart();
@@ -586,7 +586,7 @@ impl ResearchSupervisor {
         &mut self,
         expected_active_worker_sha256: &str,
         expected_process_generation: u64,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<ResearchRuntimeStatus> {
         if self.state_error.is_some() {
             return Err(HostControlError::ResearchStateCorrupt);
         }
@@ -605,7 +605,7 @@ impl ResearchSupervisor {
         }
         self.retry_at = None;
         self.restart_attempt = 0;
-        self.status()
+        self.status_snapshot()
     }
 
     fn terminate_owned(&mut self) -> HostControlResult<()> {

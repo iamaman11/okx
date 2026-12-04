@@ -187,6 +187,31 @@ struct TransportStatusDetails {
     controller_capabilities: ControllerCapabilities,
 }
 
+/// Closed native ordinary CONTROL operation results.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum LifecycleResult {
+    Status(Box<ControlStatusDetails>),
+    Research(Box<ResearchRuntimeStatus>),
+    Catalog(crate::account_catalog::AccountCatalogStatus),
+    Sync(SyncDetails),
+    Launcher(Box<okx_host_launcher::LauncherStatus>),
+    Abort(okx_host_launcher::AbortUpdateReceipt),
+    Workspace(WorkspaceStatusDetails),
+    WorkspaceTest(WorkspaceTestDetails),
+    InitIdentity(IdentityInitializationDetails),
+    Identity(AgentIdentityDetails),
+    Credential(CredentialReceipt),
+    RuntimeCredential(RuntimeCredentialReceipt),
+    AgentLifecycle(AgentLifecycleDetails),
+    Initialization(InitializationReceipt),
+    Storage(StorageReceipt),
+    Autostart(autostart::AutostartStatus),
+    AcceptanceKill(AcceptanceKillDetails),
+    ActivationFailureArm(okx_host_launcher::ActivationFailureArmReceipt),
+    Transport(Box<TransportStatusDetails>),
+}
+
 #[derive(serde::Serialize)]
 struct DirectTransportCapabilities {
     configured: bool,
@@ -300,13 +325,27 @@ struct NativeAccountInitializationReceipt {
     account_key: String,
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum InitializationReceipt {
+    Account(NativeAccountInitializationReceipt),
+    Installation(NativeInstallationInitializationReceipt),
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum StorageReceipt {
+    Backup(AccountBackupReceipt),
+    Restore(AccountRestoreReceipt),
+}
+
 fn parse_native_initialization_receipt(
     bytes: &[u8],
     account: Option<&str>,
     installation: &str,
     release: &str,
     operation: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<InitializationReceipt> {
     // Unknown or malformed outcomes are never downgraded to retryable errors.
     // In particular, account and installation receipts have different fields.
     if let Some(key) = account {
@@ -319,7 +358,7 @@ fn parse_native_initialization_receipt(
         {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
-        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        Ok(InitializationReceipt::Account(receipt))
     } else {
         let receipt: NativeInstallationInitializationReceipt = serde_json::from_slice(bytes)
             .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
@@ -340,7 +379,7 @@ fn parse_native_initialization_receipt(
         {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
-        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        Ok(InitializationReceipt::Installation(receipt))
     }
 }
 
@@ -355,7 +394,7 @@ fn parse_native_storage_receipt(
     expected_release: &str,
     account_key: &str,
     operation_id: Option<&str>,
-) -> HostControlResult<Value> {
+) -> HostControlResult<StorageReceipt> {
     match (command_name, operation_id) {
         ("backup-account", None) => {
             let receipt: AccountBackupReceipt = serde_json::from_slice(bytes)
@@ -363,7 +402,7 @@ fn parse_native_storage_receipt(
             if !receipt.valid_for(installation, expected_release, account_key) {
                 return Err(HostControlError::NativeStorageOutcomeUnknown);
             }
-            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            Ok(StorageReceipt::Backup(receipt))
         }
         ("restore-account", Some(operation_id)) => {
             let receipt: AccountRestoreReceipt = serde_json::from_slice(bytes)
@@ -374,7 +413,7 @@ fn parse_native_storage_receipt(
             // The original restore wire intentionally has no snapshot_id.
             // Its SQLite/manifest binding is proved by the Engine owner;
             // CONTROL must not infer that missing field from a success flag.
-            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            Ok(StorageReceipt::Restore(receipt))
         }
         _ => Err(HostControlError::NativeStorageOutcomeUnknown),
     }
@@ -784,30 +823,48 @@ impl HostExecutor {
     }
 
     pub fn execute(&mut self, operation: HostControlOperation) -> HostControlResult<Value> {
+        let result = self.execute_native(operation)?;
+        // A storage command may already have taken effect.
+        let irreversible = matches!(
+            &result,
+            LifecycleResult::Initialization(_) | LifecycleResult::Storage(_)
+        );
+        serde_json::to_value(result).map_err(|error| {
+            if irreversible {
+                HostControlError::NativeStorageOutcomeUnknown
+            } else {
+                error.into()
+            }
+        })
+    }
+
+    fn execute_native(
+        &mut self,
+        operation: HostControlOperation,
+    ) -> HostControlResult<LifecycleResult> {
         self.lifecycle_gate(&operation)?;
         match operation {
-            HostControlOperation::Status => self.status(),
-            HostControlOperation::StatusResearch {} => self.research.status(),
+            HostControlOperation::Status => self.status_snapshot().map(|value| LifecycleResult::Status(Box::new(value))),
+            HostControlOperation::StatusResearch {} => self.research.status_snapshot().map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StartResearch {
                 expected_installed_worker_sha256,
                 existing_catalog_scope_sha256,
             } => self.research.start(
                 &expected_installed_worker_sha256,
                 existing_catalog_scope_sha256.as_deref(),
-            ),
+            ).map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StopResearch {
                 expected_active_worker_sha256,
                 expected_process_generation,
             } => self
                 .research
-                .stop(&expected_active_worker_sha256, expected_process_generation),
+                .stop(&expected_active_worker_sha256, expected_process_generation)
+                .map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::ProvisionResearchRuntimeToken {} => {
-                self.provision_research_runtime_token()
+                self.provision_research_runtime_token().map(LifecycleResult::RuntimeCredential)
             }
-            HostControlOperation::AccountCatalog => Ok(serde_json::to_value(
-                AccountCatalogStore::canonical().status()?,
-            )?),
-            HostControlOperation::Sync => self.sync(),
+            HostControlOperation::AccountCatalog => AccountCatalogStore::canonical().status().map(LifecycleResult::Catalog),
+            HostControlOperation::Sync => self.sync().map(LifecycleResult::Sync),
             HostControlOperation::BuildAgent => Err(HostControlError::InvalidExecutionPath),
             HostControlOperation::DeployAgent { .. }
             | HostControlOperation::DeployResearch { .. }
@@ -820,26 +877,26 @@ impl HostExecutor {
             | HostControlOperation::AcceptanceCrashController => {
                 Err(HostControlError::InvalidExecutionPath)
             }
-            HostControlOperation::AbortControllerUpdate => controller_update::abort(),
+            HostControlOperation::AbortControllerUpdate => controller_update::abort().map(LifecycleResult::Abort),
             HostControlOperation::ControllerUpdateStatus => {
-                Ok(serde_json::to_value(controller_update::status_snapshot())?)
+                Ok(LifecycleResult::Launcher(Box::new(controller_update::status_snapshot())))
             }
-            HostControlOperation::WorkspaceStatus => self.workspace_status(),
-            HostControlOperation::TestWorkspace => self.test_workspace(),
-            HostControlOperation::InitAgentIdentity => self.init_agent_identity(),
-            HostControlOperation::AgentIdentity => self.agent_identity(),
-            HostControlOperation::BootstrapAgentGithubToken => self.bootstrap_agent_github_token(),
+            HostControlOperation::WorkspaceStatus => self.workspace_status().map(LifecycleResult::Workspace),
+            HostControlOperation::TestWorkspace => self.test_workspace().map(LifecycleResult::WorkspaceTest),
+            HostControlOperation::InitAgentIdentity => self.init_agent_identity().map(LifecycleResult::InitIdentity),
+            HostControlOperation::AgentIdentity => self.agent_identity().map(LifecycleResult::Identity),
+            HostControlOperation::BootstrapAgentGithubToken => self.bootstrap_agent_github_token().map(LifecycleResult::Credential),
             HostControlOperation::ProvisionCloudflareRuntimeToken => {
-                self.provision_cloudflare_runtime_token()
+                self.provision_cloudflare_runtime_token().map(LifecycleResult::RuntimeCredential)
             }
-            HostControlOperation::StartAgent => self.start_agent(),
-            HostControlOperation::StopAgent => self.stop_agent(),
-            HostControlOperation::RestartAgent => self.restart_agent(),
+            HostControlOperation::StartAgent => self.start_agent().map(LifecycleResult::AgentLifecycle),
+            HostControlOperation::StopAgent => self.stop_agent().map(LifecycleResult::AgentLifecycle),
+            HostControlOperation::RestartAgent => self.restart_agent().map(LifecycleResult::AgentLifecycle),
             HostControlOperation::InitializeInstallation {
                 installation_id,
                 expected_release,
                 operation_id,
-            } => self.initialize_native(None, &installation_id, &expected_release, &operation_id),
+            } => self.initialize_native(None, &installation_id, &expected_release, &operation_id).map(LifecycleResult::Initialization),
             HostControlOperation::InitializeAccount {
                 account_key,
                 installation_id,
@@ -850,9 +907,9 @@ impl HostExecutor {
                 &installation_id,
                 &expected_release,
                 &operation_id,
-            ),
+            ).map(LifecycleResult::Initialization),
             HostControlOperation::BackupAccount { account_key } => {
-                self.storage_maintenance("backup-account", &account_key, None, None, None)
+                self.storage_maintenance("backup-account", &account_key, None, None, None).map(LifecycleResult::Storage)
             }
             HostControlOperation::RestoreAccount {
                 account_key,
@@ -865,18 +922,18 @@ impl HostExecutor {
                 Some(&snapshot_id),
                 Some(&expected_release),
                 Some(&operation_id),
-            ),
+            ).map(LifecycleResult::Storage),
             HostControlOperation::InstallAutostart => {
-                Ok(serde_json::to_value(autostart::install()?)?)
+                autostart::install().map(LifecycleResult::Autostart)
             }
             HostControlOperation::AutostartStatus => {
-                Ok(serde_json::to_value(autostart::status_snapshot()?)?)
+                autostart::status_snapshot().map(LifecycleResult::Autostart)
             }
-            HostControlOperation::AcceptanceKillAgent => self.acceptance_kill_agent(),
+            HostControlOperation::AcceptanceKillAgent => self.acceptance_kill_agent().map(LifecycleResult::AcceptanceKill),
             HostControlOperation::AcceptanceFailNextControllerActivation => {
-                Ok(okx_host_launcher::arm_fail_next_activation()?)
+                Ok(LifecycleResult::ActivationFailureArm(okx_host_launcher::arm_fail_next_activation()?))
             }
-            HostControlOperation::TransportStatus => self.transport_status(),
+            HostControlOperation::TransportStatus => self.transport_status().map(|value| LifecycleResult::Transport(Box::new(value))),
         }
     }
 
@@ -1008,10 +1065,6 @@ impl HostExecutor {
         })?)
     }
 
-    fn status(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(self.status_snapshot()?)?)
-    }
-
     fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
         let launcher = okx_host_launcher::status_snapshot();
         self.status_snapshot_with_launcher(&launcher)
@@ -1117,7 +1170,7 @@ impl HostExecutor {
         })
     }
 
-    fn workspace_status(&self) -> HostControlResult<Value> {
+    fn workspace_status(&self) -> HostControlResult<WorkspaceStatusDetails> {
         self.assert_repo(false, false)?;
         self.git(&["fetch", "--prune", "origin", "main"])?;
 
@@ -1143,7 +1196,7 @@ impl HostExecutor {
                 .take(WORKSPACE_STATUS_MAX_CHANGES)
                 .any(|line| line.len() > WORKSPACE_STATUS_MAX_CHANGE_BYTES);
 
-        Ok(serde_json::to_value(WorkspaceStatusDetails {
+        Ok(WorkspaceStatusDetails {
             repo_root: CANONICAL_ROOT,
             branch,
             head,
@@ -1154,10 +1207,10 @@ impl HostExecutor {
             changes_returned: changes.len(),
             changes,
             changes_truncated: truncated,
-        })?)
+        })
     }
 
-    fn sync(&mut self) -> HostControlResult<Value> {
+    fn sync(&mut self) -> HostControlResult<SyncDetails> {
         self.require_agent_stopped()?;
         self.assert_repo(true, false)?;
 
@@ -1168,14 +1221,14 @@ impl HostExecutor {
         }
         self.git(&["merge", "--ff-only", "origin/main"])?;
 
-        Ok(serde_json::to_value(SyncDetails {
+        Ok(SyncDetails {
             head: self.git(&["rev-parse", "HEAD"])?,
             branch: self.git(&["rev-parse", "--abbrev-ref", "HEAD"])?,
             clean: self.git(&["status", "--porcelain"])?.trim().is_empty(),
-        })?)
+        })
     }
 
-    fn test_workspace(&mut self) -> HostControlResult<Value> {
+    fn test_workspace(&mut self) -> HostControlResult<WorkspaceTestDetails> {
         self.require_agent_stopped()?;
         self.assert_synced_main()?;
         self.run_logged(
@@ -1185,23 +1238,23 @@ impl HostExecutor {
             "cargo test",
         )?;
 
-        Ok(serde_json::to_value(WorkspaceTestDetails {
+        Ok(WorkspaceTestDetails {
             head: self.git(&["rev-parse", "HEAD"])?,
             workspace_tests: "PASS",
-        })?)
+        })
     }
 
-    fn init_agent_identity(&mut self) -> HostControlResult<Value> {
+    fn init_agent_identity(&mut self) -> HostControlResult<IdentityInitializationDetails> {
         self.require_agent_binary()?;
         let probe = bounded_native_identity_output(
             self.agent_command().arg("identity-probe"),
             NATIVE_IDENTITY_TIMEOUT,
         )?;
         if let Some(identity) = parse_identity_probe(&probe)? {
-            return Ok(serde_json::to_value(IdentityInitializationDetails {
+            return Ok(IdentityInitializationDetails {
                 disposition: IdentityDisposition::Existing,
                 identity,
-            })?);
+            });
         }
 
         // Only a verified MISSING probe can create a key. After the native
@@ -1217,19 +1270,19 @@ impl HostExecutor {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
 
-        Ok(serde_json::to_value(IdentityInitializationDetails {
+        Ok(IdentityInitializationDetails {
             disposition: IdentityDisposition::Created,
             identity,
-        })?)
+        })
     }
 
-    fn agent_identity(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(AgentIdentityDetails {
+    fn agent_identity(&mut self) -> HostControlResult<AgentIdentityDetails> {
+        Ok(AgentIdentityDetails {
             identity: self.read_agent_identity()?,
-        })?)
+        })
     }
 
-    fn bootstrap_agent_github_token(&mut self) -> HostControlResult<Value> {
+    fn bootstrap_agent_github_token(&mut self) -> HostControlResult<CredentialReceipt> {
         self.require_independent_agent()?;
         let token = load_native_github_token()?;
         bounded_native_secret_input(
@@ -1238,13 +1291,13 @@ impl HostExecutor {
             NATIVE_CREDENTIAL_TIMEOUT,
         )?;
 
-        Ok(serde_json::to_value(CredentialReceipt {
+        Ok(CredentialReceipt {
             stored: true,
             destination: "Windows Credential Manager",
-        })?)
+        })
     }
 
-    fn provision_cloudflare_runtime_token(&mut self) -> HostControlResult<Value> {
+    fn provision_cloudflare_runtime_token(&mut self) -> HostControlResult<RuntimeCredentialReceipt> {
         self.require_independent_agent()?;
 
         let mut random = [0u8; 32];
@@ -1268,18 +1321,18 @@ impl HostExecutor {
         token.zeroize();
         write_result?;
 
-        Ok(serde_json::to_value(RuntimeCredentialReceipt {
+        Ok(RuntimeCredentialReceipt {
             stored: true,
             destination: "Windows Credential Manager",
             runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
             runtime_token_sha256: token_sha256,
-        })?)
+        })
     }
 
     /// Research has a distinct CredMan target and never sees the Engine bearer.
     /// The only input to the verified executable is a fresh secret over stdin;
     /// the returned SHA is public setup evidence, not the bearer itself.
-    fn provision_research_runtime_token(&mut self) -> HostControlResult<Value> {
+    fn provision_research_runtime_token(&mut self) -> HostControlResult<RuntimeCredentialReceipt> {
         #[cfg(not(windows))]
         {
             Err(HostControlError::UnsupportedPlatform)
@@ -1368,19 +1421,19 @@ impl HostExecutor {
             })();
             bearer.zeroize();
             result?;
-            Ok(serde_json::to_value(RuntimeCredentialReceipt {
+            Ok(RuntimeCredentialReceipt {
                 stored: true,
                 destination: "Windows Credential Manager (Research-only target)",
                 runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
                 runtime_token_sha256: token_sha256,
-            })?)
+            })
         }
     }
 
-    fn start_agent(&mut self) -> HostControlResult<Value> {
+    fn start_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         if self.agent_is_running()? {
             self.persist_desired(AgentDesiredState::running())?;
-            return Ok(serde_json::to_value(AgentLifecycleDetails::AlreadyRunning)?);
+            return Ok(AgentLifecycleDetails::AlreadyRunning);
         }
         self.require_independent_agent()?;
         self.persist_desired(AgentDesiredState::running())?;
@@ -1393,31 +1446,31 @@ impl HostExecutor {
         };
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Started {
+        Ok(AgentLifecycleDetails::Started {
             pid,
             runtime_root: RUNTIME_ROOT,
-        })?)
+        })
     }
 
     /// Stop decisions and drain the owned process before terminating its Job.
-    fn stop_agent(&mut self) -> HostControlResult<Value> {
+    fn stop_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         self.persist_desired(AgentDesiredState::stopped())?;
         self.terminate_agent_owned()?;
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Stopped {
+        Ok(AgentLifecycleDetails::Stopped {
             auto_close: false,
-        })?)
+        })
     }
 
-    fn restart_agent(&mut self) -> HostControlResult<Value> {
+    fn restart_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         self.require_independent_agent()?;
         self.persist_desired(AgentDesiredState::running())?;
         self.terminate_agent_owned()?;
         let pid = self.start_agent_process_inner()?;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Restarted {
+        Ok(AgentLifecycleDetails::Restarted {
             pid,
-        })?)
+        })
     }
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
@@ -1430,7 +1483,7 @@ impl HostExecutor {
         installation: &str,
         release: &str,
         operation: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<InitializationReceipt> {
         self.require_storage_stopped()?;
         self.require_release(release)?;
         if let Some(key) = account {
@@ -1485,7 +1538,7 @@ impl HostExecutor {
         snapshot: Option<&str>,
         release: Option<&str>,
         operation: Option<&str>,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<StorageReceipt> {
         match (command_name, snapshot, release, operation) {
             ("backup-account", None, None, None)
             | ("restore-account", Some(_), Some(_), Some(_)) => {}
@@ -1535,12 +1588,12 @@ impl HostExecutor {
         )
     }
 
-    fn acceptance_kill_agent(&mut self) -> HostControlResult<Value> {
+    fn acceptance_kill_agent(&mut self) -> HostControlResult<AcceptanceKillDetails> {
         self.lifecycle_gate(&HostControlOperation::AcceptanceKillAgent)?;
         if !self.agent_is_running()? {
-            return Ok(serde_json::to_value(AcceptanceKillDetails::NoOwnedAgent {
+            return Ok(AcceptanceKillDetails::NoOwnedAgent {
                 desired: self.desired_agent,
-            })?);
+            });
         }
 
         self.terminate_agent_owned()?;
@@ -1549,23 +1602,21 @@ impl HostExecutor {
             self.next_restart_at = Some(Instant::now() + Duration::from_secs(1));
         }
 
-        Ok(serde_json::to_value(
-            AcceptanceKillDetails::OwnedAgentTerminated {
-                desired: self.desired_agent,
-                retry_in_ms: self.retry_in_ms(),
-            },
-        )?)
+        Ok(AcceptanceKillDetails::OwnedAgentTerminated {
+            desired: self.desired_agent,
+            retry_in_ms: self.retry_in_ms(),
+        })
     }
 
-    fn transport_status(&mut self) -> HostControlResult<Value> {
+    fn transport_status(&mut self) -> HostControlResult<TransportStatusDetails> {
         let launcher = controller_update::status_snapshot();
-        Ok(serde_json::to_value(TransportStatusDetails {
+        Ok(TransportStatusDetails {
             host: self.status_snapshot_with_launcher(&launcher)?,
             identity: self.read_agent_identity()?,
             autostart: autostart::status_snapshot()?,
             controller_update: launcher.clone(),
             controller_capabilities: ControllerCapabilities::new(launcher),
-        })?)
+        })
     }
 
     fn read_agent_identity(&self) -> HostControlResult<NativeAgentIdentity> {
@@ -4015,6 +4066,7 @@ mod tests {
             "initialize-identity",
         )
         .unwrap();
+        let parsed = serde_json::to_value(parsed).unwrap();
         assert_eq!(parsed, installation);
         assert!(parsed.get("account_key").is_none());
 
@@ -4033,6 +4085,7 @@ mod tests {
             "initialize-account-id",
         )
         .unwrap();
+        let parsed = serde_json::to_value(parsed).unwrap();
         assert_eq!(parsed, account);
         assert!(parsed.get("finance").is_none());
     }
@@ -4058,6 +4111,7 @@ mod tests {
             None,
         )
         .unwrap();
+        let decoded = serde_json::to_value(decoded).unwrap();
         assert_eq!(decoded, backup);
         assert!(decoded.get("reconcile_required").is_none());
 
@@ -4078,6 +4132,7 @@ mod tests {
             Some("restore-operation"),
         )
         .unwrap();
+        let decoded = serde_json::to_value(decoded).unwrap();
         assert_eq!(decoded, restored);
         assert!(decoded.get("snapshot_id").is_none());
     }

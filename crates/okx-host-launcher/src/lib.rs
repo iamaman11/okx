@@ -562,7 +562,13 @@ pub fn pending_activation() -> LauncherResult<Option<ActivationRecord>> {
     load_pending()
 }
 
-pub fn arm_fail_next_activation() -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct ActivationFailureArmReceipt {
+    armed: bool,
+    candidate_sha256: String,
+}
+
+pub fn arm_fail_next_activation() -> LauncherResult<ActivationFailureArmReceipt> {
     if load_pending()?.is_some() {
         return Err(LauncherError::ActivationConflict);
     }
@@ -573,10 +579,10 @@ pub fn arm_fail_next_activation() -> LauncherResult<Value> {
         candidate_sha256: staged.candidate.controller_sha256,
     };
     save_json(Path::new(FAIL_NEXT_PATH), &marker)?;
-    Ok(json!({
-        "armed": true,
-        "candidate_sha256": marker.candidate_sha256
-    }))
+    Ok(ActivationFailureArmReceipt {
+        armed: true,
+        candidate_sha256: marker.candidate_sha256,
+    })
 }
 
 pub fn consume_fail_next_activation(request_id: &str) -> LauncherResult<bool> {
@@ -596,7 +602,13 @@ pub fn consume_fail_next_activation(request_id: &str) -> LauncherResult<bool> {
     Ok(true)
 }
 
-pub fn abort_update() -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct AbortUpdateReceipt {
+    aborted: bool,
+    disposition: &'static str,
+}
+
+pub fn abort_update() -> LauncherResult<AbortUpdateReceipt> {
     if let Some(pending) = load_pending()? {
         if pending.terminal_ack {
             return Err(LauncherError::ActivationConflict);
@@ -612,10 +624,10 @@ pub fn abort_update() -> LauncherResult<Value> {
     if Path::new(FAIL_NEXT_PATH).exists() {
         fs::remove_file(FAIL_NEXT_PATH)?;
     }
-    Ok(json!({
-        "aborted": true,
-        "disposition": "STAGED_OR_UNACKED_ACTIVATION_CLEARED"
-    }))
+    Ok(AbortUpdateReceipt {
+        aborted: true,
+        disposition: "STAGED_OR_UNACKED_ACTIVATION_CLEARED",
+    })
 }
 
 /// A read-only slot observation. Missing and invalid files are distinct
@@ -632,10 +644,7 @@ enum StatusObservation<T> {
 }
 
 impl<T> StatusObservation<T> {
-    fn observe(
-        result: LauncherResult<Option<T>>,
-        present: impl FnOnce(T) -> Self,
-    ) -> Self {
+    fn observe(result: LauncherResult<Option<T>>, present: impl FnOnce(T) -> Self) -> Self {
         match result {
             Ok(Some(value)) => present(value),
             Ok(None) => Self::None,
@@ -700,10 +709,8 @@ fn matching_image_hashes(launcher: Option<&str>, entrypoint: Option<&str>) -> bo
 pub fn status_snapshot() -> LauncherStatus {
     let launcher_sha256 = sha256_file(Path::new(LAUNCHER_PATH)).ok();
     let entrypoint_sha256 = sha256_file(Path::new(ENTRYPOINT_PATH)).ok();
-    let entrypoint_is_launcher = matching_image_hashes(
-        launcher_sha256.as_deref(),
-        entrypoint_sha256.as_deref(),
-    );
+    let entrypoint_is_launcher =
+        matching_image_hashes(launcher_sha256.as_deref(), entrypoint_sha256.as_deref());
     LauncherStatus {
         schema: "okx.host-launcher.status/v1",
         launcher_present: Path::new(LAUNCHER_PATH).is_file(),
@@ -743,17 +750,18 @@ mod status_observation_tests {
 
     #[test]
     fn status_slots_preserve_exact_wire_and_distinguish_invalid_from_absent() {
-        let missing = StatusObservation::<u64>::observe(Ok(None), |value| {
-            StatusObservation::Ready { value }
-        });
-        let invalid = StatusObservation::<u64>::observe(
-            Err(LauncherError::InvalidState),
-            |value| StatusObservation::Ready { value },
+        let missing =
+            StatusObservation::<u64>::observe(Ok(None), |value| StatusObservation::Ready { value });
+        let invalid =
+            StatusObservation::<u64>::observe(Err(LauncherError::InvalidState), |value| {
+                StatusObservation::Ready { value }
+            });
+        let ready =
+            StatusObservation::observe(Ok(Some(7_u64)), |value| StatusObservation::Ready { value });
+        assert_eq!(
+            serde_json::to_value(missing).unwrap(),
+            json!({"state":"NONE"})
         );
-        let ready = StatusObservation::observe(Ok(Some(7_u64)), |value| {
-            StatusObservation::Ready { value }
-        });
-        assert_eq!(serde_json::to_value(missing).unwrap(), json!({"state":"NONE"}));
         assert_eq!(
             serde_json::to_value(invalid).unwrap(),
             json!({"state":"INVALID","error":LauncherError::InvalidState.to_string()})

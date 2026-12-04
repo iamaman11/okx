@@ -69,7 +69,7 @@ pub async fn recover_terminal_ack(github: &GitHubClient) -> HostControlResult<bo
     Ok(false)
 }
 
-pub fn abort() -> HostControlResult<Value> {
+pub fn abort() -> HostControlResult<okx_host_launcher::AbortUpdateReceipt> {
     Ok(okx_host_launcher::abort_update()?)
 }
 
