@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     HostControlError, HostControlResult,
     artifact::{prune_obsolete_research_images, resolve_verified_installed_research},
-    background_process::hidden_command, desired::atomic_replace, job::AgentJob,
+    background_process::hidden_command,
+    desired::atomic_replace,
+    job::AgentJob,
 };
 use catalog::{CatalogBinding, CatalogOnDisk};
 

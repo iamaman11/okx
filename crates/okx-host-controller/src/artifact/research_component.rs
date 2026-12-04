@@ -805,9 +805,7 @@ pub(crate) enum ResearchImageCleanup {
     },
 }
 
-fn observe_image_cleanup(
-    result: HostControlResult<ResearchImageCleanup>,
-) -> ResearchImageCleanup {
+fn observe_image_cleanup(result: HostControlResult<ResearchImageCleanup>) -> ResearchImageCleanup {
     result.unwrap_or_else(|error| ResearchImageCleanup::Blocked {
         reason_code: error.code(),
     })
@@ -1307,15 +1305,15 @@ mod tests {
             }),
         };
         let jobs = RESEARCH_READY_GATES
-        .into_iter()
-        .map(|name| WorkflowJob {
-            run_id: run.id,
-            name: name.into(),
-            status: "completed".into(),
-            conclusion: Some("success".into()),
-            head_sha: run.head_sha.clone(),
-        })
-        .collect();
+            .into_iter()
+            .map(|name| WorkflowJob {
+                run_id: run.id,
+                name: name.into(),
+                status: "completed".into(),
+                conclusion: Some("success".into()),
+                head_sha: run.head_sha.clone(),
+            })
+            .collect();
         (run, artifact, jobs)
     }
 
@@ -1624,12 +1622,9 @@ mod tests {
         let mut supervisor = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         let staged = prepare_research_transition(&runtime, &first, &worker).unwrap();
         supervisor
-            .transition_image(
-                None,
-                0,
-                &first.worker_sha256,
-                || commit_research_transition(&runtime, &staged),
-            )
+            .transition_image(None, 0, &first.worker_sha256, || {
+                commit_research_transition(&runtime, &staged)
+            })
             .unwrap();
         let next_bytes = b"standalone research update";
         let mut next = fixture_record(next_bytes, 'c');
@@ -1785,12 +1780,9 @@ mod tests {
         let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         assert_eq!(
             owner
-                .transition_image(
-                    prepared.previous_sha(),
-                    1,
-                    &new.worker_sha256,
-                    || commit_research_transition(&runtime, &prepared),
-                )
+                .transition_image(prepared.previous_sha(), 1, &new.worker_sha256, || {
+                    commit_research_transition(&runtime, &prepared)
+                },)
                 .unwrap_err()
                 .code(),
             "RESEARCH_IDENTITY_MISMATCH"
@@ -1800,12 +1792,9 @@ mod tests {
             Some(old)
         );
         let status = owner
-            .transition_image(
-                prepared.previous_sha(),
-                0,
-                &new.worker_sha256,
-                || commit_research_transition(&runtime, &prepared),
-            )
+            .transition_image(prepared.previous_sha(), 0, &new.worker_sha256, || {
+                commit_research_transition(&runtime, &prepared)
+            })
             .unwrap();
         assert_eq!(
             status.phase,
@@ -1839,17 +1828,12 @@ mod tests {
         let prepared = prepare_research_transition(&runtime, &new, b"candidate version").unwrap();
         let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         let error = owner
-            .transition_image(
-                prepared.previous_sha(),
-                0,
-                &new.worker_sha256,
-                || {
-                    commit_research_transition(&runtime, &prepared)?;
-                    Err(HostControlError::ArtifactVerification(
-                        "injected activation failure",
-                    ))
-                },
-            )
+            .transition_image(prepared.previous_sha(), 0, &new.worker_sha256, || {
+                commit_research_transition(&runtime, &prepared)?;
+                Err(HostControlError::ArtifactVerification(
+                    "injected activation failure",
+                ))
+            })
             .unwrap_err();
         assert_eq!(error.code(), "ARTIFACT_VERIFICATION_FAILED");
         assert_eq!(
@@ -1916,7 +1900,10 @@ mod tests {
             current.worker_sha256
         );
         assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"engine");
-        assert_eq!(fs::read(root.join("analytics/sentinel")).unwrap(), b"catalog");
+        assert_eq!(
+            fs::read(root.join("analytics/sentinel")).unwrap(),
+            b"catalog"
+        );
         assert!(matches!(
             prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
             ResearchImageCleanup::Completed {
@@ -1945,7 +1932,9 @@ mod tests {
         let staged = prepare_research_transition(&root, &candidate, b"candidate").unwrap();
         stage_research(&root, &newer, b"newer").unwrap();
         assert_eq!(
-            commit_research_transition(&root, &staged).unwrap_err().code(),
+            commit_research_transition(&root, &staged)
+                .unwrap_err()
+                .code(),
             "RESEARCH_IDENTITY_MISMATCH"
         );
         assert_eq!(
