@@ -2,7 +2,10 @@
 use crate::accounts::AccountRuntimeRegistry;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
-use okx_ipc_contracts::trading::{PortfolioAction, PortfolioRequest};
+use okx_ipc_contracts::{
+    risk_authority::RiskBudgetSnapshot,
+    trading::{PortfolioAction, PortfolioRequest},
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,7 +234,7 @@ enum SummaryDiagnostic {
 struct HistoryPage<'a> {
     rows: Vec<HistoryRow>,
     next_cursor: Option<String>,
-    central_budget: Option<&'a Value>,
+    central_budget: Option<&'a RiskBudgetSnapshot>,
     central_budget_error: Option<&'a String>,
     as_of_ms: i64,
 }
@@ -241,7 +244,7 @@ struct SummaryPage<'a> {
     rows: Vec<SummaryRow>,
     next_cursor: Option<String>,
     pagination_complete: bool,
-    central_budget: Option<&'a Value>,
+    central_budget: Option<&'a RiskBudgetSnapshot>,
     central_budget_error: Option<&'a String>,
     account_count: usize,
     quality: &'static str,

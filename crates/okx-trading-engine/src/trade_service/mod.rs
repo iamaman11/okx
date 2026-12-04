@@ -487,7 +487,7 @@ struct PreflightReadback<'a> {
     identity_verified: bool,
     financial_risk: &'a okx_trade_execution::FinancialRisk,
     stops: usize,
-    central_budget: Option<Value>,
+    central_budget: Option<RiskBudgetSnapshot>,
     side_effects: &'static str,
     quality: &'static str,
 }
@@ -714,7 +714,7 @@ impl TradeService {
             },
         }
     }
-    pub async fn risk_summary(&self) -> Result<Value, String> {
+    pub async fn risk_summary(&self) -> Result<RiskBudgetSnapshot, String> {
         let snapshot = self
             .governance
             .read()
@@ -735,7 +735,7 @@ impl TradeService {
                 .reason
                 .unwrap_or("CENTRAL_BUDGET_UNAVAILABLE".into()));
         }
-        serde_json::to_value(response.budget.ok_or("CENTRAL_BUDGET_MISSING")?).map_err(err)
+        response.budget.ok_or_else(|| "CENTRAL_BUDGET_MISSING".into())
     }
     async fn resources(&self, account: &str) -> Result<Arc<AccountResources>, String> {
         self.accounts

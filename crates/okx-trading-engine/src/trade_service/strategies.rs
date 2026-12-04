@@ -291,7 +291,7 @@ impl TradeService {
             request,
             StrategyRequest::List {} | StrategyRequest::Status { .. }
         ) {
-            let result = match request {
+            return match request {
                 StrategyRequest::Status { instance_id } => {
                     let instance_id = instance_id.clone();
                     let status = r
@@ -300,25 +300,22 @@ impl TradeService {
                         .strategy_status(deadline(), instance_id.clone(), now())
                         .await
                         .map_err(err)?;
-                    serde_json::to_value(StrategyStatusResponse {
+                    completed_checked(StrategyStatusResponse {
                         owner: status,
                         runtime_observation: self
                             .strategy_runtime_observation(&account_key, &instance_id)
                             .await,
                     })
-                    .map_err(err)?
                 }
-                _ => serde_json::to_value(StrategyListResponse {
+                _ => completed_checked(StrategyListResponse {
                     instances: r
                         .execution
                         .store
                         .strategy_instances(deadline())
                         .await
                         .map_err(err)?,
-                })
-                .map_err(err)?,
+                }),
             };
-            return Ok(completed(result));
         }
 
         let _capacity = r
@@ -376,7 +373,7 @@ impl TradeService {
                 )
                 .await
                 .map_err(err)?;
-            return Ok(completed(serde_json::to_value(result).map_err(err)?));
+            return completed_checked(result);
         }
         let body = request.clone();
         let result = async {
@@ -704,7 +701,7 @@ impl TradeService {
             activation_receipt,
             configuration_restore_receipt,
         };
-        Ok(completed(serde_json::to_value(reply).map_err(err)?))
+        completed_checked(reply)
     }
     pub async fn run(&self, shutdown: tokio::sync::watch::Receiver<bool>) {
         tokio::join!(
