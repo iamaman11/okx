@@ -2692,9 +2692,9 @@ fn finance_release_parity(
     running_controller_sha256: Option<&str>,
 ) -> FinanceReleaseParity {
     let mut blockers = Vec::new();
-    let agent_tree = agent.identity.as_ref().map(|identity| identity.source_tree.as_str());
-    let controller_tree = launcher.identity.as_ref().map(|identity| identity.source_tree.as_str());
-    let expected_controller_sha256 = launcher.identity.as_ref().map(|identity| identity.image_sha256.as_str());
+    let agent_tree = agent.identity.as_ref().map(|identity| identity.source_tree());
+    let controller_tree = launcher.identity.as_ref().map(|identity| identity.source_tree());
+    let expected_controller_sha256 = launcher.identity.as_ref().map(|identity| identity.image_sha256());
 
     if agent.identity.is_none() {
         blockers.push(FinanceParityBlocker::AgentBinaryOrProvenanceUnverified);
@@ -3165,10 +3165,12 @@ mod tests {
 
         // Different independently verified trees cannot authorize native
         // finance operations that require an exact ReleaseSet.
-        let mut independent = EngineEvidence {
-            identity: engine.identity.clone(),
+        let independent = EngineEvidence {
+            identity: crate::provenance::OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID, 3, 4, &"d".repeat(40),
+                &"e".repeat(40), &"c".repeat(64),
+            ),
         };
-        independent.identity.as_mut().unwrap().source_tree = "e".repeat(40);
         let distinct = finance_release_parity(&independent, &proof, Some(&controller_hash));
         assert!(!distinct.matched());
         assert_eq!(

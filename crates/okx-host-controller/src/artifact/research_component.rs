@@ -1902,7 +1902,7 @@ mod tests {
         assert!(!old_dir.exists());
         assert!(!root.join("rollback-research.json").exists());
         assert_eq!(
-            resolve_verified_installed_research(&root).unwrap().identity.image_sha256,
+            resolve_verified_installed_research(&root).unwrap().identity.image_sha256(),
             current.worker_sha256
         );
         assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"engine");

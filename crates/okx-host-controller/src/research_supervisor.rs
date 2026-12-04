@@ -456,8 +456,8 @@ impl ResearchSupervisor {
             .clone()
             .ok_or(HostControlError::ResearchStateCorrupt)?;
         let image = resolve_verified_installed_research(&self.runtime_root)?;
-        if image.identity.image_sha256 != expected
-            || okx_host_launcher::sha256_file(&image.binary)? != image.identity.image_sha256
+        if image.identity.image_sha256() != expected
+            || okx_host_launcher::sha256_file(&image.binary)? != image.identity.image_sha256()
         {
             return Err(HostControlError::ResearchIdentityMismatch);
         }
@@ -536,7 +536,7 @@ impl ResearchSupervisor {
         self.persist_generation_and_release_gate(next, &mut child, &job)?;
         self.child = Some(child);
         self.job = Some(job);
-        self.active_sha256 = Some(image.identity.image_sha256);
+        self.active_sha256 = Some(image.identity.image_sha256().to_owned());
         self.started_at = Some(Instant::now());
         self.last_error = None;
         self.retry_at = None;
@@ -555,7 +555,7 @@ impl ResearchSupervisor {
             return Err(HostControlError::ResearchStateCorrupt);
         }
         let image = resolve_verified_installed_research(&self.runtime_root)?;
-        if image.identity.image_sha256 != expected_installed_worker_sha256 {
+        if image.identity.image_sha256() != expected_installed_worker_sha256 {
             return Err(HostControlError::ResearchIdentityMismatch);
         }
         let catalog =
@@ -580,7 +580,7 @@ impl ResearchSupervisor {
         };
         let mut next = self.desired.clone();
         next.desired_running = true;
-        next.expected_worker_sha256 = Some(image.identity.image_sha256);
+        next.expected_worker_sha256 = Some(image.identity.image_sha256().to_owned());
         next.host_scope = Some(scope);
         next.catalog = Some(catalog);
         self.persist(next)?;
@@ -728,7 +728,7 @@ impl ResearchSupervisor {
             Err(_) => (None, Some("RESEARCH_IMAGE_INVALID".to_owned())),
         };
         let mismatched = self.desired.desired_running
-            && installed.as_ref().map(|image| image.identity.image_sha256.as_str())
+            && installed.as_ref().map(|image| image.identity.image_sha256())
                 != self.desired.expected_worker_sha256.as_deref();
         let phase = if self.state_error.is_some()
             || (self.job.is_some() && !running)
@@ -753,7 +753,7 @@ impl ResearchSupervisor {
             active_worker_sha256: self.active_sha256.clone(),
             installed_worker_sha256: installed
                 .as_ref()
-                .map(|image| image.identity.image_sha256.clone()),
+                .map(|image| image.identity.image_sha256().to_owned()),
             phase,
             catalog_mode: match self.desired.catalog {
                 Some(CatalogBinding::ExistingScoped { .. }) => ResearchCatalogMode::ExistingScoped,

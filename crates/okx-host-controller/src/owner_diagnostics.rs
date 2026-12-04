@@ -44,6 +44,41 @@ enum NextAction {
     InspectEdgeRuntime,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum OwnerReason {
+    ControlImageObserved,
+    ControlImageUnverified,
+    EngineProcessObservedInstalledImageVerified,
+    EngineImageUnverified,
+    EngineProcessNotObserved,
+    EngineStoppedAsRequested,
+    ResearchProcessAndImageObservedEdgeUnverified,
+    ResearchImageInvalid,
+    ResearchStoppedAsRequested,
+    ResearchStatusUnverified,
+    EdgeSessionNotEvaluatedByControl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum UnprovenStage {
+    ControlImage,
+    EngineImage,
+    EngineProcess,
+    ResearchProcessOrImage,
+    EdgeAuthenticatedSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ImageBasis {
+    CurrentControllerExecutable,
+    InstalledEngineExecutable,
+    VerifiedInstalledResearchImage,
+    None,
+}
+
 #[derive(Serialize)]
 struct OwnerObservation {
     owner: Owner,
@@ -52,10 +87,10 @@ struct OwnerObservation {
     state: Evidence,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     release: Option<OwnerReleaseIdentity>,
-    image_basis: &'static str,
+    image_basis: ImageBasis,
     #[serde(skip_serializing_if = "Option::is_none")]
     process_generation: Option<u64>,
-    reason_code: &'static str,
+    reason_code: OwnerReason,
     next_action: NextAction,
 }
 
@@ -67,7 +102,7 @@ pub(crate) struct RuntimeObservation {
     quality: &'static str,
     as_of_ms: i64,
     first_unproven_owner: Owner,
-    first_unproven_stage: &'static str,
+    first_unproven_stage: UnprovenStage,
     next_action: NextAction,
     owners: [OwnerObservation; 4],
 }
@@ -113,7 +148,7 @@ impl LauncherEvidence {
         (self.active_state == LauncherSlotState::Ready
             && self.entrypoint_is_launcher
             && self.pending_state == LauncherSlotState::None
-            && running_sha256 == Some(identity.image_sha256.as_str()))
+            && running_sha256 == Some(identity.image_sha256()))
         .then_some(identity)
     }
 }
@@ -153,12 +188,12 @@ pub(crate) fn summarize_snapshot(
             Evidence::Unverified
         },
         release: control_identity.cloned(),
-        image_basis: "current_controller_executable",
+        image_basis: ImageBasis::CurrentControllerExecutable,
         process_generation: None,
         reason_code: if control_verified {
-            "CONTROL_IMAGE_OBSERVED"
+            OwnerReason::ControlImageObserved
         } else {
-            "CONTROL_IMAGE_UNVERIFIED"
+            OwnerReason::ControlImageUnverified
         },
         next_action: if control_verified {
             NextAction::None
@@ -182,16 +217,16 @@ pub(crate) fn summarize_snapshot(
             Evidence::NotObserved
         },
         release: installed_agent.identity.clone(),
-        image_basis: "installed_engine_executable",
+        image_basis: ImageBasis::InstalledEngineExecutable,
         process_generation: None,
         reason_code: if engine_running && engine_proved {
-            "ENGINE_PROCESS_OBSERVED_INSTALLED_IMAGE_VERIFIED"
+            OwnerReason::EngineProcessObservedInstalledImageVerified
         } else if !engine_proved {
-            "ENGINE_IMAGE_UNVERIFIED"
+            OwnerReason::EngineImageUnverified
         } else if engine_desired_running {
-            "ENGINE_PROCESS_NOT_OBSERVED"
+            OwnerReason::EngineProcessNotObserved
         } else {
-            "ENGINE_STOPPED_AS_REQUESTED"
+            OwnerReason::EngineStoppedAsRequested
         },
         next_action: if !engine_proved {
             NextAction::InspectEngineProvenance
@@ -204,7 +239,7 @@ pub(crate) fn summarize_snapshot(
 
     let research_release = research_identity.filter(|identity| {
         research.is_some_and(|status| {
-            status.installed_worker_sha256.as_deref() == Some(identity.image_sha256.as_str())
+            status.installed_worker_sha256.as_deref() == Some(identity.image_sha256())
         })
     });
     let research_proved = research_release.is_some() && research.is_some_and(|r| {
@@ -233,16 +268,16 @@ pub(crate) fn summarize_snapshot(
             Evidence::Unverified
         },
         release: research_release.cloned(),
-        image_basis: "verified_installed_research_image",
+        image_basis: ImageBasis::VerifiedInstalledResearchImage,
         process_generation: research.map(|r| r.process_generation),
         reason_code: if research_proved {
-            "RESEARCH_PROCESS_AND_IMAGE_OBSERVED_EDGE_UNVERIFIED"
+            OwnerReason::ResearchProcessAndImageObservedEdgeUnverified
         } else if research_invalid {
-            "RESEARCH_IMAGE_INVALID"
+            OwnerReason::ResearchImageInvalid
         } else if research_expected_stopped {
-            "RESEARCH_STOPPED_AS_REQUESTED"
+            OwnerReason::ResearchStoppedAsRequested
         } else {
-            "RESEARCH_STATUS_UNVERIFIED"
+            OwnerReason::ResearchStatusUnverified
         },
         next_action: if research_proved || research_expected_stopped {
             NextAction::None
@@ -257,9 +292,9 @@ pub(crate) fn summarize_snapshot(
         contract_schema: "okx.direct-transport.status/v1",
         state: Evidence::NotEvaluated,
         release: None,
-        image_basis: "none",
+        image_basis: ImageBasis::None,
         process_generation: None,
-        reason_code: "EDGE_SESSION_NOT_EVALUATED_BY_CONTROL",
+        reason_code: OwnerReason::EdgeSessionNotEvaluatedByControl,
         next_action: NextAction::InspectEdgeRuntime,
     };
 
@@ -268,31 +303,31 @@ pub(crate) fn summarize_snapshot(
     let (first_owner, first_stage, next) = if !control_verified {
         (
             Owner::Control,
-            "CONTROL_IMAGE",
+            UnprovenStage::ControlImage,
             NextAction::InspectControllerUpdate,
         )
     } else if !engine_proved {
         (
             Owner::Engine,
-            "ENGINE_IMAGE",
+            UnprovenStage::EngineImage,
             NextAction::InspectEngineProvenance,
         )
     } else if engine_desired_running && !engine_running {
         (
             Owner::Engine,
-            "ENGINE_PROCESS",
+            UnprovenStage::EngineProcess,
             NextAction::InspectEngineLifecycle,
         )
     } else if !research_proved && !research_expected_stopped {
         (
             Owner::Research,
-            "RESEARCH_PROCESS_OR_IMAGE",
+            UnprovenStage::ResearchProcessOrImage,
             NextAction::InspectResearchStatus,
         )
     } else {
         (
             Owner::Edge,
-            "EDGE_AUTHENTICATED_SESSION",
+            UnprovenStage::EdgeAuthenticatedSession,
             NextAction::InspectEdgeRuntime,
         )
     };
@@ -406,6 +441,25 @@ mod tests {
         assert_eq!(result["owners"][3]["state"], "NOT_EVALUATED");
         assert!(result["owners"][3].get("image_sha256").is_none());
         assert!(result.to_string().len() < 4096);
+    }
+
+    #[test]
+    fn research_status_cannot_certify_unbound_release_identity() {
+        let status = research();
+        for identity in [None, fixture_identity('e', 'f')] {
+            let result = serde_json::to_value(summarize_snapshot(
+                &launcher(),
+                Some(&"a".repeat(64)),
+                &agent(),
+                true,
+                true,
+                Some(&status),
+                identity.as_ref(),
+            )).unwrap();
+            assert_eq!(result["owners"][2]["state"], "UNVERIFIED");
+            assert!(result["owners"][2].get("image_sha256").is_none());
+            assert_eq!(result["first_unproven_stage"], "RESEARCH_PROCESS_OR_IMAGE");
+        }
     }
 
     #[test]

@@ -16,15 +16,23 @@ pub const INSTALLED_AGENT_PROVENANCE_SCHEMA_V1: &str = "okx.host-control.install
 /// Common native provenance, not a shared release number or readiness claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct OwnerReleaseIdentity {
-    pub repository_id: u64,
-    pub run_id: u64,
-    pub artifact_id: u64,
-    pub source_head_sha: String,
-    pub source_tree: String,
-    pub image_sha256: String,
+    repository_id: u64,
+    run_id: u64,
+    artifact_id: u64,
+    source_head_sha: String,
+    source_tree: String,
+    image_sha256: String,
 }
 
 impl OwnerReleaseIdentity {
+    pub(crate) fn image_sha256(&self) -> &str {
+        &self.image_sha256
+    }
+
+    pub(crate) fn source_tree(&self) -> &str {
+        &self.source_tree
+    }
+
     pub(crate) fn checked(
         repository_id: u64,
         run_id: u64,
@@ -370,6 +378,28 @@ pub(crate) fn atomic_replace(source: &Path, destination: &Path) -> HostControlRe
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn owner_release_identity_requires_complete_canonical_provenance() {
+        let head = "a".repeat(40);
+        let tree = "b".repeat(40);
+        let sha = "c".repeat(64);
+        for (repo, run, artifact, h, t, image) in [
+            (0, 1, 2, head.as_str(), tree.as_str(), sha.as_str()),
+            (okx_github::REPOSITORY_ID, 0, 2, &head, &tree, &sha),
+            (okx_github::REPOSITORY_ID, 1, 0, &head, &tree, &sha),
+            (okx_github::REPOSITORY_ID, 1, 2, "", &tree, &sha),
+            (okx_github::REPOSITORY_ID, 1, 2, &head, "invalid", &sha),
+            (okx_github::REPOSITORY_ID, 1, 2, &head, &tree, "SECRET"),
+        ] {
+            assert!(super::OwnerReleaseIdentity::checked(repo, run, artifact, h, t, image).is_none());
+        }
+        let identity = super::OwnerReleaseIdentity::checked(
+            okx_github::REPOSITORY_ID, 1, 2, &head, &tree, &sha,
+        ).unwrap();
+        assert_eq!(identity.image_sha256(), sha);
+        assert_eq!(identity.source_tree(), tree);
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -99,6 +99,23 @@ The obsolete rollback pointer is removed; unknown contents or unsafe links
 block cleanup with a diagnostic. Preserve the active image, Research catalog
 and all Engine files. Do not remove active images or catalog data by hand.
 
+### Independent installed-owner identity
+
+CONTROL's read-only owner diagnostics v2 projects the verified repository,
+run, artifact, source head/tree and image SHA-256 of each installed native
+owner. Research's identity comes from the same verified pointer read as its
+process status. Different source trees do not invalidate independently
+verified CONTROL, Engine or Research images. CONTROL does not certify Edge's
+deployed release or session; that requires an authenticated Edge observation.
+
+The separate `release_parity` field is the exact native **finance ReleaseSet**
+gate for operations such as initialization and restore. It can be BLOCKED
+while the independently verified owners are running. Never use that field
+as a general readiness check or relax it to authorize finance mutations.
+The Research handoff verifier requires current owner diagnostics and a
+matching authenticated Research result producer, not an Engine-owned
+Research handshake or equal CONTROL/Engine source trees.
+
 ## Migration from the legacy three-root installation
 
 Run PowerShell 7 from the reviewed source of this change:

@@ -1,115 +1,100 @@
-import json
+import copy
+import importlib.util
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
 import unittest
 from datetime import datetime, timezone
 
-
-CHECK = Path(__file__).with_name("check-research-handoff.py")
+SPEC = importlib.util.spec_from_file_location("handoff", Path(__file__).with_name("check-research-handoff.py"))
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
 WINDOW_START_MS = int(datetime(2026, 11, 24, 10, tzinfo=timezone.utc).timestamp() * 1_000)
 
 
 def control(operation, second, details):
-    return {
-        "schema": "okx.windows.control.result/v1",
-        "status": "PASS",
-        "failure": None,
-        "operation": operation,
-        "observed_at": f"2026-11-24T10:00:{second:02d}Z",
-        "details": details,
-    }
+    return {"schema": "okx.windows.control.result/v1", "status": "PASS", "failure": None,
+            "operation": {"type": operation}, "observed_at": f"2026-11-24T10:00:{second:02d}Z",
+            "details": details}
 
 
-def status(second, incarnation="ctl_" + "1" * 32):
-    return control({"type": "status"}, second, {
-        "agent_pid": 42,
-        "agent_owned_running": True,
-        "agent_incarnation": incarnation,
-        "release_parity": {"state": "MATCHED"},
+def identity(owner, sha, head, tree, run):
+    return {"owner": owner, "state": "OBSERVED", "repository_id": 1388071566,
+            "run_id": run, "artifact_id": run + 100, "source_head_sha": head * 40,
+            "source_tree": tree * 40, "image_sha256": sha * 64}
+
+
+def runtime(owner, generation, pid):
+    return {"schema": "okx.host-control.research-runtime/v1", "phase": "RUNNING_UNVERIFIED",
+            "desired_running": True, "active_worker_sha256": owner["image_sha256"],
+            "installed_worker_sha256": owner["image_sha256"], "process_generation": generation, "pid": pid}
+
+
+def status(second, research, generation, pid):
+    research = dict(research, process_generation=generation)
+    return control("status", second, {
+        "agent_pid": 42, "agent_owned_running": True, "agent_incarnation": "ctl_" + "1" * 32,
         "installed_agent": {"state": "VERIFIED", "binary_sha256": "c" * 64},
+        "release_parity": {"state": "BLOCKED", "blockers": ["CONTROLLER_AGENT_SOURCE_TREE_MISMATCH"]},
+        "owner_diagnostics": {"schema": "okx.host-control.owner-diagnostics/v2", "read_only": True,
+                              "owners": [identity("control", "a", "a", "b", 1),
+                                         identity("engine", "c", "c", "d", 2),
+                                         research, {"owner": "edge", "state": "NOT_EVALUATED"}]},
+        "research_runtime": runtime(research, generation, pid),
     })
 
 
-def research(sha, pid, handshake, observed=3_500):
-    return {"status": "completed", "data": {
-        "schema": "okx.research.deployment/v1",
-        "engine_pid": 42,
-        "observed_at_ms": WINDOW_START_MS + observed,
-        "read_only": True,
-        "research": {"active": sha, "installed": sha, "active_pid": pid,
-                     "handshake_verified_at_ms": WINDOW_START_MS + handshake, "draining": False,
-                     "installed_check_error": None},
-    }}
+def result(research, token, observed):
+    return {"status": "completed", "quality": "FRESH", "as_of_ms": WINDOW_START_MS + observed,
+            "data": {"metadata": {"job_id": token * 64, "artifact": "sha256:" + token * 64,
+                       "producer": {"binary_sha256": research["image_sha256"],
+                                    "source_head": research["source_head_sha"],
+                                    "source_tree": research["source_tree"]}}}}
 
 
 class ResearchHandoff(unittest.TestCase):
-    def check(self, *values):
-        with tempfile.TemporaryDirectory() as scratch:
-            paths = [Path(scratch) / f"receipt-{index}.json" for index in range(len(values))]
-            for path, value in zip(paths, values):
-                path.write_text(json.dumps(value), encoding="utf-8")
-            return subprocess.run([sys.executable, CHECK, *paths], capture_output=True, text=True)
+    def setUp(self):
+        old = identity("research", "e", "e", "a", 3)
+        new = identity("research", "f", "f", "c", 4)
+        origin = dict(new, worker_sha256=new["image_sha256"])
+        self.values = [status(1, old, 7, 100), result(old, "1", 1500),
+                       control("deploy_research", 2, {"installed": True,
+                               "agent_lifecycle_changed": False, "provenance": origin,
+                               "research_process": runtime(new, 8, 101)}),
+                       status(3, new, 8, 101), result(new, "2", 3500)]
 
-    def test_forward_update_and_reject_obsolete_rollback(self):
-        old, new = "a" * 64, "b" * 64
-        deploy = control({"type": "deploy_research"}, 2, {
-            "installed": True, "agent_lifecycle_changed": False,
-            "provenance": {"worker_sha256": new}, "timing_ms": {"control_total": 200}})
-        first = research(old, 100, 1_000, observed=1_500)
-        updated = research(new, 101, 2_000)
-        result = self.check(status(1), first, deploy, status(3), updated)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["research_after_sha256"], new)
-        rollback = control({"type": "rollback_research",
-                            "expected_current_worker_sha256": new,
-                            "expected_rollback_worker_sha256": old}, 4, {
-            "rolled_back": True, "agent_lifecycle_changed": False,
-            "provenance": {"worker_sha256": old}})
-        result = self.check(status(3), updated, rollback, status(5),
-                            research(old, 102, 4_000, observed=5_500))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("successful CONTROL receipt for deploy_research", result.stderr)
+    def test_independent_release_trees_prove_forward_update(self):
+        proof = MODULE.verify(*self.values)
+        self.assertEqual(proof["research_after_sha256"], "f" * 64)
+        self.assertEqual(proof["schema"], "okx.research.handoff-check/v2")
 
-    def test_ack_without_activation_and_reused_engine_pid_are_rejected(self):
-        old, new = "a" * 64, "b" * 64
-        deploy = control({"type": "deploy_research"}, 2, {
-            "installed": True, "agent_lifecycle_changed": False,
-            "provenance": {"worker_sha256": new}})
-        first = research(old, 100, 1_000, observed=1_500)
-        stale = self.check(status(1), first, deploy, status(3), research(old, 100, 1_000))
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn("new handshake", stale.stderr)
-        restarted = self.check(status(1), first, deploy, status(3, "ctl_" + "2" * 32),
-                               research(new, 101, 2_000))
-        self.assertNotEqual(restarted.returncode, 0)
-        self.assertIn("Engine continuity", restarted.stderr)
-        older = self.check(status(1), research(old, 100, 100, observed=1_500), deploy, status(3),
-                           research(new, 101, 200))
-        self.assertNotEqual(older.returncode, 0)
-        self.assertIn("new handshake", older.stderr)
+    def test_obsolete_rollback_is_rejected(self):
+        values = copy.deepcopy(self.values)
+        values[2]["operation"]["type"] = "rollback_research"
+        with self.assertRaisesRegex(ValueError, "deploy_research"):
+            MODULE.verify(*values)
 
-    def test_stale_or_future_research_capture_cannot_certify_handoff(self):
-        old, new = "a" * 64, "b" * 64
-        deploy = control({"type": "deploy_research"}, 2, {
-            "installed": True, "agent_lifecycle_changed": False,
-            "provenance": {"worker_sha256": new}})
-        before = research(old, 100, 1_000, observed=1_500)
-        # The newer child appears before CONTROL's mutation. A stale cached
-        # readback must not be accepted as proof of this operation.
-        stale = self.check(status(1), before, deploy, status(3),
-                           research(new, 101, 1_800, observed=1_900))
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn("readbacks must bracket", stale.stderr)
-        future = self.check(status(1), before, deploy, status(3),
-                            research(new, 101, 4_000, observed=3_500))
-        self.assertNotEqual(future.returncode, 0)
-        self.assertIn("newer than its diagnostic", future.stderr)
-        late_before = self.check(status(1), research(old, 100, 1_000, observed=2_500),
-                                 deploy, status(3), research(new, 101, 2_700))
-        self.assertNotEqual(late_before.returncode, 0)
-        self.assertIn("readbacks must bracket", late_before.stderr)
+    def test_unverified_owner_or_wrong_producer_is_rejected(self):
+        for mutate in (
+            lambda v: v[3]["details"]["owner_diagnostics"]["owners"][0].update(state="UNVERIFIED"),
+            lambda v: v[4]["data"]["metadata"]["producer"].update(source_tree="0" * 40),
+            lambda v: v[4]["data"]["metadata"]["producer"].update(binary_sha256="0" * 64),
+        ):
+            values = copy.deepcopy(self.values)
+            mutate(values)
+            with self.assertRaises(ValueError):
+                MODULE.verify(*values)
+
+    def test_stale_readback_reused_generation_and_engine_restart_are_rejected(self):
+        for mutate in (
+            lambda v: v[4].update(as_of_ms=WINDOW_START_MS + 2500),
+            lambda v: v[3]["details"].update(agent_incarnation="ctl_" + "2" * 32),
+            lambda v: v[3]["details"]["research_runtime"].update(process_generation=7),
+            lambda v: v[4]["data"]["metadata"].update(job_id="1" * 64),
+            lambda v: v[2]["details"]["research_process"].update(pid=999),
+        ):
+            values = copy.deepcopy(self.values)
+            mutate(values)
+            with self.assertRaises(ValueError):
+                MODULE.verify(*values)
 
 
 if __name__ == "__main__":
