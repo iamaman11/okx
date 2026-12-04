@@ -201,12 +201,6 @@ pub(super) enum ExcludedBarBasis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum FundingRateBasis {
-    #[serde(rename = "realized_settlement_rate")]
-    RealizedSettlementRate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum ClosedBarAvailability {
     #[serde(rename = "after_close")]
     AfterClose,
@@ -515,7 +509,7 @@ pub(super) enum MarketGap {
 
 impl MarketGap {
     pub(super) fn source_failure(error: &str) -> Self {
-        let safe = job_diagnostics::safe_reason(error);
+        let safe = jobs::job_diagnostics::safe_reason(error);
         match Self::try_from(safe.to_owned()) {
             Ok(gap) if gap.field().is_none() => gap,
             _ => Self::UnclassifiedResearchError,
@@ -589,9 +583,13 @@ impl From<MarketGap> for String {
             MarketGap::OiSourceUnavailable => "OI_SOURCE_UNAVAILABLE".into(),
             MarketGap::OiRangeIncompleteOrGapped => "OI_RANGE_INCOMPLETE_OR_GAPPED".into(),
             MarketGap::OiPublicationTimeUnverified => "OI_PUBLICATION_TIME_UNVERIFIED".into(),
-            MarketGap::FundingPublicationTimeUnverified => "FUNDING_PUBLICATION_TIME_UNVERIFIED".into(),
+            MarketGap::FundingPublicationTimeUnverified => {
+                "FUNDING_PUBLICATION_TIME_UNVERIFIED".into()
+            }
             MarketGap::FundingSourceUnavailable => "FUNDING_SOURCE_UNAVAILABLE".into(),
-            MarketGap::SpreadCurrentSnapshotNotHistorical => "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL".into(),
+            MarketGap::SpreadCurrentSnapshotNotHistorical => {
+                "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL".into()
+            }
             MarketGap::FundingRealizedRateUnavailable => "FUNDING_REALIZED_RATE_UNAVAILABLE".into(),
             MarketGap::FundingRealizedRateInvalid => "FUNDING_REALIZED_RATE_INVALID".into(),
             MarketGap::FundingConflictingEventTimestamp => "FUNDING_CONFLICTING_EVENT_TIMESTAMP".into(),
