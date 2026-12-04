@@ -356,14 +356,7 @@ fn old_market_result_and_page_contracts_are_rejected() {
     manifest.as_object_mut().unwrap().remove("schema");
     let id = service.artifacts.publish_evidence(&manifest).unwrap().0;
     assert!(market::read_market_pages(&service.artifacts, &id).is_err());
-    let mut result = completed_market(
-        &id,
-        &[],
-        0,
-        &"f".repeat(64),
-        &fixture_request(),
-        None,
-    );
+    let mut result = completed_market(&id, &[], 0, &"f".repeat(64), &fixture_request(), None);
     result.as_object_mut().unwrap().remove("schema");
     assert!(serde_json::from_value::<market::MarketCompleted>(result).is_err());
     drop(service);
@@ -373,7 +366,11 @@ fn old_market_result_and_page_contracts_are_rejected() {
 #[test]
 fn obsolete_market_retirement_preserves_current_and_shared_evidence() {
     let (root, service) = super::artifact_job_fixtures::service();
-    let shared = service.artifacts.publish_evidence(&json!([1, 2, 3])).unwrap().0;
+    let shared = service
+        .artifacts
+        .publish_evidence(&json!([1, 2, 3]))
+        .unwrap()
+        .0;
     let page = service
         .artifacts
         .publish_evidence(&market_manifest(vec![shared.clone()], 3))
@@ -397,20 +394,32 @@ fn obsolete_market_retirement_preserves_current_and_shared_evidence() {
         .unwrap()
         .0;
     for (job, artifact) in [(&old_id, &old), (&current_id, &current)] {
-        service.jobs.enqueue(format!("market-{job}"), job.clone()).unwrap();
-        service.jobs.update(job, jobs::State::Completed, Some(artifact.clone()), None).unwrap();
+        service
+            .jobs
+            .enqueue(format!("market-{job}"), job.clone())
+            .unwrap();
+        service
+            .jobs
+            .update(job, jobs::State::Completed, Some(artifact.clone()), None)
+            .unwrap();
     }
     let retired = service.retire_obsolete_market().unwrap();
     assert_eq!(retired.collected_jobs, 1);
     assert_eq!(retired.removed_artifacts, 1);
     let old_job = service.jobs.get(&old_id).unwrap();
     assert!(old_job.artifact.is_none());
-    assert_eq!(old_job.error.as_deref(), Some("RESULT_OBSOLETE_MARKET_CONTRACT"));
+    assert_eq!(
+        old_job.error.as_deref(),
+        Some("RESULT_OBSOLETE_MARKET_CONTRACT")
+    );
     assert!(service.artifacts.read_evidence(&old).is_err());
     for id in [&current, &page, &shared] {
         assert!(service.artifacts.read_evidence(id).is_ok());
     }
-    assert_eq!(service.jobs.get(&current_id).unwrap().artifact, Some(current));
+    assert_eq!(
+        service.jobs.get(&current_id).unwrap().artifact,
+        Some(current)
+    );
     assert_eq!(service.retire_obsolete_market().unwrap().collected_jobs, 0);
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
@@ -432,8 +441,14 @@ fn obsolete_market_retirement_refuses_protected_results() {
         }))
         .unwrap()
         .0;
-    service.jobs.enqueue(format!("market-{job}"), job.clone()).unwrap();
-    service.jobs.update(&job, jobs::State::Completed, Some(old.clone()), None).unwrap();
+    service
+        .jobs
+        .enqueue(format!("market-{job}"), job.clone())
+        .unwrap();
+    service
+        .jobs
+        .update(&job, jobs::State::Completed, Some(old.clone()), None)
+        .unwrap();
     service.pin_job(&job, true).unwrap();
     assert_eq!(
         service.retire_obsolete_market().unwrap_err(),

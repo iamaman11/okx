@@ -216,13 +216,13 @@ fn t13_typed_composition_uses_a_distinct_job_namespace() {
     let oi_fields = vec!["pearson_correlation".to_owned()];
     assert_eq!(
         market_request_schema(&fields, false, false, false),
-        "market/733.typed-result-flat-v1"
+        "market/733.typed-result-flat-v3"
     );
     let composed = market_request_schema(&fields, true, false, false);
     let oi_composed = market_request_schema(&fields, true, true, false);
     let oi_correlated = market_request_schema(&oi_fields, true, true, false);
     let funding_composed = market_request_schema(&fields, true, false, true);
-    assert_eq!(composed, "market/733.typed-result-composition-v2");
+    assert_eq!(composed, "market/733.typed-result-composition-v4");
     assert_eq!(oi_composed, composed);
     assert_ne!(composed, "market/518.2.composition-quality-v1");
     assert_ne!(composed, "market/518.12.typed-source-ports-composition-v1");
@@ -232,14 +232,14 @@ fn t13_typed_composition_uses_a_distinct_job_namespace() {
         market_request_schema(&fields, false, false, false)
     );
     assert_eq!(oi_correlated, oi_composed);
-    assert_eq!(funding_composed, "market/733.typed-result-composition-v2");
+    assert_eq!(funding_composed, "market/733.typed-result-composition-v4");
     assert_eq!(
         funding_composed,
         market_request_schema(&fields, true, true, true)
     );
     assert_eq!(
         market_request_schema(&oi_fields, false, false, false),
-        "market/733.typed-result-correlation-v1"
+        "market/733.typed-result-correlation-v3"
     );
 }
 
@@ -256,11 +256,11 @@ fn t06_typed_market_job_namespaces_do_not_reuse_prior_results() {
     );
     assert_eq!(
         market_job_schema(&returns.fields),
-        "market/733.typed-result-flat-v1"
+        "market/733.typed-result-flat-v3"
     );
     assert_eq!(
         market_job_schema(&correlation.fields),
-        "market/733.typed-result-correlation-v1"
+        "market/733.typed-result-correlation-v3"
     );
     assert_ne!(
         market_job_schema(&combined.fields),

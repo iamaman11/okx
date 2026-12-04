@@ -239,6 +239,9 @@ impl AnalyticsService {
                 .get_async(job_id.into())
                 .await
                 .map_err(|_| "MARKET_CURSOR_NOT_FOUND")?;
+            if let Some(reason) = jobs::ResultRetirement::public_reason(job.error.as_deref()) {
+                return Err(reason.into());
+            }
             if job.state != jobs::State::Completed {
                 return Err("MARKET_CURSOR_NOT_READY".into());
             }

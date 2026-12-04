@@ -2282,9 +2282,9 @@ impl AnalyticsService {
         if let Some(reason) = jobs::ResultRetirement::public_reason(job.error.as_deref()) {
             return Err(reason.into());
         }
-        if job.expires_at_ms.is_some_and(|expiry| {
-                expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
-            })
+        if job
+            .expires_at_ms
+            .is_some_and(|expiry| expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64)
         {
             return Err("RESULT_EXPIRED".into());
         }
@@ -2348,9 +2348,9 @@ impl AnalyticsService {
         if let Some(reason) = jobs::ResultRetirement::public_reason(current.error.as_deref()) {
             return Err(reason.into());
         }
-        if current.expires_at_ms.is_some_and(|expiry| {
-                expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
-            })
+        if current
+            .expires_at_ms
+            .is_some_and(|expiry| expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64)
         {
             return Err("RESULT_EXPIRED".into());
         }

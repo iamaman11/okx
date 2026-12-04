@@ -867,7 +867,8 @@ impl AnalyticsService {
         // Keep shared evidence safe when a root is pinned or still referenced.
         let cutoff = now_ms.saturating_sub(7 * 86400000);
         let expired = self.jobs.retention_candidates(cutoff, limit)?;
-        let counts = self.collect_retention_candidates(&expired, dry_run, jobs::ResultRetirement::Age)?;
+        let counts =
+            self.collect_retention_candidates(&expired, dry_run, jobs::ResultRetirement::Age)?;
         Ok(RetentionCollectionReceipt::new(
             dry_run,
             limit,
@@ -892,9 +893,10 @@ impl AnalyticsService {
         let mut bytes_read = 0u64;
         for job in self.jobs.market_retention_candidates()? {
             let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
-            let address = ArtifactId::try_from(artifact)
-                .map_err(|_| "RESEARCH_RETENTION_INVALID_ID")?;
-            let bytes = self.artifacts
+            let address =
+                ArtifactId::try_from(artifact).map_err(|_| "RESEARCH_RETENTION_INVALID_ID")?;
+            let bytes = self
+                .artifacts
                 .read_evidence_bounded(&address, 8 * 1024 * 1024)
                 .map_err(|_| "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID")?;
             bytes_read = bytes_read
@@ -997,7 +999,8 @@ impl AnalyticsService {
             // a deleted immutable result.
             for job in expired {
                 let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
-                self.jobs.retire_terminal_artifact(&job.id, artifact, cause)?;
+                self.jobs
+                    .retire_terminal_artifact(&job.id, artifact, cause)?;
             }
             for id in &garbage {
                 self.artifacts
