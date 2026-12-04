@@ -326,7 +326,9 @@ mod tests {
         LauncherEvidence {
             active_state: LauncherSlotState::Ready,
             pending_state: LauncherSlotState::None,
-            controller_sha256: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            controller_sha256: Some(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            ),
             source_tree: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
             entrypoint_is_launcher: true,
         }
@@ -405,7 +407,8 @@ mod tests {
     #[test]
     fn first_missing_fact_is_stable_and_failed_owners_are_not_hidden() {
         let mut control = launcher();
-        control.controller_sha256 = Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        control.controller_sha256 =
+            Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         let result = observe(&control, &agent(), Some(&research()));
         assert_eq!(result["first_unproven_stage"], "CONTROL_IMAGE");
         assert_eq!(result["owners"][0]["state"], "UNVERIFIED");

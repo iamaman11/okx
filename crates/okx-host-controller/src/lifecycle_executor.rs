@@ -2251,14 +2251,15 @@ enum RuntimeMailboxIssue {
 #[derive(serde::Deserialize)]
 struct RuntimeEventInput {
     schema: String,
-    state: Option<String>,
+    state: String,
     root: Option<String>,
     mailbox_issue: Option<RuntimeMailboxIssue>,
 }
 
 #[derive(serde::Serialize)]
 struct RuntimeEvent {
-    state: Option<String>,
+    // Historical producer text, not a current owner readiness assertion.
+    state: String,
     root: Option<String>,
     mailbox_issue: Option<RuntimeMailboxIssue>,
 }
@@ -2292,7 +2293,7 @@ fn last_runtime_event(stdout: &str) -> RuntimeEventObservation {
     for line in stdout.lines().rev() {
         match serde_json::from_str::<RuntimeEventInput>(line) {
             Ok(value) if value.schema == SCHEMA => {
-                if value.state.as_deref().is_none_or(|state| state.trim().is_empty()) {
+                if value.state.trim().is_empty() {
                     return RuntimeEventObservation::without_event(RuntimeEventState::Invalid);
                 }
                 return RuntimeEventObservation {
@@ -3887,7 +3888,10 @@ mod tests {
         let (_, stdout_tail) = read_log_tail(&stdout).expect("tail");
         let (_, stderr_tail) = read_log_tail(&stderr).expect("tail");
         let observed = last_runtime_event(&stdout_tail);
-        assert!(matches!(observed.runtime_event_state, RuntimeEventState::Observed));
+        assert!(matches!(
+            observed.runtime_event_state,
+            RuntimeEventState::Observed
+        ));
         let event = serde_json::to_value(observed.last_runtime_event.expect("event")).unwrap();
         assert_eq!(event["state"], "DEGRADED_MAILBOX");
         assert_eq!(event["mailbox_issue"], 234);
@@ -3945,7 +3949,11 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         let stdout = root.join("okx-agent.stdout.log");
         let stderr = root.join("okx-agent.stderr.log");
-        fs::write(&stdout, "old runtime event\n").expect("stdout");
+        fs::write(
+            &stdout,
+            "{\"schema\":\"okx.agent.runtime/v1\",\"state\":\"READY\"}\n",
+        )
+        .expect("stdout");
         fs::write(
             &stderr,
             "Error: Reference(MissingRequiredField { instrument_id: \"OLD\", field: \"instId\" })\n",
@@ -3972,6 +3980,8 @@ mod tests {
         assert_eq!(fresh["log_evidence"]["complete_since_launch"], true);
         assert_eq!(fresh["startup_markers"]["reference_registry_ready"], true);
         assert!(fresh["fatal_error"].is_null());
+        assert_eq!(fresh["runtime_event_state"], "ABSENT");
+        assert!(fresh["last_runtime_event"].is_null());
         assert!(!fresh.to_string().contains("OLD"));
         // The previously accepted retained profile diagnostics are still visible
         // as historical, separately labelled evidence.
@@ -3979,6 +3989,8 @@ mod tests {
         let retained = serde_json::to_value(retained).unwrap();
         assert_eq!(retained["fatal_error"]["missing_field"], "instId");
         assert_eq!(retained["log_evidence"]["current_process_scoped"], false);
+        assert_eq!(retained["runtime_event_state"], "OBSERVED");
+        assert_eq!(retained["last_runtime_event"]["state"], "READY");
 
         fs::OpenOptions::new()
             .append(true)
@@ -3999,6 +4011,8 @@ mod tests {
         assert_eq!(unavailable["log_evidence"]["complete_since_launch"], false);
         assert!(unavailable["startup_markers"].is_null());
         assert!(unavailable["fatal_error"].is_null());
+        assert_eq!(unavailable["runtime_event_state"], "NOT_OBSERVED");
+        assert!(unavailable["last_runtime_event"].is_null());
 
         // The bounded tail cannot claim to cover the complete startup.
         let oversized = launch.stderr_offset + RUNTIME_DIAGNOSTIC_TAIL_BYTES + 8;
@@ -4007,6 +4021,8 @@ mod tests {
         let truncated = serde_json::to_value(truncated).unwrap();
         assert_eq!(truncated["log_evidence"]["complete_since_launch"], false);
         assert!(truncated["fatal_error"].is_null());
+        assert_eq!(truncated["runtime_event_state"], "NOT_OBSERVED");
+        assert!(truncated["last_runtime_event"].is_null());
 
         let _ = fs::remove_dir_all(root);
     }
@@ -4960,6 +4976,7 @@ mod runtime_event_evidence_tests {
         let ready = r#"{"schema":"okx.agent.runtime/v1","state":"READY"}"#;
         for invalid in [
             r#"{"schema":"okx.agent.runtime/v1","state":false}"#,
+            r#"{"schema":"okx.agent.runtime/v1","state":null}"#,
             r#"{"schema":"okx.agent.runtime/v1","state":"#,
             r#"{"schema":"okx.agent.runtime/v1"}"#,
             r#"{"schema":"okx.agent.runtime/v1","state":" "}"#,
@@ -4980,8 +4997,8 @@ mod runtime_event_evidence_tests {
             RuntimeEventState::Observed
         ));
         assert_eq!(
-            observation.last_runtime_event.unwrap().state.as_deref(),
-            Some("READY")
+            observation.last_runtime_event.unwrap().state,
+            "READY"
         );
         let missing = last_runtime_event("noise");
         assert!(matches!(

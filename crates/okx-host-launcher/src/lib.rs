@@ -857,10 +857,9 @@ pub fn status_snapshot() -> LauncherStatus {
         pending: StatusObservation::observe(load_pending(), |value| StatusObservation::Pending {
             value,
         }),
-        last_result: StatusObservation::observe(
-            load_activation_result(),
-            |value| StatusObservation::Recorded { value },
-        ),
+        last_result: StatusObservation::observe(load_activation_result(), |value| {
+            StatusObservation::Recorded { value }
+        }),
         fail_next_activation_armed: Path::new(FAIL_NEXT_PATH).is_file(),
     }
 }
@@ -1068,30 +1067,38 @@ pub fn run() -> LauncherResult<LauncherRunReceipt> {
         controller_is_running,
         ready_exact_running,
     )? {
-        RecoveryDecision::ControllerAlreadyRunning => Ok(LauncherRunReceipt::new(LauncherRunOutcome::ControllerAlreadyRunning {
-            active_controller_sha256: active.active.controller_sha256,
-        })),
+        RecoveryDecision::ControllerAlreadyRunning => Ok(LauncherRunReceipt::new(
+            LauncherRunOutcome::ControllerAlreadyRunning {
+                active_controller_sha256: active.active.controller_sha256,
+            },
+        )),
         RecoveryDecision::StartActive => {
             let child = spawn_controller(&active.active, None)?;
-            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActiveControllerStarted {
-                controller_pid: child.id(),
-                active_controller_sha256: active.active.controller_sha256,
-            }))
+            Ok(LauncherRunReceipt::new(
+                LauncherRunOutcome::ActiveControllerStarted {
+                    controller_pid: child.id(),
+                    active_controller_sha256: active.active.controller_sha256,
+                },
+            ))
         }
         RecoveryDecision::WaitingForTerminalAck => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
-            Ok(LauncherRunReceipt::new(LauncherRunOutcome::WaitingForTerminalAck {
-                request_id: pending.request_id.clone(),
-            }))
+            Ok(LauncherRunReceipt::new(
+                LauncherRunOutcome::WaitingForTerminalAck {
+                    request_id: pending.request_id.clone(),
+                },
+            ))
         }
         RecoveryDecision::RestartPreviousWaitingForAck => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
             verify_version(&pending.previous)?;
             let child = spawn_controller(&pending.previous, None)?;
-            Ok(LauncherRunReceipt::new(LauncherRunOutcome::PreviousControllerRestartedWaitingForAck {
-                controller_pid: child.id(),
-                request_id: pending.request_id.clone(),
-            }))
+            Ok(LauncherRunReceipt::new(
+                LauncherRunOutcome::PreviousControllerRestartedWaitingForAck {
+                    controller_pid: child.id(),
+                    request_id: pending.request_id.clone(),
+                },
+            ))
         }
         RecoveryDecision::CommitDurableReady => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
@@ -1101,17 +1108,21 @@ pub fn run() -> LauncherResult<LauncherRunReceipt> {
                 return Err(LauncherError::InvalidReadiness);
             }
             commit_activation(pending)?;
-            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationCommittedFromDurableReady {
-                request_id: pending.request_id.clone(),
-                controller_pid: ready.controller.pid,
-                controller_sha256: pending.candidate.controller_sha256.clone(),
-            }))
+            Ok(LauncherRunReceipt::new(
+                LauncherRunOutcome::ActivationCommittedFromDurableReady {
+                    request_id: pending.request_id.clone(),
+                    controller_pid: ready.controller.pid,
+                    controller_sha256: pending.candidate.controller_sha256.clone(),
+                },
+            ))
         }
         RecoveryDecision::AwaitProvisionalReady => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
-            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ProvisionalControllerRunningAwaitingReady {
-                request_id: pending.request_id.clone(),
-            }))
+            Ok(LauncherRunReceipt::new(
+                LauncherRunOutcome::ProvisionalControllerRunningAwaitingReady {
+                    request_id: pending.request_id.clone(),
+                },
+            ))
         }
         RecoveryDecision::RollbackProvisional => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
@@ -1142,14 +1153,19 @@ pub fn run() -> LauncherResult<LauncherRunReceipt> {
                     if ready.controller.pid != child.id()
                         || !process_identity_matches(ready.controller)?
                     {
-                        return rollback_activation(pending, ActivationReason::ReadyProcessNotRunning);
+                        return rollback_activation(
+                            pending,
+                            ActivationReason::ReadyProcessNotRunning,
+                        );
                     }
                     commit_activation(pending)?;
-                    Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationCommitted {
-                        request_id: pending.request_id.clone(),
-                        controller_pid: ready.controller.pid,
-                        controller_sha256: pending.candidate.controller_sha256.clone(),
-                    }))
+                    Ok(LauncherRunReceipt::new(
+                        LauncherRunOutcome::ActivationCommitted {
+                            request_id: pending.request_id.clone(),
+                            controller_pid: ready.controller.pid,
+                            controller_sha256: pending.candidate.controller_sha256.clone(),
+                        },
+                    ))
                 }
                 ReadyWait::ChildExited => {
                     rollback_activation(pending, ActivationReason::CandidateExitedBeforeReady)
@@ -1171,12 +1187,14 @@ fn rollback_activation(
     save_result(pending, reason)?;
     clear_activation_files()?;
     let child = spawn_controller(&pending.previous, None)?;
-    Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationRolledBack {
-        reason,
-        request_id: pending.request_id.clone(),
-        controller_pid: child.id(),
-        active_controller_sha256: pending.previous.controller_sha256.clone(),
-    }))
+    Ok(LauncherRunReceipt::new(
+        LauncherRunOutcome::ActivationRolledBack {
+            reason,
+            request_id: pending.request_id.clone(),
+            controller_pid: child.id(),
+            active_controller_sha256: pending.previous.controller_sha256.clone(),
+        },
+    ))
 }
 
 fn commit_activation(pending: &ActivationRecord) -> LauncherResult<()> {

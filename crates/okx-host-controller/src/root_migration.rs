@@ -119,7 +119,9 @@ pub fn prepare(
     })
 }
 
-pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<okx_host_launcher::TerminalAckReceipt> {
+pub fn mark_terminal_ack(
+    request_id: &str,
+) -> HostControlResult<okx_host_launcher::TerminalAckReceipt> {
     let mut migration = load()?.ok_or(HostControlError::ControllerUpdateNotStaged)?;
     if migration.request_id != request_id {
         return Err(HostControlError::ControllerUpdateConflict);
@@ -197,9 +199,15 @@ pub fn spawn_migrator() -> HostControlResult<MigratorSpawnReceipt> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum MigrationSchedulerDisposition {
+    NormalScheduleOnly,
+}
+
+#[derive(Serialize)]
 struct MigrationSchedulerReceipt {
     run_requested: bool,
-    disposition: &'static str,
+    disposition: MigrationSchedulerDisposition,
 }
 
 #[derive(Serialize)]
@@ -245,7 +253,7 @@ pub fn activate(request_id: &str) -> HostControlResult<RootActivationReceipt> {
         entrypoint,
         scheduler: MigrationSchedulerReceipt {
             run_requested: false,
-            disposition: "NORMAL_SCHEDULE_ONLY",
+            disposition: MigrationSchedulerDisposition::NormalScheduleOnly,
         },
     })
 }
@@ -549,6 +557,18 @@ mod tests {
 #[cfg(test)]
 mod migration_receipt_tests {
     use super::*;
+
+    #[test]
+    fn migration_scheduler_receipt_never_requests_run() {
+        let receipt = MigrationSchedulerReceipt {
+            run_requested: false,
+            disposition: MigrationSchedulerDisposition::NormalScheduleOnly,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"run_requested":false,"disposition":"NORMAL_SCHEDULE_ONLY"})
+        );
+    }
 
     #[test]
     fn existing_migration_receipt_does_not_invent_parent_identity() {
