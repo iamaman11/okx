@@ -436,6 +436,10 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
   status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential'}})],
  ['native failure extra field',id=>({schema:'okx.agent.response/v1',request_id:id,
   status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:false,private_token:'secret_engine_token'}})],
+ ['native failure root retry override',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'failed',result:null,retryable:true,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:false}})],
+ ['direct array status',()=>({schema:'okx.direct-transport.result/v1',status:['FAILED'],
+  reason:'RUNTIME_OFFLINE',retryable:true})],
  ['native completed plus failure',id=>({schema:'okx.agent.response/v1',request_id:id,
   status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
  ['native success missing result',id=>({schema:'okx.agent.response/v1',request_id:id,
@@ -1509,9 +1513,13 @@ for(const shell of [
 ]){
  captureNativePatch=shell;
  const rejected=(await callCapture(capturedArgs)).result?.structuredContent;
+ // A contradictory transport shell is now rejected before the product
+ // decoder. Clock/schema/quality defects still belong to the graph decoder.
+ const reason='status' in shell||'extra_product' in shell
+   ?'INVALID_RUNTIME_RESULT':'RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID';
  if(rejected?.status!=='failed'||rejected.data!==null||
-    rejected.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID')
-  throw Error('Malformed captured graph owner envelope must fail closed');
+    rejected.reason_code!==reason||rejected.retryable!==false)
+  throw Error('Malformed captured graph owner envelope must fail closed: '+JSON.stringify(shell));
 }
 captureNativePatch={request_id:'different-native-request'};
 const mismatchedCapture=(await callCapture(capturedArgs)).result?.structuredContent;

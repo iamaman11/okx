@@ -150,7 +150,8 @@ type NativeResponse = Record<string,unknown> & {
  {status:'failed'|'rejected';result?:null;failure:NativeFailure}
 );
 function validNativeResult(value:Record<string,unknown>):value is NativeResponse{
- if(value.schema!=='okx.agent.response/v1'||typeof value.request_id!=='string')return false;
+ if(value.schema!=='okx.agent.response/v1'||typeof value.request_id!=='string'||
+    !hasOnlyKeys(value,['schema','request_id','status','generated_at','quality','result_schema','result','failure','warnings']))return false;
  if(value.status==='completed')return 'result' in value&&value.failure==null;
  if(value.status!=='failed'&&value.status!=='rejected')return false;
  // A failure carrying business data is contradictory, just as in Rust.
@@ -160,8 +161,15 @@ function validNativeResult(value:Record<string,unknown>):value is NativeResponse
    publicReason(value.failure.code)!==undefined&&
    typeof value.failure.message==='string'&&typeof value.failure.retryable==='boolean';
 }
-function validDirectFailure(value:Record<string,unknown>):boolean{
- return ['FAILED','UNKNOWN'].includes(String(value.status))&&
+type DirectFailure = Record<string,unknown> & {
+ schema:'okx.direct-transport.result/v1';status:'FAILED'|'UNKNOWN';
+ reason:string;request_id?:string;retryable?:boolean;data?:null;
+ scope?:string;next_action?:string;
+};
+function validDirectFailure(value:Record<string,unknown>):value is DirectFailure{
+ return value.schema==='okx.direct-transport.result/v1'&&
+   (value.status==='FAILED'||value.status==='UNKNOWN')&&
+   (value.request_id===undefined||typeof value.request_id==='string')&&
    typeof value.reason==='string'&&/^[A-Z][A-Z0-9_]{0,95}$/.test(value.reason)&&
    (value.data===undefined||value.data===null)&&
    (value.retryable===undefined||typeof value.retryable==='boolean')&&
@@ -255,31 +263,29 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
  // RuntimeSession returns the native response directly, or its own
  // transport failure. A wrapper is not a third result protocol.
  if(!(validNativeResult(raw)||
-    (raw.schema==='okx.direct-transport.result/v1'&&validDirectFailure(raw))))
+    validDirectFailure(raw)))
    return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
  // A pre-delivery typed transport error has no native request_id and is safe
  // to bind. A malformed native envelope fails validation at projection.
  return {...raw,request_id:expected} as Json;
 }
-function normalizedStatus(outer:Record<string,unknown>,frame:Record<string,unknown>,result:Record<string,unknown>|undefined):string{
- const outerStatus=stringField(outer,'status')?.toLowerCase();
- const nativeStatus=stringField(frame,'status')?.toLowerCase();
+type ProjectedStatus='completed'|'accepted'|'partial'|'failed'|'rejected'|'unknown';
+function normalizedStatus(frame:Record<string,unknown>,result:Record<string,unknown>|undefined):ProjectedStatus{
+ const frameStatus=stringField(frame,'status')?.toLowerCase();
  const resultStatus=stringField(result??{},'status')?.toLowerCase();
- const reason=stringField(frame,'reason')??stringField(frame,'reason_code')??stringField(outer,'reason')??'';
+ const reason=stringField(frame,'reason')??stringField(frame,'reason_code')??'';
  // Only the canonical delivery-unknown code means an uncertain exchange POST.
  // UNKNOWN_ACCOUNT, UNKNOWN_FIELD, etc. are ordinary deterministic failures.
- if([outerStatus,nativeStatus,resultStatus].includes('unknown')||
+ if([frameStatus,resultStatus].includes('unknown')||
     reason==='MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT')return 'unknown';
- if(['failed','rejected'].includes(nativeStatus??''))return nativeStatus!;
- if(['failed','rejected'].includes(outerStatus??''))return outerStatus!;
- if(['failed','rejected'].includes(resultStatus??''))return resultStatus!;
+ if(frameStatus==='failed'||frameStatus==='rejected')return frameStatus;
+ if(resultStatus==='failed'||resultStatus==='rejected')return resultStatus;
  const job=jobState(result??{});
  if(job==='queued'||job==='running')return 'accepted';
  if(['failed','cancelled','interrupted','expired'].includes(job??''))return 'failed';
- if(job==='partial'||partialQuality(frame.quality)||partialQuality(result)||partialQuality(outer.quality))return 'partial';
- if(resultStatus==='accepted'||nativeStatus==='accepted')return 'accepted';
- if(['completed','configured','connected','observed','updated'].includes(nativeStatus??'')||
-    ['completed','configured','connected','observed','updated'].includes(outerStatus??''))return 'completed';
+ if(job==='partial'||partialQuality(frame.quality)||partialQuality(result))return 'partial';
+ if(resultStatus==='accepted'||frameStatus==='accepted')return 'accepted';
+ if(['completed','configured','connected','observed','updated'].includes(frameStatus??''))return 'completed';
  // A missing or unrecognized owner status is not evidence of success.
  return 'failed';
 }
@@ -287,24 +293,28 @@ function normalizedStatus(outer:Record<string,unknown>,frame:Record<string,unkno
  * Exact field and status validation prevents arbitrary business objects being unwrapped.
  * The native AgentResponse remains the only status and identity owner.
  */
-function completedBusinessEnvelope(value:unknown):Record<string,unknown>|undefined{
+type CompletedBusiness = {status:'completed';as_of_ms:number;data:unknown;
+ quality:Record<string,unknown>;warnings:string[]};
+function completedBusinessEnvelope(value:unknown):CompletedBusiness|undefined{
  if(!isObject(value)||value.status!=='completed'||!('data' in value)||
     typeof value.as_of_ms!=='number'||!Number.isSafeInteger(value.as_of_ms)||
     !isObject(value.quality)||!Array.isArray(value.warnings)||
     !value.warnings.every(w=>typeof w==='string')||
     !Object.keys(value).every(k=>['status','as_of_ms','data','quality','warnings'].includes(k)))
     return undefined;
- return value;
+ return {status:'completed',as_of_ms:value.as_of_ms,data:value.data,
+   quality:value.quality,warnings:value.warnings};
 }
 /** Normalize exactly one native product response, not a nested JSON passthrough. */
 export function projectNativeResponse(value:Json):Record<string,Json>{
- const outer=isObject(value)?value:{data:value};
- const native=outer.schema==='okx.agent.response/v1'?outer:undefined;
- if(native&&!validNativeResult(native)){
-   return {request_id:publicRequestId(outer.request_id)??requestId(),status:'failed',as_of_ms:Date.now(),
-     data:null,quality:'NOT_READY',warnings:[],reason_code:'INVALID_NATIVE_ENVELOPE',scope:'transport',retryable:false,next_action:'inspect_diagnostics'};
+ const frame=isObject(value)?value:{data:value};
+ const native=frame.schema==='okx.agent.response/v1';
+ const direct=frame.schema==='okx.direct-transport.result/v1';
+ if((native&&!validNativeResult(frame))||(direct&&!validDirectFailure(frame))){
+   return {request_id:publicRequestId(frame.request_id)??requestId(),status:'failed',as_of_ms:Date.now(),
+     data:null,quality:'NOT_READY',warnings:[],reason_code:native?'INVALID_NATIVE_ENVELOPE':'INVALID_RUNTIME_RESULT',
+     scope:'transport',retryable:false,next_action:'inspect_diagnostics'};
  }
- const frame=native??outer;
  const supplied=native?frame.result:('result' in frame?frame.result:'data' in frame?frame.data:frame);
  // Rust TradeService can return a completed product inside AgentResponse.
  // Project its business data once rather than sending duplicate envelopes.
@@ -313,7 +323,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const rawResult=completedInner?completedInner.data:supplied;
  const result=isObject(rawResult)?rawResult:undefined;
  const failure=isObject(frame.failure)?frame.failure:undefined;
- const status=normalizedStatus(outer,frame,result);
+ const status=normalizedStatus(frame,result);
  // Only this versioned native preflight failure carries a bounded, typed
  // operator identity. Never copy an arbitrary native failure message to MCP.
  const graphRejection=native&&frame.status==='failed'&&status==='failed'&&
@@ -330,10 +340,9 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    failure.message==='Research request unavailable';
  const job=jobState(result??{});
  const rawReason=stringField(failure??{},'code')??stringField(result??{},'reason_code')??
-   stringField(result??{},'reason')??stringField(frame,'reason_code')??stringField(frame,'reason')??
-   stringField(outer,'reason_code')??stringField(outer,'reason');
+   stringField(result??{},'reason')??stringField(frame,'reason_code')??stringField(frame,'reason');
  const terminal=['failed','rejected','unknown'].includes(status);
- const directFailure=!native&&outer.schema==='okx.direct-transport.result/v1'&&validDirectFailure(outer);
+ const directFailure=direct;
  const nonNativeFailure=!native&&terminal;
  const untrustedOwnerFailure=nonNativeFailure&&!directFailure;
  // An unversioned owner frame has no authority to mint arbitrary public
@@ -355,20 +364,20 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    businessStatus==='unknown'?publicUnknownBusinessData(rawResult):
    businessStatus==='failed'||businessStatus==='rejected'?null:rawResult??null):rawResult;
  const quality=(terminal?{state:'not_evaluated'}:
-   status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??outer.quality??{state:'not_evaluated'}) as Json;
+   status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??{state:'not_evaluated'}) as Json;
  const projected:Record<string,Json>={
    request_id:untrustedOwnerFailure?requestId():
-     publicRequestId(frame.request_id)??publicRequestId(outer.request_id)??requestId(),
-   status,as_of_ms:numericField(completedInner??{},'as_of_ms')??numericField(frame,'as_of_ms')??numericField(outer,'as_of_ms')??Date.now(),
+     publicRequestId(frame.request_id)??requestId(),
+   status,as_of_ms:completedInner?.as_of_ms??numericField(frame,'as_of_ms')??Date.now(),
    data:data as Json,quality,warnings:terminal?[]:
-     warnings(outer,...(frame===outer?[]:[frame]),...(completedInner?[completedInner]:[]))
+     [...warnings(frame),...(completedInner?.warnings??[])]
  };
  if(terminal){
    projected.reason_code=reason;
-   projected.scope=publicFailureScope(frame.scope??outer.scope);
+   projected.scope=publicFailureScope(frame.scope);
    projected.retryable=untrustedOwnerFailure||status==='unknown'?false:
-     !!(frame.retryable??failure?.retryable??outer.retryable);
-   projected.next_action=publicFailureAction(frame.next_action??outer.next_action,status);
+     (native?failure?.retryable:frame.retryable)===true;
+   projected.next_action=publicFailureAction(frame.next_action,status);
    if(graphRejection){
      projected.diagnostic={stage:'graph_preflight',step_id:graphRejection[1],operator:graphRejection[2]};
      projected.next_action='choose_supported_graph_operator';
