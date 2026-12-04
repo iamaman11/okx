@@ -10,14 +10,16 @@ pub(crate) use protection_trace::{
 use crate::query::DispatchContext;
 use aggregate::{default_report, diagnostics_inner, finance_diagnostics, storage_diagnostics};
 use okx_ipc_contracts::trading::{DiagnosticsRequest, DiagnosticsView};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 // Operation diagnostics carry the original observation until the IPC boundary.
 #[derive(serde::Serialize)]
-struct OperationTraceReport<'a, T> {
+struct OperationTraceReport<T> {
     schema: &'static str,
     account: String,
-    reference: &'a str,
+    reference: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     family: Option<&'static str>,
     state: &'static str,
@@ -33,18 +35,18 @@ struct DiagnosticBudget {
     reason_code: &'static str,
 }
 
-impl<'a, T: serde::Serialize> OperationTraceReport<'a, T> {
-    fn into_wire(
+impl<T> OperationTraceReport<T> {
+    fn new(
         account: String,
-        reference: &'a str,
+        reference: &str,
         family: Option<&'static str>,
         state: &'static str,
         operation: T,
-    ) -> Result<Value, String> {
-        serde_json::to_value(Self {
+    ) -> Self {
+        Self {
             schema: "okx.operation-diagnostics/v1",
             account,
-            reference,
+            reference: reference.to_owned(),
             family,
             state,
             operation,
@@ -54,16 +56,15 @@ impl<'a, T: serde::Serialize> OperationTraceReport<'a, T> {
                 state: "NOT_EVALUATED",
                 reason_code: "DIAGNOSTICS_ONLY",
             },
-        })
-        .map_err(|_| "SERIALIZATION_FAILED".into())
+        }
     }
 }
 
 #[derive(serde::Serialize)]
-struct UnavailableProtectionReport<'a> {
+struct UnavailableProtectionReport {
     schema: &'static str,
     account: String,
-    reference: &'a str,
+    reference: String,
     state: &'static str,
     reason_code: &'static str,
     quality: &'static str,
@@ -74,8 +75,28 @@ struct UnavailableProtectionReport<'a> {
     read_only: bool,
 }
 
-impl UnavailableProtectionReport<'_> {
-    fn into_wire(self) -> Result<Value, String> {
+/// Diagnostics are observations only. Each variant contains the existing
+/// operation-owned report, without a dynamic intermediate representation.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum DiagnosticBody {
+    Header(aggregate::ReportHeader),
+    Default(Box<aggregate::DefaultReport>),
+    Storage(Box<aggregate::StorageReport>),
+    Finance(Box<aggregate::FinanceReport>),
+    Intent(Box<native_intent::NativeIntentReport>),
+    Subject(Box<trade_subject::SubjectDiagnostic>),
+    Terminal(Box<OperationTraceReport<crate::trade_service::TerminalReleaseRead>>),
+    Protection(Box<OperationTraceReport<protection_trace::ProtectionRead>>),
+    ProtectionUnavailable(Box<UnavailableProtectionReport>),
+}
+
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub struct DiagnosticResult(DiagnosticBody);
+
+impl DiagnosticResult {
+    pub(crate) fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
     }
 }
@@ -84,7 +105,7 @@ async fn operation_diagnostics(
     ctx: &DispatchContext,
     request: &DiagnosticsRequest,
     route: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<DiagnosticBody, String> {
     if request.limit.is_some() || request.cycle_id.is_some() {
         return Err("INVALID_DIAGNOSTICS_VIEW".into());
     }
@@ -115,46 +136,44 @@ async fn operation_diagnostics(
         }
     }
     if reference.starts_with("intent:") || reference.starts_with("request:") {
-        return native_intent::read(
-            &account,
-            ctx.finance.accounts()?.installation_id(),
-            reference,
-        )
-        .await;
+        return Ok(DiagnosticBody::Intent(Box::new(
+            native_intent::read(&account, ctx.finance.accounts()?.installation_id(), reference)
+                .await,
+        )));
     }
     if reference.starts_with("cancel:")
         || reference.starts_with("close:")
         || reference.starts_with("replace:")
     {
-        return trade_subject::read(
-            &account,
-            ctx.finance.accounts()?.installation_id(),
-            reference,
-        )
-        .await;
+        return Ok(DiagnosticBody::Subject(Box::new(
+            trade_subject::read(&account, ctx.finance.accounts()?.installation_id(), reference)
+                .await,
+        )));
     }
     let account_key = account.configuration.account_key.wire();
     if let Some(intent) = reference.strip_prefix("terminal_release:") {
         let operation = account.terminal_release_trace.read_projection(intent);
-        return OperationTraceReport::into_wire(
+        return Ok(DiagnosticBody::Terminal(Box::new(OperationTraceReport::new(
             account_key,
             reference,
             Some("terminal_release"),
             operation.state(),
             operation,
-        );
+        ))));
     }
     match account
         .protection_operation_trace
         .read_projection(reference)
     {
         Ok(operation) if operation.is_observed() => {
-            OperationTraceReport::into_wire(account_key, reference, None, "OBSERVED", operation)
+            Ok(DiagnosticBody::Protection(Box::new(OperationTraceReport::new(
+                account_key, reference, None, "OBSERVED", operation,
+            ))))
         }
-        Ok(operation) => UnavailableProtectionReport {
+        Ok(operation) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(UnavailableProtectionReport {
             schema: "okx.operation-diagnostics/v1",
             account: account_key,
-            reference,
+            reference: reference.to_owned(),
             state: "NOT_OBSERVED",
             reason_code: "VOLATILE_PROJECTION_UNAVAILABLE",
             quality: "partial",
@@ -162,12 +181,11 @@ async fn operation_diagnostics(
             trace_health: operation.into_health(),
             next_action: "trade.status",
             read_only: true,
-        }
-        .into_wire(),
-        Err(code) => UnavailableProtectionReport {
+        }))),
+        Err(code) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(UnavailableProtectionReport {
             schema: "okx.operation-diagnostics/v1",
             account: account_key,
-            reference,
+            reference: reference.to_owned(),
             state: "NOT_EVALUATED",
             reason_code: code,
             quality: "partial",
@@ -175,8 +193,7 @@ async fn operation_diagnostics(
             trace_health: account.protection_operation_trace.health(),
             next_action: "retry_read_only_diagnostic",
             read_only: true,
-        }
-        .into_wire(),
+        }))),
     }
 }
 
@@ -187,9 +204,9 @@ fn report(
     blockers: Vec<String>,
     retryable: bool,
     next: &str,
-) -> Value {
-    json!(aggregate::ReportHeader::new(
-        stage, reason, scope, blockers, retryable, next
+) -> DiagnosticBody {
+    DiagnosticBody::Header(aggregate::ReportHeader::new(
+        stage, reason, scope, blockers, retryable, next,
     ))
 }
 fn safe_code(message: &str, fallback: &str) -> String {
@@ -220,12 +237,14 @@ pub async fn diagnostics(
     ctx: &DispatchContext,
     request: &DiagnosticsRequest,
     account: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<DiagnosticResult, String> {
     if request.view == Some(DiagnosticsView::Storage) {
-        return storage_diagnostics(ctx, request, account).await;
+        return storage_diagnostics(ctx, request, account)
+            .await
+            .map(|report| DiagnosticResult(DiagnosticBody::Storage(Box::new(report))));
     }
     if request.view == Some(DiagnosticsView::Operation) {
-        return Ok(operation_diagnostics(ctx, request, account)
+        return Ok(DiagnosticResult(operation_diagnostics(ctx, request, account)
             .await
             .unwrap_or_else(|reason| {
                 report(
@@ -236,12 +255,13 @@ pub async fn diagnostics(
                     false,
                     "supply an authorized account and operation reference",
                 )
-            }));
+            })));
     }
     // Finance evidence must be readable without SQL-owner or central RiskBook.
     if request.view == Some(DiagnosticsView::Finance) {
-        return Ok(finance_diagnostics(ctx, request, account)
+        return Ok(DiagnosticResult(finance_diagnostics(ctx, request, account)
             .await
+            .map(|report| DiagnosticBody::Finance(Box::new(report)))
             .unwrap_or_else(|reason| {
                 report(
                     "finance",
@@ -251,17 +271,17 @@ pub async fn diagnostics(
                     false,
                     "supply an authorized account and valid finance cycle",
                 )
-            }));
+            })));
     }
     if request.cycle_id.is_some() || request.limit.is_some() {
-        return Ok(report(
+        return Ok(DiagnosticResult(report(
             "finance",
             "INVALID_DIAGNOSTICS_VIEW",
             "engine",
             vec!["INVALID_DIAGNOSTICS_VIEW".into()],
             false,
             "use view=finance",
-        ));
+        )));
     }
     // Diagnostics are read-only and bounded. In particular, do not send a
     // RiskCommandAction::Summary over WSS here: the Engine has no local cached
@@ -277,7 +297,7 @@ pub async fn diagnostics(
             "supply an explicit valid account and reference",
         ),
     };
-    serde_json::to_value(out).map_err(|_| "SERIALIZATION_FAILED".into())
+    Ok(DiagnosticResult(DiagnosticBody::Default(Box::new(out))))
 }
 #[cfg(test)]
 mod tests {
@@ -853,14 +873,14 @@ mod tests {
 
     #[test]
     fn common_failure_fields_and_no_secret_debug_dump() {
-        let r = report(
+        let r = serde_json::to_value(report(
             "reconciliation",
             "PENDING_EXCHANGE_READBACK",
             "intent:fixture",
             vec!["POSSIBLE_EXPOSURE".into()],
             true,
             "poll the same intent",
-        );
+        )).unwrap();
         assert_eq!(r["stage"], "reconciliation");
         assert_eq!(r["quality"], "partial");
         assert_eq!(r["retryable"], true);

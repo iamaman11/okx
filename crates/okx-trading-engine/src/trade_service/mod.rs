@@ -76,7 +76,7 @@ mod strategy_signal;
 mod submission;
 mod terminal_release;
 mod terminal_release_trace;
-pub(crate) use terminal_release_trace::TerminalReleaseTrace;
+pub(crate) use terminal_release_trace::{TerminalReleaseRead, TerminalReleaseTrace};
 mod unsent_release;
 pub struct TradeService {
     accounts: Arc<AccountRuntimeRegistry>,

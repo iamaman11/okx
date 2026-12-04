@@ -516,7 +516,9 @@ async fn execute(
             Err("RESEARCH_OWNER_REQUIRED".into())
         }
         AgentOperation::Diagnostics { request } => {
-            crate::diagnostics::diagnostics(ctx, request, account).await
+            crate::diagnostics::diagnostics(ctx, request, account)
+                .await
+                .and_then(crate::diagnostics::DiagnosticResult::into_wire)
         }
         AgentOperation::AccountSummary => {
             let a = ctx

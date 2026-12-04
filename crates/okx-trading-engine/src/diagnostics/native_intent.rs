@@ -1,8 +1,7 @@
 //! One account-scoped durable SQL snapshot; no venue or recovery execution.
 use crate::accounts::AccountResources;
 mod projection;
-use projection::NativeIntentReport;
-use serde_json::Value;
+pub(super) use projection::NativeIntentReport;
 use std::time::{Duration, Instant};
 
 // #512 S0 fixed read-only diagnostic budget; no financial operation is canceled.
@@ -21,11 +20,11 @@ where
         .map_err(|error| super::storage_failure_code(&error))
 }
 
-pub(crate) async fn read(
+pub(super) async fn read(
     account: &AccountResources,
     installation: &str,
     reference: &str,
-) -> Result<Value, String> {
+) -> NativeIntentReport {
     let key = account.configuration.account_key.wire();
     let mut result = NativeIntentReport::new(key.clone(), installation, reference);
     let (owner, scope) = account.execution.store.scope();
@@ -37,7 +36,7 @@ pub(crate) async fn read(
             "MATCHING_ACCOUNT_AND_INSTALLATION",
             "verify_account_and_installation_identity",
         );
-        return result.into_wire();
+        return result;
     }
     let until = Instant::now() + READ_BUDGET;
     let id = if let Some(request_id) = reference.strip_prefix("request:") {
@@ -54,9 +53,9 @@ pub(crate) async fn read(
                 "VALID_EDGE_REQUEST_REFERENCE",
                 "supply_original_request_reference",
             );
-            return result.into_wire();
+            return result;
         }
-        result.origin_request_id = Some(request_id);
+        result.origin_request_id = Some(request_id.to_owned());
         let resolved = bounded_snapshot(
             until,
             owner.resolve_request_intent(until, scope.into(), request_id.into()),
@@ -75,11 +74,11 @@ pub(crate) async fn read(
                     "DURABLE_REQUEST_TO_INTENT_RECEIPT",
                     "inspect_original_idempotency_receipt_do_not_resend",
                 );
-                return result.into_wire();
+                return result;
             }
             Err(error) => {
                 result.unavailable(error, "ACCOUNT_SCOPED_REQUEST_ORIGIN_SNAPSHOT");
-                return result.into_wire();
+                return result;
             }
         }
     } else if let Some(id) = reference.strip_prefix("intent:").filter(|id| {
@@ -98,7 +97,7 @@ pub(crate) async fn read(
             "VALID_INTENT_REFERENCE",
             "supply_original_intent_reference",
         );
-        return result.into_wire();
+        return result;
     };
     match bounded_snapshot(
         until,
@@ -109,7 +108,7 @@ pub(crate) async fn read(
         Ok(snapshot) => result.apply_snapshot(snapshot),
         Err(error) => result.unavailable(error, "COHERENT_ACCOUNT_SQL_SNAPSHOT"),
     }
-    result.into_wire()
+    result
 }
 
 #[cfg(test)]
