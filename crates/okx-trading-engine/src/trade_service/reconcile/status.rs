@@ -275,7 +275,7 @@ pub(in crate::trade_service) enum StatusOutcome {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct SourceBoundCloseReadback {
+pub(in crate::trade_service) struct SourceBoundCloseReadback {
     pub(super) kind: &'static str,
     pub(super) intent_id: String,
     pub(super) signed_position: String,
