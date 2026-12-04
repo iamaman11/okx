@@ -122,11 +122,11 @@ fn strategy_nav_unknown_capital_remains_partial_not_zero() {
 }
 
 #[test]
-fn summary_snapshot_matches_immutable_pre_dto_sha256_and_null_sources() {
-    // This hex is independently computed from the old Value-based implementation:
-    // [query, pre-sort rows, [(account|null, requested|null, reason|null)], budget_ok].
-    // Sorting the rows first, omitting a null, or serializing struct fields in
-    // declaration order changes the digest and invalidates a live page cursor.
+fn summary_snapshot_matches_typed_v2_sha256_and_null_sources() {
+    // Independently computed from the v2 typed preimage:
+    // [domain, query, rows in declaration order, nullable source tuples, budget_ok].
+    // Changing row order, omitting a null or changing the domain invalidates
+    // a live page cursor. No durable financial identity uses this hash.
     let rows = vec![SummaryRow::Component(ComponentRow {
         kind: "component",
         environment: "real".into(),
@@ -164,9 +164,23 @@ fn summary_snapshot_matches_immutable_pre_dto_sha256_and_null_sources() {
             .len(),
         90
     );
+    let snapshot = summary_snapshot("q", &rows, &readiness, true).unwrap();
     assert_eq!(
-        summary_snapshot("q", &rows, &readiness, true).unwrap(),
-        "f95ae506221f90d9f57cd9dfbc91a4b93fa68fa31faf185e394acec4b3e85ec4"
+        snapshot,
+        "bb592a6a74526569ab3edbd4a3afbf142fb1c76b59a4b03db95fa2eb7d7f6bd4"
+    );
+    let legacy_cursor = Cursor {
+        query: "q".into(),
+        time: 1,
+        account: "summary".into(),
+        id: "component|real|USD|FEE".into(),
+        snapshot: Some(
+            "f95ae506221f90d9f57cd9dfbc91a4b93fa68fa31faf185e394acec4b3e85ec4".into(),
+        ),
+    };
+    assert_eq!(
+        require_cursor_snapshot(Some(&legacy_cursor), &snapshot),
+        Err("CURSOR_SNAPSHOT_CHANGED".into())
     );
 
     let missing_wire = to_wire_value(&readiness[1]).unwrap();
