@@ -109,7 +109,8 @@ impl CostStressRoot {
             for candidate in &case.ranked {
                 if candidate.variant_id.is_empty()
                     || !variant_ids.insert(candidate.variant_id.as_str())
-                    || !variant_keys.insert((candidate.variant_id.as_str(), candidate.graph_hash.as_str()))
+                    || !variant_keys
+                        .insert((candidate.variant_id.as_str(), candidate.graph_hash.as_str()))
                     || !candidate.sharpe.is_finite()
                     || !candidate.turnover.is_finite()
                     || candidate.turnover < 0.0
@@ -128,14 +129,24 @@ impl CostStressRoot {
                     ineligible_seen = true;
                 }
             }
-            if expected_variants.as_ref().is_some_and(|expected| expected != &variant_keys) {
+            if expected_variants
+                .as_ref()
+                .is_some_and(|expected| expected != &variant_keys)
+            {
                 return Err(BAD.into());
             }
             expected_variants = Some(variant_keys);
-            let top = case.ranked.first().filter(|row| row.eligible).map(|row| row.variant_id.as_str());
+            let top = case
+                .ranked
+                .first()
+                .filter(|row| row.eligible)
+                .map(|row| row.variant_id.as_str());
             let selected = report.baseline_selected_variant_id.as_deref();
             let expected_rank = selected.and_then(|id| {
-                case.ranked.iter().find(|row| row.variant_id == id).and_then(|row| row.rank)
+                case.ranked
+                    .iter()
+                    .find(|row| row.variant_id == id)
+                    .and_then(|row| row.rank)
             });
             if selected.is_some_and(|id| !variant_ids.contains(id))
                 || case.scenario_top_ranked_variant_id.as_deref() != top
@@ -390,10 +401,14 @@ impl AnalyticsService {
                     kind: CostStressKind::CostStress,
                     producer: service.producer.clone(),
                     source_job_id: source.source_job_id,
-                    source_grid_artifact: ArtifactId::try_from(source.source_root_id.as_str()).map_err(|_| invalid())?,
-                    grid_input_artifact: ArtifactId::try_from(source.grid_input_id.as_str()).map_err(|_| invalid())?,
-                    dataset_artifact: ArtifactId::try_from(source.dataset_id.as_str()).map_err(|_| invalid())?,
-                    selection_artifact: ArtifactId::try_from(source.selection_id.as_str()).map_err(|_| invalid())?,
+                    source_grid_artifact: ArtifactId::try_from(source.source_root_id.as_str())
+                        .map_err(|_| invalid())?,
+                    grid_input_artifact: ArtifactId::try_from(source.grid_input_id.as_str())
+                        .map_err(|_| invalid())?,
+                    dataset_artifact: ArtifactId::try_from(source.dataset_id.as_str())
+                        .map_err(|_| invalid())?,
+                    selection_artifact: ArtifactId::try_from(source.selection_id.as_str())
+                        .map_err(|_| invalid())?,
                     input_scenarios: scenarios,
                     report,
                     historical_publication_verified: false,
@@ -545,7 +560,8 @@ fn export_page(
         },
         side_effects: "none",
         trading_authority: false,
-    }).map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID".into())
+    })
+    .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID".into())
 }
 
 /// A paged, SHA-bound description of native train-only scenario replays.
@@ -593,7 +609,12 @@ pub(super) fn project(
         if recorded_version != replay::CAUSAL_REPLAY_VERSION {
             verify_archived_stress_source(service, &source, root, recorded_version)?;
             return export_page(
-                job_id, root_id, root, total, false, Some("REPLAY_VERSION_UNSUPPORTED"),
+                job_id,
+                root_id,
+                root,
+                total,
+                false,
+                Some("REPLAY_VERSION_UNSUPPORTED"),
             );
         }
         let checked = service.verified_grid_stress_source(&source, scenarios)?;
@@ -659,19 +680,17 @@ pub(super) fn project(
         }
         let summaries = cases
             .iter()
-            .map(|case| {
-                StressScenarioSummary {
-                    scenario_id: &case.id,
-                    taker_fee_delta_bps: case.taker_fee_delta_bps,
-                    slippage_delta_bps: case.slippage_delta_bps,
-                    effective_taker_fee_bps: case.effective_taker_fee_bps,
-                    effective_slippage_bps: case.effective_slippage_bps,
-                    scenario_top_ranked_variant_id: case.scenario_top_ranked_variant_id.as_deref(),
-                    baseline_selected_rank: case.baseline_selected_rank,
-                    same_top_variant_as_baseline: case.same_top_variant_as_baseline,
-                    no_selection_reason: case.no_selection_reason.as_deref(),
-                    scenario_hash: &case.scenario_hash,
-                }
+            .map(|case| StressScenarioSummary {
+                scenario_id: &case.id,
+                taker_fee_delta_bps: case.taker_fee_delta_bps,
+                slippage_delta_bps: case.slippage_delta_bps,
+                effective_taker_fee_bps: case.effective_taker_fee_bps,
+                effective_slippage_bps: case.effective_slippage_bps,
+                scenario_top_ranked_variant_id: case.scenario_top_ranked_variant_id.as_deref(),
+                baseline_selected_rank: case.baseline_selected_rank,
+                same_top_variant_as_baseline: case.same_top_variant_as_baseline,
+                no_selection_reason: case.no_selection_reason.as_deref(),
+                scenario_hash: &case.scenario_hash,
             })
             .collect::<Vec<_>>();
         return serde_json::to_value(StressSummaryPage {
@@ -681,7 +700,8 @@ pub(super) fn project(
             total_rows: total,
             returned_rows: summaries.len(),
             next_cursor: (),
-        }).map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
+        })
+        .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID".into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_COST_STRESS_VIEW_UNAVAILABLE".into());
@@ -711,9 +731,12 @@ pub(super) fn project(
         }
     }
     while rows.len() > 1
-        && serde_json::to_vec(&StressPagePayload { metadata: &metadata, rows: &rows })
-            .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
-            .len()
+        && serde_json::to_vec(&StressPagePayload {
+            metadata: &metadata,
+            rows: &rows,
+        })
+        .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?
+        .len()
             > 7_500
     {
         rows.pop();
@@ -733,7 +756,8 @@ pub(super) fn project(
         returned_rows: rows.len(),
         total_rows: total,
         next_cursor,
-    }).map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
+    })
+    .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
     if rows.is_empty()
         || serde_json::to_vec(&response)
             .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?

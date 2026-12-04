@@ -1398,9 +1398,7 @@ fn graph_grid_page(
             super::graph_grid_selection::verify_grid_train_selection_semantics(store, manifest)?;
         let (train_selection_semantic_reexecution_verified, train_selection_reason) =
             match train_selection_semantic_reexecution {
-                super::graph_grid_selection::TrainSelectionSemanticProof::Verified => {
-                    (true, None)
-                }
+                super::graph_grid_selection::TrainSelectionSemanticProof::Verified => (true, None),
                 super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(reason) => {
                     (false, Some(reason))
                 }

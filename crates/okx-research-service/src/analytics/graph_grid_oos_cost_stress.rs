@@ -56,10 +56,14 @@ pub(super) fn verify_archived_oos_source(
         result::read_verified_result(&service.artifacts, &source.result_id)?;
     stress.validate()?;
     if stress.report.replay_code_version != recorded_version
-        || Some(stress.report.baseline_selection_hash.as_str()) != report["baseline_selection_hash"].as_str()
+        || Some(stress.report.baseline_selection_hash.as_str())
+            != report["baseline_selection_hash"].as_str()
         || Some(stress.report.split_index as u64) != report["split_index"].as_u64()
-        || stress.report.baseline_selected_variant_id.as_deref() != report["frozen_selected_variant_id"].as_str()
-        || stress.input_scenarios != serde_json::from_value::<Vec<GraphGridCostScenario>>(root["input_scenarios"].clone()).map_err(|_| invalid())?
+        || stress.report.baseline_selected_variant_id.as_deref()
+            != report["frozen_selected_variant_id"].as_str()
+        || stress.input_scenarios
+            != serde_json::from_value::<Vec<GraphGridCostScenario>>(root["input_scenarios"].clone())
+                .map_err(|_| invalid())?
         || Some(stress.source_grid_artifact.as_str()) != root["source_grid_artifact"].as_str()
         || Some(stress.selection_artifact.as_str()) != root["selection_artifact"].as_str()
         || Some(stress.dataset_artifact.as_str()) != root["dataset_artifact"].as_str()
