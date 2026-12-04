@@ -5,9 +5,10 @@
 
 use super::{
     AnalyticsService, cpu_executor, economic_basis::EconomicBasis, jobs, pair_sources,
-    pinned_dataset, portfolio_backtest, portfolio_validation, result::read_verified_result,
+    pinned_dataset, portfolio_backtest, portfolio_contracts::*, portfolio_validation,
+    result::read_bounded_evidence,
 };
-use okx_research::portfolio_replay;
+use okx_research::{ArtifactId, portfolio_replay};
 use okx_research_protocol::analytics::{
     CompareResultRef, JointPinnedPort, PortfolioSignalWeights, PortfolioTransferTarget,
     PortfolioValidationSpec, ResearchRequest,
@@ -17,7 +18,6 @@ use okx_strategy_core::{
     portfolio_validation::{PortfolioCandidateScore, selected_portfolio_index},
 };
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
 use std::{
     str::FromStr,
     sync::{Arc, atomic::Ordering},
@@ -36,13 +36,13 @@ struct AnchorBinding {
     weights: [PortfolioSignalWeights; 2],
     primary_basis: EconomicBasis,
     secondary_basis: EconomicBasis,
-    root: Value,
+    root: ValidationRoot,
 }
 
 pub(super) struct TransferComputed {
-    pub anchor: Value,
-    pub summary: Value,
-    pub target_evidence: Vec<Value>,
+    pub anchor: TransferAnchor,
+    pub summary: TransferSummary,
+    pub target_evidence: Vec<TransferPeriodEvidence>,
 }
 
 fn bad_anchor() -> String {
@@ -53,10 +53,9 @@ fn bad_target() -> String {
     "PORTFOLIO_ANCHOR_TRANSFER_TARGET_INVALID".into()
 }
 
-fn exact(text: &Value) -> Result<&str, String> {
-    let value = text.as_str().ok_or_else(bad_anchor)?;
-    Decimal::from_str(value).map_err(|_| bad_anchor())?;
-    Ok(value)
+fn exact(text: &str) -> Result<&str, String> {
+    Decimal::from_str(text).map_err(|_| bad_anchor())?;
+    Ok(text)
 }
 
 fn typed_anchor(
@@ -69,25 +68,11 @@ fn typed_anchor(
     {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_JOB_MISMATCH".into());
     }
-    let root: Value = read_verified_result(&service.artifacts, &reference.result_id)?;
-    if root["kind"] != "portfolio_validation"
-        || root["schema"] != portfolio_validation::ROOT_SCHEMA
-        || root["trading_authority"] != false
-        || root["side_effects"] != "none"
-        || root["historical_publication_verified"] != false
-        || root["semantic_reexecution_supported"] != true
-        || root["computed"]["train_selection"] != "prefix_only"
-    {
-        return Err(bad_anchor());
-    }
-    let request: ResearchRequest =
-        serde_json::from_value(root["request"].clone()).map_err(|_| bad_anchor())?;
-    request
-        .validate_portfolio_backtest()
-        .map_err(|_| bad_anchor())?;
+    let id = ArtifactId::try_from(reference.result_id.as_str()).map_err(|_| bad_anchor())?;
+    let root: ValidationRoot = read_bounded_evidence(&service.artifacts, &id)?;
+    root.validate().map_err(|_| bad_anchor())?;
+    let request = root.request.clone();
     let ResearchRequest::PortfolioBacktest {
-        primary,
-        secondary,
         primary_weights,
         secondary_weights,
         validation: Some(PortfolioValidationSpec::ExpandingWalkForward { candidates, .. }),
@@ -96,24 +81,11 @@ fn typed_anchor(
     else {
         return Err(bad_anchor());
     };
-    if root["primary"]["dataset_artifact"] != primary.artifact_id
-        || root["secondary"]["dataset_artifact"] != secondary.artifact_id
-        || root["primary"] != root["computed"]["primary"]
-        || root["secondary"] != root["computed"]["secondary"]
-    {
-        return Err(bad_anchor());
-    }
-    let folds = root["computed"]["folds"]
-        .as_array()
-        .ok_or_else(bad_anchor)?;
-    let leaves = root["fold_artifacts"].as_array().ok_or_else(bad_anchor)?;
-    if !(2..=4).contains(&folds.len()) || leaves.len() != folds.len() {
-        return Err(bad_anchor());
-    }
+    let folds = &root.computed.folds;
     let last_fold_index = folds.len() - 1;
     let selected = &folds[last_fold_index];
-    let selected_id = selected["selected_id"].as_str().ok_or_else(bad_anchor)?;
-    let scores = selected["candidates"].as_array().ok_or_else(bad_anchor)?;
+    let selected_id = selected.selected_id.as_str();
+    let scores = &selected.candidates;
     if scores.len() != candidates.len() + 1 {
         return Err(bad_anchor());
     }
@@ -121,12 +93,9 @@ fn typed_anchor(
         .iter()
         .map(|score| {
             Ok(PortfolioCandidateScore {
-                id: score["id"].as_str().ok_or_else(bad_anchor)?,
-                train_pnl_exact: exact(&score["train_net_pnl_exact"])?,
-                train_max_drawdown_fraction: score["train_max_drawdown_fraction"]
-                    .as_f64()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(bad_anchor)?,
+                id: &score.id,
+                train_pnl_exact: exact(&score.train_net_pnl_exact)?,
+                train_max_drawdown_fraction: score.train_max_drawdown_fraction,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -143,25 +112,9 @@ fn typed_anchor(
             .ok_or_else(bad_anchor)?;
         [candidate.primary_weights, candidate.secondary_weights]
     };
-    // Pre-SQL must inspect only the *small root* and SHA pointer syntax.
-    // These full ledger leaves can each hold many thousands of rows; do not
-    // materialize them before the heavy/RAM resource admission.
-    for (index, leaf) in leaves.iter().enumerate() {
-        let id = leaf.as_str().ok_or_else(bad_anchor)?;
-        if id.len() != 71
-            || !id.starts_with("sha256:")
-            || !id[7..]
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || folds[index]["fold_index"] != index as u64
-        {
-            return Err(bad_anchor());
-        }
-    }
-    let primary_basis = serde_json::from_value(root["primary"]["economic_basis"].clone())
-        .map_err(|_| bad_anchor())?;
-    let secondary_basis = serde_json::from_value(root["secondary"]["economic_basis"].clone())
-        .map_err(|_| bad_anchor())?;
+    // Only the small SHA-verified root is read before heavy admission.
+    let primary_basis = root.primary.economic_basis.clone();
+    let secondary_basis = root.secondary.economic_basis.clone();
     Ok(AnchorBinding {
         request,
         selected_id: selected_id.to_owned(),
@@ -302,9 +255,9 @@ impl AnalyticsService {
         else {
             return Err(bad_anchor());
         };
-        for (side, port, basis) in [
-            ("primary", primary, &binding.primary_basis),
-            ("secondary", secondary, &binding.secondary_basis),
+        for (saved, port, basis) in [
+            (&binding.root.primary, primary, &binding.primary_basis),
+            (&binding.root.secondary, secondary, &binding.secondary_basis),
         ] {
             let metadata = pinned_dataset::verify_pinned_dataset(
                 &self.artifacts,
@@ -312,7 +265,7 @@ impl AnalyticsService {
                 &expected(port),
             )?;
             if &metadata.economic_basis != basis
-                || metadata.dataset_hash != binding.root[side]["dataset_hash"]
+                || metadata.dataset_hash != saved.dataset_hash.as_str()
             {
                 return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SOURCE_MISMATCH".into());
             }
@@ -350,12 +303,10 @@ fn fully_verified_anchor(
     // against both original sources, exactly as full P1-C1 Export does.
     let recomputed =
         portfolio_validation::recompute(&service.artifacts, &binding.request, cancelled)?;
-    if recomputed.summary != binding.root["computed"] {
+    if recomputed.summary != binding.root.computed {
         return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
     }
-    let artifacts = binding.root["fold_artifacts"]
-        .as_array()
-        .ok_or_else(bad_anchor)?;
+    let artifacts = &binding.root.fold_artifacts;
     if artifacts.len() != recomputed.fold_evidence.len() {
         return Err(bad_anchor());
     }
@@ -363,8 +314,7 @@ fn fully_verified_anchor(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let saved: Value =
-            read_verified_result(&service.artifacts, id.as_str().ok_or_else(bad_anchor)?)?;
+        let saved: ValidationFoldEvidence = read_portfolio_leaf(&service.artifacts, id)?;
         if &saved != expected {
             return Err("PORTFOLIO_ANCHOR_TRANSFER_ANCHOR_SEMANTIC_MISMATCH".into());
         }
@@ -535,62 +485,83 @@ pub(super) fn recompute_transfer(
                 slippage_bps,
                 &cancelled,
             )?;
-            scenario_summaries.push(json!({
-                "id":id,"taker_fee_bps":taker_fee_bps,
-                "slippage_bps":slippage_bps,
-                "oos_summary":stress.summary,"oos_hash":stress.hash,
-            }));
-            scenario_evidence.push(json!({"id":id,"result":stress}));
+            scenario_summaries.push(StressSummary {
+                id: id.into(),
+                taker_fee_bps,
+                slippage_bps,
+                oos_summary: stress.summary.clone(),
+                oos_hash: stress.hash.clone(),
+            });
+            scenario_evidence.push(StressEvidence {
+                id: id.into(),
+                result: stress,
+            });
         }
-        periods.push(json!({
-            "index":index,
-            "primary":portfolio_backtest::source_manifest(&target.primary, &pair.primary),
-            "secondary":portfolio_backtest::source_manifest(&target.secondary, &pair.secondary),
-            "start_ms":target.primary.start_ms,"end_ms":target.primary.end_ms,
-            "raw_bars":count,"score_start_index":warmup,
-            "score_end_index":count,"scored_bars":count-warmup,
-            "selected_id":binding.selected_id,
-            "selected_hash":selected.hash,"selected_summary":selected.summary,
-            "buy_hold_hash":buy_hold.hash,"buy_hold_summary":buy_hold.summary,
-            "cash_return_fraction":0.0,
-            "stress":scenario_summaries,
-            "local_selection_performed":false,
-            "initial_capital_quote":"10000",
-        }));
-        evidence.push(json!({
-            "index":index,"selected_id":binding.selected_id,
-            "selected":selected,"buy_hold":buy_hold,
-            "stress":scenario_evidence,
-        }));
+        periods.push(TransferPeriodSummary {
+            index,
+            primary: super::pair_sources::PinnedPortEvidence::new(&target.primary, &pair.primary)?,
+            secondary: super::pair_sources::PinnedPortEvidence::new(
+                &target.secondary,
+                &pair.secondary,
+            )?,
+            start_ms: target.primary.start_ms,
+            end_ms: target.primary.end_ms,
+            raw_bars: count,
+            score_start_index: warmup,
+            score_end_index: count,
+            scored_bars: count - warmup,
+            selected_id: binding.selected_id.clone(),
+            selected_hash: selected.hash.clone(),
+            selected_summary: selected.summary.clone(),
+            buy_hold_hash: buy_hold.hash.clone(),
+            buy_hold_summary: buy_hold.summary.clone(),
+            cash_return_fraction: 0.0,
+            stress: scenario_summaries,
+            local_selection_performed: false,
+            initial_capital_quote: "10000".into(),
+        });
+        evidence.push(TransferPeriodEvidence {
+            index,
+            selected_id: binding.selected_id.clone(),
+            selected,
+            buy_hold,
+            stress: scenario_evidence,
+        });
     }
-    let anchor_data = json!({
-        "job_id":anchor.job_id,"result_id":anchor.result_id,
-        "last_fold_index":binding.last_fold_index,
-        "selected_id":binding.selected_id,
-        "primary_weights":binding.weights[0],
-        "secondary_weights":binding.weights[1],
-        "anchor_dataset_end_ms":primary.end_ms,
-        "selection_basis":"last_fold_train_only",
-    });
+    let anchor_data = TransferAnchor {
+        job_id: anchor.job_id.clone(),
+        result_id: ArtifactId::try_from(anchor.result_id.as_str()).map_err(|_| bad_anchor())?,
+        last_fold_index: binding.last_fold_index,
+        selected_id: binding.selected_id.clone(),
+        primary_weights: binding.weights[0],
+        secondary_weights: binding.weights[1],
+        anchor_dataset_end_ms: primary.end_ms,
+        selection_basis: "last_fold_train_only".into(),
+    };
     Ok(TransferComputed {
         anchor: anchor_data,
-        summary: json!({
-            "schema":"okx.research.spot-portfolio-anchor-transfer-computed/v1",
-            "quote_currency":primary.instrument.rsplit_once('-')
-                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?.1,
-            "target_count":periods.len(),
-            "targets":periods,
-            "positive_target_periods":positive_periods,
-            "beat_buy_hold_target_periods":beat_buy_hold_periods,
-            "selection":"frozen_last_anchor_train_winner",
-            "target_selection_performed":false,
-            "target_period_capital":"independent_10000_quote_each",
-            "compounded_nav":null,
-            "pooled_statistical_significance":false,
-            "target_durations":"reported_individually_not_normalized",
-            "historical_publication_verified":false,
-            "trading_authority":false,"side_effects":"none",
-        }),
+        summary: TransferSummary {
+            schema: "okx.research.spot-portfolio-anchor-transfer-computed/v1".into(),
+            quote_currency: primary
+                .instrument
+                .rsplit_once('-')
+                .ok_or("PORTFOLIO_ANCHOR_TRANSFER_QUOTE_INVALID")?
+                .1
+                .into(),
+            target_count: periods.len(),
+            targets: periods,
+            positive_target_periods: positive_periods,
+            beat_buy_hold_target_periods: beat_buy_hold_periods,
+            selection: "frozen_last_anchor_train_winner".into(),
+            target_selection_performed: false,
+            target_period_capital: "independent_10000_quote_each".into(),
+            compounded_nav: (),
+            pooled_statistical_significance: false,
+            target_durations: "reported_individually_not_normalized".into(),
+            historical_publication_verified: false,
+            trading_authority: false,
+            side_effects: "none".into(),
+        },
         target_evidence: evidence,
     })
 }
@@ -614,29 +585,32 @@ impl AnalyticsService {
                     if cancelled() {
                         return Err("CANCELLED".into());
                     }
-                    target_artifacts.push(
-                        service
-                            .artifacts
-                            .publish_evidence(leaf)
-                            .map_err(|error| error.to_string())?
-                            .0,
-                    );
+                    let id = service
+                        .artifacts
+                        .publish_evidence(leaf)
+                        .map_err(|error| error.to_string())?
+                        .0;
+                    target_artifacts
+                        .push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
                 }
+                let root = TransferRoot {
+                    kind: "portfolio_anchor_transfer".into(),
+                    schema: ROOT_SCHEMA.into(),
+                    producer: service.producer,
+                    request,
+                    anchor: result.anchor,
+                    computed: result.summary,
+                    target_artifacts,
+                    data_mode: "counterfactual".into(),
+                    historical_publication_verified: false,
+                    semantic_reexecution_supported: true,
+                    trading_authority: false,
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
                 service
                     .artifacts
-                    .publish_evidence(&json!({
-                        "kind":"portfolio_anchor_transfer",
-                        "schema":ROOT_SCHEMA,
-                        "producer":service.producer,
-                        "request":request,
-                        "anchor":result.anchor,
-                        "computed":result.summary,
-                        "target_artifacts":target_artifacts,
-                        "data_mode":"counterfactual",
-                        "historical_publication_verified":false,
-                        "semantic_reexecution_supported":true,
-                        "trading_authority":false,"side_effects":"none",
-                    }))
+                    .publish_evidence(&root)
                     .map_err(|error| error.to_string())
                     .map(|(id, _)| id)
             })

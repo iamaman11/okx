@@ -47,6 +47,7 @@ pub mod planner;
 mod portfolio_anchor_transfer;
 mod portfolio_anchor_transfer_result;
 mod portfolio_backtest;
+mod portfolio_contracts;
 mod portfolio_joint_gate;
 mod portfolio_validation;
 mod portfolio_validation_result;

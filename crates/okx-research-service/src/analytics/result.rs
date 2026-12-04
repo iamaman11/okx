@@ -16,6 +16,7 @@ use super::{
     pair_contracts::{LaggedRoot, ResidualRoot, SensitivityRoot, WalkForwardRoot},
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
+    portfolio_contracts::{PortfolioKind, PortfolioRoot, TransferRoot, ValidationRoot},
     portfolio_joint_gate, portfolio_validation_result, result_reexecution,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as replay};
@@ -991,6 +992,9 @@ pub(super) enum ResultBody {
     GraphGrid(Box<GraphGridManifest>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
+    Portfolio(Box<PortfolioRoot>),
+    PortfolioTransfer(Box<TransferRoot>),
+    PortfolioValidation(Box<ValidationRoot>),
     PairResidual(Box<ResidualRoot>),
     PairLagged(Box<LaggedRoot>),
     PairWalkForward(Box<WalkForwardRoot>),
@@ -1013,6 +1017,12 @@ impl ResultBody {
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
+            Self::Portfolio(root) => match root.kind {
+                PortfolioKind::PortfolioBacktest => ResultKind::PortfolioBacktest,
+                PortfolioKind::JointGatePortfolioBacktest => ResultKind::JointGatePortfolioBacktest,
+            },
+            Self::PortfolioTransfer(_) => ResultKind::PortfolioAnchorTransfer,
+            Self::PortfolioValidation(_) => ResultKind::PortfolioValidation,
             Self::PairResidual(_) => ResultKind::PairReturnResidual,
             Self::PairLagged(_) => ResultKind::PairReturnLaggedOls,
             Self::PairWalkForward(_) => ResultKind::PairReturnWalkForward,
@@ -1061,6 +1071,28 @@ pub(super) fn read_result_document(
                 .map_err(|_| "JOINT_GRAPH_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::JointGraph(Box::new(root)))
+        }
+        ResultKind::PortfolioBacktest | ResultKind::JointGatePortfolioBacktest => {
+            let bad = if kind == ResultKind::PortfolioBacktest {
+                "PORTFOLIO_RESULT_MANIFEST_INVALID"
+            } else {
+                "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"
+            };
+            let root: PortfolioRoot = serde_json::from_slice(&bytes).map_err(|_| bad)?;
+            root.validate()?;
+            Ok(ResultBody::Portfolio(Box::new(root)))
+        }
+        ResultKind::PortfolioValidation => {
+            let root: ValidationRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::PortfolioValidation(Box::new(root)))
+        }
+        ResultKind::PortfolioAnchorTransfer => {
+            let root: TransferRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::PortfolioTransfer(Box::new(root)))
         }
         ResultKind::PairReturnResidual => {
             let root: ResidualRoot = serde_json::from_slice(&bytes)
@@ -2374,6 +2406,101 @@ impl AnalyticsService {
                     view,
                 );
             }
+            ResultBody::Portfolio(root) => {
+                if let Some(lineage) = &j.named_lineage {
+                    let missing = || "NAMED_HISTORICAL_LINEAGE_MISSING".to_owned();
+                    if root.kind != PortfolioKind::PortfolioBacktest
+                        || lineage.kind != jobs::NamedHistoricalKind::PortfolioBacktest
+                    {
+                        return Err(missing());
+                    }
+                    let evidence = root.named_portfolio_evidence.as_ref().ok_or_else(missing)?;
+                    lineage.verify(&evidence.request)?;
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return match root.kind {
+                    PortfolioKind::PortfolioBacktest => portfolio_backtest::project(
+                        self,
+                        &job_id,
+                        &artifact,
+                        j.expires_at_ms,
+                        root,
+                        signed.as_ref(),
+                        limit,
+                        view,
+                        &signing_key,
+                    ),
+                    PortfolioKind::JointGatePortfolioBacktest => portfolio_joint_gate::project(
+                        self,
+                        &job_id,
+                        &artifact,
+                        j.expires_at_ms,
+                        root,
+                        signed.as_ref(),
+                        limit,
+                        view,
+                        &signing_key,
+                    ),
+                };
+            }
+            ResultBody::PortfolioValidation(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return portfolio_validation_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::PortfolioTransfer(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return portfolio_anchor_transfer_result::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
             ResultBody::PairResidual(root) => {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
@@ -2468,10 +2595,6 @@ impl AnalyticsService {
                 | ResultKind::GraphGridOosTemporalAttribution
                 | ResultKind::GraphGridOosMultiPeriodRobustness
                 | ResultKind::GraphGridAnchorTransfer
-                | ResultKind::PortfolioValidation
-                | ResultKind::PortfolioAnchorTransfer
-                | ResultKind::PortfolioBacktest
-                | ResultKind::JointGatePortfolioBacktest
         ) {
             if cursor.is_some() && signed.is_none() {
                 return Err("INVALID_CURSOR".into());
@@ -2552,64 +2675,16 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
-            ResultKind::PortfolioValidation => {
-                return portfolio_validation_result::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::PortfolioAnchorTransfer => {
-                return portfolio_anchor_transfer_result::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::PortfolioBacktest => {
-                return portfolio_backtest::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::JointGatePortfolioBacktest => {
-                return portfolio_joint_gate::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
             ResultKind::MarketPages => {}
             ResultKind::Replay
             | ResultKind::Batch
             | ResultKind::GraphGrid
             | ResultKind::JointSeries
             | ResultKind::JointGraph
+            | ResultKind::PortfolioValidation
+            | ResultKind::PortfolioAnchorTransfer
+            | ResultKind::PortfolioBacktest
+            | ResultKind::JointGatePortfolioBacktest
             | ResultKind::PairReturnResidual
             | ResultKind::PairReturnLaggedOls
             | ResultKind::PairReturnWalkForward

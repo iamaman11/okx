@@ -51,6 +51,7 @@ pub enum PortfolioTradeSide {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PortfolioReplayTrade {
     pub time_ms: u64,
     /// 0 = primary dataset base asset, 1 = secondary dataset base asset.
@@ -64,6 +65,7 @@ pub struct PortfolioReplayTrade {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PortfolioReplayEquity {
     pub time_ms: u64,
     pub cash_exact: String,
@@ -74,6 +76,7 @@ pub struct PortfolioReplayEquity {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PortfolioReplaySummary {
     pub initial_nav_exact: String,
     pub final_cash_exact: String,
@@ -94,6 +97,7 @@ pub struct PortfolioReplaySummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PortfolioReplayResult {
     pub code_version: String,
     pub score_start: usize,

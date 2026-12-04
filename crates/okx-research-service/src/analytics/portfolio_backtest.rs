@@ -8,15 +8,22 @@
 use super::{
     AnalyticsService, cpu_executor, cursor,
     named_portfolio::{self, NamedPortfolioJobInput, PortfolioDecisionProof},
-    pair_sources, pinned_dataset,
-    result::read_verified_result,
+    pair_sources::{self, PinnedPortEvidence},
+    portfolio_contracts::*,
+    result::read_bounded_evidence,
     result_integrity,
 };
-use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
-use okx_research_protocol::analytics::{
-    JointBooleanGate, JointGatePortfolioTargets, JointPinnedPort, PortfolioSignalWeights,
-    ResearchRequest, ResearchResultView, TargetExposureV1,
+use okx_research::portfolio_replay::{
+    PORTFOLIO_REPLAY_VERSION, PortfolioReplayResult, PortfolioReplaySummary,
 };
+use okx_research::{
+    ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay,
+};
+use okx_research_protocol::analytics::{
+    JointBooleanGate, JointGatePortfolioTargets, PortfolioSignalWeights, ResearchRequest,
+    ResearchResultView, TargetExposureV1,
+};
+use okx_research_protocol::research_ipc::ResearchSha256Ref;
 use okx_strategy_core::{joint_series::ClosedJoinPolicy, stream::ClosedBar};
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
@@ -27,14 +34,14 @@ const MAX_BARS: usize = 8192;
 pub(super) const MAX_PAGE: usize = 20;
 
 pub(super) struct ComputedPortfolio {
-    pub(super) primary: Value,
-    pub(super) secondary: Value,
-    pub(super) train: Value,
-    pub(super) oos: Value,
-    pub(super) train_buy_hold: Value,
-    pub(super) oos_buy_hold: Value,
-    pub(super) train_achieved_weights: Value,
-    pub(super) oos_achieved_weights: Value,
+    pub(super) primary: PinnedPortEvidence,
+    pub(super) secondary: PinnedPortEvidence,
+    pub(super) train: PortfolioReplayResult,
+    pub(super) oos: PortfolioReplayResult,
+    pub(super) train_buy_hold: PortfolioReplayResult,
+    pub(super) oos_buy_hold: PortfolioReplayResult,
+    pub(super) train_achieved_weights: AchievedWeights,
+    pub(super) oos_achieved_weights: AchievedWeights,
     pub(super) split_index: usize,
     pub(super) warmup_bars: usize,
     pub(super) known_decisions: usize,
@@ -42,7 +49,7 @@ pub(super) struct ComputedPortfolio {
     pub(super) no_trade_decisions: usize,
     /// D1-only bounded source -> gate -> target proof. Legacy B1 never
     /// publishes this field or changes its original artifact identity.
-    pub(super) gate_decisions: Option<Value>,
+    pub(super) gate_decisions: Option<Vec<GateDecision>>,
     decision_proof: Option<PortfolioDecisionProof>,
 }
 
@@ -77,21 +84,6 @@ pub(super) fn checked_closed_bars(bars: &[replay::Bar]) -> Result<Vec<ClosedBar>
         .collect()
 }
 
-pub(super) fn source_manifest(
-    port: &JointPinnedPort,
-    dataset: &pinned_dataset::PinnedDataset,
-) -> Value {
-    json!({
-        "instrument":port.instrument,
-        "timeframe_ms":port.timeframe_ms,
-        "start_ms":port.start_ms,
-        "end_ms":port.end_ms,
-        "dataset_artifact":dataset.metadata.dataset_id,
-        "dataset_hash":dataset.metadata.dataset_hash,
-        "economic_basis":dataset.metadata.economic_basis,
-    })
-}
-
 pub(super) fn checked_signal(signal: f64) -> Result<i8, String> {
     match signal {
         1.0 => Ok(1),
@@ -121,12 +113,12 @@ fn ledger_target(target: TargetExposureV1) -> portfolio_replay::PortfolioTargetE
 
 /// Presentation only; exact cash/base/NAV remain in each Rust Decimal ledger.
 /// These achieved shares make rounding and minimum-notional effects visible.
-fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
-    let summary = &result["summary"];
-    let value = |name: &str| -> Result<f64, String> {
-        let number = summary[name]
-            .as_str()
-            .ok_or("PORTFOLIO_EXACT_SUMMARY_MISSING")?
+fn achieved_weights(
+    summary: &PortfolioReplaySummary,
+    marks: [f64; 2],
+) -> Result<AchievedWeights, String> {
+    let value = |exact: &str| -> Result<f64, String> {
+        let number = exact
             .parse::<f64>()
             .map_err(|_| "PORTFOLIO_EXACT_SUMMARY_INVALID")?;
         if !number.is_finite() || number < 0.0 {
@@ -134,13 +126,13 @@ fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
         }
         Ok(number)
     };
-    let nav = value("final_nav_exact")?;
+    let nav = value(&summary.final_nav_exact)?;
     if nav <= 0.0 {
         return Err("PORTFOLIO_NAV_INVALID".into());
     }
-    let primary = value("final_primary_base_exact")? * marks[0] / nav;
-    let secondary = value("final_secondary_base_exact")? * marks[1] / nav;
-    let cash = value("final_cash_exact")? / nav;
+    let primary = value(&summary.final_primary_base_exact)? * marks[0] / nav;
+    let secondary = value(&summary.final_secondary_base_exact)? * marks[1] / nav;
+    let cash = value(&summary.final_cash_exact)? / nav;
     if [primary, secondary, cash]
         .iter()
         .any(|weight| !weight.is_finite())
@@ -148,12 +140,12 @@ fn achieved_weights(result: &Value, marks: [f64; 2]) -> Result<Value, String> {
     {
         return Err("PORTFOLIO_ACHIEVED_WEIGHTS_MISMATCH".into());
     }
-    Ok(json!({
-        "primary_fraction":primary,
-        "secondary_fraction":secondary,
-        "cash_fraction":cash,
-        "basis":"final_closed_bar_mark_to_market",
-    }))
+    Ok(AchievedWeights {
+        primary_fraction: primary,
+        secondary_fraction: secondary,
+        cash_fraction: cash,
+        basis: "final_closed_bar_mark_to_market".into(),
+    })
 }
 
 pub(super) fn compute(
@@ -349,13 +341,13 @@ fn compute_with_proof(
             TargetExposureV1::Unknown { .. } => unknown_decisions += 1,
         }
         if let Some(rows) = &mut gate_decisions {
-            rows.push(json!({
-                "closed_ms":row.closed_ms,
-                "primary_signal":row.primary_signal,
-                "secondary_signal":row.secondary_signal,
-                "combined_signal":row.combined_signal,
-                "target":&target,
-            }));
+            rows.push(GateDecision {
+                closed_ms: row.closed_ms,
+                primary_signal: row.primary_signal,
+                secondary_signal: row.secondary_signal,
+                combined_signal: row.combined_signal,
+                target: target.clone(),
+            });
         }
         targets.push(ledger_target(target));
     }
@@ -400,7 +392,7 @@ fn compute_with_proof(
     // assets, bought exactly once at each window's first eligible next open,
     // then held. This baseline shares fees, slippage and lot constraints.
     // It neither looks at OOS returns nor selects weights from OOS signals.
-    let buy_hold = |start: usize, end: usize| -> Result<Value, String> {
+    let buy_hold = |start: usize, end: usize| -> Result<PortfolioReplayResult, String> {
         let mut fixed = (0..count)
             .map(|_| portfolio_replay::PortfolioTargetExposure::NoTrade)
             .collect::<Vec<_>>();
@@ -408,7 +400,7 @@ fn compute_with_proof(
             primary_bps: 5_000,
             secondary_bps: 5_000,
         };
-        let replay = portfolio_replay::replay_portfolio(
+        portfolio_replay::replay_portfolio(
             first,
             second,
             &fixed,
@@ -419,25 +411,24 @@ fn compute_with_proof(
             start,
             end,
             &cancelled,
-        )?;
-        serde_json::to_value(replay).map_err(|_| "PORTFOLIO_BASELINE_SERIALIZATION_FAILED".into())
+        )
     };
     let train_buy_hold = buy_hold(warmup_bars, policy.split_index)?;
     let oos_buy_hold = buy_hold(policy.split_index, count)?;
-    let train = serde_json::to_value(train).map_err(|_| "PORTFOLIO_RESULT_SERIALIZATION_FAILED")?;
-    let oos = serde_json::to_value(oos).map_err(|_| "PORTFOLIO_RESULT_SERIALIZATION_FAILED")?;
     let train_achieved_weights = achieved_weights(
-        &train,
+        &train.summary,
         [
             first[policy.split_index - 1].close,
             second[policy.split_index - 1].close,
         ],
     )?;
-    let oos_achieved_weights =
-        achieved_weights(&oos, [first[count - 1].close, second[count - 1].close])?;
+    let oos_achieved_weights = achieved_weights(
+        &oos.summary,
+        [first[count - 1].close, second[count - 1].close],
+    )?;
     Ok(ComputedPortfolio {
-        primary: source_manifest(primary, &checked.primary),
-        secondary: source_manifest(secondary, &checked.secondary),
+        primary: PinnedPortEvidence::new(primary, &checked.primary)?,
+        secondary: PinnedPortEvidence::new(secondary, &checked.secondary)?,
         train,
         oos,
         train_buy_hold,
@@ -449,9 +440,99 @@ fn compute_with_proof(
         known_decisions,
         unknown_decisions,
         no_trade_decisions,
-        gate_decisions: gate_decisions.map(Value::Array),
+        gate_decisions,
         decision_proof,
     })
+}
+
+impl ComputedPortfolio {
+    pub(super) fn manifest(
+        &self,
+        request: ResearchRequest,
+        producer: Option<crate::producer::Producer>,
+        train_result_artifact: String,
+        oos_result_artifact: String,
+    ) -> Result<PortfolioRoot, String> {
+        let (kind, schema) = match &request {
+            ResearchRequest::PortfolioBacktest { .. } => {
+                (PortfolioKind::PortfolioBacktest, ROOT_SCHEMA)
+            }
+            ResearchRequest::JointGatePortfolioBacktest { .. } => (
+                PortfolioKind::JointGatePortfolioBacktest,
+                super::portfolio_joint_gate::ROOT_SCHEMA,
+            ),
+            _ => return Err(BAD_ROOT.into()),
+        };
+        let hash = |value: &str| ResearchSha256Ref::new(value.to_owned()).map_err(str::to_owned);
+        Ok(PortfolioRoot {
+            kind,
+            schema: schema.into(),
+            producer,
+            request,
+            primary: self.primary.clone(),
+            secondary: self.secondary.clone(),
+            split_index: self.split_index,
+            warmup_bars: self.warmup_bars,
+            known_decisions: self.known_decisions,
+            unknown_decisions: self.unknown_decisions,
+            no_trade_decisions: self.no_trade_decisions,
+            train_result_artifact: ArtifactId::try_from(train_result_artifact)
+                .map_err(|_| BAD_ROOT)?,
+            oos_result_artifact: ArtifactId::try_from(oos_result_artifact).map_err(|_| BAD_ROOT)?,
+            train_summary: self.train.summary.clone(),
+            oos_summary: self.oos.summary.clone(),
+            train_hash: hash(&self.train.hash)?,
+            oos_hash: hash(&self.oos.hash)?,
+            train_achieved_weights: self.train_achieved_weights.clone(),
+            oos_achieved_weights: self.oos_achieved_weights.clone(),
+            baselines: PortfolioBaselines {
+                all_cash: CashBaseline {
+                    train_return_fraction: 0.0,
+                    oos_return_fraction: 0.0,
+                },
+                equal_weight_50_50_buy_and_hold: BuyHoldBaseline {
+                    train: self.train_buy_hold.summary.clone(),
+                    oos: self.oos_buy_hold.summary.clone(),
+                    train_hash: hash(&self.train_buy_hold.hash)?,
+                    oos_hash: hash(&self.oos_buy_hold.hash)?,
+                },
+            },
+            data_mode: "counterfactual".into(),
+            historical_publication_verified: false,
+            semantic_reexecution_supported: true,
+            selection_uses_holdout: false,
+            trading_authority: false,
+            side_effects: "none".into(),
+            gate_provenance: None,
+            gate_decisions_artifact: None,
+            gate_decisions_count: None,
+            named_portfolio_evidence: None,
+        })
+    }
+
+    pub(super) fn matches_replay(
+        &self,
+        root: &PortfolioRoot,
+        train: &PortfolioReplayResult,
+        oos: &PortfolioReplayResult,
+    ) -> bool {
+        let baseline = &root.baselines.equal_weight_50_50_buy_and_hold;
+        self.primary == root.primary
+            && self.secondary == root.secondary
+            && &self.train == train
+            && &self.oos == oos
+            && self.train_achieved_weights == root.train_achieved_weights
+            && self.oos_achieved_weights == root.oos_achieved_weights
+            && self.train_buy_hold.summary == baseline.train
+            && self.oos_buy_hold.summary == baseline.oos
+            && self.train_buy_hold.hash == baseline.train_hash.as_str()
+            && self.oos_buy_hold.hash == baseline.oos_hash.as_str()
+            && self.split_index == root.split_index
+            && self.warmup_bars == root.warmup_bars
+            && self.known_decisions == root.known_decisions
+            && self.unknown_decisions == root.unknown_decisions
+            && self.no_trade_decisions == root.no_trade_decisions
+    }
 }
 
 impl AnalyticsService {
@@ -481,51 +562,14 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let mut root = json!({
-                    "kind":"portfolio_backtest",
-                    "schema":ROOT_SCHEMA,
-                    "producer":producer,
-                    "request":request,
-                    "primary":result.primary,
-                    "secondary":result.secondary,
-                    "split_index":result.split_index,
-                    "warmup_bars":result.warmup_bars,
-                    "known_decisions":result.known_decisions,
-                    "unknown_decisions":result.unknown_decisions,
-                    "no_trade_decisions":result.no_trade_decisions,
-                    "train_result_artifact":train_artifact,
-                    "oos_result_artifact":oos_artifact,
-                    "train_summary":result.train["summary"],
-                    "oos_summary":result.oos["summary"],
-                    "train_hash":result.train["hash"],
-                    "oos_hash":result.oos["hash"],
-                    "train_achieved_weights":result.train_achieved_weights,
-                    "oos_achieved_weights":result.oos_achieved_weights,
-                    "baselines":{
-                        "all_cash":{
-                            "train_return_fraction":0.0,
-                            "oos_return_fraction":0.0,
-                        },
-                        "equal_weight_50_50_buy_and_hold":{
-                            "train":result.train_buy_hold["summary"],
-                            "oos":result.oos_buy_hold["summary"],
-                            "train_hash":result.train_buy_hold["hash"],
-                            "oos_hash":result.oos_buy_hold["hash"],
-                        },
-                    },
-                    "data_mode":"counterfactual",
-                    "historical_publication_verified":false,
-                    "semantic_reexecution_supported":true,
-                    "selection_uses_holdout":false,
-                    "trading_authority":false,
-                    "side_effects":"none",
-                });
+                let mut root = result.manifest(request, producer, train_artifact, oos_artifact)?;
                 if let Some(named) = named {
                     let decisions = result
                         .decision_proof
                         .ok_or("NAMED_PORTFOLIO_TARGET_PROOF_MISSING")?;
-                    root["named_portfolio_evidence"] = json!(named.evidence(&root, decisions)?);
+                    root.named_portfolio_evidence = Some(named.evidence(&root, decisions)?);
                 }
+                root.validate()?;
                 store
                     .publish_evidence(&root)
                     .map_err(|e| e.to_string())
@@ -535,105 +579,115 @@ impl AnalyticsService {
     }
 }
 
-fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
-    if root["kind"] != "portfolio_backtest"
-        || root["schema"] != ROOT_SCHEMA
-        || root["data_mode"] != "counterfactual"
-        || root["historical_publication_verified"] != false
-        || root["semantic_reexecution_supported"] != true
-        || root["selection_uses_holdout"] != false
-        || root["trading_authority"] != false
-        || root["side_effects"] != "none"
-        || root["split_index"].as_u64().is_none()
-        || root["train_result_artifact"].as_str().is_none()
-        || root["oos_result_artifact"].as_str().is_none()
-        || root["train_achieved_weights"]["primary_fraction"]
-            .as_f64()
-            .is_none()
-        || root["oos_achieved_weights"]["primary_fraction"]
-            .as_f64()
-            .is_none()
-        || root["baselines"]["all_cash"]["train_return_fraction"] != 0.0
-        || root["baselines"]["all_cash"]["oos_return_fraction"] != 0.0
-        || root["baselines"]["equal_weight_50_50_buy_and_hold"]["train"].is_null()
-        || root["baselines"]["equal_weight_50_50_buy_and_hold"]["oos"].is_null()
-    {
-        return Err(BAD_ROOT.into());
-    }
-    let request: ResearchRequest =
-        serde_json::from_value(root["request"].clone()).map_err(|_| BAD_ROOT)?;
-    request
-        .validate_portfolio_backtest()
-        .map_err(|_| BAD_ROOT)?;
-    let ResearchRequest::PortfolioBacktest {
-        ref primary,
-        ref secondary,
-        ..
-    } = request
-    else {
-        return Err(BAD_ROOT.into());
-    };
-    for (side, port) in [("primary", primary), ("secondary", secondary)] {
-        if root[side]["instrument"].as_str() != Some(port.instrument.as_str())
-            || root[side]["timeframe_ms"].as_u64() != Some(port.timeframe_ms)
-            || root[side]["start_ms"].as_u64() != Some(port.start_ms)
-            || root[side]["end_ms"].as_u64() != Some(port.end_ms)
-            || root[side]["dataset_artifact"].as_str() != Some(port.artifact_id.as_str())
-            || root[side]["dataset_hash"].as_str().is_none()
-        {
-            return Err(BAD_ROOT.into());
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Train,
+    Oos,
+}
+
+impl Phase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Train => "train",
+            Self::Oos => "oos",
         }
     }
-    Ok(request)
 }
 
 pub(super) fn checked_leaf(
     store: &ResearchArtifactStore,
-    root: &Value,
-    phase: &str,
-) -> Result<Value, String> {
-    let (key, summary_key, hash_key) = match phase {
-        "train" => ("train_result_artifact", "train_summary", "train_hash"),
-        "oos" => ("oos_result_artifact", "oos_summary", "oos_hash"),
-        _ => return Err(BAD_ROOT.into()),
+    root: &PortfolioRoot,
+    phase: Phase,
+) -> Result<PortfolioReplayResult, String> {
+    let count =
+        usize::try_from((root.primary.end_ms - root.primary.start_ms) / root.primary.timeframe_ms)
+            .map_err(|_| BAD_ROOT)?;
+    let (id, summary, hash, start, end) = match phase {
+        Phase::Train => (
+            &root.train_result_artifact,
+            &root.train_summary,
+            &root.train_hash,
+            root.warmup_bars,
+            root.split_index,
+        ),
+        Phase::Oos => (
+            &root.oos_result_artifact,
+            &root.oos_summary,
+            &root.oos_hash,
+            root.split_index,
+            count,
+        ),
     };
-    let id = root[key].as_str().ok_or(BAD_ROOT)?;
-    let leaf: Value = read_verified_result(store, id)?;
-    if leaf["summary"] != root[summary_key]
-        || leaf["hash"] != root[hash_key]
-        || leaf["trades"].as_array().is_none()
-        || leaf["equity"].as_array().is_none()
+    let leaf: PortfolioReplayResult = read_bounded_evidence(store, id)?;
+    let scored = end.checked_sub(start).ok_or(BAD_ROOT)?;
+    if &leaf.summary != summary
+        || leaf.hash != hash.as_str()
+        || leaf.code_version != PORTFOLIO_REPLAY_VERSION
+        || leaf.score_start != start
+        || leaf.score_end != end
+        || leaf.trades.len() != summary.trades
+        || leaf.equity.len() != scored
+        || leaf.trades.len() > scored.saturating_mul(2)
     {
         return Err("PORTFOLIO_RESULT_ECONOMIC_MISMATCH".into());
     }
     Ok(leaf)
 }
 
+/// Serialize only the requested page. Both owners share the native ledger rows
+/// and the same closed-bar lookup for optional gate decisions.
 pub(super) fn paged_rows(
-    root: &Value,
-    train: &Value,
-    oos: &Value,
+    train: &PortfolioReplayResult,
+    oos: &PortfolioReplayResult,
     view: ResearchResultView,
-) -> Result<Vec<Value>, String> {
-    let key = match view {
-        ResearchResultView::Trades => "trades",
-        ResearchResultView::Equity => "equity",
-        _ => return Err("PORTFOLIO_RESULT_VIEW_UNSUPPORTED".into()),
+    offset: usize,
+    limit: usize,
+    trace: Option<&[GateDecision]>,
+) -> Result<(Vec<Value>, usize), String> {
+    let length = |value: &PortfolioReplayResult| match view {
+        ResearchResultView::Trades => Ok(value.trades.len()),
+        ResearchResultView::Equity => Ok(value.equity.len()),
+        _ => Err("PORTFOLIO_RESULT_VIEW_UNSUPPORTED"),
     };
-    let mut out = Vec::new();
-    for (phase, value) in [("train", train), ("oos", oos)] {
-        let entries = value[key].as_array().ok_or(BAD_ROOT)?;
-        for (index, entry) in entries.iter().enumerate() {
-            out.push(json!({"phase":phase,"index":index,"row":entry}));
-        }
-    }
-    if out.len() > 2 * MAX_BARS * 2 {
+    let train_len = length(train)?;
+    let total = train_len.checked_add(length(oos)?).ok_or(BAD_ROOT)?;
+    if total > 2 * MAX_BARS * 2 {
         return Err("PORTFOLIO_RESULT_ROWS_LIMIT".into());
     }
-    if root["train_hash"] != train["hash"] || root["oos_hash"] != oos["hash"] {
-        return Err("PORTFOLIO_RESULT_ECONOMIC_MISMATCH".into());
+    if offset > total {
+        return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
-    Ok(out)
+    let mut rows = Vec::new();
+    for position in offset..offset.saturating_add(limit.min(MAX_PAGE)).min(total) {
+        let (phase, value, index) = if position < train_len {
+            (Phase::Train, train, position)
+        } else {
+            (Phase::Oos, oos, position - train_len)
+        };
+        let (mut row, time, key) = if view == ResearchResultView::Trades {
+            let item = &value.trades[index];
+            (
+                json!({"phase":phase.label(),"index":index,"row":item}),
+                item.time_ms,
+                "executed_gate_decision",
+            )
+        } else {
+            let item = &value.equity[index];
+            (
+                json!({"phase":phase.label(),"index":index,"row":item}),
+                item.time_ms,
+                "next_open_gate_decision",
+            )
+        };
+        if let Some(trace) = trace {
+            let at = trace
+                .binary_search_by_key(&time, |row| row.closed_ms)
+                .map_err(|_| "JOINT_GATE_PORTFOLIO_RESULT_ECONOMIC_MISMATCH")?;
+            row[key] = json!(&trace[at]);
+        }
+        rows.push(row);
+    }
+    Ok((rows, total))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -642,29 +696,33 @@ pub(super) fn project(
     job_id: &str,
     root_id: &str,
     expires_at_ms: Option<u64>,
-    root: &Value,
+    root: &PortfolioRoot,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
-    let request = checked_root(root)?;
-    let named = named_portfolio::verify_root(root, &request)?;
-    let train = checked_leaf(&service.artifacts, root, "train")?;
-    let oos = checked_leaf(&service.artifacts, root, "oos")?;
+    root.validate()?;
+    if root.kind != PortfolioKind::PortfolioBacktest {
+        return Err(BAD_ROOT.into());
+    }
+    let request = &root.request;
+    let named = named_portfolio::verify_root(root, request)?;
+    let train = checked_leaf(&service.artifacts, root, Phase::Train)?;
+    let oos = checked_leaf(&service.artifacts, root, Phase::Oos)?;
     let mut metadata = json!({
         "job_id":job_id,"result_id":root_id,"expires_at_ms":expires_at_ms,
-        "schema":ROOT_SCHEMA,"quote_currency":root["primary"]["economic_basis"]["quote_currency"],
-        "split_index":root["split_index"],"warmup_bars":root["warmup_bars"],
-        "known_decisions":root["known_decisions"],"unknown_decisions":root["unknown_decisions"],
-        "no_trade_decisions":root["no_trade_decisions"],
-        "train_hash":root["train_hash"],"oos_hash":root["oos_hash"],
+        "schema":ROOT_SCHEMA,"quote_currency":root.primary.economic_basis.quote_currency(),
+        "split_index":root.split_index,"warmup_bars":root.warmup_bars,
+        "known_decisions":root.known_decisions,"unknown_decisions":root.unknown_decisions,
+        "no_trade_decisions":root.no_trade_decisions,
+        "train_hash":root.train_hash,"oos_hash":root.oos_hash,
         "quality":"counterfactual_historical_publication_unverified",
         "trading_authority":false,
     });
     if let Some(evidence) = &named {
         metadata["named_portfolio"] = json!({
-            "receipt":root["named_portfolio_evidence"]["receipt"],
+            "receipt":evidence.receipt,
             "decisions":evidence.decisions,
         });
     }
@@ -675,11 +733,11 @@ pub(super) fn project(
             }
             Ok(json!({
                 "view":"summary","metadata":metadata,
-                "train":root["train_summary"],"oos":root["oos_summary"],
-                "train_achieved_weights":root["train_achieved_weights"],
-                "oos_achieved_weights":root["oos_achieved_weights"],
-                "baselines":root["baselines"],
-                "primary":root["primary"],"secondary":root["secondary"],
+                "train":root.train_summary,"oos":root.oos_summary,
+                "train_achieved_weights":root.train_achieved_weights,
+                "oos_achieved_weights":root.oos_achieved_weights,
+                "baselines":root.baselines,
+                "primary":root.primary,"secondary":root.secondary,
                 "side_effects":"none","next_cursor":null,
             }))
         }
@@ -691,37 +749,16 @@ pub(super) fn project(
             // money windows from immutable source bytes and the frozen graphs.
             // The 8,192-bar admission bound makes semantic proof total, not
             // conditional on an unadvertised runtime resource decision.
-            let primary = result_integrity::checked_port(&service.artifacts, &root["primary"])?;
-            let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
-            let fresh =
-                compute_with_proof(&service.artifacts, &request, || false, named.is_some())?;
+            let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
+            let secondary =
+                result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
+            let fresh = compute_with_proof(&service.artifacts, request, || false, named.is_some())?;
             if let Some(evidence) = &named
                 && fresh.decision_proof.as_ref() != Some(&evidence.decisions)
             {
                 return Err("NAMED_PORTFOLIO_TARGET_REPLAY_MISMATCH".into());
             }
-            if fresh.primary != root["primary"]
-                || fresh.secondary != root["secondary"]
-                || fresh.train != train
-                || fresh.oos != oos
-                || fresh.train_achieved_weights != root["train_achieved_weights"]
-                || fresh.oos_achieved_weights != root["oos_achieved_weights"]
-                || fresh.train_buy_hold["summary"]
-                    != root["baselines"]["equal_weight_50_50_buy_and_hold"]["train"]
-                || fresh.oos_buy_hold["summary"]
-                    != root["baselines"]["equal_weight_50_50_buy_and_hold"]["oos"]
-                || fresh.train_buy_hold["hash"]
-                    != root["baselines"]["equal_weight_50_50_buy_and_hold"]["train_hash"]
-                || fresh.oos_buy_hold["hash"]
-                    != root["baselines"]["equal_weight_50_50_buy_and_hold"]["oos_hash"]
-                || fresh.split_index != root["split_index"].as_u64().unwrap_or(0) as usize
-                || fresh.warmup_bars != root["warmup_bars"].as_u64().unwrap_or(0) as usize
-                || fresh.known_decisions != root["known_decisions"].as_u64().unwrap_or(0) as usize
-                || fresh.unknown_decisions
-                    != root["unknown_decisions"].as_u64().unwrap_or(0) as usize
-                || fresh.no_trade_decisions
-                    != root["no_trade_decisions"].as_u64().unwrap_or(0) as usize
-            {
+            if !fresh.matches_replay(root, &train, &oos) {
                 return Err("PORTFOLIO_RESULT_SEMANTIC_REEXECUTION_MISMATCH".into());
             }
             let mut export = json!({
@@ -729,8 +766,8 @@ pub(super) fn project(
                 "integrity":{
                     "quality":"partial",
                     "primary_source":primary,"secondary_source":secondary,
-                    "train_result_artifact":root["train_result_artifact"],
-                    "oos_result_artifact":root["oos_result_artifact"],
+                    "train_result_artifact":root.train_result_artifact,
+                    "oos_result_artifact":root.oos_result_artifact,
                     "semantic_reexecution_verified":true,
                     "semantic_reexecution_windows_verified":2,
                     "source_checksums_verified":true,
@@ -738,10 +775,10 @@ pub(super) fn project(
                     "statistical_significance_verified":false,
                     "reason_code":null,
                 },
-                "train":root["train_summary"],"oos":root["oos_summary"],
-                "train_achieved_weights":root["train_achieved_weights"],
-                "oos_achieved_weights":root["oos_achieved_weights"],
-                "baselines":root["baselines"],
+                "train":root.train_summary,"oos":root.oos_summary,
+                "train_achieved_weights":root.train_achieved_weights,
+                "oos_achieved_weights":root.oos_achieved_weights,
+                "baselines":root.baselines,
                 "side_effects":"none","trading_authority":false,
             });
             if named.is_some() {
@@ -750,14 +787,10 @@ pub(super) fn project(
             Ok(export)
         }
         ResearchResultView::Trades | ResearchResultView::Equity => {
-            let rows = paged_rows(root, &train, &oos, view)?;
             let offset = signed.map(|token| token.offset).unwrap_or(0);
-            if offset > rows.len() {
-                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
-            }
-            let page_limit = (limit as usize).min(MAX_PAGE);
-            let end = offset.saturating_add(page_limit).min(rows.len());
-            let next_cursor = if end < rows.len() {
+            let (rows, total) = paged_rows(&train, &oos, view, offset, usize::from(limit), None)?;
+            let end = offset + rows.len();
+            let next_cursor = if end < total {
                 Some(
                     cursor::Cursor::new(job_id, root_id, root_id, view, end, None)
                         .encode(signing_key)?,
@@ -767,8 +800,8 @@ pub(super) fn project(
             };
             Ok(json!({
                 "view":view,"metadata":metadata,
-                "rows":&rows[offset..end],
-                "returned_rows":end-offset,"total_rows":rows.len(),
+                "rows":rows,
+                "returned_rows":end-offset,"total_rows":total,
                 "next_cursor":next_cursor,
             }))
         }

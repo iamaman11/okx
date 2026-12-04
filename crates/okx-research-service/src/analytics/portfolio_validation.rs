@@ -2,8 +2,12 @@
 //! existing two-SPOT, single-cash portfolio. Graphs are evaluated once and
 //! replayed with the same Decimal ledger as P1-B1; no trading path exists.
 
-use super::{AnalyticsService, cpu_executor, pair_sources, portfolio_backtest};
-use okx_research::{ResearchArtifactStore, portfolio_replay, strategy_registry as replay};
+use super::{
+    AnalyticsService, cpu_executor, pair_sources, portfolio_backtest, portfolio_contracts::*,
+};
+use okx_research::{
+    ArtifactId, ResearchArtifactStore, portfolio_replay, strategy_registry as replay,
+};
 use okx_research_protocol::analytics::{
     PortfolioSignalWeights, PortfolioValidationSpec, ResearchRequest, TargetExposureV1,
 };
@@ -14,7 +18,6 @@ use okx_strategy_core::{
     },
 };
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
 use std::{
     str::FromStr,
     sync::{Arc, atomic::Ordering},
@@ -27,8 +30,8 @@ const MAX_PORTFOLIO_BARS: usize = portfolio_replay::MAX_PORTFOLIO_BARS;
 /// individual immutable child artifacts own the exact train/OOS/trade/equity
 /// traces. Both source manifests and bounded fold summaries live in summary.
 pub(super) struct ValidationComputed {
-    pub summary: Value,
-    pub fold_evidence: Vec<Value>,
+    pub summary: ValidationSummary,
+    pub fold_evidence: Vec<ValidationFoldEvidence>,
 }
 
 fn target_from_signals(
@@ -343,51 +346,55 @@ pub(super) fn recompute(
                 slippage,
                 &cancelled,
             )?;
-            stress_summary.push(json!({
-                "id":id, "taker_fee_bps":taker, "slippage_bps":slippage,
-                "oos_summary":stressed.summary, "oos_hash":stressed.hash,
-            }));
-            stress_evidence.push(json!({"id":id, "result":stressed}));
+            stress_summary.push(StressSummary {
+                id: id.into(),
+                taker_fee_bps: taker,
+                slippage_bps: slippage,
+                oos_summary: stressed.summary.clone(),
+                oos_hash: stressed.hash.clone(),
+            });
+            stress_evidence.push(StressEvidence {
+                id: id.into(),
+                result: stressed,
+            });
         }
         let score_summaries = evaluated
             .iter()
-            .map(|(id, train)| {
-                json!({
-                    "id":id,
-                    "train_net_pnl_exact":train.summary.net_pnl_exact,
-                    "train_max_drawdown_fraction":train.summary.max_drawdown_fraction,
-                    "train_hash":train.hash,
-                    "train_summary":train.summary,
-                })
+            .map(|(id, train)| CandidateSummary {
+                id: id.clone(),
+                train_net_pnl_exact: train.summary.net_pnl_exact.clone(),
+                train_max_drawdown_fraction: train.summary.max_drawdown_fraction,
+                train_hash: train.hash.clone(),
+                train_summary: train.summary.clone(),
             })
             .collect::<Vec<_>>();
-        fold_summaries.push(json!({
-            "fold_index":fold.fold_index,
-            "train_start_index":warmup_bars,
-            "train_end_index":fold.train_end_index,
-            "oos_start_index":fold.oos_start_index,
-            "oos_end_index":fold.oos_end_index,
-            "candidates":score_summaries,
-            "selected_id":selected_id,
-            "selected_train_hash":selected_train.hash,
-            "selected_oos_hash":selected_oos.hash,
-            "selected_train_summary":selected_train.summary,
-            "selected_oos_summary":selected_oos.summary,
-            "buy_hold_oos_hash":buy_hold.hash,
-            "buy_hold_oos_summary":buy_hold.summary,
-            "cash_oos_return_fraction":0.0,
-            "stress":stress_summary,
-            "selection_basis":"train_net_pnl_desc_drawdown_asc_id_asc",
-            "selection_uses_holdout":false,
-        }));
-        fold_evidence.push(json!({
-            "fold_index":fold.fold_index,
-            "selected_id":selected_id,
-            "selected_train":selected_train,
-            "selected_oos":selected_oos,
-            "buy_hold_oos":buy_hold,
-            "stress":stress_evidence,
-        }));
+        fold_summaries.push(ValidationFoldSummary {
+            fold_index: fold.fold_index as usize,
+            train_start_index: warmup_bars,
+            train_end_index: fold.train_end_index,
+            oos_start_index: fold.oos_start_index,
+            oos_end_index: fold.oos_end_index,
+            candidates: score_summaries,
+            selected_id: selected_id.clone(),
+            selected_train_hash: selected_train.hash.clone(),
+            selected_oos_hash: selected_oos.hash.clone(),
+            selected_train_summary: selected_train.summary.clone(),
+            selected_oos_summary: selected_oos.summary.clone(),
+            buy_hold_oos_hash: buy_hold.hash.clone(),
+            buy_hold_oos_summary: buy_hold.summary.clone(),
+            cash_oos_return_fraction: 0.0,
+            stress: stress_summary,
+            selection_basis: "train_net_pnl_desc_drawdown_asc_id_asc".into(),
+            selection_uses_holdout: false,
+        });
+        fold_evidence.push(ValidationFoldEvidence {
+            fold_index: fold.fold_index as usize,
+            selected_id: selected_id.clone(),
+            selected_train: selected_train.clone(),
+            selected_oos,
+            buy_hold_oos: buy_hold,
+            stress: stress_evidence,
+        });
     }
     let quote_currency = primary
         .instrument
@@ -395,26 +402,26 @@ pub(super) fn recompute(
         .map(|(_, quote)| quote)
         .ok_or("PORTFOLIO_VALIDATION_QUOTE_CURRENCY_INVALID")?;
     Ok(ValidationComputed {
-        summary: json!({
-            "schema":"okx.research.spot-portfolio-validation-computed/v1",
-            "primary":portfolio_backtest::source_manifest(primary, &pair.primary),
-            "secondary":portfolio_backtest::source_manifest(secondary, &pair.secondary),
-            "quote_currency":quote_currency,
-            "warmup_bars":warmup_bars,
-            "folds":fold_summaries,
-            "fold_count":fold_plan.len(),
-            "candidate_count":variants.len(),
-            "tested_candidate_count":variants.len(),
-            "positive_oos_folds":positive_oos_folds,
-            "beat_buy_hold_folds":beat_buy_hold_folds,
-            "mode":"expanding_walk_forward",
-            "train_selection":"prefix_only",
-            "fold_capital":"independent_10000_quote_each",
-            "statistical_significance":"not_evaluated",
-            "historical_publication_verified":false,
-            "side_effects":"none",
-            "trading_authority":false,
-        }),
+        summary: ValidationSummary {
+            schema: "okx.research.spot-portfolio-validation-computed/v1".into(),
+            primary: super::pair_sources::PinnedPortEvidence::new(primary, &pair.primary)?,
+            secondary: super::pair_sources::PinnedPortEvidence::new(secondary, &pair.secondary)?,
+            quote_currency: quote_currency.into(),
+            warmup_bars,
+            folds: fold_summaries,
+            fold_count: fold_plan.len(),
+            candidate_count: variants.len(),
+            tested_candidate_count: variants.len(),
+            positive_oos_folds,
+            beat_buy_hold_folds,
+            mode: "expanding_walk_forward".into(),
+            train_selection: "prefix_only".into(),
+            fold_capital: "independent_10000_quote_each".into(),
+            statistical_significance: "not_evaluated".into(),
+            historical_publication_verified: false,
+            side_effects: "none".into(),
+            trading_authority: false,
+        },
         fold_evidence,
     })
 }
@@ -439,24 +446,27 @@ impl AnalyticsService {
                     if cancelled() {
                         return Err("CANCELLED".into());
                     }
-                    fold_artifacts.push(store.publish_evidence(fold).map_err(|e| e.to_string())?.0);
+                    let id = store.publish_evidence(fold).map_err(|e| e.to_string())?.0;
+                    fold_artifacts.push(ArtifactId::try_from(id).map_err(|e| e.to_string())?);
                 }
+                let root = ValidationRoot {
+                    kind: "portfolio_validation".into(),
+                    schema: ROOT_SCHEMA.into(),
+                    producer,
+                    request,
+                    primary: computed.summary.primary.clone(),
+                    secondary: computed.summary.secondary.clone(),
+                    computed: computed.summary,
+                    fold_artifacts,
+                    data_mode: "counterfactual".into(),
+                    historical_publication_verified: false,
+                    semantic_reexecution_supported: true,
+                    trading_authority: false,
+                    side_effects: "none".into(),
+                };
+                root.validate()?;
                 store
-                    .publish_evidence(&json!({
-                        "kind":"portfolio_validation",
-                        "schema":ROOT_SCHEMA,
-                        "producer":producer,
-                        "request":request,
-                        "primary":computed.summary["primary"],
-                        "secondary":computed.summary["secondary"],
-                        "computed":computed.summary,
-                        "fold_artifacts":fold_artifacts,
-                        "data_mode":"counterfactual",
-                        "historical_publication_verified":false,
-                        "semantic_reexecution_supported":true,
-                        "trading_authority":false,
-                        "side_effects":"none",
-                    }))
+                    .publish_evidence(&root)
                     .map_err(|e| e.to_string())
                     .map(|(id, _)| id)
             })

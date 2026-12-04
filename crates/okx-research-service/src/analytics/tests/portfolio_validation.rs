@@ -321,6 +321,21 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     assert_eq!(manifest["computed"]["fold_count"], 3);
     assert_eq!(manifest["historical_publication_verified"], false);
     assert_eq!(manifest["trading_authority"], false);
+    let native: portfolio_contracts::ValidationRoot =
+        serde_json::from_value(manifest.clone()).unwrap();
+    native.validate().unwrap();
+    let mut bad = native.clone();
+    bad.computed.folds[0].selected_train_hash = format!("sha256:{}", "f".repeat(64));
+    assert!(bad.validate().is_err());
+    let mut bad = native.clone();
+    bad.computed.folds[0].selected_oos_summary.net_pnl_exact = "999999".into();
+    assert!(bad.validate().is_err());
+    let mut bad = native.clone();
+    bad.computed.folds[0].stress[0].taker_fee_bps += 1.0;
+    assert!(bad.validate().is_err());
+    let mut unknown = manifest.clone();
+    unknown["computed"]["folds"][0]["selected_oos_summary"]["unknown_money_field"] = json!(1);
+    assert!(serde_json::from_value::<portfolio_contracts::ValidationRoot>(unknown).is_err());
     for (i, fold) in manifest["computed"]["folds"]
         .as_array()
         .unwrap()

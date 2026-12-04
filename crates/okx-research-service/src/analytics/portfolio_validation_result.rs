@@ -7,10 +7,19 @@
 //! original source bytes under Research's existing heavy resource lease.
 
 use super::{
-    AnalyticsService, cursor, portfolio_validation, result::read_verified_result, result_integrity,
+    AnalyticsService, cursor,
+    pair_sources::PinnedPortEvidence,
+    portfolio_contracts::{
+        STRESS_IDS, ValidationFoldEvidence, ValidationFoldSummary, ValidationRoot,
+        read_portfolio_leaf, replay_matches, stress_matches,
+    },
+    portfolio_validation, result_integrity,
 };
-use okx_research::{ResearchArtifactStore, portfolio_replay::PortfolioReplaySummary};
-use okx_research_protocol::analytics::{ResearchRequest, ResearchResultView};
+use okx_research::{
+    ResearchArtifactStore,
+    portfolio_replay::{PortfolioReplayResult, PortfolioReplaySummary},
+};
+use okx_research_protocol::analytics::ResearchResultView;
 use serde_json::{Value, json};
 
 const BAD_ROOT: &str = "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID";
@@ -24,249 +33,136 @@ const MAX_ECONOMIC_PAGE: usize = 8;
 // (four folds, eight train candidates), leaving space for Edge framing.
 const MAX_COMPACT_RESPONSE_BYTES: usize = 11_000;
 
-fn checked_root(root: &Value) -> Result<ResearchRequest, String> {
-    let required = [
-        "kind",
-        "schema",
-        "producer",
-        "request",
-        "computed",
-        "fold_artifacts",
-        "primary",
-        "secondary",
-        "data_mode",
-        "historical_publication_verified",
-        "semantic_reexecution_supported",
-        "trading_authority",
-        "side_effects",
-    ];
-    let fields = root.as_object().ok_or(BAD_ROOT)?;
-    if fields.len() != required.len() || required.iter().any(|key| !fields.contains_key(*key)) {
-        return Err(BAD_ROOT.into());
-    }
-    if root["kind"] != "portfolio_validation"
-        || root["schema"] != portfolio_validation::ROOT_SCHEMA
-        || root["data_mode"] != "counterfactual"
-        || root["historical_publication_verified"] != false
-        || root["semantic_reexecution_supported"] != true
-        || root["trading_authority"] != false
-        || root["side_effects"] != "none"
-    {
-        return Err(BAD_ROOT.into());
-    }
-    // A library-only Research service has no process producer identity. In a
-    // running Edge worker the present identity must still deserialize through
-    // Producer's strict binary digest and optional source attestations.
-    let _: Option<crate::producer::Producer> =
-        serde_json::from_value(root["producer"].clone()).map_err(|_| BAD_ROOT)?;
-    let request: ResearchRequest =
-        serde_json::from_value(root["request"].clone()).map_err(|_| BAD_ROOT)?;
-    request
-        .validate_portfolio_backtest()
-        .map_err(|_| BAD_ROOT)?;
-    let ResearchRequest::PortfolioBacktest {
-        ref primary,
-        ref secondary,
-        ref validation,
-        ..
-    } = request
-    else {
-        return Err(BAD_ROOT.into());
-    };
-    if validation.is_none()
-        || root["primary"] != root["computed"]["primary"]
-        || root["secondary"] != root["computed"]["secondary"]
-        || root["computed"]["mode"] != "expanding_walk_forward"
-        || root["computed"]["train_selection"] != "prefix_only"
-        || root["computed"]["fold_capital"] != "independent_10000_quote_each"
-        || root["computed"]["statistical_significance"] != "not_evaluated"
-        || root["computed"]["historical_publication_verified"] != false
-        || root["computed"]["trading_authority"] != false
-        || root["computed"]["side_effects"] != "none"
-    {
-        return Err(BAD_ROOT.into());
-    }
-    for (side, port) in [("primary", primary), ("secondary", secondary)] {
-        let saved = &root[side];
-        if saved["instrument"].as_str() != Some(port.instrument.as_str())
-            || saved["timeframe_ms"].as_u64() != Some(port.timeframe_ms)
-            || saved["start_ms"].as_u64() != Some(port.start_ms)
-            || saved["end_ms"].as_u64() != Some(port.end_ms)
-            || saved["dataset_artifact"].as_str() != Some(port.artifact_id.as_str())
-            || saved["dataset_hash"].as_str().is_none()
-        {
-            return Err(BAD_ROOT.into());
-        }
-    }
-    let fold_summaries = root["computed"]["folds"].as_array().ok_or(BAD_ROOT)?;
-    let refs = root["fold_artifacts"].as_array().ok_or(BAD_ROOT)?;
-    if !(2..=MAX_FOLDS).contains(&fold_summaries.len()) || refs.len() != fold_summaries.len() {
-        return Err(BAD_ROOT.into());
-    }
-    if root["computed"]["fold_count"].as_u64() != Some(fold_summaries.len() as u64)
-        || !(2..=8).contains(&root["computed"]["candidate_count"].as_u64().unwrap_or(0))
-    {
-        return Err(BAD_ROOT.into());
-    }
-    for (index, item) in fold_summaries.iter().enumerate() {
-        if item["fold_index"].as_u64() != Some(index as u64)
-            || refs[index].as_str().is_none()
-            || refs[..index].contains(&refs[index])
-        {
-            return Err(BAD_ROOT.into());
-        }
-    }
-    Ok(request)
-}
-
-fn replay_shape(value: &Value) -> bool {
-    let Some(summary) = value["summary"].as_object() else {
-        return false;
-    };
-    let Some(trades) = value["trades"].as_array() else {
-        return false;
-    };
-    let Some(equity) = value["equity"].as_array() else {
-        return false;
-    };
-    let Some(trade_count) = summary.get("trades").and_then(Value::as_u64) else {
-        return false;
-    };
-    value["hash"].as_str().is_some()
-        && value["code_version"].as_str().is_some()
-        && value["score_start"].as_u64().is_some()
-        && value["score_end"].as_u64().is_some()
-        && trade_count == trades.len() as u64
-        && !equity.is_empty()
-        && equity.len() <= 8_192
-        && trades.len() <= 4 * 8_192
-}
-
-fn metadata(job_id: &str, root_id: &str, expires_at_ms: Option<u64>, root: &Value) -> Value {
+fn metadata(
+    job_id: &str,
+    root_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &ValidationRoot,
+) -> Value {
     json!({
         "job_id":job_id,
         "result_id":root_id,
         "expires_at_ms":expires_at_ms,
         "schema":portfolio_validation::ROOT_SCHEMA,
-        "quote_currency":root["primary"]["economic_basis"]["quote_currency"],
-        "folds":root["fold_artifacts"].as_array().map_or(0, Vec::len),
+        "quote_currency":root.computed.quote_currency,
+        "folds":root.fold_artifacts.len(),
         "quality":"counterfactual_historical_publication_unverified",
         "trading_authority":false,
     })
 }
 
-fn checked_text<'a>(value: &'a Value, field: &str, max_len: usize) -> Result<&'a str, String> {
-    value[field]
-        .as_str()
-        .filter(|text| !text.is_empty() && text.len() <= max_len)
-        .ok_or_else(|| BAD_ROOT.into())
+fn checked_text(text: &str, max_len: usize) -> Result<&str, String> {
+    if text.is_empty() || text.len() > max_len {
+        return Err(BAD_ROOT.into());
+    }
+    Ok(text)
 }
 
-fn checked_number(value: &Value, field: &str) -> Result<f64, String> {
-    value[field]
-        .as_f64()
-        .filter(|number| number.is_finite())
-        .ok_or_else(|| BAD_ROOT.into())
+fn checked_number(number: f64) -> Result<f64, String> {
+    if !number.is_finite() {
+        return Err(BAD_ROOT.into());
+    }
+    Ok(number)
 }
 
-/// Stable, deliberately small public projection. Full Decimal ledger evidence,
-/// all original candidate summaries and exact replay hashes remain in the
-/// immutable root/fold artifacts, and Export checks all of them in full.
-fn compact_economics(summary: &Value) -> Result<Value, String> {
+/// Stable bounded public projection; native immutable evidence remains intact.
+fn compact_economics(summary: &PortfolioReplaySummary) -> Result<Value, String> {
     Ok(json!({
-        "net_pnl_exact":checked_text(summary, "net_pnl_exact", 48)?,
-        "return_fraction":checked_number(summary, "return_fraction")?,
-        "max_drawdown_fraction":checked_number(summary, "max_drawdown_fraction")?,
-        "trades":summary["trades"].as_u64().ok_or(BAD_ROOT)?,
+        "net_pnl_exact":checked_text(&summary.net_pnl_exact, 48)?,
+        "return_fraction":checked_number(summary.return_fraction)?,
+        "max_drawdown_fraction":checked_number(summary.max_drawdown_fraction)?,
+        "trades":summary.trades,
     }))
 }
 
-fn compact_source(source: &Value) -> Result<Value, String> {
-    let basis = &source["economic_basis"];
+fn compact_source(source: &PinnedPortEvidence) -> Result<Value, String> {
+    let pair = okx_research::economics::SpotPair::from_instrument(&source.instrument)
+        .map_err(|_| BAD_ROOT)?;
     Ok(json!({
-        "instrument":checked_text(source, "instrument", 128)?,
-        "timeframe_ms":source["timeframe_ms"].as_u64().ok_or(BAD_ROOT)?,
-        "start_ms":source["start_ms"].as_u64().ok_or(BAD_ROOT)?,
-        "end_ms":source["end_ms"].as_u64().ok_or(BAD_ROOT)?,
-        "dataset_artifact":checked_text(source, "dataset_artifact", 80)?,
-        "dataset_hash":checked_text(source, "dataset_hash", 80)?,
+        "instrument":checked_text(&source.instrument, 128)?,
+        "timeframe_ms":source.timeframe_ms,
+        "start_ms":source.start_ms,
+        "end_ms":source.end_ms,
+        "dataset_artifact":source.dataset_artifact,
+        "dataset_hash":source.dataset_hash,
         "economic_basis":{
-            "product":checked_text(basis, "product", 16)?,
-            "base_asset":checked_text(basis, "base_asset", 32)?,
-            "quote_currency":checked_text(basis, "quote_currency", 32)?,
-            "historical_rules_verified":basis["historical_rules_verified"].as_bool().ok_or(BAD_ROOT)?,
-            "historical_fees_verified":basis["historical_fees_verified"].as_bool().ok_or(BAD_ROOT)?,
+            "product":source.economic_basis.product(),
+            "base_asset":checked_text(&pair.base_asset, 32)?,
+            "quote_currency":checked_text(source.economic_basis.quote_currency(), 32)?,
+            "historical_rules_verified":false,
+            "historical_fees_verified":false,
         },
     }))
 }
 
-fn compact_validation(root: &Value) -> Result<Value, String> {
-    let computed = &root["computed"];
-    let fold_summaries = computed["folds"].as_array().ok_or(BAD_ROOT)?;
-    let candidate_count = computed["candidate_count"].as_u64().ok_or(BAD_ROOT)?;
-    if !(2..=MAX_FOLDS).contains(&fold_summaries.len()) || !(2..=8).contains(&candidate_count) {
+fn compact_validation(root: &ValidationRoot) -> Result<Value, String> {
+    let computed = &root.computed;
+    let candidate_count = computed.candidate_count;
+    if !(2..=MAX_FOLDS).contains(&computed.folds.len()) || !(2..=8).contains(&candidate_count) {
         return Err(BAD_ROOT.into());
     }
-    let mut folds = Vec::with_capacity(fold_summaries.len());
-    for fold in fold_summaries {
-        let candidates = fold["candidates"].as_array().ok_or(BAD_ROOT)?;
-        let stress = fold["stress"].as_array().ok_or(BAD_ROOT)?;
-        if candidates.len() != candidate_count as usize || stress.len() != 3 {
+    let mut folds = Vec::with_capacity(computed.folds.len());
+    for fold in &computed.folds {
+        if fold.candidates.len() != candidate_count || fold.stress.len() != STRESS_IDS.len() {
             return Err(BAD_ROOT.into());
         }
-        let mut ranked = Vec::with_capacity(candidates.len());
-        for candidate in candidates {
+        let mut ranked = Vec::with_capacity(fold.candidates.len());
+        for candidate in &fold.candidates {
             ranked.push(json!({
-                "id":checked_text(candidate, "id", 32)?,
-                "train_net_pnl_exact":checked_text(candidate, "train_net_pnl_exact", 48)?,
-                "train_max_drawdown_fraction":checked_number(candidate, "train_max_drawdown_fraction")?,
+                "id":checked_text(&candidate.id, 32)?,
+                "train_net_pnl_exact":checked_text(&candidate.train_net_pnl_exact, 48)?,
+                "train_max_drawdown_fraction":checked_number(candidate.train_max_drawdown_fraction)?,
             }));
         }
-        let selected = checked_text(fold, "selected_id", 32)?;
-        if !candidates
+        let selected = checked_text(&fold.selected_id, 32)?;
+        if !fold
+            .candidates
             .iter()
-            .any(|candidate| candidate["id"] == selected)
+            .any(|candidate| candidate.id == selected)
         {
             return Err(BAD_ROOT.into());
         }
-        let mut scenarios = Vec::with_capacity(stress.len());
-        for scenario in stress {
+        let mut scenarios = Vec::with_capacity(fold.stress.len());
+        for (scenario, id) in fold.stress.iter().zip(STRESS_IDS) {
+            if scenario.id != id {
+                return Err(BAD_ROOT.into());
+            }
             scenarios.push(json!({
-                "id":checked_text(scenario, "id", 32)?,
-                "taker_fee_bps":checked_number(scenario, "taker_fee_bps")?,
-                "slippage_bps":checked_number(scenario, "slippage_bps")?,
+                "id":id,
+                "taker_fee_bps":checked_number(scenario.taker_fee_bps)?,
+                "slippage_bps":checked_number(scenario.slippage_bps)?,
                 "oos_summary":{
-                    "net_pnl_exact":checked_text(&scenario["oos_summary"], "net_pnl_exact", 48)?,
+                    "net_pnl_exact":checked_text(&scenario.oos_summary.net_pnl_exact, 48)?,
                 },
             }));
         }
         folds.push(json!({
-            "fold_index":fold["fold_index"].as_u64().ok_or(BAD_ROOT)?,
-            "train_start_index":fold["train_start_index"].as_u64().ok_or(BAD_ROOT)?,
-            "train_end_index":fold["train_end_index"].as_u64().ok_or(BAD_ROOT)?,
-            "oos_start_index":fold["oos_start_index"].as_u64().ok_or(BAD_ROOT)?,
-            "oos_end_index":fold["oos_end_index"].as_u64().ok_or(BAD_ROOT)?,
+            "fold_index":fold.fold_index,
+            "train_start_index":fold.train_start_index,
+            "train_end_index":fold.train_end_index,
+            "oos_start_index":fold.oos_start_index,
+            "oos_end_index":fold.oos_end_index,
             "selected_id":selected,
             "candidates":ranked,
-            "selected_oos_summary":compact_economics(&fold["selected_oos_summary"])?,
-            "buy_hold_oos_summary":compact_economics(&fold["buy_hold_oos_summary"])?,
-            "cash_oos_return_fraction":checked_number(fold, "cash_oos_return_fraction")?,
+            "selected_oos_summary":compact_economics(&fold.selected_oos_summary)?,
+            "buy_hold_oos_summary":compact_economics(&fold.buy_hold_oos_summary)?,
+            "cash_oos_return_fraction":checked_number(fold.cash_oos_return_fraction)?,
             "stress":scenarios,
-            "selection_uses_holdout":fold["selection_uses_holdout"].as_bool().ok_or(BAD_ROOT)?,
+            "selection_uses_holdout":fold.selection_uses_holdout,
         }));
     }
     Ok(json!({
         "projection":"okx.research.spot-portfolio-validation-compact/v1",
-        "mode":computed["mode"],
-        "train_selection":computed["train_selection"],
-        "fold_capital":computed["fold_capital"],
-        "quote_currency":checked_text(computed, "quote_currency", 32)?,
-        "fold_count":computed["fold_count"].as_u64().ok_or(BAD_ROOT)?,
+        "mode":computed.mode,
+        "train_selection":computed.train_selection,
+        "fold_capital":computed.fold_capital,
+        "quote_currency":checked_text(&computed.quote_currency, 32)?,
+        "fold_count":computed.fold_count,
         "candidate_count":candidate_count,
-        "tested_candidate_count":computed["tested_candidate_count"].as_u64().ok_or(BAD_ROOT)?,
-        "positive_oos_folds":computed["positive_oos_folds"].as_u64().ok_or(BAD_ROOT)?,
-        "beat_buy_hold_folds":computed["beat_buy_hold_folds"].as_u64().ok_or(BAD_ROOT)?,
-        "statistical_significance":computed["statistical_significance"],
+        "tested_candidate_count":computed.tested_candidate_count,
+        "positive_oos_folds":computed.positive_oos_folds,
+        "beat_buy_hold_folds":computed.beat_buy_hold_folds,
+        "statistical_significance":computed.statistical_significance,
         "historical_publication_verified":false,
         "folds":folds,
     }))
@@ -292,31 +188,23 @@ fn checked_sha256(value: &str) -> Result<&str, String> {
     Ok(value)
 }
 
-fn checked_replay_hash<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    checked_sha256(checked_text(value, field, 71)?)
-}
-
-/// The exact stored ledger summary, not a recomputed or rounded display
-/// estimate. All fields survive, including fees, turnover, final cash/base
-/// inventory, rebalances and reasons a target could not trade.
-fn full_economics(summary: &Value) -> Result<Value, String> {
-    let typed: PortfolioReplaySummary =
-        serde_json::from_value(summary.clone()).map_err(|_| BAD_ECONOMICS)?;
+/// Validate exact monetary strings without a JSON round trip.
+fn full_economics(summary: &PortfolioReplaySummary) -> Result<&PortfolioReplaySummary, String> {
     for decimal in [
-        &typed.initial_nav_exact,
-        &typed.final_cash_exact,
-        &typed.final_primary_base_exact,
-        &typed.final_secondary_base_exact,
-        &typed.final_nav_exact,
-        &typed.net_pnl_exact,
-        &typed.fees_exact,
-        &typed.turnover_exact,
+        &summary.initial_nav_exact,
+        &summary.final_cash_exact,
+        &summary.final_primary_base_exact,
+        &summary.final_secondary_base_exact,
+        &summary.final_nav_exact,
+        &summary.net_pnl_exact,
+        &summary.fees_exact,
+        &summary.turnover_exact,
     ] {
         if decimal.len() > 48 || decimal.parse::<rust_decimal::Decimal>().is_err() {
             return Err(BAD_ECONOMICS.into());
         }
     }
-    serde_json::to_value(typed).map_err(|_| BAD_ECONOMICS.into())
+    Ok(summary)
 }
 
 /// P1-C2 detailed economic audit without any new request or enum variant.
@@ -324,16 +212,13 @@ fn full_economics(summary: &Value) -> Result<Value, String> {
 /// at most eight root-bound rows, never hydrating all large ledger leaves.
 /// `Export` remains the separate, full SHA/source/semantic proof operation.
 fn economic_variants_page(
-    root: &Value,
+    root: &ValidationRoot,
     offset: usize,
     limit: usize,
 ) -> Result<(Vec<Value>, usize), String> {
-    let folds = root["computed"]["folds"].as_array().ok_or(BAD_ROOT)?;
-    let references = root["fold_artifacts"].as_array().ok_or(BAD_ROOT)?;
-    let candidate_count = root["computed"]["candidate_count"]
-        .as_u64()
-        .and_then(|count| usize::try_from(count).ok())
-        .ok_or(BAD_ROOT)?;
+    let folds = &root.computed.folds;
+    let references = &root.fold_artifacts;
+    let candidate_count = root.computed.candidate_count;
     if !(2..=MAX_FOLDS).contains(&folds.len())
         || !(2..=8).contains(&candidate_count)
         || references.len() != folds.len()
@@ -352,36 +237,36 @@ fn economic_variants_page(
     let mut rows = Vec::with_capacity(end - offset);
     let mut ordinal = 0usize;
     for (fold_index, fold) in folds.iter().enumerate() {
-        let candidates = fold["candidates"].as_array().ok_or(BAD_ROOT)?;
-        let stresses = fold["stress"].as_array().ok_or(BAD_ROOT)?;
+        let candidates = &fold.candidates;
+        let stresses = &fold.stress;
         if candidates.len() != candidate_count
             || stresses.len() != 3
-            || fold["fold_index"].as_u64() != Some(fold_index as u64)
-            || fold["selection_uses_holdout"] != false
+            || fold.fold_index != fold_index
+            || fold.selection_uses_holdout
         {
             return Err(BAD_ROOT.into());
         }
-        let selected_id = checked_text(fold, "selected_id", 32)?;
-        let fold_evidence = checked_sha256(references[fold_index].as_str().ok_or(BAD_ROOT)?)?;
+        let selected_id = checked_text(&fold.selected_id, 32)?;
+        let fold_evidence = references[fold_index].as_str();
         let train_window = json!({
-            "start_index":fold["train_start_index"].as_u64().ok_or(BAD_ROOT)?,
-            "end_index":fold["train_end_index"].as_u64().ok_or(BAD_ROOT)?,
+            "start_index":fold.train_start_index,
+            "end_index":fold.train_end_index,
         });
         let oos_window = json!({
-            "start_index":fold["oos_start_index"].as_u64().ok_or(BAD_ROOT)?,
-            "end_index":fold["oos_end_index"].as_u64().ok_or(BAD_ROOT)?,
+            "start_index":fold.oos_start_index,
+            "end_index":fold.oos_end_index,
         });
         let mut ids = std::collections::BTreeSet::new();
         let mut winner = None;
         for candidate in candidates {
-            let id = checked_text(candidate, "id", 32)?;
+            let id = checked_text(&candidate.id, 32)?;
             if !ids.insert(id) {
                 return Err(BAD_ECONOMICS.into());
             }
-            let hash = checked_replay_hash(candidate, "train_hash")?;
+            let hash = checked_sha256(&candidate.train_hash)?;
             if id == selected_id {
-                if candidate["train_summary"] != fold["selected_train_summary"]
-                    || candidate["train_hash"] != fold["selected_train_hash"]
+                if candidate.train_summary != fold.selected_train_summary
+                    || candidate.train_hash != fold.selected_train_hash
                 {
                     return Err(BAD_ECONOMICS.into());
                 }
@@ -398,7 +283,7 @@ fn economic_variants_page(
                     // Only the winning candidate has a published full
                     // train ledger. Nonwinners have scores/hashes in root.
                     "evidence_artifact":if id == selected_id { Some(fold_evidence) } else { None },
-                    "summary":full_economics(&candidate["train_summary"])?,
+                    "summary":full_economics(&candidate.train_summary)?,
                 }));
             }
             ordinal += 1;
@@ -406,11 +291,19 @@ fn economic_variants_page(
         if winner.is_none() {
             return Err(BAD_ECONOMICS.into());
         }
-        for (kind, summary_key, hash_key) in [
-            ("selected_oos", "selected_oos_summary", "selected_oos_hash"),
-            ("buy_hold_oos", "buy_hold_oos_summary", "buy_hold_oos_hash"),
+        for (kind, summary, hash) in [
+            (
+                "selected_oos",
+                &fold.selected_oos_summary,
+                &fold.selected_oos_hash,
+            ),
+            (
+                "buy_hold_oos",
+                &fold.buy_hold_oos_summary,
+                &fold.buy_hold_oos_hash,
+            ),
         ] {
-            let replay_hash = checked_replay_hash(fold, hash_key)?;
+            let replay_hash = checked_sha256(hash)?;
             if (offset..end).contains(&ordinal) {
                 rows.push(json!({
                     "kind":kind,
@@ -419,7 +312,7 @@ fn economic_variants_page(
                     "window":oos_window,
                     "replay_hash":replay_hash,
                     "evidence_artifact":fold_evidence,
-                    "summary":full_economics(&fold[summary_key])?,
+                    "summary":full_economics(summary)?,
                     "benchmark_weights_bps":if kind == "buy_hold_oos" {
                         Some([5_000_u16, 5_000_u16])
                     } else { None },
@@ -427,7 +320,7 @@ fn economic_variants_page(
             }
             ordinal += 1;
         }
-        let cash = checked_number(fold, "cash_oos_return_fraction")?;
+        let cash = checked_number(fold.cash_oos_return_fraction)?;
         if cash != 0.0 {
             return Err(BAD_ECONOMICS.into());
         }
@@ -444,12 +337,11 @@ fn economic_variants_page(
             }));
         }
         ordinal += 1;
-        for (scenario_index, stress) in stresses.iter().enumerate() {
-            let expected_id = ["fee_plus_5", "slip_plus_5", "joint_plus_10"][scenario_index];
-            if stress["id"] != expected_id {
+        for (stress, expected_id) in stresses.iter().zip(STRESS_IDS) {
+            if stress.id != expected_id {
                 return Err(BAD_ECONOMICS.into());
             }
-            let replay_hash = checked_replay_hash(stress, "oos_hash")?;
+            let replay_hash = checked_sha256(&stress.oos_hash)?;
             if (offset..end).contains(&ordinal) {
                 rows.push(json!({
                     "kind":"stress_oos",
@@ -457,11 +349,11 @@ fn economic_variants_page(
                     "selected_id":selected_id,
                     "scenario_id":expected_id,
                     "window":oos_window,
-                    "taker_fee_bps":checked_number(stress, "taker_fee_bps")?,
-                    "slippage_bps":checked_number(stress, "slippage_bps")?,
+                    "taker_fee_bps":checked_number(stress.taker_fee_bps)?,
+                    "slippage_bps":checked_number(stress.slippage_bps)?,
                     "replay_hash":replay_hash,
                     "evidence_artifact":fold_evidence,
-                    "summary":full_economics(&stress["oos_summary"])?,
+                    "summary":full_economics(&stress.oos_summary)?,
                 }));
             }
             ordinal += 1;
@@ -473,75 +365,96 @@ fn economic_variants_page(
     Ok((rows, total))
 }
 
-fn phase_len(fold: &Value, phase: &str, view: ResearchResultView) -> Result<usize, String> {
-    let summary_key = match phase {
-        "selected_train" => "selected_train_summary",
-        "selected_oos" => "selected_oos_summary",
-        _ => return Err(BAD_ROOT.into()),
+#[derive(Clone, Copy)]
+enum Phase {
+    Train,
+    Oos,
+}
+
+impl Phase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Train => "selected_train",
+            Self::Oos => "selected_oos",
+        }
+    }
+
+    fn result(self, fold: &ValidationFoldEvidence) -> &PortfolioReplayResult {
+        match self {
+            Self::Train => &fold.selected_train,
+            Self::Oos => &fold.selected_oos,
+        }
+    }
+}
+
+fn phase_len(
+    fold: &ValidationFoldSummary,
+    phase: Phase,
+    view: ResearchResultView,
+) -> Result<usize, String> {
+    let (summary, start, end) = match phase {
+        Phase::Train => (
+            &fold.selected_train_summary,
+            fold.train_start_index,
+            fold.train_end_index,
+        ),
+        Phase::Oos => (
+            &fold.selected_oos_summary,
+            fold.oos_start_index,
+            fold.oos_end_index,
+        ),
     };
     let count = match view {
-        ResearchResultView::Trades => fold[summary_key]["trades"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or(BAD_ROOT)?,
-        ResearchResultView::Equity => {
-            let (start_key, end_key) = match phase {
-                "selected_train" => ("train_start_index", "train_end_index"),
-                _ => ("oos_start_index", "oos_end_index"),
-            };
-            let start = fold[start_key].as_u64().ok_or(BAD_ROOT)?;
-            let end = fold[end_key].as_u64().ok_or(BAD_ROOT)?;
-            usize::try_from(end.checked_sub(start).ok_or(BAD_ROOT)?).map_err(|_| BAD_ROOT)?
-        }
+        ResearchResultView::Trades => summary.trades,
+        ResearchResultView::Equity => end.checked_sub(start).ok_or(BAD_ROOT)?,
         _ => return Err("PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED".into()),
     };
-    if count == 0 || count > 4 * 8_192 {
-        // Equity must have observations; trade pages may legitimately be empty
-        // when every known target is all cash or below minimum notional.
-        if count != 0 || view != ResearchResultView::Trades {
-            return Err("PORTFOLIO_VALIDATION_RESULT_ROWS_LIMIT".into());
-        }
+    if count > 4 * 8_192 || (count == 0 && view != ResearchResultView::Trades) {
+        return Err("PORTFOLIO_VALIDATION_RESULT_ROWS_LIMIT".into());
     }
     Ok(count)
 }
 
-/// Check a requested SHA-bound fold without reading the other large leaves.
-/// Full deterministic replay of *all* folds happens on Export instead.
+/// Only the requested fold is hydrated for pages; Export checks every fold.
 fn checked_fold_at(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &ValidationRoot,
     index: usize,
-) -> Result<Value, String> {
-    let id = root["fold_artifacts"][index].as_str().ok_or(BAD_ROOT)?;
-    let fold: Value = read_verified_result(store, id)?;
-    let summary = &root["computed"]["folds"][index];
-    if fold["fold_index"].as_u64() != Some(index as u64)
-        || fold["selected_id"] != summary["selected_id"]
-        || !replay_shape(&fold["selected_train"])
-        || !replay_shape(&fold["selected_oos"])
-        || !replay_shape(&fold["buy_hold_oos"])
-        || fold["selected_train"]["hash"] != summary["selected_train_hash"]
-        || fold["selected_oos"]["hash"] != summary["selected_oos_hash"]
-        || fold["buy_hold_oos"]["hash"] != summary["buy_hold_oos_hash"]
-        || fold["selected_train"]["summary"] != summary["selected_train_summary"]
-        || fold["selected_oos"]["summary"] != summary["selected_oos_summary"]
-        || fold["buy_hold_oos"]["summary"] != summary["buy_hold_oos_summary"]
+) -> Result<ValidationFoldEvidence, String> {
+    let id = root.fold_artifacts.get(index).ok_or(BAD_ROOT)?;
+    let fold: ValidationFoldEvidence = read_portfolio_leaf(store, id)?;
+    let expected = root.computed.folds.get(index).ok_or(BAD_ROOT)?;
+    if fold.fold_index != index
+        || fold.selected_id != expected.selected_id
+        || !replay_matches(
+            &fold.selected_train,
+            &expected.selected_train_summary,
+            &expected.selected_train_hash,
+            expected.train_start_index,
+            expected.train_end_index,
+        )
+        || !replay_matches(
+            &fold.selected_oos,
+            &expected.selected_oos_summary,
+            &expected.selected_oos_hash,
+            expected.oos_start_index,
+            expected.oos_end_index,
+        )
+        || !replay_matches(
+            &fold.buy_hold_oos,
+            &expected.buy_hold_oos_summary,
+            &expected.buy_hold_oos_hash,
+            expected.oos_start_index,
+            expected.oos_end_index,
+        )
+        || !stress_matches(
+            &fold.stress,
+            &expected.stress,
+            expected.oos_start_index,
+            expected.oos_end_index,
+        )
     {
         return Err(BAD_ECONOMICS.into());
-    }
-    let stress = fold["stress"].as_array().ok_or(BAD_ECONOMICS)?;
-    let stress_summary = summary["stress"].as_array().ok_or(BAD_ROOT)?;
-    if stress.len() != 3 || stress_summary.len() != 3 {
-        return Err(BAD_ECONOMICS.into());
-    }
-    for (actual, expected) in stress.iter().zip(stress_summary) {
-        if actual["id"] != expected["id"]
-            || !replay_shape(&actual["result"])
-            || actual["result"]["hash"] != expected["oos_hash"]
-            || actual["result"]["summary"] != expected["oos_summary"]
-        {
-            return Err(BAD_ECONOMICS.into());
-        }
     }
     Ok(fold)
 }
@@ -551,20 +464,21 @@ fn checked_fold_at(
 /// a large cross-fold vector on every cheap paginated MCP read.
 fn paged_rows(
     store: &ResearchArtifactStore,
-    root: &Value,
+    root: &ValidationRoot,
     view: ResearchResultView,
     offset: usize,
     limit: usize,
 ) -> Result<(Vec<Value>, usize), String> {
-    let field = match view {
-        ResearchResultView::Trades => "trades",
-        ResearchResultView::Equity => "equity",
-        _ => return Err("PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED".into()),
-    };
-    let summaries = root["computed"]["folds"].as_array().ok_or(BAD_ROOT)?;
+    if !matches!(
+        view,
+        ResearchResultView::Trades | ResearchResultView::Equity
+    ) {
+        return Err("PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED".into());
+    }
+    let summaries = &root.computed.folds;
     let mut total = 0usize;
     for fold in summaries {
-        for phase in ["selected_train", "selected_oos"] {
+        for phase in [Phase::Train, Phase::Oos] {
             total = total
                 .checked_add(phase_len(fold, phase, view)?)
                 .ok_or("PORTFOLIO_VALIDATION_RESULT_ROWS_LIMIT")?;
@@ -578,9 +492,9 @@ fn paged_rows(
     }
     let mut skip = offset;
     let mut rows = Vec::with_capacity(limit);
-    let mut cache: Option<(usize, Value)> = None;
+    let mut cache: Option<(usize, ValidationFoldEvidence)> = None;
     for (fold_index, fold) in summaries.iter().enumerate() {
-        for phase in ["selected_train", "selected_oos"] {
+        for phase in [Phase::Train, Phase::Oos] {
             let count = phase_len(fold, phase, view)?;
             if skip >= count {
                 skip -= count;
@@ -594,16 +508,26 @@ fn paged_rows(
                 cache = Some((fold_index, checked_fold_at(store, root, fold_index)?));
             }
             let saved = &cache.as_ref().ok_or(BAD_ECONOMICS)?.1;
-            let entries = saved[phase][field].as_array().ok_or(BAD_ECONOMICS)?;
-            if entries.len() != count {
+            let result = phase.result(saved);
+            let actual = if view == ResearchResultView::Trades {
+                result.trades.len()
+            } else {
+                result.equity.len()
+            };
+            if actual != count {
                 return Err(BAD_ECONOMICS.into());
             }
-            for (local, entry) in entries[skip..skip + need].iter().enumerate() {
+            for index in skip..skip + need {
+                let row = if view == ResearchResultView::Trades {
+                    json!(&result.trades[index])
+                } else {
+                    json!(&result.equity[index])
+                };
                 rows.push(json!({
                     "fold_index":fold_index,
-                    "phase":phase,
-                    "index":skip+local,
-                    "row":entry,
+                    "phase":phase.label(),
+                    "index":index,
+                    "row":row,
                 }));
             }
             skip = 0;
@@ -621,13 +545,13 @@ pub(super) fn project(
     job_id: &str,
     root_id: &str,
     expires_at_ms: Option<u64>,
-    root: &Value,
+    root: &ValidationRoot,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
-    let request = checked_root(root)?;
+    root.validate()?;
     let metadata = metadata(job_id, root_id, expires_at_ms, root);
     match view {
         ResearchResultView::Summary => {
@@ -638,8 +562,8 @@ pub(super) fn project(
                 "view":"summary",
                 "metadata":metadata,
                 "validation":compact_validation(root)?,
-                "primary":compact_source(&root["primary"])?,
-                "secondary":compact_source(&root["secondary"])?,
+                "primary":compact_source(&root.primary)?,
+                "secondary":compact_source(&root.secondary)?,
                 "side_effects":"none",
                 "next_cursor":null,
             }))
@@ -651,11 +575,13 @@ pub(super) fn project(
             // Full replay has its own heavy/4-GiB lease. Recompute once,
             // then verify each stored fold sequentially so the original
             // leaves are not all hydrated alongside every fresh replay.
-            let primary = result_integrity::checked_port(&service.artifacts, &root["primary"])?;
-            let secondary = result_integrity::checked_port(&service.artifacts, &root["secondary"])?;
-            let fresh = portfolio_validation::recompute(&service.artifacts, &request, || false)?;
-            let count = root["fold_artifacts"].as_array().ok_or(BAD_ROOT)?.len();
-            if fresh.summary != root["computed"] || fresh.fold_evidence.len() != count {
+            let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
+            let secondary =
+                result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
+            let fresh =
+                portfolio_validation::recompute(&service.artifacts, &root.request, || false)?;
+            let count = root.fold_artifacts.len();
+            if fresh.summary != root.computed || fresh.fold_evidence.len() != count {
                 return Err(BAD_REEXECUTION.into());
             }
             for (index, expected) in fresh.fold_evidence.iter().enumerate() {
@@ -672,7 +598,7 @@ pub(super) fn project(
                     "quality":"partial",
                     "primary_source":primary,
                     "secondary_source":secondary,
-                    "fold_result_artifacts":root["fold_artifacts"],
+                    "fold_result_artifacts":root.fold_artifacts,
                     "semantic_reexecution_verified":true,
                     "semantic_reexecution_windows_verified":count,
                     "source_checksums_verified":true,
@@ -732,14 +658,10 @@ pub(super) fn project(
                 "metadata":metadata,
                 "projection":"portfolio_validation_economic_scenarios/v1",
                 "sources":{
-                    "primary_dataset_artifact":checked_sha256(
-                        checked_text(&root["primary"], "dataset_artifact", 71)?)?,
-                    "primary_dataset_hash":checked_sha256(
-                        checked_text(&root["primary"], "dataset_hash", 71)?)?,
-                    "secondary_dataset_artifact":checked_sha256(
-                        checked_text(&root["secondary"], "dataset_artifact", 71)?)?,
-                    "secondary_dataset_hash":checked_sha256(
-                        checked_text(&root["secondary"], "dataset_hash", 71)?)?,
+                    "primary_dataset_artifact":root.primary.dataset_artifact,
+                    "primary_dataset_hash":root.primary.dataset_hash,
+                    "secondary_dataset_artifact":root.secondary.dataset_artifact,
+                    "secondary_dataset_hash":root.secondary.dataset_hash,
                 },
                 "evidence":"sha_bound_root_only_full_semantic_proof_in_export",
                 "semantic_reexecution_verified":false,
@@ -756,6 +678,30 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source(instrument: &str) -> Value {
+        let pair = okx_research::economics::SpotPair::from_instrument(instrument).unwrap();
+        json!({"instrument":instrument,"timeframe_ms":60_000,"start_ms":0,"end_ms":491_520_000,
+            "dataset_artifact":format!("sha256:{}", "b".repeat(64)),"dataset_hash":format!("sha256:{}", "c".repeat(64)),
+            "economic_basis":super::super::economic_basis::EconomicBasis::spot(pair)})
+    }
+
+    fn fixture_root(folds: Vec<Value>, ids: Vec<Value>, source: Value, count: usize) -> Value {
+        // These are pure paging/size fixtures, not admitted Research requests.
+        let quote = source["economic_basis"]["quote_currency"].clone();
+        json!({"kind":"portfolio_validation","schema":portfolio_validation::ROOT_SCHEMA,"producer":null,
+            "request":{"action":"portfolio_anchor_transfer","idempotency_key":"fixture","anchor":{"job_id":"fixture","result_id":format!("sha256:{}", "a".repeat(64))},"targets":[]},
+            "primary":source,"secondary":source,"fold_artifacts":ids,
+            "computed":{"schema":"okx.research.spot-portfolio-validation-computed/v1","primary":source,"secondary":source,
+                "quote_currency":quote,"warmup_bars":1,"folds":folds,"fold_count":folds.len(),"candidate_count":count,"tested_candidate_count":count,
+                "positive_oos_folds":0,"beat_buy_hold_folds":0,"mode":"expanding_walk_forward","train_selection":"prefix_only",
+                "fold_capital":"independent_10000_quote_each","statistical_significance":"not_evaluated","historical_publication_verified":false,"side_effects":"none","trading_authority":false},
+            "data_mode":"counterfactual","historical_publication_verified":false,"semantic_reexecution_supported":true,"trading_authority":false,"side_effects":"none"})
+    }
+
+    fn decode(root: &Value) -> ValidationRoot {
+        serde_json::from_value(root.clone()).unwrap()
+    }
 
     fn detailed_economics_test_root() -> Value {
         let decimal = "7".repeat(29);
@@ -800,7 +746,7 @@ mod tests {
                     "fold_index":index,
                     "train_start_index":12,"train_end_index":8_000,
                     "oos_start_index":8_000,"oos_end_index":8_192,
-                    "selected_id":"base","selection_uses_holdout":false,
+                    "selected_id":"base","selection_uses_holdout":false,"selection_basis":"train_net_pnl_desc_drawdown_asc_id_asc",
                     "candidates":candidates,
                     "selected_train_hash":hash,"selected_train_summary":summary,
                     "selected_oos_hash":hash,"selected_oos_summary":summary,
@@ -809,15 +755,14 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        json!({
-            "primary":{"dataset_hash":hash,"dataset_artifact":hash,
-                "economic_basis":{"quote_currency":"USDT"}},
-            "secondary":{"dataset_hash":hash,"dataset_artifact":hash},
-            "computed":{"candidate_count":8,"folds":folds},
-            "fold_artifacts":(0..4)
-                .map(|index| format!("sha256:{index:064x}"))
-                .collect::<Vec<_>>(),
-        })
+        fixture_root(
+            folds,
+            (0..4)
+                .map(|index| json!(format!("sha256:{index:064x}")))
+                .collect(),
+            source("BTC-USDT"),
+            8,
+        )
     }
 
     #[test]
@@ -827,7 +772,7 @@ mod tests {
         let mut offset = 0;
         let mut pages = 0;
         loop {
-            let (rows, total) = economic_variants_page(&root, offset, 8).unwrap();
+            let (rows, total) = economic_variants_page(&decode(&root), offset, 8).unwrap();
             assert_eq!(total, 56);
             assert!(!rows.is_empty());
             assert!(rows.len() <= MAX_ECONOMIC_PAGE);
@@ -869,7 +814,7 @@ mod tests {
             };
             let output = bounded_response(json!({
                 "view":"variants",
-                "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
+                "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &decode(&root)),
                 "projection":"portfolio_validation_economic_scenarios/v1",
                 "sources":{
                     "primary_dataset_artifact":root["primary"]["dataset_artifact"],
@@ -908,31 +853,31 @@ mod tests {
     fn detailed_economic_projection_rejects_forged_links_duplicates_and_offsets() {
         let mut root = detailed_economics_test_root();
         assert_eq!(
-            economic_variants_page(&root, 57, 8).unwrap_err(),
+            economic_variants_page(&decode(&root), 57, 8).unwrap_err(),
             "RESULT_CURSOR_OUT_OF_RANGE",
         );
         root["computed"]["folds"][0]["candidates"][1]["id"] = json!("base");
         assert_eq!(
-            economic_variants_page(&root, 0, 8).unwrap_err(),
+            economic_variants_page(&decode(&root), 0, 8).unwrap_err(),
             BAD_ECONOMICS
         );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["selected_train_hash"] = json!("sha256:forged");
         assert_eq!(
-            economic_variants_page(&root, 0, 8).unwrap_err(),
+            economic_variants_page(&decode(&root), 0, 8).unwrap_err(),
             BAD_ECONOMICS
         );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["candidates"][0]["train_summary"]["fees_exact"] =
             json!("not_a_decimal");
         assert_eq!(
-            economic_variants_page(&root, 0, 8).unwrap_err(),
+            economic_variants_page(&decode(&root), 0, 8).unwrap_err(),
             BAD_ECONOMICS
         );
         let mut root = detailed_economics_test_root();
         root["computed"]["folds"][0]["stress"][1]["id"] = json!("unknown_costs");
         assert_eq!(
-            economic_variants_page(&root, 0, 8).unwrap_err(),
+            economic_variants_page(&decode(&root), 0, 8).unwrap_err(),
             BAD_ECONOMICS
         );
     }
@@ -940,18 +885,17 @@ mod tests {
     #[test]
     fn compact_projection_fits_edge_at_four_folds_eight_candidates() {
         let decimal = "9".repeat(29);
-        let economics = json!({
-            "final_nav_exact":decimal,
-            "net_pnl_exact":decimal,
-            "fees_exact":decimal,
-            "return_fraction":999_999_999.1234567,
-            "max_drawdown_fraction":0.9999999999999999,
-            "trades":32_768,
-        });
+        let hash = format!("sha256:{}", "a".repeat(64));
+        let mut economics =
+            detailed_economics_test_root()["computed"]["folds"][0]["selected_train_summary"]
+                .clone();
+        for field in ["final_nav_exact", "net_pnl_exact", "fees_exact"] {
+            economics[field] = json!(decimal);
+        }
         let candidates = (0..8).map(|index| json!({
             "id":if index == 0 { "base".to_owned() } else { format!("candidate_{index:022}") },
             "train_net_pnl_exact":decimal,
-            "train_max_drawdown_fraction":0.9999999999999999,
+            "train_max_drawdown_fraction":0.9999999999999999,"train_hash":hash,"train_summary":economics,
         })).collect::<Vec<_>>();
         let stresses = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
             .iter()
@@ -960,7 +904,7 @@ mod tests {
                     "id":id,
                     "taker_fee_bps":999_999_999.1234567,
                     "slippage_bps":999_999_999.1234567,
-                    "oos_summary":economics,
+                    "oos_summary":economics,"oos_hash":hash,
                 })
             })
             .collect::<Vec<_>>();
@@ -974,7 +918,7 @@ mod tests {
                     "oos_end_index":8_192,
                     "selected_id":"base",
                     "candidates":candidates,
-                    "selected_train_summary":economics,
+                    "selected_train_summary":economics,"selected_train_hash":hash,"selected_oos_hash":hash,"buy_hold_oos_hash":hash,"selection_basis":"train_net_pnl_desc_drawdown_asc_id_asc",
                     "selected_oos_summary":economics,
                     "buy_hold_oos_summary":economics,
                     "cash_oos_return_fraction":0.0,
@@ -983,34 +927,16 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let source = json!({
-            "instrument":"LONG-BASE-INSTRUMENT-QUOTE",
-            "timeframe_ms":60_000,
-            "start_ms":1_000_000_000_000_u64,
-            "end_ms":1_000_491_520_000_u64,
-            "dataset_artifact":format!("sha256:{}", "b".repeat(64)),
-            "dataset_hash":format!("sha256:{}", "c".repeat(64)),
-            "economic_basis":{
-                "product":"spot",
-                "base_asset":"BASEASSET",
-                "quote_currency":"QUOTEASSET",
-                "historical_rules_verified":false,
-                "historical_fees_verified":false,
-            },
-        });
-        let root = json!({
-            "primary":source,"secondary":source,
-            "computed":{
-                "mode":"expanding_walk_forward",
-                "train_selection":"prefix_only",
-                "fold_capital":"independent_10000_quote_each",
-                "quote_currency":"QUOTEASSET",
-                "fold_count":4,"candidate_count":8,"tested_candidate_count":8,
-                "positive_oos_folds":4,"beat_buy_hold_folds":4,
-                "statistical_significance":"not_evaluated",
-                "folds":folds,
-            },
-        });
+        let source = source(&format!("{}-{}", "B".repeat(32), "Q".repeat(32)));
+        let root = fixture_root(
+            folds,
+            (0..4)
+                .map(|index| json!(format!("sha256:{index:064x}")))
+                .collect(),
+            source.clone(),
+            8,
+        );
+        let root = decode(&root);
         let validation = compact_validation(&root).unwrap();
         assert_eq!(validation["folds"].as_array().unwrap().len(), 4);
         assert_eq!(
@@ -1024,8 +950,8 @@ mod tests {
             "view":"summary",
             "metadata":metadata("j".repeat(64).as_str(), "r".repeat(71).as_str(), None, &root),
             "validation":validation,
-            "primary":compact_source(&root["primary"]).unwrap(),
-            "secondary":compact_source(&root["secondary"]).unwrap(),
+            "primary":compact_source(&root.primary).unwrap(),
+            "secondary":compact_source(&root.secondary).unwrap(),
             "side_effects":"none","next_cursor":null,
         }))
         .unwrap();
@@ -1065,12 +991,16 @@ mod tests {
     }
 
     fn replay() -> Value {
+        let mut summary =
+            detailed_economics_test_root()["computed"]["folds"][0]["selected_train_summary"]
+                .clone();
+        summary["trades"] = json!(1);
         json!({
-            "code_version":"test",
-            "score_start":1,"score_end":2,"hash":"sha256:example",
-            "summary":{"trades":1},
-            "trades":[{"side":"buy"}],
-            "equity":[{"nav_exact":"10000"}],
+            "code_version":okx_research::portfolio_replay::PORTFOLIO_REPLAY_VERSION,
+            "score_start":1,"score_end":2,"hash":format!("sha256:{}", "a".repeat(64)),
+            "summary":summary,
+            "trades":[{"time_ms":60_000,"asset_index":0,"side":"buy","quantity_exact":"1","execution_price_exact":"100","notional_exact":"100","fee_exact":"1","reason":"fixture"}],
+            "equity":[{"time_ms":120_000,"cash_exact":"9900","primary_base_exact":"1","secondary_base_exact":"0","nav_exact":"10000","drawdown_fraction":0.0}],
         })
     }
 
@@ -1081,48 +1011,51 @@ mod tests {
             json!({"kind":"portfolio_validation"}),
             json!({"kind":"portfolio_backtest", "schema":"okx.research.spot-portfolio-validation/v1"}),
         ] {
-            assert_eq!(checked_root(&value).unwrap_err(), BAD_ROOT);
+            assert!(serde_json::from_value::<ValidationRoot>(value).is_err());
         }
     }
 
     #[test]
     fn selected_fold_economics_refuses_fabricated_trades_or_unbounded_pages() {
-        assert!(replay_shape(&replay()));
-        let mut forged = replay();
-        forged["summary"]["trades"] = json!(2);
-        assert!(!replay_shape(&forged));
-        let mut empty = replay();
-        empty["equity"] = json!([]);
-        assert!(!replay_shape(&empty));
-        let mut huge = replay();
-        huge["equity"] = Value::Array(vec![Value::Null; 8_193]);
-        assert!(!replay_shape(&huge));
+        let replay: PortfolioReplayResult = serde_json::from_value(replay()).unwrap();
+        let summary = replay.summary.clone();
+        let hash = replay.hash.clone();
+        assert!(replay_matches(&replay, &summary, &hash, 1, 2));
+        let mut forged = replay.clone();
+        forged.summary.trades = 2;
+        assert!(!replay_matches(&forged, &summary, &hash, 1, 2));
+        let mut empty = replay.clone();
+        empty.equity.clear();
+        assert!(!replay_matches(&empty, &summary, &hash, 1, 2));
+        let mut huge = replay;
+        huge.equity = vec![huge.equity[0].clone(); 8_193];
+        assert!(!replay_matches(&huge, &summary, &hash, 1, 2));
     }
 
     #[test]
     fn phase_counts_are_bounded_and_variants_are_not_faked() {
-        let fold = json!({
-            "train_start_index":1,
-            "train_end_index":3,
-            "oos_start_index":3,
-            "oos_end_index":4,
-            "selected_train_summary":{"trades":1},
-            "selected_oos_summary":{"trades":2},
-        });
+        let root = decode(&detailed_economics_test_root());
+        let mut fold = root.computed.folds[0].clone();
+        fold.train_start_index = 1;
+        fold.train_end_index = 3;
+        fold.oos_start_index = 3;
+        fold.oos_end_index = 4;
+        fold.selected_train_summary.trades = 1;
+        fold.selected_oos_summary.trades = 2;
         assert_eq!(
-            phase_len(&fold, "selected_train", ResearchResultView::Equity),
+            phase_len(&fold, Phase::Train, ResearchResultView::Equity),
             Ok(2)
         );
         assert_eq!(
-            phase_len(&fold, "selected_oos", ResearchResultView::Equity),
+            phase_len(&fold, Phase::Oos, ResearchResultView::Equity),
             Ok(1)
         );
         assert_eq!(
-            phase_len(&fold, "selected_oos", ResearchResultView::Trades),
+            phase_len(&fold, Phase::Oos, ResearchResultView::Trades),
             Ok(2)
         );
         assert_eq!(
-            phase_len(&fold, "selected_oos", ResearchResultView::Variants).unwrap_err(),
+            phase_len(&fold, Phase::Oos, ResearchResultView::Variants).unwrap_err(),
             "PORTFOLIO_VALIDATION_RESULT_VIEW_UNSUPPORTED"
         );
     }
@@ -1131,42 +1064,39 @@ mod tests {
     fn signed_page_offsets_visit_only_requested_fold_and_reject_bad_leaf_links() {
         let temp = tempfile::tempdir().unwrap();
         let store = ResearchArtifactStore::at(temp.path());
-        let make_fold = |index| {
-            let selected = replay();
-            let stress = ["fee_plus_5", "slip_plus_5", "joint_plus_10"]
-                .iter()
-                .map(|id| json!({"id":id, "result":selected.clone()}))
-                .collect::<Vec<_>>();
-            json!({
-                "fold_index":index,"selected_id":"base",
-                "selected_train":selected.clone(),
-                "selected_oos":selected.clone(),
-                "buy_hold_oos":selected,
-                "stress":stress,
-            })
-        };
-        let folds = (0..2).map(make_fold).collect::<Vec<_>>();
-        let ids = folds
+        let train = replay();
+        let mut oos = train.clone();
+        oos["score_start"] = json!(2);
+        oos["score_end"] = json!(3);
+        let stress = STRESS_IDS
             .iter()
-            .map(|fold| store.publish_evidence(fold).unwrap().0)
+            .map(|id| json!({"id":id,"result":oos}))
             .collect::<Vec<_>>();
-        let summaries = (0..2).map(|index| json!({
-            "fold_index":index,"selected_id":"base",
-            "train_start_index":1,"train_end_index":2,
-            "oos_start_index":2,"oos_end_index":3,
-            "selected_train_summary":{"trades":1},
-            "selected_oos_summary":{"trades":1},
-            "buy_hold_oos_summary":{"trades":1},
-            "selected_train_hash":"sha256:example",
-            "selected_oos_hash":"sha256:example",
-            "buy_hold_oos_hash":"sha256:example",
-            "stress":[
-                {"id":"fee_plus_5","oos_hash":"sha256:example","oos_summary":{"trades":1}},
-                {"id":"slip_plus_5","oos_hash":"sha256:example","oos_summary":{"trades":1}},
-                {"id":"joint_plus_10","oos_hash":"sha256:example","oos_summary":{"trades":1}}
-            ],
-        })).collect::<Vec<_>>();
-        let mut root = json!({"computed":{"folds":summaries},"fold_artifacts":ids});
+        let mut ids = Vec::new();
+        let mut summaries = Vec::new();
+        let detailed = detailed_economics_test_root();
+        for index in 0..2 {
+            let leaf = json!({"fold_index":index,"selected_id":"base","selected_train":train,
+                "selected_oos":oos,"buy_hold_oos":oos,"stress":stress});
+            ids.push(json!(store.publish_evidence(&leaf).unwrap().0));
+            let mut fold = detailed["computed"]["folds"][index].clone();
+            fold["train_start_index"] = json!(1);
+            fold["train_end_index"] = json!(2);
+            fold["oos_start_index"] = json!(2);
+            fold["oos_end_index"] = json!(3);
+            for field in [
+                "selected_train_summary",
+                "selected_oos_summary",
+                "buy_hold_oos_summary",
+            ] {
+                fold[field] = train["summary"].clone();
+            }
+            for item in fold["stress"].as_array_mut().unwrap() {
+                item["oos_summary"] = oos["summary"].clone();
+            }
+            summaries.push(fold);
+        }
+        let mut root = decode(&fixture_root(summaries, ids, source("BTC-USDT"), 8));
         let signing_key = [37u8; 32];
         let (first_page, first_total) =
             paged_rows(&store, &root, ResearchResultView::Trades, 0, 1).unwrap();
@@ -1221,8 +1151,9 @@ mod tests {
 
         // A page referring to an absent leaf may not silently truncate or
         // fall through to an empty successful page.
-        let saved = root["fold_artifacts"][1].clone();
-        root["fold_artifacts"][1] = json!("sha256:deadbeef");
+        let saved = root.fold_artifacts[1].clone();
+        root.fold_artifacts[1] =
+            okx_research::ArtifactId::try_from(format!("sha256:{}", "f".repeat(64))).unwrap();
         assert!(paged_rows(&store, &root, ResearchResultView::Trades, 2, 1).is_err());
         // The cheap logical first page never accesses the broken second fold.
         assert_eq!(
@@ -1232,9 +1163,9 @@ mod tests {
                 .len(),
             1,
         );
-        root["fold_artifacts"][1] = saved;
+        root.fold_artifacts[1] = saved;
 
-        root["computed"]["folds"][0]["selected_oos_hash"] = json!("sha256:tampered");
+        root.computed.folds[0].selected_oos_hash = format!("sha256:{}", "f".repeat(64));
         assert_eq!(
             paged_rows(&store, &root, ResearchResultView::Trades, 0, 1).unwrap_err(),
             BAD_ECONOMICS,

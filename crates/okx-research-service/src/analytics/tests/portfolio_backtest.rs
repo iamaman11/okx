@@ -394,11 +394,15 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         let mut tampered = manifest.clone();
         tampered["named_portfolio_evidence"]["receipt"][field] =
             json!(format!("sha256:{}", "0".repeat(64)));
+        let tampered: portfolio_contracts::PortfolioRoot =
+            serde_json::from_value(tampered).unwrap();
         assert!(named_portfolio::verify_root(&tampered, &ordinary).is_err());
     }
     // Even a self-consistent forged receipt cannot claim another target
     // sequence: the ordinary export recomputes it from both closed histories.
-    let mut proof = named_portfolio::verify_root(&manifest, &ordinary)
+    let typed: portfolio_contracts::PortfolioRoot =
+        serde_json::from_value(manifest.clone()).unwrap();
+    let mut proof = named_portfolio::verify_root(&typed, &ordinary)
         .unwrap()
         .unwrap()
         .decisions;
@@ -411,7 +415,8 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         named_portfolio::prepare_job_input("named-portfolio-shared".into(), recipe.clone())
             .unwrap();
     let mut forged = manifest.clone();
-    forged["named_portfolio_evidence"] = json!(prepared.evidence(&forged, proof).unwrap());
+    forged["named_portfolio_evidence"] = json!(prepared.evidence(&typed, proof).unwrap());
+    let forged: portfolio_contracts::PortfolioRoot = serde_json::from_value(forged).unwrap();
     assert_eq!(
         portfolio_backtest::project(
             &service,
@@ -882,6 +887,7 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
         (2, "portfolio_anchor_transfer", 3072),
         (3, "portfolio_backtest", 256),
         (4, "joint_gate_portfolio_backtest", 256),
+        (5, "graph_grid_cost_stress", 256),
     ] {
         let (leaf_id, _) = service
             .artifacts
@@ -899,13 +905,34 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
             .jobs
             .update(&job.id, jobs::State::Completed, Some(root_id.clone()), None)
             .unwrap();
-        let prepared = service
-            .prepare_result(&job.id, ResearchResultView::Export, None)
-            .unwrap();
-        assert_eq!(prepared.export_mib, mib);
-        assert_eq!(prepared.root_id, root_id);
-        assert_eq!(prepared.leaf_id, leaf_id);
-        assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
+        let prepared = service.prepare_result(&job.id, ResearchResultView::Export, None);
+        // A kind-only fixture is no longer sufficient for a native portfolio
+        // root. It must fail before reserving replay resources.
+        match leaf_kind {
+            "portfolio_validation" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID"),
+            ),
+            "portfolio_anchor_transfer" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
+            ),
+            "portfolio_backtest" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("PORTFOLIO_RESULT_MANIFEST_INVALID"),
+            ),
+            "joint_gate_portfolio_backtest" => assert_eq!(
+                prepared.err().as_deref(),
+                Some("JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"),
+            ),
+            _ => {
+                let prepared = prepared.unwrap();
+                assert_eq!(prepared.export_mib, mib);
+                assert_eq!(prepared.root_id, root_id);
+                assert_eq!(prepared.leaf_id, leaf_id);
+                assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
+            }
+        }
         // A tagged specialist cannot also act as a wrapper.
         let mixed = service
             .artifacts
@@ -962,7 +989,7 @@ fn prepared_instrument_export_rejects_foreign_selected_leaf() {
             .prepare_result(&job.id, ResearchResultView::Export, Some("instrument:0:0"))
             .err()
             .as_deref(),
-        Some("RESULT_MANIFEST_INVALID")
+        Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID")
     );
     assert_eq!(
         service
@@ -1030,10 +1057,28 @@ async fn export_rejects_oversized_verified_root_or_wrapper_leaf_before_replay() 
 #[tokio::test]
 async fn export_memory_upgrade_revalidates_job_after_retention_while_waiting() {
     let (root, service) = artifact_job_fixtures::service();
-    let (leaf, _) = service
-        .artifacts
-        .publish_evidence(&json!({"kind":"portfolio_validation","fixture":"upgrade-wait"}))
-        .unwrap();
+    let (primary, _) = publish(&service, "BTC-USDT", &bars(&[100.0; 320]));
+    let (secondary, _) = publish(&service, "ETH-USDT", &bars(&[50.0; 320]));
+    let mut validation_request = request("upgrade-source", &primary, &secondary);
+    let ResearchRequest::PortfolioBacktest { validation, .. } = &mut validation_request else {
+        unreachable!();
+    };
+    *validation = Some(PortfolioValidationSpec::ExpandingWalkForward {
+        train_fraction_bps: 7000,
+        folds: 2,
+        candidates: vec![PortfolioWeightCandidate {
+            id: "cash".into(),
+            primary_weights: PortfolioSignalWeights {
+                on_true_bps: 0,
+                on_false_bps: 0,
+            },
+            secondary_weights: PortfolioSignalWeights {
+                on_true_bps: 0,
+                on_false_bps: 0,
+            },
+        }],
+    });
+    let (_, leaf) = completed(&service, validation_request).await;
     let (artifact, _) = service
         .artifacts
         .publish_evidence(&json!({"kind":"research_wrapper","result_artifact":leaf}))
