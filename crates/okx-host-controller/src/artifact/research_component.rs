@@ -2328,7 +2328,10 @@ mod tests {
             fs::read(runtime.join("okx-agent.exe")).unwrap(),
             b"untouched"
         );
-        assert_eq!(owner.status().unwrap()["last_error"], error.code());
+        assert_eq!(
+            owner.status_snapshot().unwrap().last_error.as_deref(),
+            Some(error.code())
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

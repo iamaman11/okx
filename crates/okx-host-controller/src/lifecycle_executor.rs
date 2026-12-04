@@ -3595,7 +3595,10 @@ mod tests {
         let entrypoint = root.join("okx-host-control.exe");
 
         let created = install_current_executable(&entrypoint).expect("first native install");
-        assert_eq!(created["disposition"], "CREATED");
+        assert!(matches!(
+            created.disposition,
+            BootstrapInstallDisposition::Created
+        ));
         let expected_hash =
             okx_host_launcher::sha256_file(&std::env::current_exe().unwrap()).expect("source SHA");
         assert_eq!(
@@ -3604,7 +3607,10 @@ mod tests {
         );
 
         let retry = install_current_executable(&entrypoint).expect("exact retry");
-        assert_eq!(retry["disposition"], "EXISTING");
+        assert!(matches!(
+            retry.disposition,
+            BootstrapInstallDisposition::Existing
+        ));
         fs::write(&entrypoint, b"corrupted installed controller").expect("tamper");
         assert!(install_current_executable(&entrypoint).is_err());
         assert_eq!(
@@ -3646,7 +3652,10 @@ mod tests {
         )
         .unwrap();
         let repaired = recover_existing_controller(&entrypoint, &old_hash).unwrap();
-        assert_eq!(repaired["disposition"], "RECOVERED_LEGACY_CONTROLLER");
+        assert!(matches!(
+            repaired,
+            ControllerRecoveryReceipt::RecoveredLegacyController { .. }
+        ));
         assert_eq!(fs::read(&previous).unwrap(), old_bytes);
         let current_hash =
             okx_host_launcher::sha256_file(&std::env::current_exe().unwrap()).unwrap();
@@ -3655,7 +3664,10 @@ mod tests {
             current_hash
         );
         let repeated = recover_existing_controller(&entrypoint, &old_hash).unwrap();
-        assert_eq!(repeated["disposition"], "EXISTING_RECOVERED");
+        assert!(matches!(
+            repeated,
+            ControllerRecoveryReceipt::ExistingRecovered { .. }
+        ));
         assert_eq!(fs::read(&previous).unwrap(), old_bytes);
         fs::remove_dir_all(&root).unwrap();
     }
