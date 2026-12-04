@@ -540,6 +540,10 @@ def execute(scopes):
         subprocess.run(["cargo", "check", "--locked", "--workspace", "--all-targets"], cwd=ROOT, check=True)
         subprocess.run([sys.executable, "scripts/check_architecture.py"], cwd=ROOT, check=True)
         scopes = DRAFT_CHECKS
+    if "edge-tools" in scopes:
+        tests("okx-cli", ())
+        if "host" not in scopes:
+            tests("okx-bridge-mcp", ())
     if "host" in scopes:
         # Host-only changes run both executables and their typed protocol;
         # the MCP bridge consumes these results without a trading Engine.

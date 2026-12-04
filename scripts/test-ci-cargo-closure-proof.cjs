@@ -9,7 +9,8 @@ const {verify} = require('./ci-cargo-closure-proof.cjs');
 const root = path.join(os.tmpdir(), 'ci-head');
 const base = path.join(os.tmpdir(), 'ci-base');
 const owners = ['okx-trading-engine', 'okx-trade-execution', 'okx-host-controller',
-  'okx-host-launcher', 'okx-host-protocol', 'okx-bridge-mcp', 'okx-research-service', 'okx-research', 'okx-strategy-core',
+  'okx-host-launcher', 'okx-host-protocol', 'okx-bridge-mcp', 'okx-cli', 'okx-native-finance-check',
+  'okx-research-service', 'okx-research', 'okx-strategy-core',
   'okx-ipc-contracts', 'okx-research-protocol', 'okx-research-domain'];
 const external = name => `registry+https://github.com/rust-lang/crates.io-index#${name}@1.0.0`;
 const edge = (pkg, kind = null, target = null) => ({name: pkg.split('#')[0], pkg,
@@ -257,6 +258,30 @@ for (const source of ['crates/okx-research-protocol/src/analytics.rs',
     /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED:okx-bridge-mcp/);
 }
 
+const tools = files('crates/okx-bridge-mcp/src/lib.rs', 'crates/okx-cli/Cargo.toml',
+  'Cargo.lock', 'cloudflare/okx-mcp/src/runtime_session.ts');
+const toolProof = verify(before, head, tools, 'edge-tools');
+assert.equal(toolProof.protected_closures_identical, true);
+assert.ok(toolProof.protected_roots.includes('okx-native-finance-check'));
+for (const owner of toolProof.protected_roots) {
+  const changed = structuredClone(head);
+  changed.resolve.nodes.find(n => n.id === owner).features.push('changed');
+  assert.throws(() => verify(before, changed, tools, 'edge-tools'),
+    /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED/);
+  const old = structuredClone(before), next = structuredClone(head);
+  for (const graph of [old, next]) graph.resolve.nodes.find(n => n.id === owner)
+    .deps.push(edge('okx-bridge-mcp', 'dev'));
+  assert.throws(() => verify(old, next, tools, 'edge-tools'),
+    /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
+}
+for (const extra of ['crates/okx-trading-engine/src/main.rs',
+  'crates/okx-ipc-contracts/src/lib.rs', 'crates/okx-cli/build.rs', '.github/workflows/ci.yml']) {
+  assert.throws(() => verify(before, head, [tools[0].concat(files(extra)[0])], 'edge-tools'));
+}
+assert.throws(() => verify(before, head, files('Cargo.lock'), 'edge-tools'));
+assert.throws(() => verify(before, head,
+  [[{filename: 'crates/okx-bridge-mcp/src/lib.rs', status: 'removed'}]], 'edge-tools'));
+
 console.log('CI_WINDOWS_CARGO_CLOSURE_NEGATIVE_CONTROLS=PASS');
 if (process.argv[2]) {
   // The existing dependency-audit already resolved this complete Cargo.lock;
@@ -266,6 +291,7 @@ if (process.argv[2]) {
   for (const [scope, diff] of [
     ['research', files('crates/okx-research-service/Cargo.toml')],
     ['host-controller', files('crates/okx-host-controller/Cargo.toml')],
+    ['edge-tools', tools],
   ]) {
     assert.equal(verify(actual, actual, diff, scope).protected_closures_identical, true);
   }

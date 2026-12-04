@@ -3,12 +3,13 @@ use std::time::{Duration, Instant};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use okx_github::{GitHubClient, IssueCommentCursor, OWNER_USER_ID, REPOSITORY_ID};
 use okx_host_protocol::{
-    HOST_CONTROL_REQUEST_SCHEMA_V1, HostControlOperation, HostControlRequest, HostControlResult,
-    HostControlStatus, ResearchRuntimeStatus,
+    HOST_CONTROL_REQUEST_SCHEMA_V1, HostControlFailure, HostControlOperation, HostControlRequest,
+    HostControlResult, HostControlStatus, ResearchRuntimeStatus,
 };
 use okx_ipc_contracts::{
-    AGENT_REQUEST_SCHEMA_V1, AgentOperation, AgentRequest, AgentResponse, InstrumentTypeFilter,
-    MAILBOX_ENVELOPE_SCHEMA_V1, MailboxDirection, MailboxEnvelope,
+    AGENT_REQUEST_SCHEMA_V1, AgentFailure, AgentOperation, AgentRequest, AgentResponse,
+    AgentResponseStatus, DataQuality, InstrumentTypeFilter, MAILBOX_ENVELOPE_SCHEMA_V1,
+    MailboxDirection, MailboxEnvelope,
     crypto::{decrypt, derive_directional_key, encrypt, public_key_from_private, shared_secret},
 };
 use serde::{Deserialize, Serialize};
@@ -66,7 +67,7 @@ struct FindInstrumentsParams {
     #[serde(default)]
     settle_currency: Option<String>,
     #[serde(default)]
-    instrument_type: Option<String>,
+    instrument_type: Option<InstrumentTypeFilter>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -113,24 +114,14 @@ impl Bridge {
             "find_instruments" => {
                 let params: FindInstrumentsParams = serde_json::from_value(arguments)
                     .map_err(|error| BridgeError::InvalidToolArguments(error.to_string()))?;
-                let instrument_type = match params.instrument_type.as_deref() {
-                    None => None,
-                    Some("SWAP") => Some(InstrumentTypeFilter::Swap),
-                    Some("FUTURES") => Some(InstrumentTypeFilter::Futures),
-                    Some(value) => {
-                        return Err(BridgeError::InvalidToolArguments(format!(
-                            "instrument_type must be SWAP or FUTURES, got {value}"
-                        )));
-                    }
-                };
                 let response = self
                     .data_request(AgentOperation::FindInstruments {
                         asset: params.asset,
                         settle_currency: params.settle_currency,
-                        instrument_type,
+                        instrument_type: params.instrument_type,
                     })
                     .await?;
-                Ok(compact_agent_response(response))
+                Ok(serde_json::to_value(CompactAgentResponse::from(response))?)
             }
             "market_overview" => {
                 let params: MarketOverviewParams = serde_json::from_value(arguments)
@@ -140,54 +131,26 @@ impl Bridge {
                         instrument: params.instrument,
                     })
                     .await?;
-                Ok(compact_agent_response(response))
+                Ok(serde_json::to_value(CompactAgentResponse::from(response))?)
             }
             "control_status" => {
-                if arguments
-                    .as_object()
-                    .is_some_and(|object| !object.is_empty())
-                {
-                    return Err(BridgeError::InvalidToolArguments(
-                        "control_status accepts no arguments".to_owned(),
-                    ));
-                }
+                validate_empty_arguments("control_status", &arguments)?;
                 let result = self
                     .control_read_request(HostControlOperation::TransportStatus)
                     .await?;
-                Ok(json!({
-                    "status": result.status,
-                    "observed_at": result.observed_at,
-                    "details": result.details,
-                    "failure": result.failure
-                }))
+                Ok(serde_json::to_value(CompactControlResponse {
+                    status: result.status,
+                    observed_at: result.observed_at,
+                    details: result.details,
+                    failure: result.failure,
+                })?)
             }
             "research_status" => {
-                if arguments
-                    .as_object()
-                    .is_some_and(|object| !object.is_empty())
-                {
-                    return Err(BridgeError::InvalidToolArguments(
-                        "research_status accepts no arguments".to_owned(),
-                    ));
-                }
+                validate_empty_arguments("research_status", &arguments)?;
                 let result = self
                     .control_read_request(HostControlOperation::StatusResearch {})
                     .await?;
-                let details = if result.status == HostControlStatus::Pass {
-                    let observed: ResearchRuntimeStatus = serde_json::from_value(
-                        result.details.ok_or(BridgeError::UnexpectedResponse)?,
-                    )?;
-                    observed.validate()?;
-                    Some(observed)
-                } else {
-                    None
-                };
-                Ok(json!({
-                    "status": result.status,
-                    "observed_at": result.observed_at,
-                    "details": details,
-                    "failure": result.failure,
-                }))
+                Ok(serde_json::to_value(compact_research_response(result)?)?)
             }
             other => Err(BridgeError::UnknownTool(other.to_owned())),
         }
@@ -389,15 +352,73 @@ pub fn mcp_tools() -> Value {
     ])
 }
 
-fn compact_agent_response(response: AgentResponse) -> Value {
-    json!({
-        "status": response.status,
-        "generated_at": response.generated_at,
-        "quality": response.quality,
-        "result_schema": response.result_schema,
-        "result": response.result,
-        "failure": response.failure,
-        "warnings": response.warnings
+fn validate_empty_arguments(name: &str, arguments: &Value) -> Result<(), BridgeError> {
+    if !arguments
+        .as_object()
+        .is_some_and(|object| object.is_empty())
+    {
+        return Err(BridgeError::InvalidToolArguments(format!(
+            "{name} accepts only an empty argument object"
+        )));
+    }
+    Ok(())
+}
+
+// Bridge projects transport metadata only. The native owner retains the
+// operation-specific payload; opaque wire values are not interpreted here.
+#[derive(Serialize)]
+struct CompactAgentResponse {
+    status: AgentResponseStatus,
+    generated_at: String,
+    quality: DataQuality,
+    result_schema: Option<String>,
+    result: Option<Value>,
+    failure: Option<AgentFailure>,
+    warnings: Vec<String>,
+}
+
+impl From<AgentResponse> for CompactAgentResponse {
+    fn from(response: AgentResponse) -> Self {
+        Self {
+            status: response.status,
+            generated_at: response.generated_at,
+            quality: response.quality,
+            result_schema: response.result_schema,
+            result: response.result,
+            failure: response.failure,
+            warnings: response.warnings,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct CompactControlResponse<T> {
+    status: HostControlStatus,
+    observed_at: String,
+    details: Option<T>,
+    failure: Option<HostControlFailure>,
+}
+
+fn compact_research_response(
+    result: HostControlResult,
+) -> Result<CompactControlResponse<ResearchRuntimeStatus>, BridgeError> {
+    result.validate()?;
+    if result.operation != (HostControlOperation::StatusResearch {}) {
+        return Err(BridgeError::UnexpectedResponse);
+    }
+    let details = if result.status == HostControlStatus::Pass {
+        let observed: ResearchRuntimeStatus =
+            serde_json::from_value(result.details.ok_or(BridgeError::UnexpectedResponse)?)?;
+        observed.validate()?;
+        Some(observed)
+    } else {
+        None
+    };
+    Ok(CompactControlResponse {
+        status: result.status,
+        observed_at: result.observed_at,
+        details,
+        failure: result.failure,
     })
 }
 
@@ -672,6 +693,107 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_read_arguments_are_rejected_before_network() {
+        let bridge = Bridge::from_bearer("read_only_github_fixture".into()).unwrap();
+        for name in ["control_status", "research_status"] {
+            for arguments in [Value::Null, json!([]), json!(""), json!({"extra": true})] {
+                assert!(matches!(
+                    bridge.execute_tool(name, arguments).await,
+                    Err(BridgeError::InvalidToolArguments(_))
+                ));
+            }
+        }
+        assert!(validate_empty_arguments("control_status", &json!({})).is_ok());
+        assert!(matches!(
+            bridge
+                .execute_tool(
+                    "find_instruments",
+                    json!({"asset": "BTC", "instrument_type": ["SWAP"]}),
+                )
+                .await,
+            Err(BridgeError::InvalidToolArguments(_))
+        ));
+    }
+
+    #[test]
+    fn instrument_filter_uses_native_protocol_enum() {
+        let params: FindInstrumentsParams =
+            serde_json::from_value(json!({"asset": "BTC", "instrument_type": "SWAP"})).unwrap();
+        assert_eq!(params.instrument_type, Some(InstrumentTypeFilter::Swap));
+        assert!(
+            serde_json::from_value::<FindInstrumentsParams>(
+                json!({"asset": "BTC", "instrument_type": "SPOT"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn compact_agent_response_preserves_nulls_and_native_payload() {
+        let response = AgentResponse {
+            schema: okx_ipc_contracts::AGENT_RESPONSE_SCHEMA_V1.into(),
+            request_id: "req_bridge_0123456789".into(),
+            status: AgentResponseStatus::Completed,
+            generated_at: "2026-12-04T00:00:00Z".into(),
+            quality: DataQuality::Fresh,
+            result_schema: None,
+            result: Some(json!({"owner_payload": [1, null]})),
+            failure: None,
+            warnings: vec![],
+        };
+        let wire = serde_json::to_value(CompactAgentResponse::from(response)).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "status": "completed",
+                "generated_at": "2026-12-04T00:00:00Z",
+                "quality": "FRESH",
+                "result_schema": null,
+                "result": {"owner_payload": [1, null]},
+                "failure": null,
+                "warnings": []
+            })
+        );
+    }
+
+    #[test]
+    fn compact_research_response_rejects_missing_pass_details_and_wrong_operation() {
+        let result = HostControlResult {
+            schema: okx_host_protocol::HOST_CONTROL_RESULT_SCHEMA_V1.into(),
+            request_id: "ctl_bridge_0123456789abcdef".into(),
+            operation: HostControlOperation::StatusResearch {},
+            status: HostControlStatus::Pass,
+            observed_at: "2026-12-04T00:00:00Z".into(),
+            details: None,
+            failure: None,
+        };
+        assert!(compact_research_response(result.clone()).is_err());
+        let failed = HostControlResult {
+            status: HostControlStatus::Fail,
+            failure: Some(HostControlFailure {
+                code: "UNAVAILABLE".into(),
+                message: "fixture".into(),
+            }),
+            ..result.clone()
+        };
+        let wire = serde_json::to_value(compact_research_response(failed).unwrap()).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "status": "FAIL",
+                "observed_at": "2026-12-04T00:00:00Z",
+                "details": null,
+                "failure": {"code": "UNAVAILABLE", "message": "fixture"}
+            })
+        );
+        let wrong = HostControlResult {
+            operation: HostControlOperation::TransportStatus,
+            ..result
+        };
+        assert!(compact_research_response(wrong).is_err());
     }
 
     #[test]
