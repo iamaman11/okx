@@ -406,8 +406,13 @@ def _self_test() -> None:
         "crates/okx-host-controller/src/research_supervisor.rs": (
             "research_state_is_strict_and_independent_of_engine_state",
         ),
+        "crates/okx-host-controller/src/artifact/research_component.rs": (
+            "failed_research_promotion_never_restores_previous_image",
+            "stale_research_transition_cannot_overwrite_a_newer_image",
+            "obsolete_research_images_pruned_without_engine_or_catalog_mutation",
+        ),
         "crates/okx-host-protocol/src/lib.rs": (
-            "typed_research_rollback_requires_two_distinct_exact_hashes",
+            "obsolete_research_rollback_command_is_rejected",
             "standalone_research_lifecycle_requires_exact_image_and_process_generation",
             "standalone_research_status_is_typed_and_does_not_claim_edge_online",
             "research_token_provision_command_has_no_bearer_fields",
@@ -486,7 +491,10 @@ def _self_test() -> None:
         "research_state_is_strict_and_independent_of_engine_state",
         "control_reconciles_research_when_engine_image_is_incompatible",
         "independent_engine_runtime_receipt_is_strict",
-        "typed_research_rollback_requires_two_distinct_exact_hashes",
+        "obsolete_research_rollback_command_is_rejected",
+        "failed_research_promotion_never_restores_previous_image",
+        "stale_research_transition_cannot_overwrite_a_newer_image",
+        "obsolete_research_images_pruned_without_engine_or_catalog_mutation",
         "standalone_research_lifecycle_requires_exact_image_and_process_generation",
         "standalone_research_status_is_typed_and_does_not_claim_edge_online",
         "research_token_provision_command_has_no_bearer_fields",
