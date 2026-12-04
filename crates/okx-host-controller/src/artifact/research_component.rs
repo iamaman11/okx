@@ -95,7 +95,6 @@ struct InstalledResearch {
 struct StagedResearchTransition {
     target: InstalledResearch,
     current: Option<InstalledResearch>,
-    rollback: Option<InstalledResearch>,
 }
 
 impl StagedResearchTransition {
@@ -124,11 +123,10 @@ const MAX_COMPONENT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_RESEARCH_POINTER_BYTES: u64 = 64 * 1024;
 const MAX_RESEARCH_LOCK_BYTES: u64 = 4 * 1024 * 1024;
 const CURRENT_RESEARCH_POINTER: &str = "installed-research.json";
-const ROLLBACK_RESEARCH_POINTER: &str = "rollback-research.json";
 
 /// The parent CONTROL singleton is scoped to the interactive Windows session.
 /// Independent sessions therefore need an installation-scoped kernel guard
-/// over the entire pointer transition (including failed-activation rollback).
+/// over the entire forward-only pointer transition.
 /// The name contains a path fingerprint, never the installation path itself.
 #[cfg(windows)]
 struct ResearchPointerGuard {
@@ -539,23 +537,6 @@ pub struct DeployResearchReceipt {
     timing_ms: ResearchDeployTiming,
 }
 
-#[derive(Debug, Serialize)]
-struct ResearchRollbackTiming {
-    verify_current_and_rollback: u128,
-    publish_pointer_and_supervise: u128,
-    control_total: u128,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ResearchRollbackReceipt {
-    rolled_back: bool,
-    provenance: InstalledResearch,
-    agent_lifecycle_changed: bool,
-    activation: &'static str,
-    research_process: okx_host_protocol::ResearchRuntimeStatus,
-    timing_ms: ResearchRollbackTiming,
-}
-
 pub async fn deploy_research(
     github: &GitHubClient,
     supervisor: &mut ResearchSupervisor,
@@ -620,7 +601,7 @@ pub async fn deploy_research(
 }
 
 /// Important: the Win32 mutex is thread-affine. Keep this complete critical
-/// section inside a synchronous function, including all compensating writes;
+/// section inside a synchronous function;
 /// no Tokio `.await` may be introduced while the guard exists. The async
 /// caller finishes all GitHub verification before entering this function.
 fn activate_verified_research_image(
@@ -637,138 +618,8 @@ fn activate_verified_research_image(
         expected_generation,
         &record.worker_sha256,
         || commit_research_transition(root, &staged),
-        || restore_research_transition(root, &staged),
     )?;
     Ok((status, Instant::now()))
-}
-
-/// Restore only the preceding image that CONTROL itself saved while deploying
-/// the current one. Do not require the historical composition to equal today's
-/// main tree; both on-disk images and the requested transition are hash-fenced.
-pub fn rollback_research(
-    supervisor: &mut ResearchSupervisor,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<ResearchRollbackReceipt> {
-    rollback_research_with_supervisor(
-        Path::new(okx_host_launcher::RUNTIME_ROOT),
-        supervisor,
-        expected_current_worker_sha256,
-        expected_rollback_worker_sha256,
-    )
-}
-
-fn rollback_research_with_supervisor(
-    root: &Path,
-    supervisor: &mut ResearchSupervisor,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<ResearchRollbackReceipt> {
-    let started = Instant::now();
-    let _pointer_guard = ResearchPointerGuard::acquire(root)?;
-    validate_existing_ancestors(root)?;
-    existing_plain_directory(root)?;
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("current research provenance missing"),
-    )?;
-    let previous = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("research rollback image missing"),
-    )?;
-    if current.worker_sha256 != expected_current_worker_sha256
-        || previous.worker_sha256 != expected_rollback_worker_sha256
-        || current.worker_sha256 == previous.worker_sha256
-    {
-        return Err(HostControlError::ResearchIdentityMismatch);
-    }
-    verify_staged_research(root, &current)?;
-    verify_staged_research(root, &previous)?;
-    let verified = Instant::now();
-    let expected_generation = supervisor.process_generation();
-    let status = supervisor.transition_image(
-        Some(&current.worker_sha256),
-        expected_generation,
-        &previous.worker_sha256,
-        || {
-            if read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.as_ref() != Some(&current) {
-                return Err(HostControlError::ResearchIdentityMismatch);
-            }
-            write_research_pointer(root, CURRENT_RESEARCH_POINTER, &previous)
-        },
-        || restore_rollback_pointer_if_expected(root, &previous, &current),
-    )?;
-    let restored = Instant::now();
-    Ok(ResearchRollbackReceipt {
-        rolled_back: true,
-        provenance: previous,
-        agent_lifecycle_changed: false,
-        activation: "requires_research_edge_attestation",
-        research_process: status,
-        timing_ms: ResearchRollbackTiming {
-            verify_current_and_rollback: (verified - started).as_millis(),
-            publish_pointer_and_supervise: (restored - verified).as_millis(),
-            control_total: (restored - started).as_millis(),
-        },
-    })
-}
-
-/// A failed process activation may only undo its *own* pointer publication.
-/// Another CONTROL session may have advanced the installed image meanwhile;
-/// an unqualified write here would silently roll that third image back.
-fn restore_rollback_pointer_if_expected(
-    root: &Path,
-    attempted: &InstalledResearch,
-    original: &InstalledResearch,
-) -> HostControlResult<()> {
-    match read_research_pointer(root, CURRENT_RESEARCH_POINTER)? {
-        Some(observed) if observed == *attempted => {
-            write_research_pointer(root, CURRENT_RESEARCH_POINTER, original)
-        }
-        Some(observed) if observed == *original => Ok(()),
-        _ => Err(HostControlError::ResearchRollbackUnconfirmed),
-    }
-}
-
-#[cfg(test)]
-fn rollback_research_at(
-    root: &Path,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<Value> {
-    let started = Instant::now();
-    validate_existing_ancestors(root)?;
-    existing_plain_directory(root)?;
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("current research provenance missing"),
-    )?;
-    let previous = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("research rollback image missing"),
-    )?;
-    if current.worker_sha256 != expected_current_worker_sha256
-        || previous.worker_sha256 != expected_rollback_worker_sha256
-        || current.worker_sha256 == previous.worker_sha256
-    {
-        return Err(HostControlError::ArtifactVerification(
-            "research rollback identity mismatch",
-        ));
-    }
-    verify_staged_research(root, &current)?;
-    verify_staged_research(root, &previous)?;
-    let verified = Instant::now();
-    // One atomic pointer switch. Preserve the saved rollback image so a
-    // repeated or interrupted request cannot accidentally roll forward.
-    write_research_pointer(root, CURRENT_RESEARCH_POINTER, &previous)?;
-    let restored = Instant::now();
-    Ok(json!({
-        "rolled_back": true,
-        "provenance": previous,
-        "agent_lifecycle_changed": false,
-        "activation": "requires_engine_observation",
-        "timing_ms": {
-            "verify_current_and_rollback": (verified - started).as_millis(),
-            "publish_pointer": (restored - verified).as_millis(),
-            "control_total": (restored - started).as_millis()
-        }
-    }))
 }
 
 fn is_reparse(metadata: &fs::Metadata) -> bool {
@@ -912,7 +763,7 @@ fn verify_staged_research(root: &Path, record: &InstalledResearch) -> HostContro
 }
 
 /// Read the controller-installed pointer with the same size, reparse-point,
-/// provenance and binary SHA checks used for deployment/rollback. This is the
+/// provenance and binary SHA checks used for deployment. This is the
 /// only capability the independent process supervisor needs from staging.
 pub(crate) fn resolve_verified_installed_research(
     root: &Path,
@@ -1023,7 +874,6 @@ fn prepare_research_transition(
         Err(e) => return Err(e.into()),
     }
     let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?;
-    let rollback = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?;
     if let Some(old) = &current {
         verify_staged_research(root, old)?;
         if old.worker_sha256 == record.worker_sha256 && old != record {
@@ -1031,18 +881,10 @@ fn prepare_research_transition(
                 "same research bytes with different provenance",
             ));
         }
-    } else if rollback.is_some() {
-        return Err(HostControlError::ArtifactVerification(
-            "orphaned research rollback pointer",
-        ));
-    }
-    if let Some(saved) = &rollback {
-        verify_staged_research(root, saved)?;
     }
     Ok(StagedResearchTransition {
         target: record.clone(),
         current,
-        rollback,
     })
 }
 
@@ -1050,46 +892,14 @@ fn commit_research_transition(
     root: &Path,
     staged: &StagedResearchTransition,
 ) -> HostControlResult<()> {
-    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)? != staged.current
-        || read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)? != staged.rollback
-    {
+    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)? != staged.current {
         return Err(HostControlError::ResearchIdentityMismatch);
     }
     verify_staged_research(root, &staged.target)?;
     if staged.current.as_ref() == Some(&staged.target) {
         return Ok(());
     }
-    if let Some(old) = &staged.current {
-        write_research_pointer(root, ROLLBACK_RESEARCH_POINTER, old)?;
-    }
     write_research_pointer(root, CURRENT_RESEARCH_POINTER, &staged.target)
-}
-
-/// Compensate a failed activation only while the pointer still matches the
-/// exact snapshot or the expected candidate. Never overwrite a third image.
-fn restore_research_transition(
-    root: &Path,
-    staged: &StagedResearchTransition,
-) -> HostControlResult<()> {
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?;
-    if current.as_ref() != Some(&staged.target) && current != staged.current {
-        return Err(HostControlError::ResearchRollbackUnconfirmed);
-    }
-    let rollback = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?;
-    if rollback != staged.rollback && rollback != staged.current {
-        return Err(HostControlError::ResearchRollbackUnconfirmed);
-    }
-    match &staged.current {
-        Some(old) => write_research_pointer(root, CURRENT_RESEARCH_POINTER, old)?,
-        None if current.is_some() => fs::remove_file(root.join(CURRENT_RESEARCH_POINTER))?,
-        None => {}
-    }
-    match &staged.rollback {
-        Some(old) => write_research_pointer(root, ROLLBACK_RESEARCH_POINTER, old)?,
-        None if rollback.is_some() => fs::remove_file(root.join(ROLLBACK_RESEARCH_POINTER))?,
-        None => {}
-    }
-    Ok(())
 }
 
 // Existing test fixtures exercise the original staged-pointer contract without
@@ -1643,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_research_stages_and_rolls_back_with_engine_entirely_absent() {
+    fn standalone_research_updates_forward_with_engine_entirely_absent() {
         let root = std::env::temp_dir().join(format!(
             "research-no-engine-{}-{}",
             std::process::id(),
@@ -1666,7 +1476,6 @@ mod tests {
                 0,
                 &first.worker_sha256,
                 || commit_research_transition(&runtime, &staged),
-                || restore_research_transition(&runtime, &staged),
             )
             .unwrap();
         let next_bytes = b"standalone research update";
@@ -1681,19 +1490,13 @@ mod tests {
                 generation,
                 &next.worker_sha256,
                 || commit_research_transition(&runtime, &prepared),
-                || restore_research_transition(&runtime, &prepared),
             )
             .unwrap();
-        let receipt = rollback_research_with_supervisor(
-            &runtime,
-            &mut supervisor,
-            &next.worker_sha256,
-            &first.worker_sha256,
-        )
-        .unwrap();
-        let receipt = serde_json::to_value(receipt).unwrap();
-        assert_eq!(receipt["rolled_back"], true);
-        assert_eq!(receipt["provenance"]["worker_sha256"], first.worker_sha256);
+        assert_eq!(
+            read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
+            Some(next)
+        );
+        assert!(!runtime.join("rollback-research.json").exists());
         assert!(!runtime.join("okx-agent.exe").exists());
         assert!(!runtime.join("installed-agent.json").exists());
         assert!(!runtime.join("desired-state.json").exists());
@@ -1834,7 +1637,6 @@ mod tests {
                     1,
                     &new.worker_sha256,
                     || commit_research_transition(&runtime, &prepared),
-                    || restore_research_transition(&runtime, &prepared),
                 )
                 .unwrap_err()
                 .code(),
@@ -1850,7 +1652,6 @@ mod tests {
                 0,
                 &new.worker_sha256,
                 || commit_research_transition(&runtime, &prepared),
-                || restore_research_transition(&runtime, &prepared),
             )
             .unwrap();
         assert_eq!(
@@ -1865,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_research_promotion_compensates_both_pointers_without_engine_mutation() {
+    fn failed_research_promotion_never_restores_previous_image() {
         let root = std::env::temp_dir().join(format!(
             "research-promotion-fault-{}-{}",
             std::process::id(),
@@ -1895,19 +1696,15 @@ mod tests {
                         "injected activation failure",
                     ))
                 },
-                || restore_research_transition(&runtime, &prepared),
             )
             .unwrap_err();
-        assert_eq!(error.code(), "RESEARCH_ACTIVATION_ROLLED_BACK");
+        assert_eq!(error.code(), "ARTIFACT_VERIFICATION_FAILED");
         assert_eq!(
             read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(old)
+            Some(new)
         );
-        assert!(
-            read_research_pointer(&runtime, ROLLBACK_RESEARCH_POINTER)
-                .unwrap()
-                .is_none()
-        );
+        assert!(!runtime.join("rollback-research.json").exists());
+        assert!(!owner.status_snapshot().unwrap().desired_running);
         assert_eq!(
             fs::read(runtime.join("okx-agent.exe")).unwrap(),
             b"untouched"
@@ -1920,57 +1717,9 @@ mod tests {
     }
 
     #[test]
-    fn controlled_research_rollback_restores_prior_hash_with_no_process_spawn() {
+    fn stale_research_transition_cannot_overwrite_a_newer_image() {
         let root = std::env::temp_dir().join(format!(
-            "research-controlled-rollback-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let runtime = root.join("runtime");
-        let control = root.join("control");
-        fs::create_dir_all(&runtime).unwrap();
-        fs::create_dir_all(&control).unwrap();
-        let old = fixture_record(b"rollback target", 'a');
-        let current = fixture_record(b"running candidate", 'c');
-        stage_research(&runtime, &old, b"rollback target").unwrap();
-        stage_research(&runtime, &current, b"running candidate").unwrap();
-        let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
-        let receipt = rollback_research_with_supervisor(
-            &runtime,
-            &mut owner,
-            &current.worker_sha256,
-            &old.worker_sha256,
-        )
-        .unwrap();
-        let receipt = serde_json::to_value(receipt).unwrap();
-        assert_eq!(receipt["rolled_back"], true);
-        assert_eq!(receipt["research_process"]["phase"], "STOPPED");
-        assert_eq!(receipt["activation"], "requires_research_edge_attestation");
-        assert_eq!(
-            read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(old)
-        );
-        assert_eq!(
-            rollback_research_with_supervisor(
-                &runtime,
-                &mut owner,
-                &current.worker_sha256,
-                &"0".repeat(64)
-            )
-            .unwrap_err()
-            .code(),
-            "RESEARCH_IDENTITY_MISMATCH"
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn failed_rollback_compensation_never_overwrites_a_third_image() {
-        let root = std::env::temp_dir().join(format!(
-            "research-rollback-cas-{}-{}",
+            "research-forward-cas-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1979,33 +1728,18 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         let old = fixture_record(b"old", 'a');
-        let current = fixture_record(b"current", 'c');
-        let third = fixture_record(b"third", 'd');
+        let candidate = fixture_record(b"candidate", 'c');
+        let newer = fixture_record(b"newer", 'd');
         stage_research(&root, &old, b"old").unwrap();
-        stage_research(&root, &current, b"current").unwrap();
-
-        // The failed rollback published the old image. Reverting that exact
-        // write is permitted and restores the original current image.
-        write_research_pointer(&root, CURRENT_RESEARCH_POINTER, &old).unwrap();
-        restore_rollback_pointer_if_expected(&root, &old, &current).unwrap();
+        let staged = prepare_research_transition(&root, &candidate, b"candidate").unwrap();
+        stage_research(&root, &newer, b"newer").unwrap();
         assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(current.clone())
-        );
-
-        // Another owner has advanced the pointer after the first session's
-        // rollback commit. Its candidate must never be overwritten by the
-        // first session's failure compensation.
-        stage_research(&root, &third, b"third").unwrap();
-        assert_eq!(
-            restore_rollback_pointer_if_expected(&root, &old, &current)
-                .unwrap_err()
-                .code(),
-            "RESEARCH_ROLLBACK_UNCONFIRMED"
+            commit_research_transition(&root, &staged).unwrap_err().code(),
+            "RESEARCH_IDENTITY_MISMATCH"
         );
         assert_eq!(
             read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(third)
+            Some(newer)
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -2108,7 +1842,7 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join("installed-research.json")).unwrap())
                 .unwrap();
         assert_eq!(pointer["worker_sha256"], record.worker_sha256);
-        assert!(!root.join(ROLLBACK_RESEARCH_POINTER).exists());
+        assert!(!root.join("rollback-research.json").exists());
 
         let mut next = record.clone();
         next.worker_sha256 = sha256_hex(b"research worker v2");
@@ -2116,83 +1850,14 @@ mod tests {
         next.artifact_id = 4;
         next.source_head_sha = "c".repeat(40);
         stage_research(&root, &next, b"research worker v2").unwrap();
-        assert_eq!(
-            read_research_pointer(&root, ROLLBACK_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        // An exact redeploy cannot erase the preceding safe rollback slot.
+        assert!(!root.join("rollback-research.json").exists());
         stage_research(&root, &next, b"research worker v2").unwrap();
-        assert_eq!(
-            read_research_pointer(&root, ROLLBACK_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        assert!(rollback_research_at(&root, &"0".repeat(64), &record.worker_sha256).is_err());
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(next.clone())
-        );
-        let old_binary = root
-            .join("research/versions")
-            .join(&record.worker_sha256)
-            .join("okx-research-service.exe");
-        fs::write(&old_binary, b"tampered").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).is_err());
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(next.clone())
-        );
-        fs::write(old_binary, bytes).unwrap();
-        let receipt =
-            rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).unwrap();
-        assert_eq!(receipt["agent_lifecycle_changed"], false);
-        assert_eq!(receipt["activation"], "requires_engine_observation");
-        assert!(receipt["timing_ms"]["control_total"].is_u64());
-        assert_eq!(receipt["provenance"]["worker_sha256"], record.worker_sha256);
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        assert!(rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).is_err());
-        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"agent");
-        assert_eq!(fs::read(root.join("desired-state")).unwrap(), b"unchanged");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rollback_fails_closed_for_corrupt_or_missing_previous_provenance() {
-        let root = std::env::temp_dir().join(format!(
-            "research-rollback-negative-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let original = InstalledResearch {
-            schema: "okx.host-control.installed-research/v1".into(),
-            repository_id: REPOSITORY_ID,
-            run_id: 1,
-            artifact_id: 2,
-            source_head_sha: "a".repeat(40),
-            source_tree: "b".repeat(40),
-            worker_sha256: sha256_hex(b"old"),
-            protocol_version: 1,
-            storage_version: 1,
-        };
-        let mut next = original.clone();
-        next.worker_sha256 = sha256_hex(b"new");
-        next.run_id = 3;
-        stage_research(&root, &original, b"old").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &original.worker_sha256).is_err());
-        stage_research(&root, &next, b"new").unwrap();
-        fs::write(root.join(ROLLBACK_RESEARCH_POINTER), b"{}").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &original.worker_sha256).is_err());
-        assert!(stage_research(&root, &original, b"old").is_err());
         assert_eq!(
             read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
             Some(next)
         );
+        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"agent");
+        assert_eq!(fs::read(root.join("desired-state")).unwrap(), b"unchanged");
         fs::remove_dir_all(root).unwrap();
     }
 

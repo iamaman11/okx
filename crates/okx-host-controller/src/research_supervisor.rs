@@ -287,7 +287,7 @@ impl ResearchSupervisor {
         )
     }
 
-    /// Explicit roots support process/rollback acceptance without ever
+    /// Explicit roots support process acceptance without ever
     /// touching the real C:\okx installation. Production uses `canonical`.
     pub fn at(control_root: PathBuf, runtime_root: PathBuf) -> HostControlResult<Self> {
         let store = ResearchStateStore::new(&control_root);
@@ -754,63 +754,55 @@ impl ResearchSupervisor {
         self.desired.process_generation
     }
 
-    /// Transition one verified Research image without touching the Engine.
-    /// The only caller holds the serial CONTROL mailbox executor and supplies
-    /// a pointer snapshot with its inverse operation. A failed activation
-    /// must restore both the installed pointer and the desired image before
-    /// the previous process can be restarted. A process PID is deliberately
-    /// not interpreted as authenticated Edge readiness.
-    pub(crate) fn transition_image<C, R>(
+    /// Forward-only transition of one verified Research image. Stop the
+    /// desired process durably before any pointer mutation. A failed
+    /// activation never publishes or launches a previous image.
+    pub(crate) fn transition_image<C>(
         &mut self,
         expected_current_sha256: Option<&str>,
         expected_generation: u64,
         target_sha256: &str,
         commit_pointer: C,
-        restore_pointer: R,
     ) -> HostControlResult<ResearchRuntimeStatus>
     where
         C: FnOnce() -> HostControlResult<()>,
-        R: FnOnce() -> HostControlResult<()>,
     {
         if self.state_error.is_some() || !valid_sha(target_sha256) {
             return Err(HostControlError::ResearchStateCorrupt);
         }
-        // No command may silently adopt a different installed image or a
-        // newer process generation. A stopped never-started Research has no
-        // desired SHA; it may receive its first verified installation.
-        if self.desired.process_generation != expected_generation
-            || self
-                .desired
-                .expected_worker_sha256
-                .as_deref()
-                .is_some_and(|sha| Some(sha) != expected_current_sha256)
-        {
-            return Err(HostControlError::ResearchIdentityMismatch);
-        }
         let was_running = self.running()?;
-        if self.desired.desired_running
-            && self.desired.expected_worker_sha256.as_deref() != expected_current_sha256
+        if self.desired.process_generation != expected_generation
+            || ((was_running || self.desired.desired_running)
+                && self.desired.expected_worker_sha256.as_deref() != expected_current_sha256)
         {
             return Err(HostControlError::ResearchIdentityMismatch);
         }
-        let original = self.desired.clone();
         if expected_current_sha256 == Some(target_sha256) {
             commit_pointer()?;
             return self.status_snapshot();
         }
-        if was_running || self.job.is_some() {
-            self.terminate_owned()?;
+        let resume = self.desired.desired_running;
+        let mut stopped = self.desired.clone();
+        stopped.desired_running = false;
+        self.persist(stopped)?;
+        self.retry_at = None;
+        self.restart_attempt = 0;
+        if (was_running || self.job.is_some())
+            && let Err(error) = self.terminate_owned()
+        {
+            self.last_error = Some("RESEARCH_TERMINATION_UNCONFIRMED".into());
+            return Err(error);
         }
-        // No await/reconcile happens between stopping the old Job, changing
-        // the pointer and persisting the new expected image.
+
         let activation = (|| -> HostControlResult<ResearchRuntimeStatus> {
             commit_pointer()?;
-            let mut next = original.clone();
-            if next.expected_worker_sha256.is_some() {
+            let mut next = self.desired.clone();
+            if next.host_scope.is_some() {
                 next.expected_worker_sha256 = Some(target_sha256.to_owned());
             }
+            next.desired_running = resume;
             self.persist(next)?;
-            if original.desired_running {
+            if resume {
                 self.launch()?;
                 if !self.running()? {
                     return Err(HostControlError::ResearchIdentityMismatch);
@@ -818,25 +810,25 @@ impl ResearchSupervisor {
             }
             self.status_snapshot()
         })();
-        match activation {
-            Ok(status) => Ok(status),
-            Err(_) => {
-                if (self.child.is_some() || self.job.is_some()) && self.terminate_owned().is_err() {
-                    self.last_error = Some("RESEARCH_ROLLBACK_UNCONFIRMED".into());
-                    return Err(HostControlError::ResearchRollbackUnconfirmed);
-                }
-                if restore_pointer().is_err() || self.persist(original.clone()).is_err() {
-                    self.last_error = Some("RESEARCH_ROLLBACK_UNCONFIRMED".into());
-                    return Err(HostControlError::ResearchRollbackUnconfirmed);
-                }
-                if original.desired_running && self.launch().is_err() {
-                    self.last_error = Some("RESEARCH_ROLLBACK_UNCONFIRMED".into());
-                    return Err(HostControlError::ResearchRollbackUnconfirmed);
-                }
-                self.last_error = Some("RESEARCH_ACTIVATION_ROLLED_BACK".into());
-                Err(HostControlError::ResearchActivationRolledBack)
+        if let Err(error) = activation {
+            // Retain the selected pointer. If the new image cannot start,
+            // persist STOPPED and retain its exact failure, not a fallback.
+            let mut stopped = self.desired.clone();
+            stopped.desired_running = false;
+            if let Err(state_error) = self.persist(stopped) {
+                self.state_error = Some(state_error.code().into());
+                return Err(state_error);
             }
+            if (self.child.is_some() || self.job.is_some())
+                && let Err(termination) = self.terminate_owned()
+            {
+                self.last_error = Some("RESEARCH_TERMINATION_UNCONFIRMED".into());
+                return Err(termination);
+            }
+            self.last_error = Some(error.code().into());
+            return Err(error);
         }
+        activation
     }
 
     /// Credential rollover requires an explicitly stopped Research process.
