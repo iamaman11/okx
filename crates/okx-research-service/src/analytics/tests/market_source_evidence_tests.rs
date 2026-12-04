@@ -118,7 +118,10 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
     valid.validate_for_sources(&plan.sources).unwrap();
     assert!(valid.validate_for_sources(&[]).is_err());
     let mut missing_proof = sealed.clone();
-    missing_proof.as_object_mut().unwrap().remove("source_integrity");
+    missing_proof
+        .as_object_mut()
+        .unwrap()
+        .remove("source_integrity");
     let missing_proof: MarketRow = serde_json::from_value(missing_proof).unwrap();
     assert!(missing_proof.validate().is_err());
     for (field, replacement) in [

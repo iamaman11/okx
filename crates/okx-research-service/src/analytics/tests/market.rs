@@ -1291,3 +1291,43 @@ fn missing_requested_source_is_partial_not_zero() {
     assert_eq!(r["quality"], "partial");
     assert!(r["metrics"]["spread_bps"].is_null());
 }
+
+#[test]
+fn market_gap_codes_are_bounded_and_bind_to_projected_fields() {
+    for code in [
+        "CANDLE_INTERIOR_GAP",
+        "FUNDING_REALIZED_RATE_INVALID",
+        "OUTCOME_UNCONFIRMED:label",
+    ] {
+        let gap: MarketGap = serde_json::from_value(json!(code)).unwrap();
+        assert_eq!(serde_json::to_value(gap).unwrap(), json!(code));
+    }
+    for code in [
+        "UNKNOWN_REASON",
+        "OUTCOME_UNCONFIRMED:",
+        "OUTCOME_UNCONFIRMED:label:extra",
+    ] {
+        assert!(serde_json::from_value::<MarketGap>(json!(code)).is_err());
+    }
+    assert_eq!(
+        MarketGap::source_failure("private/path: secret source diagnostic"),
+        MarketGap::UnclassifiedResearchError
+    );
+    let mut row = json!({
+        "instrument":"BTC-USDT-SWAP","metrics":{"returns":null},
+        "units":{"returns":"ratio"},
+        "parameters":{"ema_period":null,"atr_period":null,"rsi_period":null},
+        "source_start_ms":null,"source_end_ms":null,"unclosed_candles_excluded":null,
+        "candle_coverage":null,"quality":"partial",
+        "gaps":["MISSING_INPUT_OR_MINIMUM_SAMPLES:returns"]
+    });
+    let typed: MarketRow = serde_json::from_value(row.clone()).unwrap();
+    typed.validate().unwrap();
+    row["gaps"] = json!(["MISSING_INPUT_OR_MINIMUM_SAMPLES:unrequested"]);
+    let typed: MarketRow = serde_json::from_value(row.clone()).unwrap();
+    assert!(typed.validate().is_err());
+    row["gaps"] = json!(["CANDLE_INTERIOR_GAP"]);
+    row["quality"] = json!("complete");
+    let typed: MarketRow = serde_json::from_value(row).unwrap();
+    assert!(typed.validate().is_err());
+}

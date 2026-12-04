@@ -479,6 +479,146 @@ impl SourceIntegrity {
     }
 }
 
+/// A bounded diagnostic code, optionally tied to a result projection.
+/// The compact string encoding is only the public/archive boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(super) enum MarketGap {
+    CandleRangeIncompleteOrGapped,
+    CandleInteriorGap,
+    OiSourceUnavailable,
+    OiRangeIncompleteOrGapped,
+    OiPublicationTimeUnverified,
+    FundingPublicationTimeUnverified,
+    FundingSourceUnavailable,
+    SpreadCurrentSnapshotNotHistorical,
+    FundingRealizedRateUnavailable,
+    FundingRealizedRateInvalid,
+    FundingConflictingEventTimestamp,
+    CandleRangeUnavailable,
+    CandleRangeIncomplete,
+    CandleSourcePageConflict,
+    NonfiniteSource,
+    SourceInvalid,
+    SourceUnavailable,
+    LiveSourceDeadline,
+    ResearchPublicTransportFailed,
+    ResearchPublicHttpFailed,
+    ResearchPublicBodyTooLarge,
+    CacheMemoryLimit,
+    ResearchMemoryLimit,
+    UnclassifiedResearchError,
+    MissingInputOrMinimumSamples(String),
+    CausalAvailabilityUnverified(String),
+    OutcomeUnconfirmed(String),
+}
+
+impl MarketGap {
+    pub(super) fn source_failure(error: &str) -> Self {
+        let safe = job_diagnostics::safe_reason(error);
+        match Self::try_from(safe.to_owned()) {
+            Ok(gap) if gap.field().is_none() => gap,
+            _ => Self::UnclassifiedResearchError,
+        }
+    }
+
+    fn field(&self) -> Option<&str> {
+        match self {
+            Self::MissingInputOrMinimumSamples(field)
+            | Self::CausalAvailabilityUnverified(field)
+            | Self::OutcomeUnconfirmed(field) => Some(field),
+            _ => None,
+        }
+    }
+}
+
+impl TryFrom<String> for MarketGap {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if let Some((code, field)) = value.split_once(':') {
+            if field.is_empty() || field.contains(':') {
+                return Err("INVALID_MARKET_GAP_FIELD");
+            }
+            return match code {
+                "MISSING_INPUT_OR_MINIMUM_SAMPLES" => {
+                    Ok(Self::MissingInputOrMinimumSamples(field.to_owned()))
+                }
+                "CAUSAL_AVAILABILITY_UNVERIFIED" => {
+                    Ok(Self::CausalAvailabilityUnverified(field.to_owned()))
+                }
+                "OUTCOME_UNCONFIRMED" => Ok(Self::OutcomeUnconfirmed(field.to_owned())),
+                _ => Err("INVALID_MARKET_GAP_CODE"),
+            };
+        }
+        match value.as_str() {
+            "CANDLE_RANGE_INCOMPLETE_OR_GAPPED" => Ok(Self::CandleRangeIncompleteOrGapped),
+            "CANDLE_INTERIOR_GAP" => Ok(Self::CandleInteriorGap),
+            "OI_SOURCE_UNAVAILABLE" => Ok(Self::OiSourceUnavailable),
+            "OI_RANGE_INCOMPLETE_OR_GAPPED" => Ok(Self::OiRangeIncompleteOrGapped),
+            "OI_PUBLICATION_TIME_UNVERIFIED" => Ok(Self::OiPublicationTimeUnverified),
+            "FUNDING_PUBLICATION_TIME_UNVERIFIED" => Ok(Self::FundingPublicationTimeUnverified),
+            "FUNDING_SOURCE_UNAVAILABLE" => Ok(Self::FundingSourceUnavailable),
+            "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL" => Ok(Self::SpreadCurrentSnapshotNotHistorical),
+            "FUNDING_REALIZED_RATE_UNAVAILABLE" => Ok(Self::FundingRealizedRateUnavailable),
+            "FUNDING_REALIZED_RATE_INVALID" => Ok(Self::FundingRealizedRateInvalid),
+            "FUNDING_CONFLICTING_EVENT_TIMESTAMP" => Ok(Self::FundingConflictingEventTimestamp),
+            "CANDLE_RANGE_UNAVAILABLE" => Ok(Self::CandleRangeUnavailable),
+            "CANDLE_RANGE_INCOMPLETE" => Ok(Self::CandleRangeIncomplete),
+            "CANDLE_SOURCE_PAGE_CONFLICT" => Ok(Self::CandleSourcePageConflict),
+            "NONFINITE_SOURCE" => Ok(Self::NonfiniteSource),
+            "SOURCE_INVALID" => Ok(Self::SourceInvalid),
+            "SOURCE_UNAVAILABLE" => Ok(Self::SourceUnavailable),
+            "LIVE_SOURCE_DEADLINE" => Ok(Self::LiveSourceDeadline),
+            "RESEARCH_PUBLIC_TRANSPORT_FAILED" => Ok(Self::ResearchPublicTransportFailed),
+            "RESEARCH_PUBLIC_HTTP_FAILED" => Ok(Self::ResearchPublicHttpFailed),
+            "RESEARCH_PUBLIC_BODY_TOO_LARGE" => Ok(Self::ResearchPublicBodyTooLarge),
+            "CACHE_MEMORY_LIMIT" => Ok(Self::CacheMemoryLimit),
+            "RESEARCH_MEMORY_LIMIT" => Ok(Self::ResearchMemoryLimit),
+            "UNCLASSIFIED_RESEARCH_ERROR" => Ok(Self::UnclassifiedResearchError),
+            _ => Err("INVALID_MARKET_GAP_CODE"),
+        }
+    }
+}
+
+impl From<MarketGap> for String {
+    fn from(gap: MarketGap) -> Self {
+        match gap {
+            MarketGap::CandleRangeIncompleteOrGapped => "CANDLE_RANGE_INCOMPLETE_OR_GAPPED".into(),
+            MarketGap::CandleInteriorGap => "CANDLE_INTERIOR_GAP".into(),
+            MarketGap::OiSourceUnavailable => "OI_SOURCE_UNAVAILABLE".into(),
+            MarketGap::OiRangeIncompleteOrGapped => "OI_RANGE_INCOMPLETE_OR_GAPPED".into(),
+            MarketGap::OiPublicationTimeUnverified => "OI_PUBLICATION_TIME_UNVERIFIED".into(),
+            MarketGap::FundingPublicationTimeUnverified => "FUNDING_PUBLICATION_TIME_UNVERIFIED".into(),
+            MarketGap::FundingSourceUnavailable => "FUNDING_SOURCE_UNAVAILABLE".into(),
+            MarketGap::SpreadCurrentSnapshotNotHistorical => "SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL".into(),
+            MarketGap::FundingRealizedRateUnavailable => "FUNDING_REALIZED_RATE_UNAVAILABLE".into(),
+            MarketGap::FundingRealizedRateInvalid => "FUNDING_REALIZED_RATE_INVALID".into(),
+            MarketGap::FundingConflictingEventTimestamp => "FUNDING_CONFLICTING_EVENT_TIMESTAMP".into(),
+            MarketGap::CandleRangeUnavailable => "CANDLE_RANGE_UNAVAILABLE".into(),
+            MarketGap::CandleRangeIncomplete => "CANDLE_RANGE_INCOMPLETE".into(),
+            MarketGap::CandleSourcePageConflict => "CANDLE_SOURCE_PAGE_CONFLICT".into(),
+            MarketGap::NonfiniteSource => "NONFINITE_SOURCE".into(),
+            MarketGap::SourceInvalid => "SOURCE_INVALID".into(),
+            MarketGap::SourceUnavailable => "SOURCE_UNAVAILABLE".into(),
+            MarketGap::LiveSourceDeadline => "LIVE_SOURCE_DEADLINE".into(),
+            MarketGap::ResearchPublicTransportFailed => "RESEARCH_PUBLIC_TRANSPORT_FAILED".into(),
+            MarketGap::ResearchPublicHttpFailed => "RESEARCH_PUBLIC_HTTP_FAILED".into(),
+            MarketGap::ResearchPublicBodyTooLarge => "RESEARCH_PUBLIC_BODY_TOO_LARGE".into(),
+            MarketGap::CacheMemoryLimit => "CACHE_MEMORY_LIMIT".into(),
+            MarketGap::ResearchMemoryLimit => "RESEARCH_MEMORY_LIMIT".into(),
+            MarketGap::UnclassifiedResearchError => "UNCLASSIFIED_RESEARCH_ERROR".into(),
+            MarketGap::MissingInputOrMinimumSamples(field) => {
+                format!("MISSING_INPUT_OR_MINIMUM_SAMPLES:{field}")
+            }
+            MarketGap::CausalAvailabilityUnverified(field) => {
+                format!("CAUSAL_AVAILABILITY_UNVERIFIED:{field}")
+            }
+            MarketGap::OutcomeUnconfirmed(field) => format!("OUTCOME_UNCONFIRMED:{field}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::analytics) struct MarketRow {
@@ -491,7 +631,7 @@ pub(in crate::analytics) struct MarketRow {
     pub(super) unclosed_candles_excluded: Option<usize>,
     pub(super) candle_coverage: Option<okx_analysis::time_series::BarCoverage>,
     pub(super) quality: MarketQuality,
-    pub(super) gaps: Vec<String>,
+    pub(super) gaps: Vec<MarketGap>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) composition_quality: Option<BTreeMap<String, CompositionQuality>>,
     #[serde(
@@ -524,7 +664,12 @@ impl MarketRow {
     pub(in crate::analytics) fn validate(&self) -> Result<(), String> {
         use okx_analysis::query_plan::Unit;
         let invalid = || "MARKET_ARTIFACT_INVALID".to_owned();
-        if self.metrics.len() != self.units.len()
+        if (self.quality == MarketQuality::Complete) != self.gaps.is_empty()
+            || self.gaps.iter().any(|gap| {
+                gap.field()
+                    .is_some_and(|field| !self.metrics.contains_key(field))
+            })
+            || self.metrics.len() != self.units.len()
             || self.metrics.iter().any(|(name, metric)| {
                 let Some(unit) = self.units.get(name) else {
                     return true;
@@ -549,11 +694,14 @@ impl MarketRow {
                 alignment.join_semantics != JoinSemantics::ExactEventTimestampNoForwardFill
                     || alignment.publication_time_verified
             })
-            || self.funding_observations.as_ref().is_some_and(|observations| {
-                observations
-                    .as_ref()
-                    .is_some_and(|value| value.publication_time_verified)
-            })
+            || self
+                .funding_observations
+                .as_ref()
+                .is_some_and(|observations| {
+                    observations
+                        .as_ref()
+                        .is_some_and(|value| value.publication_time_verified)
+                })
         {
             return Err(invalid());
         }
@@ -573,7 +721,10 @@ impl MarketRow {
                 || capture.hash() != &source.capture_hash
                 || capture.count() != source.observed_points
                 || source.publication_time_verified
-                || source.pages != source.observed_points.div_ceil(MARKET_SOURCE_EVIDENCE_CHUNK)
+                || source.pages
+                    != source
+                        .observed_points
+                        .div_ceil(MARKET_SOURCE_EVIDENCE_CHUNK)
                 || source.verified_storage_io.successful_artifact_file_reads
                     != (source.pages as u64).saturating_add(1)
                 || source.verified_storage_io.artifact_bytes_read == 0

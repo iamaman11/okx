@@ -1613,7 +1613,7 @@ fn compute_market_row(
         Ok(b) => b,
         Err(e) => {
             if needs_candles {
-                gaps.push(e);
+                gaps.push(MarketGap::source_failure(&e));
             }
             Arc::new(Vec::new())
         }
@@ -1640,13 +1640,13 @@ fn compute_market_row(
             .as_ref()
             .is_none_or(|coverage| !coverage.complete);
     if !bars.is_empty() && incomplete_candles {
-        gaps.push("CANDLE_RANGE_INCOMPLETE_OR_GAPPED".into());
+        gaps.push(MarketGap::CandleRangeIncompleteOrGapped);
         // Preserve the precise public reason alongside the new typed evidence.
         if bars
             .windows(2)
             .any(|pair| pair[0].time.checked_add(request.timeframe_ms) != Some(pair[1].time))
         {
-            gaps.push("CANDLE_INTERIOR_GAP".into());
+            gaps.push(MarketGap::CandleInteriorGap);
         }
     }
     let oi_coverage = row
@@ -1680,15 +1680,15 @@ fn compute_market_row(
             .contains(&okx_analysis::query_plan::Source::Funding);
     if request.fields.iter().any(|field| field == "oi_change") || composition_oi {
         if let Some(Err(_)) = &row.oi {
-            gaps.push("OI_SOURCE_UNAVAILABLE".into());
+            gaps.push(MarketGap::OiSourceUnavailable);
         } else if oi_coverage
             .as_ref()
             .is_none_or(|coverage| !coverage.complete)
         {
-            gaps.push("OI_RANGE_INCOMPLETE_OR_GAPPED".into());
+            gaps.push(MarketGap::OiRangeIncompleteOrGapped);
         }
         if composition_oi {
-            gaps.push("OI_PUBLICATION_TIME_UNVERIFIED".into());
+            gaps.push(MarketGap::OiPublicationTimeUnverified);
         }
     }
     let funding_requested = request.fields.iter().any(|field| field == "funding_sum");
@@ -1697,22 +1697,27 @@ fn compute_market_row(
         // but not the moment that value became publicly available. Preserve
         // the retrospective sum while refusing to certify it as causal input.
         match &row.funding {
-            Some(Ok(_)) => gaps.push("FUNDING_PUBLICATION_TIME_UNVERIFIED".into()),
-            Some(Err(reason))
-                if reason.starts_with("FUNDING_REALIZED_RATE_")
-                    || reason == "FUNDING_CONFLICTING_EVENT_TIMESTAMP" =>
-            {
-                gaps.push(reason.clone());
-                gaps.push("FUNDING_SOURCE_UNAVAILABLE".into());
+            Some(Ok(_)) => gaps.push(MarketGap::FundingPublicationTimeUnverified),
+            Some(Err(reason)) => {
+                let reason = MarketGap::source_failure(reason);
+                if matches!(
+                    reason,
+                    MarketGap::FundingRealizedRateUnavailable
+                        | MarketGap::FundingRealizedRateInvalid
+                        | MarketGap::FundingConflictingEventTimestamp
+                ) {
+                    gaps.push(reason);
+                }
+                gaps.push(MarketGap::FundingSourceUnavailable);
             }
-            Some(Err(_)) | None => gaps.push("FUNDING_SOURCE_UNAVAILABLE".into()),
+            None => gaps.push(MarketGap::FundingSourceUnavailable),
         }
     }
     let spread_requested = request.fields.iter().any(|field| field == "spread_bps");
     if spread_requested {
         // ResearchTicker has bid/ask but no observation/publication timestamp.
         // A current quote must never masquerade as historical interval data.
-        gaps.push("SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL".into());
+        gaps.push(MarketGap::SpreadCurrentSnapshotNotHistorical);
     }
     let mut metrics = BTreeMap::new();
     let mut units = BTreeMap::new();
@@ -1815,7 +1820,7 @@ fn compute_market_row(
             value
         };
         if value.is_none() {
-            gaps.push(format!("MISSING_INPUT_OR_MINIMUM_SAMPLES:{field}"));
+            gaps.push(MarketGap::MissingInputOrMinimumSamples(field.clone()));
         }
         metrics.insert(
             field.clone(),
@@ -2066,14 +2071,14 @@ fn compute_market_row(
                 });
             }
             if unavailable_causal_oi {
-                gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
+                gaps.push(MarketGap::CausalAvailabilityUnverified(id.clone()));
                 issues.push(MarketIssue::SourceUnavailable {
                     source: NormalizedSourceKind::OpenInterest,
                     reason: MarketIssueReason::CausalPublicationTimeUnverified,
                 });
             }
             if unavailable_causal_funding {
-                gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
+                gaps.push(MarketGap::CausalAvailabilityUnverified(id.clone()));
                 issues.push(MarketIssue::SourceUnavailable {
                     source: NormalizedSourceKind::FundingRate,
                     reason: MarketIssueReason::CausalPublicationTimeUnverified,
@@ -2081,9 +2086,9 @@ fn compute_market_row(
             }
             if value.is_none() {
                 gaps.push(if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
-                    format!("OUTCOME_UNCONFIRMED:{id}")
+                    MarketGap::OutcomeUnconfirmed(id.clone())
                 } else {
-                    format!("MISSING_INPUT_OR_MINIMUM_SAMPLES:{id}")
+                    MarketGap::MissingInputOrMinimumSamples(id.clone())
                 });
                 if issues.is_empty() {
                     if let Some(cause) = null_causes.get(&id) {
