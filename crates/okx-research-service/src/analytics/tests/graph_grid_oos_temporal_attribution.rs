@@ -204,6 +204,34 @@ async fn temporal_oos_partitions_original_winner_without_selection_or_sources() 
     });
     let (job_id, artifact) = complete(&service, request.clone()).await;
     let root: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+    // Exact roundtrip through the authoritative native root; malformed
+    // immutable evidence must fail before any projection or derived replay.
+    let super::result::ResultBody::GraphGridOosTemporalAttribution(typed) =
+        super::result::read_result_document(&service.artifacts, &artifact).unwrap()
+    else {
+        panic!("typed GraphGridOosTemporalAttribution root required");
+    };
+    typed.validate().unwrap();
+    assert_eq!(serde_json::to_value(&*typed).unwrap(), root);
+    for (field, replacement) in [
+        ("schema", json!("future")),
+        ("trading_authority", json!(true)),
+        ("unexpected", json!(true)),
+    ] {
+        let mut malformed = root.clone();
+        malformed[field] = replacement;
+        let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+        assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+    }
+    let mut malformed = root.clone();
+    malformed["report"]["temporal_attribution_reconciled"] = json!(false);
+    let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+    assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+    let mut malformed = root.clone();
+    malformed["report"]["unexpected"] = json!(true);
+    let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+    assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+
     assert_eq!(root["schema"], "okx.research.graph-grid-oos-temporal/v1");
     assert_eq!(root["kind"], "graph_grid_oos_temporal_attribution");
     assert_eq!(root["source_oos_cost_stress_artifact"], oos.1);

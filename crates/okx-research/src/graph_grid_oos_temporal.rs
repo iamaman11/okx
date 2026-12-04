@@ -35,7 +35,8 @@ pub struct GraphGridOosTemporalSourceCase {
     pub expected_holdout_result_hash: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosTemporalMetrics {
     /// Equity immediately before this window; 10,000 for the first window.
     pub start_nav: f64,
@@ -48,10 +49,11 @@ pub struct GraphGridOosTemporalMetrics {
     /// Peak resets only for this *descriptive* window-local statistic. A
     /// nonpositive opening NAV has no meaningful ratio denominator.
     pub max_drawdown: Option<f64>,
-    pub max_drawdown_reason_code: Option<&'static str>,
+    pub max_drawdown_reason_code: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosTemporalScenario {
     pub id: String,
     pub taker_fee_delta_bps: u16,
@@ -64,7 +66,8 @@ pub struct GraphGridOosTemporalScenario {
     pub scenario_hash: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosTemporalSegment {
     pub segment_index: usize,
     pub start_bar_index: usize,
@@ -82,11 +85,12 @@ pub struct GraphGridOosTemporalSegment {
     pub segment_hash: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosTemporalResult {
-    pub schema: &'static str,
-    pub evidence_scope: &'static str,
-    pub replay_code_version: &'static str,
+    pub schema: String,
+    pub evidence_scope: String,
+    pub replay_code_version: String,
     pub split_index: usize,
     pub baseline_selection_hash: String,
     pub baseline_execution_hash: String,
@@ -308,7 +312,8 @@ fn segment_metrics(
         trades,
         fees,
         max_drawdown,
-        max_drawdown_reason_code: (start_nav <= 0.0).then_some("NONPOSITIVE_WINDOW_OPEN_NAV"),
+        max_drawdown_reason_code: (start_nav <= 0.0)
+            .then(|| "NONPOSITIVE_WINDOW_OPEN_NAV".to_owned()),
     })
 }
 
@@ -469,7 +474,7 @@ pub fn run_graph_grid_oos_temporal(
                 trades: metrics.trades,
                 fees: metrics.fees,
                 max_drawdown: metrics.max_drawdown,
-                max_drawdown_reason_code: metrics.max_drawdown_reason_code,
+                max_drawdown_reason_code: metrics.max_drawdown_reason_code.clone(),
             });
             scenarios.push(GraphGridOosTemporalScenario {
                 id: case.id.clone(),
@@ -520,7 +525,7 @@ pub fn run_graph_grid_oos_temporal(
                 trades: baseline_metric.trades,
                 fees: baseline_metric.fees,
                 max_drawdown: baseline_metric.max_drawdown,
-                max_drawdown_reason_code: baseline_metric.max_drawdown_reason_code,
+                max_drawdown_reason_code: baseline_metric.max_drawdown_reason_code.clone(),
             },
             scenarios,
             segment_hash,
@@ -545,9 +550,9 @@ pub fn run_graph_grid_oos_temporal(
     ))
     .map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
     Ok(GraphGridOosTemporalResult {
-        schema: SCHEMA,
-        evidence_scope: "continuous_selected_winner_oos_equity_attribution",
-        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION,
+        schema: SCHEMA.into(),
+        evidence_scope: "continuous_selected_winner_oos_equity_attribution".into(),
+        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION.into(),
         split_index: frozen.split_index,
         baseline_selection_hash,
         baseline_execution_hash,
@@ -911,7 +916,7 @@ mod tests {
         assert_eq!(segment.pnl, -12.0);
         assert_eq!(segment.max_drawdown, None);
         assert_eq!(
-            segment.max_drawdown_reason_code,
+            segment.max_drawdown_reason_code.as_deref(),
             Some("NONPOSITIVE_WINDOW_OPEN_NAV")
         );
     }

@@ -369,6 +369,81 @@ async fn cost_stress_is_shabound_train_only_and_paged_without_new_sources() {
         2
     );
 
+    // The same contract publishes and reads this immutable report, with no
+    // generic specialist JSON fallback. Preserve the exact public fields.
+    let super::result::ResultBody::GraphGridCostStress(typed) =
+        super::result::read_result_document(&service.artifacts, &artifact).unwrap()
+    else {
+        panic!("typed cost-stress root required");
+    };
+    assert_eq!(typed.validate().unwrap(), 4);
+    assert_eq!(serde_json::to_value(&*typed).unwrap(), root);
+
+    // Check admission of an actual published leaf, including the distinct
+    // immutable wrapper identity. A synthetic kind-only manifest is invalid.
+    let wrapper = service
+        .artifacts
+        .publish_evidence(&json!({
+            "kind": "research_wrapper",
+            "result_artifact": artifact,
+        }))
+        .unwrap()
+        .0;
+    let (wrapped_job, _, _) = service
+        .jobs
+        .enqueue("cost-stress-prepared-wrapper".into(), "c".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(
+            &wrapped_job.id,
+            jobs::State::Completed,
+            Some(wrapper.clone()),
+            None,
+        )
+        .unwrap();
+    let prepared = service
+        .prepare_result(&wrapped_job.id, ResearchResultView::Export, None)
+        .unwrap();
+    assert_eq!(
+        prepared.kind(),
+        super::result::ResultKind::GraphGridCostStress
+    );
+    assert_eq!(prepared.export_mib, 256);
+    assert_eq!(prepared.root_id, wrapper);
+    assert_eq!(prepared.leaf_id, artifact);
+    service.validate_prepared_job(&prepared).unwrap();
+
+    for (field, replacement) in [
+        ("trading_authority", json!(true)),
+        ("schema", json!("future")),
+        ("selection_artifact", json!("not-a-sha")),
+        ("input_scenarios", json!([])),
+        ("unexpected", json!(true)),
+    ] {
+        let mut malformed = root.clone();
+        malformed[field] = replacement;
+        let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+        assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+    }
+    for (field, replacement) in [
+        ("selection_uses_holdout", json!(true)),
+        ("evidence_scope", json!("holdout_rank")),
+        ("split_index", json!("80")),
+        ("result_hash", json!("bad")),
+        ("unexpected", json!(true)),
+    ] {
+        let mut malformed = root.clone();
+        malformed["report"][field] = replacement;
+        let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+        assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+    }
+    let mut malformed = root.clone();
+    let duplicate = malformed["report"]["scenarios"][0]["ranked"][0].clone();
+    malformed["report"]["scenarios"][0]["ranked"][1] = duplicate;
+    let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+    assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+
     let page = service
         .research(ResearchRequest::Result {
             job_id: job_id.clone(),

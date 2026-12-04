@@ -21,11 +21,116 @@ fn invalid() -> String {
     "GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_INVALID".into()
 }
 
-fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    value[field]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid)
+#[derive(serde::Serialize, serde::Deserialize)]
+enum AnchorTransferSchema {
+    #[serde(rename = "okx.research.graph-grid-anchor-transfer/v1")]
+    V1,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum AnchorTransferKind {
+    #[serde(rename = "graph_grid_anchor_transfer")]
+    Transfer,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnchorRef {
+    job_id: String,
+    result_artifact: String,
+    dataset_artifact: String,
+    selection_artifact: String,
+}
+
+impl From<&GraphGridAnchorTransferSource> for AnchorRef {
+    fn from(source: &GraphGridAnchorTransferSource) -> Self {
+        Self {
+            job_id: source.source_job_id.clone(),
+            result_artifact: source.source_artifact.clone(),
+            dataset_artifact: source.dataset_artifact.clone(),
+            selection_artifact: source.selection_artifact.clone(),
+        }
+    }
+}
+
+impl AnchorRef {
+    fn matches(&self, source: &GraphGridAnchorTransferSource) -> bool {
+        !self.job_id.is_empty()
+            && self.job_id == source.source_job_id
+            && self.result_artifact == source.source_artifact
+            && self.dataset_artifact == source.dataset_artifact
+            && self.selection_artifact == source.selection_artifact
+            && [
+                &self.result_artifact,
+                &self.dataset_artifact,
+                &self.selection_artifact,
+            ]
+            .iter()
+            .all(|id| ArtifactId::try_from(id.as_str()).is_ok())
+    }
+
+    fn result_ref(&self) -> CompareResultRef {
+        CompareResultRef {
+            job_id: self.job_id.clone(),
+            result_id: self.result_artifact.clone(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AnchorTransferRoot {
+    schema: AnchorTransferSchema,
+    kind: AnchorTransferKind,
+    producer: Option<crate::producer::Producer>,
+    anchor: AnchorRef,
+    targets: Vec<AnchorRef>,
+    report: GraphGridAnchorTransferResult,
+    fixed_anchor_choice_verified: bool,
+    selection_uses_holdout: bool,
+    oos_ranking_performed: bool,
+    statistical_significance_verified: bool,
+    trading_authority: bool,
+}
+
+impl AnchorTransferRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        const BAD: &str = "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID";
+        let report = &self.report;
+        if !self.fixed_anchor_choice_verified
+            || self.selection_uses_holdout
+            || self.oos_ranking_performed
+            || self.statistical_significance_verified
+            || self.trading_authority
+            || report.schema != ROOT_SCHEMA
+            || report.evidence_scope
+                != "fixed_earlier_train_winner_retrospective_later_oos_transfer"
+            || !report.fixed_anchor_choice_verified
+            || report.source_set_preregistration_verified
+            || report.historical_publication_time_verified
+            || report.statistical_independence_verified
+            || report.statistical_significance_verified
+            || report.selection_uses_holdout
+            || report.oos_ranking_performed
+            || report.portfolio_compounding_performed
+            || report.trading_authority
+            || report.replay_code_version.is_empty()
+            || !(1..=8).contains(&report.targets.len())
+            || self.targets.len() != report.targets.len()
+            || report.target_period_count != report.targets.len()
+            || report.period_count != report.targets.len() + 1
+            || ArtifactId::try_from(report.result_hash.as_str()).is_err()
+            || !self.anchor.matches(&report.anchor)
+            || self
+                .targets
+                .iter()
+                .zip(&report.targets)
+                .any(|(r, t)| !r.matches(t))
+        {
+            return Err(BAD.into());
+        }
+        Ok(())
+    }
 }
 
 struct VerifiedGrid {
@@ -261,34 +366,90 @@ impl AnalyticsService {
                 if token.load(Ordering::Acquire) {
                     return Err("CANCELLED".into());
                 }
-                let reference = |source: &GraphGridAnchorTransferSource| {
-                    json!({
-                        "job_id":source.source_job_id,
-                        "result_artifact":source.source_artifact,
-                        "dataset_artifact":source.dataset_artifact,
-                        "selection_artifact":source.selection_artifact,
-                    })
+                let root = AnchorTransferRoot {
+                    schema: AnchorTransferSchema::V1,
+                    kind: AnchorTransferKind::Transfer,
+                    producer: service.producer.clone(),
+                    anchor: AnchorRef::from(&report.anchor),
+                    targets: report.targets.iter().map(AnchorRef::from).collect(),
+                    report,
+                    fixed_anchor_choice_verified: true,
+                    selection_uses_holdout: false,
+                    oos_ranking_performed: false,
+                    statistical_significance_verified: false,
+                    trading_authority: false,
                 };
+                root.validate()?;
                 service
                     .artifacts
-                    .publish_evidence(&json!({
-                        "schema":ROOT_SCHEMA,
-                        "kind":"graph_grid_anchor_transfer",
-                        "producer":service.producer,
-                        "anchor":reference(&report.anchor),
-                        "targets":report.targets.iter().map(reference).collect::<Vec<_>>(),
-                        "report":report,
-                        "fixed_anchor_choice_verified":true,
-                        "selection_uses_holdout":false,
-                        "oos_ranking_performed":false,
-                        "statistical_significance_verified":false,
-                        "trading_authority":false,
-                    }))
+                    .publish_evidence(&root)
                     .map(|pair| pair.0)
                     .map_err(|e| e.to_string())
             })
             .await
     }
+}
+
+#[derive(serde::Serialize)]
+struct Metadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    result_hash: &'a str,
+    anchor_variant_id: &'a str,
+    anchor_graph_hash: &'a str,
+    anchor_dataset_end_ms: u64,
+    target_period_count: usize,
+    period_count: usize,
+    fixed_anchor_choice_verified: bool,
+    source_set_preregistration_verified: bool,
+    statistical_significance_verified: bool,
+    trading_authority: bool,
+    portfolio_compounding: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct SummaryPage<'a> {
+    view: &'static str,
+    metadata: Metadata<'a>,
+    anchor: &'a GraphGridAnchorTransferSource,
+    target_summary:
+        &'a okx_research::graph_grid_anchor_transfer::GraphGridAnchorTransferDistribution,
+    local_selection_agreement_count: usize,
+    local_selection_disagreement_count: usize,
+    local_selection_missing_count: usize,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: (),
+}
+
+#[derive(serde::Serialize)]
+struct DerivedIntegrity {
+    quality: result::DerivedExportQuality,
+    root_checksum_verified: bool,
+    source_manifest_verified: bool,
+    train_selection_structure_verified: bool,
+    fixed_anchor_choice_verified: bool,
+    descriptive_aggregation_recomputed: bool,
+    semantic_reexecution_verified: bool,
+    source_set_preregistration_verified: bool,
+    historical_publication_time_verified: bool,
+    statistical_independence_verified: bool,
+    statistical_significance_verified: bool,
+    reason_code: Option<result::DerivedExportReason>,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedExport<'a> {
+    schema: &'static str,
+    view: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    result_hash: &'a str,
+    target_period_count: usize,
+    integrity: DerivedIntegrity,
+    side_effects: &'static str,
+    trading_authority: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -297,103 +458,64 @@ pub(super) fn project(
     job_id: &str,
     root_id: &str,
     expires_at_ms: Option<u64>,
-    root: &Value,
+    root: &AnchorTransferRoot,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
     const BAD: &str = "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID";
-    let report = &root["report"];
-    if root["schema"] != ROOT_SCHEMA
-        || root["kind"] != "graph_grid_anchor_transfer"
-        || root["fixed_anchor_choice_verified"] != true
-        || root["selection_uses_holdout"] != false
-        || root["oos_ranking_performed"] != false
-        || root["statistical_significance_verified"] != false
-        || root["trading_authority"] != false
-        || report["schema"] != ROOT_SCHEMA
-        || report["fixed_anchor_choice_verified"] != true
-        || report["source_set_preregistration_verified"] != false
-        || report["statistical_independence_verified"] != false
-        || report["statistical_significance_verified"] != false
-        || report["selection_uses_holdout"] != false
-        || report["oos_ranking_performed"] != false
-        || report["trading_authority"] != false
-    {
-        return Err(BAD.into());
-    }
-    let targets = report["targets"]
-        .as_array()
-        .filter(|x| (1..=8).contains(&x.len()))
-        .ok_or(BAD)?;
-    let ref_targets = root["targets"]
-        .as_array()
-        .filter(|x| x.len() == targets.len())
-        .ok_or(BAD)?;
-    let same_reference = |saved: &Value, source: &Value| {
-        saved["job_id"] == source["source_job_id"]
-            && saved["result_artifact"] == source["source_artifact"]
-            && saved["dataset_artifact"] == source["dataset_artifact"]
-            && saved["selection_artifact"] == source["selection_artifact"]
+    root.validate()?;
+    let report = &root.report;
+    let targets = &report.targets;
+    let metadata = Metadata {
+        job_id,
+        artifact: root_id,
+        expires_at_ms,
+        result_hash: report.result_hash.as_str(),
+        anchor_variant_id: report.anchor.anchor_variant_id.as_str(),
+        anchor_graph_hash: report.anchor.anchor_graph_hash.as_str(),
+        anchor_dataset_end_ms: report.anchor.dataset_end_ms,
+        target_period_count: targets.len(),
+        period_count: targets.len() + 1,
+        fixed_anchor_choice_verified: true,
+        source_set_preregistration_verified: false,
+        statistical_significance_verified: false,
+        trading_authority: false,
+        portfolio_compounding: "not_performed",
     };
-    if !same_reference(&root["anchor"], &report["anchor"])
-        || report["target_period_count"].as_u64() != Some(targets.len() as u64)
-        || report["period_count"].as_u64() != Some(targets.len() as u64 + 1)
-        || report["result_hash"].as_str().is_none()
-        || ref_targets
-            .iter()
-            .zip(targets)
-            .any(|(r, t)| !same_reference(r, t))
-    {
-        return Err(BAD.into());
-    }
-    let metadata = json!({
-        "job_id":job_id,"artifact":root_id,"expires_at_ms":expires_at_ms,
-        "result_hash":report["result_hash"],"anchor_variant_id":report["anchor"]["anchor_variant_id"],
-        "anchor_graph_hash":report["anchor"]["anchor_graph_hash"],
-        "anchor_dataset_end_ms":report["anchor"]["dataset_end_ms"],
-        "target_period_count":targets.len(),"period_count":targets.len()+1,
-        "fixed_anchor_choice_verified":true,
-        "source_set_preregistration_verified":false,
-        "statistical_significance_verified":false,
-        "trading_authority":false,"portfolio_compounding":"not_performed",
-    });
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        return Ok(json!({
-            "view":"summary","metadata":metadata,
-            "anchor":report["anchor"],
-            "target_summary":report["target_summary"],
-            "local_selection_agreement_count":report["local_selection_agreement_count"],
-            "local_selection_disagreement_count":report["local_selection_disagreement_count"],
-            "local_selection_missing_count":report["local_selection_missing_count"],
-            "total_rows":targets.len(),"returned_rows":0,"next_cursor":null,
-        }));
+        return serde_json::to_value(SummaryPage {
+            view: "summary",
+            metadata,
+            anchor: &report.anchor,
+            target_summary: &report.target_summary,
+            local_selection_agreement_count: report.local_selection_agreement_count,
+            local_selection_disagreement_count: report.local_selection_disagreement_count,
+            local_selection_missing_count: report.local_selection_missing_count,
+            total_rows: targets.len(),
+            returned_rows: 0,
+            next_cursor: (),
+        })
+        .map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        let anchor_ref = CompareResultRef {
-            job_id: required(&root["anchor"], "job_id")?.to_owned(),
-            result_id: required(&root["anchor"], "result_artifact")?.to_owned(),
-        };
-        let target_refs = ref_targets
+        let anchor_ref = root.anchor.result_ref();
+        let target_refs = root
+            .targets
             .iter()
-            .map(|row| {
-                Ok(CompareResultRef {
-                    job_id: required(row, "job_id")?.to_owned(),
-                    result_id: required(row, "result_artifact")?.to_owned(),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let current_version = report["replay_code_version"] == replay::CAUSAL_REPLAY_VERSION;
+            .map(AnchorRef::result_ref)
+            .collect::<Vec<_>>();
+        let current_version = report.replay_code_version == replay::CAUSAL_REPLAY_VERSION;
         let recomputed = if current_version {
             let fresh = service.verified_anchor_transfer_sources(&anchor_ref, &target_refs)?;
-            if serde_json::to_value(fresh).map_err(|_| BAD)? != *report {
+            if fresh != *report {
                 return Err("GRAPH_GRID_ANCHOR_TRANSFER_AGGREGATION_MISMATCH".into());
             }
             true
@@ -409,38 +531,42 @@ pub(super) fn project(
                 {
                     return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_MISMATCH".into());
                 }
-                let source: Value =
-                    result::read_verified_result(&service.artifacts, &reference.result_id)?;
-                result::require_named_lineage(&service.artifacts, &job, &source)?;
-                if source["schema"] != SOURCE_SCHEMA
-                    || source["kind"] != "graph_grid"
-                    || source["trading_authority"] != false
-                {
-                    return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_MISMATCH".into());
-                }
+                let source =
+                    result::read_graph_grid_manifest(&service.artifacts, &reference.result_id)?;
+                result::require_grid_lineage(&service.artifacts, &job, &source)?;
             }
             false
         };
-        return Ok(json!({
-            "schema":"okx.research.graph-grid-anchor-transfer-export/v1",
-            "view":"export","job_id":job_id,"result_id":root_id,
-            "result_hash":report["result_hash"],"target_period_count":targets.len(),
-            "integrity":{
-                "quality":if recomputed {"partial"} else {"not_verified"},
-                "root_checksum_verified":true,
-                "source_manifest_verified":recomputed,
-                "train_selection_structure_verified":recomputed,
-                "fixed_anchor_choice_verified":recomputed,
-                "descriptive_aggregation_recomputed":recomputed,
-                "semantic_reexecution_verified":false,
-                "source_set_preregistration_verified":false,
-                "historical_publication_time_verified":false,
-                "statistical_independence_verified":false,
-                "statistical_significance_verified":false,
-                "reason_code":if recomputed {Value::Null} else {json!("REPLAY_VERSION_UNSUPPORTED")},
+        return serde_json::to_value(DerivedExport {
+            schema: "okx.research.graph-grid-anchor-transfer-export/v1",
+            view: "export",
+            job_id,
+            result_id: root_id,
+            result_hash: report.result_hash.as_str(),
+            target_period_count: targets.len(),
+            integrity: DerivedIntegrity {
+                quality: if recomputed {
+                    result::DerivedExportQuality::Partial
+                } else {
+                    result::DerivedExportQuality::NotVerified
+                },
+                root_checksum_verified: true,
+                source_manifest_verified: recomputed,
+                train_selection_structure_verified: recomputed,
+                fixed_anchor_choice_verified: recomputed,
+                descriptive_aggregation_recomputed: recomputed,
+                semantic_reexecution_verified: false,
+                source_set_preregistration_verified: false,
+                historical_publication_time_verified: false,
+                statistical_independence_verified: false,
+                statistical_significance_verified: false,
+                reason_code: (!recomputed)
+                    .then_some(result::DerivedExportReason::ReplayVersionUnsupported),
             },
-            "side_effects":"none","trading_authority":false,
-        }));
+            side_effects: "none",
+            trading_authority: false,
+        })
+        .map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_VIEW_UNAVAILABLE".into());
@@ -450,7 +576,7 @@ pub(super) fn project(
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
     let count = usize::from(limit).min(2).min(targets.len() - offset);
-    let rows = targets[offset..offset + count].to_vec();
+    let rows = &targets[offset..offset + count];
     let next_cursor = if offset + count < targets.len() {
         Some(
             cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
@@ -459,11 +585,15 @@ pub(super) fn project(
     } else {
         None
     };
-    let response = json!({
-        "view":"variants","metadata":metadata,
-        "rows":rows,"returned_rows":count,"total_rows":targets.len(),
-        "next_cursor":next_cursor,
-    });
+    let response = serde_json::to_value(result::ResultPage {
+        view: "variants",
+        metadata,
+        rows,
+        returned_rows: count,
+        total_rows: targets.len(),
+        next_cursor,
+    })
+    .map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_RESPONSE_TOO_LARGE".into());
     }

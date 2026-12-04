@@ -55,7 +55,8 @@ pub struct GraphGridAnchorTransferSource {
 }
 
 /// Percentage returns use a fresh 10,000 initial NAV for each separate OOS.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridAnchorTransferDistribution {
     pub mean_return_percent: f64,
     pub min_return_percent: f64,
@@ -66,10 +67,11 @@ pub struct GraphGridAnchorTransferDistribution {
     pub flat_periods: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridAnchorTransferResult {
-    pub schema: &'static str,
-    pub evidence_scope: &'static str,
+    pub schema: String,
+    pub evidence_scope: String,
     pub instrument: String,
     pub timeframe_ms: u64,
     pub holdout_bar_count: usize,
@@ -287,8 +289,8 @@ pub fn aggregate_graph_grid_anchor_transfer(
     ))
     .map_err(|_| reject("HASH_FAILED"))?;
     Ok(GraphGridAnchorTransferResult {
-        schema: SCHEMA,
-        evidence_scope: "fixed_earlier_train_winner_retrospective_later_oos_transfer",
+        schema: SCHEMA.into(),
+        evidence_scope: "fixed_earlier_train_winner_retrospective_later_oos_transfer".into(),
         instrument: anchor.instrument.clone(),
         timeframe_ms: anchor.timeframe_ms,
         holdout_bar_count: anchor.holdout_bar_count,
