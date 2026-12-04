@@ -5,42 +5,41 @@ use okx_ipc_contracts::{
     accounts::{AccountCatalog, VerifiedAccountConfig},
 };
 use serde::Serialize;
-use serde_json::Value;
 use std::path::PathBuf;
 
 /// Operation-owned readback of the already verified Engine account catalog.
 /// No account or credential mutation is performed by CONTROL.
 #[derive(Serialize)]
-struct AccountCatalogStatus<'a> {
-    schema: &'a str,
-    installation_id: &'a str,
-    accounts: &'a [VerifiedAccountConfig],
+pub(crate) struct AccountCatalogStatus {
+    schema: String,
+    installation_id: String,
+    accounts: Vec<VerifiedAccountConfig>,
     as_of_ms: i64,
 }
 
-impl<'a> AccountCatalogStatus<'a> {
-    fn new(catalog: &'a AccountCatalog, as_of_ms: i64) -> Self {
+impl AccountCatalogStatus {
+    fn new(catalog: AccountCatalog, as_of_ms: i64) -> Self {
         Self {
-            schema: &catalog.schema,
-            installation_id: &catalog.installation_id,
-            accounts: &catalog.accounts,
+            schema: catalog.schema,
+            installation_id: catalog.installation_id,
+            accounts: catalog.accounts,
             as_of_ms,
         }
     }
 }
 
 #[derive(Serialize)]
-struct AccountCatalogSummary<'a> {
-    schema: &'a str,
-    installation_id: &'a str,
+pub(crate) struct AccountCatalogSummary {
+    schema: String,
+    installation_id: String,
     accounts_total: usize,
 }
 
-impl<'a> AccountCatalogSummary<'a> {
-    fn new(catalog: &'a AccountCatalog) -> Self {
+impl AccountCatalogSummary {
+    fn new(catalog: &AccountCatalog) -> Self {
         Self {
-            schema: &catalog.schema,
-            installation_id: &catalog.installation_id,
+            schema: catalog.schema.clone(),
+            installation_id: catalog.installation_id.clone(),
             accounts_total: catalog.accounts.len(),
         }
     }
@@ -58,14 +57,14 @@ impl AccountCatalogStore {
     pub fn load(&self) -> HostControlResult<AccountCatalog> {
         Ok(account_catalog_proto::load(&self.root)?)
     }
-    pub fn status(&self) -> HostControlResult<Value> {
-        let c = self.load()?;
-        let receipt = AccountCatalogStatus::new(&c, jiff::Timestamp::now().as_millisecond());
-        Ok(serde_json::to_value(receipt)?)
+    pub(crate) fn status(&self) -> HostControlResult<AccountCatalogStatus> {
+        Ok(AccountCatalogStatus::new(
+            self.load()?,
+            jiff::Timestamp::now().as_millisecond(),
+        ))
     }
-    pub fn status_summary(&self) -> HostControlResult<Value> {
-        let c = self.load()?;
-        Ok(serde_json::to_value(AccountCatalogSummary::new(&c))?)
+    pub(crate) fn status_summary(&self) -> HostControlResult<AccountCatalogSummary> {
+        Ok(AccountCatalogSummary::new(&self.load()?))
     }
     pub fn require_account(
         &self,
@@ -108,7 +107,7 @@ mod tests {
         };
         assert!(catalog.valid());
 
-        let status = serde_json::to_value(AccountCatalogStatus::new(&catalog, 12345)).unwrap();
+        let status = serde_json::to_value(AccountCatalogStatus::new(catalog.clone(), 12345)).unwrap();
         assert_eq!(
             status,
             json!({
@@ -151,7 +150,7 @@ mod tests {
         };
         assert!(catalog.valid());
 
-        let status = serde_json::to_value(AccountCatalogStatus::new(&catalog, 0)).unwrap();
+        let status = serde_json::to_value(AccountCatalogStatus::new(catalog.clone(), 0)).unwrap();
         assert_eq!(status["accounts"], json!([]));
         assert_eq!(status["as_of_ms"], 0);
         assert_eq!(status.as_object().unwrap().len(), 4);
