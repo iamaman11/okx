@@ -486,7 +486,7 @@ pub(in crate::analytics) struct MarketPages {
     pub(in crate::analytics) producer: Option<crate::producer::Producer>,
     pub(in crate::analytics) row_pages: Vec<ArtifactId>,
     pub(in crate::analytics) total_rows: usize,
-    pub(super) sources: BTreeSet<okx_analysis::query_plan::Source>,
+    pub(super) sources: Vec<okx_analysis::query_plan::Source>,
     pub(super) correlation_matrix: Option<CorrelationMatrix>,
     pub(super) source_io: crate::source_io::MarketSourceObservation,
 }
@@ -500,5 +500,81 @@ impl MarketPages {
             return Err("MARKET_ARTIFACT_INVALID".into());
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum MarketResultKind {
+    #[serde(rename = "market")]
+    Market,
+}
+
+/// The universe receipt is owned by the public reference registry. Preserve
+/// its exact wire representation for request identity; all Market-owned
+/// fields, including the checked plan and rows, have native types.
+#[derive(Clone)]
+pub(super) struct MarketContext {
+    pub(super) job_id: String,
+    pub(super) query_plan: okx_analysis::query_plan::QueryPlan,
+    pub(super) rank_request_fingerprint: Option<ArtifactId>,
+    pub(super) market_request_fingerprint: ArtifactId,
+    pub(super) universe_page: Option<Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::analytics) struct MarketCompleted {
+    pub(super) kind: MarketResultKind,
+    pub(super) result_artifact: ArtifactId,
+    pub(super) rows: Vec<MarketRow>,
+    pub(super) returned_rows: usize,
+    pub(super) total_rows: usize,
+    pub(super) next_cursor: Option<String>,
+    pub(super) sources: Vec<okx_analysis::query_plan::Source>,
+    pub(super) correlation_matrix: Option<CorrelationMatrix>,
+    pub(super) source_io: crate::source_io::MarketSourceObservation,
+    pub(super) job_id: String,
+    pub(super) page_limit: usize,
+    pub(super) query_plan: okx_analysis::query_plan::QueryPlan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) rank_request_fingerprint: Option<ArtifactId>,
+    pub(super) market_request_fingerprint: ArtifactId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) universe_page: Option<Value>,
+}
+
+impl MarketCompleted {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.job_id.len() != 64 || !self.job_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.total_rows > 512 || self.rows.len() != self.returned_rows
+            || self.returned_rows > self.total_rows || self.returned_rows > self.page_limit
+            || self.page_limit > 50 || (self.total_rows > 0 && self.page_limit == 0)
+            || (self.total_rows == 0 && self.next_cursor.is_some())
+            || self.next_cursor.as_ref().is_some_and(|cursor| {
+                cursor.split_once(':').is_none_or(|(job, offset)| {
+                    job != self.job_id || offset.parse::<usize>().ok().is_none_or(|offset| offset == 0 || offset >= self.total_rows)
+                })
+            })
+            || self.universe_page.as_ref().is_some_and(|page| !page.is_object())
+            || !self.source_io.valid()
+            || self.correlation_matrix.as_ref().is_some_and(|matrix| !matrix.valid())
+        {
+            return Err("INVALID_MARKET_RESULT".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn update_page(&mut self, offset: usize, rows: Vec<MarketRow>) {
+        self.returned_rows = rows.len();
+        self.rows = rows;
+        let next_offset = offset + self.returned_rows;
+        self.next_cursor = (next_offset < self.total_rows)
+            .then(|| format!("{}:{next_offset}", self.job_id));
+        if let Some(page) = self.universe_page.as_mut() {
+            if offset != 0 || page["global_ranking"] == true {
+                page["has_more"] = json!(self.next_cursor.is_some());
+                page["page_count"] = json!(self.returned_rows);
+            }
+        }
     }
 }

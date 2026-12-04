@@ -17,6 +17,47 @@ fn market_manifest(pages: Vec<String>, total: usize) -> Value {
     })
 }
 
+fn completed_market(
+    artifact: &str,
+    rows: &[Value],
+    total: usize,
+    job: &str,
+    request: &MarketRequest,
+    page: Option<Value>,
+) -> Value {
+    let count = rows.len();
+    let mut result = json!({
+        "kind":"market", "result_artifact":artifact, "rows":rows,
+        "total_rows":total, "returned_rows":count, "page_limit":count,
+        "next_cursor":(count < total).then(|| format!("{job}:{count}")),
+        "job_id":job, "sources":["candles"], "correlation_matrix":null,
+        "source_io":crate::source_io::SourceIoMeter::default().snapshot(),
+        "query_plan":planner::AnalysisPlan::compile_market(request).unwrap(),
+        "market_request_fingerprint":okx_research::canonical_sha256(&("market/448.cursor-v1",request,&page)).unwrap(),
+    });
+    if let Some(page) = page {
+        result["universe_page"] = page;
+    }
+    result
+}
+
+fn fixture_request() -> MarketRequest {
+    serde_json::from_value(json!({
+        "action":"screen","instruments":["BTC-USDT-SWAP"],"fields":["returns"],
+        "timeframe_ms":60000,"start_ms":0,"end_ms":6000000,"limit":12
+    })).unwrap()
+}
+
+fn next_page(
+    store: &ResearchArtifactStore,
+    root: Value,
+    cursor: &str,
+) -> Result<Value, String> {
+    let root: market::MarketCompleted = serde_json::from_value(root).map_err(|e| e.to_string())?;
+    serde_json::to_value(market::continue_market_page(store, root, cursor)?)
+        .map_err(|e| e.to_string())
+}
+
 #[test]
 fn global_rank_cursor_uses_persisted_pages_without_refetch() {
     let (root, service) = super::artifact_job_fixtures::service();
@@ -55,22 +96,17 @@ fn global_rank_cursor_uses_persisted_pages_without_refetch() {
         let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
         assert!(result::read_result_document(&service.artifacts, &id).is_err());
     }
-    let result = json!({"result_artifact":manifest,"total_rows":57,"returned_rows":12,
-            "page_limit":12,"rows":scores[..12],"next_cursor":"12",
-            "universe_page":{"global_ranking":true,"has_more":true,"page_count":12}});
-    let page = global_rank_page(
-        &service.artifacts,
-        result.clone(),
-        "48",
-        "f".repeat(64).as_str(),
-    )
-    .unwrap();
+    let result = completed_market(
+        &manifest, &scores[..12], 57, &"f".repeat(64), &fixture_request(),
+        Some(json!({"global_ranking":true,"has_more":true,"page_count":12})),
+    );
+    let page = next_page(&service.artifacts, result.clone(), "48").unwrap();
     assert_eq!(page["rows"][0]["instrument"], "A048");
     assert_eq!(page["returned_rows"], 9);
     assert_eq!(page["next_cursor"], Value::Null);
     assert_eq!(page["universe_page"]["has_more"], false);
     assert_eq!(
-        global_rank_page(&service.artifacts, result, "57", "f".repeat(64).as_str()).unwrap_err(),
+        next_page(&service.artifacts, result, "57").unwrap_err(),
         "GLOBAL_RANK_CURSOR_OUT_OF_RANGE"
     );
     drop(service);
@@ -92,23 +128,17 @@ fn ordinary_market_cursor_reads_exact_persisted_pages() {
         .unwrap()
         .0;
     let job = "a".repeat(64);
-    let first = market_result_with_context(
-        json!({"kind":"market","result_artifact":manifest,"rows":scores[..13],
-                "total_rows":105,"returned_rows":13,"next_cursor":"13"}),
-        &job,
-        None,
-    )
-    .unwrap();
+    let first = completed_market(&manifest, &scores[..13], 105, &job, &fixture_request(), None);
     assert_eq!(first["next_cursor"], format!("{job}:13"));
     assert_eq!(first["page_limit"], 13);
-    let next = global_rank_page(&service.artifacts, first, "49", &job).unwrap();
+    let next = next_page(&service.artifacts, first, "49").unwrap();
     assert_eq!(next["rows"][0]["instrument"], "I049");
     assert_eq!(next["rows"][1]["instrument"], "I050");
     assert_eq!(next["returned_rows"], 13);
     assert_eq!(next["next_cursor"], format!("{job}:62"));
     assert!(next["universe_page"].is_null());
     assert_eq!(
-        global_rank_page(&service.artifacts, next, "105", &job).unwrap_err(),
+        next_page(&service.artifacts, next, "105").unwrap_err(),
         "MARKET_CURSOR_OUT_OF_RANGE"
     );
     drop(service);
@@ -126,14 +156,10 @@ async fn queued_market_page_zero_reads_the_original_job_after_its_time_bucket() 
     .unwrap();
     assert!(request.valid());
     let job_id = "a".repeat(64);
-    let fingerprint =
-        okx_research::canonical_sha256(&("market/448.cursor-v1", &request, &Option::<Value>::None))
-            .unwrap();
-    let first_page = json!({
-        "job_id":job_id,"market_request_fingerprint":fingerprint,
-        "rows":[{"instrument":"BTC-USDT-SWAP","metrics":{"returns":0.1}}],
-        "total_rows":1,"returned_rows":1,"next_cursor":null
-    });
+    let row = market_row("BTC-USDT-SWAP".into(), 0.1);
+    let row_page = service.artifacts.publish_evidence(&vec![row.clone()]).unwrap().0;
+    let manifest = service.artifacts.publish_evidence(&market_manifest(vec![row_page], 1)).unwrap().0;
+    let first_page = completed_market(&manifest, &[row], 1, &job_id, &request, None);
     let artifact = service.artifacts.publish_evidence(&first_page).unwrap().0;
     let (_, created, _) = service
         .jobs
@@ -254,15 +280,12 @@ fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
         "has_more":true,
         "global_ranking":false
     });
-    let complete = market_result_with_context(
-        json!({"kind":"market","rows":[],"total_rows":0}),
-        "fixture-job",
-        Some(&page),
-    )
-    .unwrap();
-    assert_eq!(complete["universe_page"], page);
-    assert_eq!(complete["job_id"], "fixture-job");
     let (root, service) = super::artifact_job_fixtures::service();
+    let manifest = service.artifacts.publish_evidence(&market_manifest(vec![], 0)).unwrap().0;
+    let job = "e".repeat(64);
+    let complete = completed_market(&manifest, &[], 0, &job, &fixture_request(), Some(page.clone()));
+    assert_eq!(complete["universe_page"], page);
+    assert_eq!(complete["job_id"], job);
     let artifact = service.artifacts.publish_evidence(&complete).unwrap().0;
     let persisted: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
     assert_eq!(

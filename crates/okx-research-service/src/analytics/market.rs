@@ -18,7 +18,7 @@ struct Loaded {
 
 #[path = "market_contracts.rs"]
 mod contracts;
-pub(super) use contracts::{MarketPages, MarketRow};
+pub(super) use contracts::{MarketCompleted, MarketPages, MarketRow};
 use contracts::*;
 
 #[path = "market_replay_proof.rs"]
@@ -46,13 +46,13 @@ fn market_job_schema(fields: &[String]) -> &'static str {
     let funding = fields.iter().any(|field| field == "funding_sum");
     let correlation = fields.iter().any(|field| field == "pearson_correlation");
     if funding && correlation {
-        "market/518.11.source-io-funding-correlation-v1"
+        "market/733.typed-result-funding-correlation-v1"
     } else if correlation {
-        "market/518.11.source-io-correlation-v1"
+        "market/733.typed-result-correlation-v1"
     } else if funding {
-        "market/518.11.source-io-funding-v1"
+        "market/733.typed-result-funding-v1"
     } else {
-        "market/518.11.source-io-flat-v1"
+        "market/733.typed-result-flat-v1"
     }
 }
 
@@ -65,7 +65,7 @@ fn market_request_schema(
     funding_composition: bool,
 ) -> &'static str {
     if has_composition || oi_composition || funding_composition {
-        "market/518.12.typed-source-ports-composition-v1"
+        "market/733.typed-result-composition-v2"
     } else {
         market_job_schema(fields)
     }
@@ -80,11 +80,11 @@ fn market_request_fingerprint(
 }
 
 fn recorded_universe_input(
-    result: &Value,
+    result: &MarketCompleted,
     request: &MarketRequest,
 ) -> Result<Option<Value>, String> {
     let mut page = result
-        .get("universe_page")
+        .universe_page.as_ref()
         .filter(|page| page.is_object())
         .cloned()
         .ok_or("MARKET_CURSOR_REQUEST_MISMATCH")?;
@@ -114,6 +114,48 @@ pub(super) fn read_market_pages(
     let manifest: MarketPages = result::read_bounded_evidence(store, &address)?;
     manifest.validate()?;
     Ok(manifest)
+}
+
+fn read_completed_market(
+    store: &ResearchArtifactStore,
+    id: &str,
+) -> Result<MarketCompleted, String> {
+    let address = ArtifactId::try_from(id).map_err(|_| "INVALID_MARKET_RESULT")?;
+    let result: MarketCompleted = result::read_bounded_evidence(store, &address)?;
+    result.validate()?;
+    Ok(result)
+}
+
+pub(super) fn continue_market_page(
+    store: &ResearchArtifactStore,
+    mut root: MarketCompleted,
+    cursor: &str,
+) -> Result<MarketCompleted, String> {
+    root.validate()?;
+    let offset = cursor.parse::<usize>().map_err(|_| "INVALID_CURSOR")?;
+    if offset == 0 || offset >= root.total_rows {
+        return Err(if root.universe_page.as_ref().is_some_and(|page| page["global_ranking"] == true) {
+            "GLOBAL_RANK_CURSOR_OUT_OF_RANGE"
+        } else {
+            "MARKET_CURSOR_OUT_OF_RANGE"
+        }.into());
+    }
+    let manifest = read_market_pages(store, root.result_artifact.as_str())?;
+    if manifest.total_rows != root.total_rows || manifest.sources != root.sources {
+        return Err("MARKET_ARTIFACT_INVALID".into());
+    }
+    let mut rows: Vec<MarketRow> = result::read_page_window(
+        store, &manifest.row_pages, root.total_rows, 50, offset, root.page_limit as u16, true,
+    )?;
+    while rows.len() > 1 && serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len() > 6500 {
+        rows.pop();
+    }
+    if rows.is_empty() {
+        return Err("MARKET_ARTIFACT_INVALID".into());
+    }
+    root.update_page(offset, rows);
+    root.validate()?;
+    Ok(root)
 }
 
 impl AnalyticsService {
@@ -187,35 +229,33 @@ impl AnalyticsService {
             return self
                 .cpu
                 .run(Default::default(), move |_| {
-                    let value: Value = store
-                        .read_evidence_json(&artifact)
-                        .map_err(|e| e.to_string())?;
+                    let value = read_completed_market(&store, &artifact)?;
                     let mut page = if standalone_universe {
                         recorded_universe_input(&value, &hash_request)?
                     } else {
                         universe_page
                     };
-                    let expected = &value["market_request_fingerprint"];
-                    let mut matches =
-                        *expected == market_request_fingerprint(&hash_request, &page)?;
+                    let expected = value.market_request_fingerprint.as_str();
+                    let mut matches = expected == market_request_fingerprint(&hash_request, &page)?;
                     if standalone_universe && !matches {
                         // Standalone scans use reference generation as content identity.
                         // Older artifacts also used the original receipt timestamp.
                         remove_universe_receipt_time(&mut page);
-                        matches = *expected == market_request_fingerprint(&hash_request, &page)?;
+                        matches = expected == market_request_fingerprint(&hash_request, &page)?;
                     }
-                    if !matches || value["job_id"] != job_id {
+                    if !matches || value.job_id != job_id {
                         return Err("MARKET_CURSOR_REQUEST_MISMATCH".into());
                     }
                     // A queued request may finish after its live-source time
                     // bucket expires. Let the caller resume page zero of that
                     // exact completed job, without admitting another job or
                     // fetching the same venue sources a second time.
-                    if offset == "0" {
-                        Ok(value)
+                    let page = if offset == "0" {
+                        value
                     } else {
-                        global_rank_page(&store, value, &offset, &job_id)
-                    }
+                        continue_market_page(&store, value, &offset)?
+                    };
+                    serde_json::to_value(page).map_err(|e| e.to_string())
                 })
                 .await;
         }
@@ -325,15 +365,21 @@ impl AnalyticsService {
                 return self
                     .cpu
                     .run(Default::default(), move |_| {
-                        store
-                            .read_evidence_json(&artifact)
-                            .map_err(|e| e.to_string())
+                        let completed = read_completed_market(&store, &artifact)?;
+                        serde_json::to_value(completed).map_err(|e| e.to_string())
                     })
                     .await;
             }
             return with_universe_page(json!(job), universe_page.as_ref());
         }
         let queued_page = universe_page.clone();
+        let context = MarketContext {
+            job_id: hash.clone(),
+            query_plan,
+            rank_request_fingerprint: rank_fingerprint.as_deref().map(ArtifactId::try_from).transpose().map_err(|e| e.to_string())?,
+            market_request_fingerprint: ArtifactId::try_from(request_fingerprint.as_str()).map_err(|e| e.to_string())?,
+            universe_page,
+        };
         let this = self.clone();
         let mut task = tokio::spawn(async move {
             this.jobs
@@ -351,18 +397,9 @@ impl AnalyticsService {
             } else {
                 None
             };
-            let mut outcome = this
-                .market_execute(compute_request, cancel.clone(), global_rank, execution_plan)
+            let outcome = this
+                .market_execute(compute_request, cancel.clone(), global_rank, execution_plan, context)
                 .await;
-            outcome = outcome.and_then(|mut value| {
-                value["query_plan"] =
-                    serde_json::to_value(&query_plan).map_err(|e| e.to_string())?;
-                if let Some(fingerprint) = &rank_fingerprint {
-                    value["rank_request_fingerprint"] = json!(fingerprint);
-                }
-                value["market_request_fingerprint"] = json!(request_fingerprint);
-                market_result_with_context(value, &hash, universe_page.as_ref())
-            });
             match &outcome {
                 Ok(value) => {
                     let store = this.artifacts.clone();
@@ -400,7 +437,7 @@ impl AnalyticsService {
                     tracing::info!(job_id = %hash, stage = "terminal", state, reason_code, "market job ended");
                 }
             }
-            outcome
+            outcome.and_then(|value| serde_json::to_value(value).map_err(|e| e.to_string()))
         }.instrument(tracing::Span::current()));
         match tokio::time::timeout(std::time::Duration::from_secs(2), &mut task).await {
             Ok(result) => result.map_err(|e| e.to_string())?,
@@ -413,7 +450,8 @@ impl AnalyticsService {
         cancel: Arc<super::cpu_executor::Cancel>,
         global_rank: bool,
         plan: okx_analysis::query_plan::QueryPlan,
-    ) -> Result<Value, String> {
+        context: MarketContext,
+    ) -> Result<MarketCompleted, String> {
         // The public request was validated before expanding the immutable
         // venue reference generation. No >100 explicit input is accepted.
         if request.instruments.is_empty()
@@ -463,9 +501,26 @@ impl AnalyticsService {
             page.pop();
         }
         let returned = page.len();
-        Ok(
-            json!({"kind":"market","result_artifact":result_artifact,"rows":page,"returned_rows":returned,"total_rows":total,"next_cursor":if offset+returned<total{Some((offset+returned).to_string())}else{None},"sources":plan.sources,"correlation_matrix":correlation_matrix,"source_io":source_io}),
-        )
+        let mut completed = MarketCompleted {
+            kind: MarketResultKind::Market,
+            result_artifact: ArtifactId::try_from(result_artifact.as_str()).map_err(|e| e.to_string())?,
+            rows: Vec::new(),
+            returned_rows: 0,
+            total_rows: total,
+            next_cursor: None,
+            sources: plan.sources,
+            correlation_matrix,
+            source_io,
+            job_id: context.job_id,
+            page_limit: returned,
+            query_plan: context.query_plan,
+            rank_request_fingerprint: context.rank_request_fingerprint,
+            market_request_fingerprint: context.market_request_fingerprint,
+            universe_page: context.universe_page,
+        };
+        completed.update_page(offset, page);
+        completed.validate()?;
+        Ok(completed)
         }).await
     }
     pub fn market_capabilities(&self) -> Value {
