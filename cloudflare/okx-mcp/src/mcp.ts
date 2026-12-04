@@ -115,14 +115,15 @@ function jobState(value:Record<string,unknown>):ResearchResultState|undefined{
  }
 }
 type JobObservation={id:string;state:ResearchResultState};
-function jobObservation(value:Record<string,unknown>|undefined):JobObservation|undefined{
+function jobObservation(value:Record<string,unknown>|undefined):JobObservation|null|undefined{
  if(!value)return undefined;
  const state=jobState(value);
+ // No identity field means this is an unrelated business/diagnostic state.
+ if(!state||(!Object.hasOwn(value,'job_id')&&!Object.hasOwn(value,'id')))return undefined;
  const id=publicRequestId(value.job_id??value.id);
- // A diagnostic's unrelated "state" is not a job receipt. Do not invent
- // an identity or choose one of two contradictory owner identifiers.
- if(!state||!id||(value.job_id!==undefined&&value.id!==undefined&&value.job_id!==value.id))
-   return undefined;
+ // Null is a contradictory receipt, not the absence of a job observation.
+ if(!id||(Object.hasOwn(value,'job_id')&&Object.hasOwn(value,'id')&&value.job_id!==value.id))
+   return null;
  return {id,state};
 }
 function partialQuality(value:unknown):boolean {
@@ -304,9 +305,13 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
  }
  // RuntimeSession returns the native response directly, or its own
  // transport failure. A wrapper is not a third result protocol.
- if(!((validNativeResult(raw)&&(raw.status!=='completed'||raw.result!==null))||
-    validDirectFailure(raw)))
+ if(validNativeResult(raw)){
+   if(raw.status==='completed'&&(raw.result===null||
+      (isObject(raw.result)&&jobObservation(raw.result)===null)))
+     return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
+ }else if(!validDirectFailure(raw)){
    return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
+ }
  // A pre-delivery typed transport error has no native request_id and is safe
  // to bind. A malformed native envelope fails validation at projection.
  return {...raw,request_id:expected} as Json;
@@ -366,7 +371,13 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const result=isObject(rawResult)?rawResult:undefined;
  const failure=isObject(frame.failure)?frame.failure:undefined;
  const job=jobObservation(result);
- const status=normalizedStatus(frame,result,job);
+ if(native&&job===null){
+   return {request_id:publicRequestId(frame.request_id)??requestId(),status:'failed',
+     as_of_ms:nativeGeneratedAt(frame.generated_at)??Date.now(),data:null,
+     quality:'NOT_READY',warnings:[],reason_code:'INVALID_NATIVE_JOB_IDENTITY',
+     scope:'research',retryable:false,next_action:'inspect_diagnostics'};
+ }
+ const status=normalizedStatus(frame,result,job??undefined);
  // Only this versioned native preflight failure carries a bounded, typed
  // operator identity. Never copy an arbitrary native failure message to MCP.
  const graphRejection=native&&frame.status==='failed'&&status==='failed'&&

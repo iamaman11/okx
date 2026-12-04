@@ -461,6 +461,10 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
   status:'completed',quality:'FRESH',warnings:[]})],
  ['native completed without product',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
   request_id:id,status:'completed',result:null})],
+ ['native contradictory job identity',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:{id:'job_one',job_id:'job_two',state:'queued'}})],
+ ['native invalid job identity',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:{id:'job\nsecret_engine_token',state:'running'}})],
  // A native failure code is an ASCII, upper-case, bounded identifier, never
  // a raw exception, secret, path, terminal control sequence or Unicode text.
  ...[
@@ -742,7 +746,10 @@ if(unrelatedState.status!=='completed'||unrelatedState.job_id!==undefined)
  throw Error('non-job state became a Research job acceptance');
 const conflictingJob=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:'req_conflicting_job',status:'completed',result:{id:'job_one',job_id:'job_two',state:'queued'}});
-if(conflictingJob.status==='accepted')throw Error('contradictory job identity became acceptance');
+if(conflictingJob.status!=='failed'||conflictingJob.data!==null||
+ conflictingJob.job_id!==undefined||conflictingJob.retryable!==false||
+ conflictingJob.reason_code!=='INVALID_NATIVE_JOB_IDENTITY')
+ throw Error('contradictory job identity became successful evidence');
 
 // Candidate counters are native job facts. MCP preserves them without
 // upgrading running/interrupted jobs or recalculating their progress.
