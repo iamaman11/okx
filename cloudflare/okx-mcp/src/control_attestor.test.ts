@@ -18,7 +18,7 @@ const controlStatus = () => ({
 });
 type Fault = "none" | "wrong_nonce" | "wrong_research_session" | "pid" | "sha" |
   "extra_status" | "extra_frame" | "future" | "expired" | "generation_changed" |
-  "invalid_process_generation" | "not_running" | "drop" | "close" | "rotate_inflight";
+  "invalid_process_generation" | "not_running" | "array_phase" | "array_catalog" | "drop" | "close" | "rotate_inflight";
 
 async function run(fault: Fault = "none") {
   let attestorAttachment: any = {role: "control-attestor", admittedCredentialFingerprint: controlHash,
@@ -64,6 +64,8 @@ async function run(fault: Fault = "none") {
       if (fault === "extra_status") status.unknown = "injected";
       if (fault === "invalid_process_generation") status.process_generation = -1;
       if (fault === "not_running") status.phase = "STOPPED";
+      if (fault === "array_phase") status.phase = ["RUNNING_UNVERIFIED"];
+      if (fault === "array_catalog") status.catalog_mode = ["HOST_INDEPENDENT"];
       const response: any = {schema: CONTROL_ATTEST_FRAME_SCHEMA, type: "research_observation",
         request_id: frame.request_id, nonce: fault === "wrong_nonce" ? "bogus" : frame.nonce,
         session_id: frame.session_id, connection_generation: frame.connection_generation,
@@ -151,7 +153,7 @@ check(ok.observed.status === "PASS" && ok.observed.reason_code === null &&
 
 for (const fault of ["wrong_nonce", "wrong_research_session", "pid", "sha",
   "extra_status", "extra_frame", "future", "expired", "generation_changed",
-  "invalid_process_generation", "not_running", "close", "drop"] as Fault[]) {
+  "invalid_process_generation", "not_running", "array_phase", "array_catalog", "close", "drop"] as Fault[]) {
   const fixture = await run(fault);
   check(fixture.observed.status === "UNVERIFIED" && !!fixture.observed.reason_code &&
     fixture.observed.pid === null && fixture.observed.process_generation === null,

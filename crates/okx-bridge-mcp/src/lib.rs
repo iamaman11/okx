@@ -66,7 +66,7 @@ struct FindInstrumentsParams {
     #[serde(default)]
     settle_currency: Option<String>,
     #[serde(default)]
-    instrument_type: Option<String>,
+    instrument_type: Option<InstrumentTypeFilter>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -113,21 +113,11 @@ impl Bridge {
             "find_instruments" => {
                 let params: FindInstrumentsParams = serde_json::from_value(arguments)
                     .map_err(|error| BridgeError::InvalidToolArguments(error.to_string()))?;
-                let instrument_type = match params.instrument_type.as_deref() {
-                    None => None,
-                    Some("SWAP") => Some(InstrumentTypeFilter::Swap),
-                    Some("FUTURES") => Some(InstrumentTypeFilter::Futures),
-                    Some(value) => {
-                        return Err(BridgeError::InvalidToolArguments(format!(
-                            "instrument_type must be SWAP or FUTURES, got {value}"
-                        )));
-                    }
-                };
                 let response = self
                     .data_request(AgentOperation::FindInstruments {
                         asset: params.asset,
                         settle_currency: params.settle_currency,
-                        instrument_type,
+                        instrument_type: params.instrument_type,
                     })
                     .await?;
                 Ok(compact_agent_response(response))
@@ -143,14 +133,7 @@ impl Bridge {
                 Ok(compact_agent_response(response))
             }
             "control_status" => {
-                if arguments
-                    .as_object()
-                    .is_some_and(|object| !object.is_empty())
-                {
-                    return Err(BridgeError::InvalidToolArguments(
-                        "control_status accepts no arguments".to_owned(),
-                    ));
-                }
+                validate_empty_arguments("control_status", &arguments)?;
                 let result = self
                     .control_read_request(HostControlOperation::TransportStatus)
                     .await?;
@@ -162,14 +145,7 @@ impl Bridge {
                 }))
             }
             "research_status" => {
-                if arguments
-                    .as_object()
-                    .is_some_and(|object| !object.is_empty())
-                {
-                    return Err(BridgeError::InvalidToolArguments(
-                        "research_status accepts no arguments".to_owned(),
-                    ));
-                }
+                validate_empty_arguments("research_status", &arguments)?;
                 let result = self
                     .control_read_request(HostControlOperation::StatusResearch {})
                     .await?;
@@ -387,6 +363,15 @@ pub fn mcp_tools() -> Value {
             "annotations": {"readOnlyHint": true}
         }
     ])
+}
+
+fn validate_empty_arguments(name: &str, arguments: &Value) -> Result<(), BridgeError> {
+    if !arguments.as_object().is_some_and(|object| object.is_empty()) {
+        return Err(BridgeError::InvalidToolArguments(format!(
+            "{name} accepts only an empty argument object"
+        )));
+    }
+    Ok(())
 }
 
 fn compact_agent_response(response: AgentResponse) -> Value {
@@ -669,6 +654,42 @@ mod tests {
                 &invalid,
                 request_id,
                 &HostControlOperation::TransportStatus
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_read_arguments_are_rejected_before_network() {
+        let bridge = Bridge::from_bearer("read_only_github_fixture".into()).unwrap();
+        for name in ["control_status", "research_status"] {
+            for arguments in [Value::Null, json!([]), json!(""), json!({"extra": true})] {
+                assert!(matches!(
+                    bridge.execute_tool(name, arguments).await,
+                    Err(BridgeError::InvalidToolArguments(_))
+                ));
+            }
+        }
+        assert!(validate_empty_arguments("control_status", &json!({})).is_ok());
+        assert!(matches!(
+            bridge
+                .execute_tool(
+                    "find_instruments",
+                    json!({"asset": "BTC", "instrument_type": ["SWAP"]}),
+                )
+                .await,
+            Err(BridgeError::InvalidToolArguments(_))
+        ));
+    }
+
+    #[test]
+    fn instrument_filter_uses_native_protocol_enum() {
+        let params: FindInstrumentsParams =
+            serde_json::from_value(json!({"asset": "BTC", "instrument_type": "SWAP"})).unwrap();
+        assert_eq!(params.instrument_type, Some(InstrumentTypeFilter::Swap));
+        assert!(
+            serde_json::from_value::<FindInstrumentsParams>(
+                json!({"asset": "BTC", "instrument_type": "SPOT"})
             )
             .is_err()
         );

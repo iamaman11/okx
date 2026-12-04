@@ -9,7 +9,7 @@ import {
   validCapturedNamedGraphSignalRequest,
 } from "./execution_tools.js";
 import { initializeGovernance, setAccountLimits, governanceRequest, lowerCampaignLimit, enrollObservedAccount, stopNewRealRisk, setAccountPause, GOVERNANCE_STORAGE_KEY } from "./account_governance_store.js";
-import {validGovernance,accessEnabled,validLimits} from "./account_governance.js";
+import {validGovernance,accessEnabled,validLimits,type Governance} from "./account_governance.js";
 import {G} from "./account_governance_reasons.js";
 import { handleNativeRiskCommand } from "./risk_authority.js";
 import {
@@ -57,16 +57,35 @@ function credentialFingerprint(value: unknown): string | null {
 }
 
 type RuntimeOwner = "engine" | "research";
-type AttestationResult = {
-  schema: "okx.research.attestation/v1";
-  status: "PASS" | "UNVERIFIED";
-  reason_code: string | null;
+type ResearchPhase = "STOPPED" | "STARTING" | "RUNNING_UNVERIFIED" | "RESTART_WAIT" | "INVALID_PROVENANCE";
+type ResearchCatalogMode = "HOST_INDEPENDENT" | "EXISTING_SCOPED";
+type ResearchRuntimeStatus = {
+  schema: "okx.host-control.research-runtime/v1";
+  desired_running: boolean;
+  process_generation: number;
   pid: number | null;
   active_worker_sha256: string | null;
   installed_worker_sha256: string | null;
-  process_generation: number | null;
-  observed_at_ms: number | null;
-  research_connection_generation: number | null;
+  phase: ResearchPhase;
+  catalog_mode: ResearchCatalogMode;
+  retry_in_ms: number | null;
+  last_error: string | null;
+};
+
+type AttestationResult = {schema: "okx.research.attestation/v1"} & (
+  {status: "PASS"; reason_code: null; pid: number;
+    active_worker_sha256: string; installed_worker_sha256: string;
+    process_generation: number; observed_at_ms: number; research_connection_generation: number}
+  | {status: "UNVERIFIED"; reason_code: string; pid: null;
+    active_worker_sha256: null; installed_worker_sha256: null;
+    process_generation: null; observed_at_ms: null; research_connection_generation: number | null}
+);
+
+type GovernanceDeliveryProof = {
+  state: Governance;
+  issued_at_ms: number;
+  session_generation: number;
+  delivery_challenge: string;
 };
 type AttestorPending = {
   requestId: string;
@@ -89,7 +108,7 @@ function exactFields(value: Record<string, unknown>, names: string[]): boolean {
 function validUnsigned(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
-function validResearchStatus(value: unknown): value is Record<string, unknown> {
+function validResearchStatus(value: unknown): value is ResearchRuntimeStatus {
   if (!isObject(value) || !exactFields(value, CONTROL_STATUS_FIELDS)) return false;
   const sha = (v: unknown) => v === null || (typeof v === "string" && /^[0-9a-f]{64}$/.test(v));
   const pid = value.pid;
@@ -97,11 +116,13 @@ function validResearchStatus(value: unknown): value is Record<string, unknown> {
     typeof value.desired_running === "boolean" && validUnsigned(value.process_generation) &&
     (pid === null || (validUnsigned(pid) && pid > 0 && pid <= 4_294_967_295)) &&
     sha(value.active_worker_sha256) && sha(value.installed_worker_sha256) &&
-    ["STOPPED", "STARTING", "RUNNING_UNVERIFIED", "RESTART_WAIT", "INVALID_PROVENANCE"].includes(String(value.phase)) &&
-    ["HOST_INDEPENDENT", "EXISTING_SCOPED"].includes(String(value.catalog_mode)) &&
+    typeof value.phase === "string" &&
+    ["STOPPED", "STARTING", "RUNNING_UNVERIFIED", "RESTART_WAIT", "INVALID_PROVENANCE"].includes(value.phase) &&
+    typeof value.catalog_mode === "string" &&
+    ["HOST_INDEPENDENT", "EXISTING_SCOPED"].includes(value.catalog_mode) &&
     (value.retry_in_ms === null || (validUnsigned(value.retry_in_ms) && value.retry_in_ms <= 600_000)) &&
     (value.last_error === null || (typeof value.last_error === "string" && /^[A-Z0-9_]{1,128}$/.test(value.last_error))) &&
-    (pid === null || (Number(value.process_generation) > 0 && value.active_worker_sha256 !== null)) &&
+    (pid === null || (value.process_generation > 0 && value.active_worker_sha256 !== null)) &&
     (value.phase !== "RUNNING_UNVERIFIED" || pid !== null);
 }
 function unverified(reason_code: string, research_connection_generation: number | null = null): AttestationResult {
@@ -453,9 +474,9 @@ export class RuntimeSession {
     }
     this.settleAttestor(pending.requestId, {
       schema: "okx.research.attestation/v1", status: "PASS", reason_code: null,
-      pid: observed.pid as number, active_worker_sha256: observed.active_worker_sha256 as string,
-      installed_worker_sha256: observed.installed_worker_sha256 as string,
-      process_generation: observed.process_generation as number,
+      pid: observed.pid, active_worker_sha256: observed.active_worker_sha256,
+      installed_worker_sha256: observed.installed_worker_sha256,
+      process_generation: observed.process_generation,
       observed_at_ms: frame.observed_at_ms, research_connection_generation: pending.research.generation,
     });
   }
@@ -844,7 +865,7 @@ export class RuntimeSession {
       // current native governance configuration for its own finance decisions.
       const tradeMutation = isExecutionMutation(operation?.type,payload?.action)&&operation?.type!=="connect_account";
       const terminalStatus = operation?.type === "trade";
-      let operator_governance: Record<string, unknown> | undefined;
+      let operator_governance: GovernanceDeliveryProof | undefined;
       if ((tradeMutation || terminalStatus) &&
           active.attachment.runtimeProfile === "engine" &&
           active.attachment.sessionMode !== "research_only") {
