@@ -2269,7 +2269,10 @@ mod tests {
                 || restore_research_transition(&runtime, &prepared),
             )
             .unwrap();
-        assert_eq!(status.phase, okx_host_protocol::ResearchRuntimePhase::Stopped);
+        assert_eq!(
+            status.phase,
+            okx_host_protocol::ResearchRuntimePhase::Stopped
+        );
         assert_eq!(
             read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
             Some(new)

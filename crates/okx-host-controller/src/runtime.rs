@@ -422,11 +422,12 @@ async fn process_control_batch(
                     expected_current_worker_sha256,
                     expected_rollback_worker_sha256,
                 } => (
-                    executor.rollback_research(
-                        expected_current_worker_sha256,
-                        expected_rollback_worker_sha256,
-                    )
-                    .map(|value| LifecycleResult::ResearchRollback(Box::new(value))),
+                    executor
+                        .rollback_research(
+                            expected_current_worker_sha256,
+                            expected_rollback_worker_sha256,
+                        )
+                        .map(|value| LifecycleResult::ResearchRollback(Box::new(value))),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::DeployAgent {
