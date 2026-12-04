@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use okx_host_launcher::LauncherSlotState;
 use okx_host_protocol::{HostControlOperation, ResearchRuntimeStatus};
 use okx_ipc_contracts::{
     NATIVE_CHILD_CONTROL_MAX_BYTES, NATIVE_CHILD_CONTROL_PREFIX, NATIVE_CHILD_CONTROL_SCHEMA_V1,
@@ -2250,30 +2251,69 @@ enum RuntimeMailboxIssue {
 #[derive(serde::Deserialize)]
 struct RuntimeEventInput {
     schema: String,
-    state: Option<String>,
+    state: String,
     root: Option<String>,
     mailbox_issue: Option<RuntimeMailboxIssue>,
 }
 
 #[derive(serde::Serialize)]
 struct RuntimeEvent {
-    state: Option<String>,
+    // Historical producer text, not a current owner readiness assertion.
+    state: String,
     root: Option<String>,
     mailbox_issue: Option<RuntimeMailboxIssue>,
 }
 
-fn last_runtime_event(stdout: &str) -> Option<RuntimeEvent> {
-    stdout.lines().rev().find_map(|line| {
-        let value: RuntimeEventInput = serde_json::from_str(line).ok()?;
-        if value.schema != "okx.agent.runtime/v1" {
-            return None;
+#[derive(serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum RuntimeEventState {
+    NotObserved,
+    Absent,
+    Invalid,
+    Observed,
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeEventObservation {
+    runtime_event_state: RuntimeEventState,
+    last_runtime_event: Option<RuntimeEvent>,
+}
+
+impl RuntimeEventObservation {
+    fn without_event(runtime_event_state: RuntimeEventState) -> Self {
+        Self {
+            runtime_event_state,
+            last_runtime_event: None,
         }
-        Some(RuntimeEvent {
-            state: value.state,
-            root: value.root,
-            mailbox_issue: value.mailbox_issue,
-        })
-    })
+    }
+}
+
+fn last_runtime_event(stdout: &str) -> RuntimeEventObservation {
+    const SCHEMA: &str = "okx.agent.runtime/v1";
+    for line in stdout.lines().rev() {
+        match serde_json::from_str::<RuntimeEventInput>(line) {
+            Ok(value) if value.schema == SCHEMA => {
+                if value.state.trim().is_empty() {
+                    return RuntimeEventObservation::without_event(RuntimeEventState::Invalid);
+                }
+                return RuntimeEventObservation {
+                    runtime_event_state: RuntimeEventState::Observed,
+                    last_runtime_event: Some(RuntimeEvent {
+                        state: value.state,
+                        root: value.root,
+                        mailbox_issue: value.mailbox_issue,
+                    }),
+                };
+            }
+            // Only a recognizable historical event is relevant. Never fall
+            // through a broken newest event to an older successful event.
+            Err(_) if line.contains(SCHEMA) => {
+                return RuntimeEventObservation::without_event(RuntimeEventState::Invalid);
+            }
+            _ => {}
+        }
+    }
+    RuntimeEventObservation::without_event(RuntimeEventState::Absent)
 }
 
 // Existing account writer logs this only after the read-only SQLite backup
@@ -2524,7 +2564,8 @@ struct LogEvidence {
 struct CurrentLaunchSummary {
     pid: u32,
     log_evidence: LogEvidence,
-    last_runtime_event: Option<RuntimeEvent>,
+    #[serde(flatten)]
+    runtime_event: RuntimeEventObservation,
     last_account_backup: Option<AccountBackupEvent>,
     startup_markers: Option<StartupMarkers>,
     fatal_error: Option<FatalErrorSummary>,
@@ -2538,7 +2579,8 @@ struct RuntimeLogSummary {
     stdout_bytes: Option<u64>,
     stderr_present: bool,
     stderr_bytes: Option<u64>,
-    last_runtime_event: Option<RuntimeEvent>,
+    #[serde(flatten)]
+    runtime_event: RuntimeEventObservation,
     startup_markers: StartupMarkers,
     fatal_error: Option<FatalErrorSummary>,
     current_process: Option<CurrentLaunchSummary>,
@@ -2562,9 +2604,11 @@ fn current_launch_summary(root: &Path, launch: &AgentLaunchEvidence) -> CurrentL
             complete_since_launch: Some(fully_observed),
         },
         // A cropped / rotated log cannot establish absence of an earlier error.
-        last_runtime_event: fully_observed
-            .then(|| last_runtime_event(stdout_text))
-            .flatten(),
+        runtime_event: if fully_observed {
+            last_runtime_event(stdout_text)
+        } else {
+            RuntimeEventObservation::without_event(RuntimeEventState::NotObserved)
+        },
         last_account_backup: fully_observed
             .then(|| latest_account_backup_event(stderr_text))
             .flatten(),
@@ -2601,7 +2645,11 @@ fn runtime_log_summary_from_root(root: PathBuf) -> RuntimeLogSummary {
         stdout_bytes: stdout.as_ref().map(|(size, _)| *size),
         stderr_present: stderr.is_some(),
         stderr_bytes: stderr.as_ref().map(|(size, _)| *size),
-        last_runtime_event: last_runtime_event(stdout_text),
+        runtime_event: if stdout.is_some() {
+            last_runtime_event(stdout_text)
+        } else {
+            RuntimeEventObservation::without_event(RuntimeEventState::NotObserved)
+        },
         startup_markers: StartupMarkers::observe(stderr_text),
         fatal_error: fatal_error_summary(stderr_text),
         current_process: None,
@@ -2645,10 +2693,10 @@ fn controller_agent_release_parity(
     if !agent.verified {
         blockers.push("AGENT_BINARY_OR_PROVENANCE_UNVERIFIED");
     }
-    if launcher.active_state != Some("READY") || !launcher.entrypoint_is_launcher {
+    if launcher.active_state != LauncherSlotState::Ready || !launcher.entrypoint_is_launcher {
         blockers.push("ACTIVE_CONTROLLER_UNVERIFIED");
     }
-    if launcher.pending_state != Some("NONE") {
+    if launcher.pending_state != LauncherSlotState::None {
         blockers.push("CONTROLLER_ACTIVATION_INCOMPLETE");
     }
     if controller_tree.is_none() || agent_tree.is_none() || controller_tree != agent_tree {
@@ -3083,19 +3131,18 @@ mod tests {
     fn release_parity_dto_preserves_exact_wire_and_fails_closed_on_bad_launcher() {
         let tree = "b".repeat(40);
         let controller_hash = "a".repeat(64);
-        let launcher = json!({
-            "active":{"state":"READY","value":{"active":{
-                "source_tree":tree,"controller_sha256":controller_hash
-            }}},
-            "pending":{"state":"NONE"},
-            "entrypoint_is_launcher":true
-        });
+        let mut proof = LauncherEvidence {
+            active_state: LauncherSlotState::Ready,
+            pending_state: LauncherSlotState::None,
+            source_tree: Some(&tree),
+            controller_sha256: Some(&controller_hash),
+            entrypoint_is_launcher: true,
+        };
         let engine = EngineEvidence {
             verified: true,
             binary_sha256: Some("c"),
             source_tree: Some(&tree),
         };
-        let proof = LauncherEvidence::from_status(&launcher);
         let matched = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
         assert!(matched.matched());
         assert_eq!(
@@ -3109,10 +3156,8 @@ mod tests {
             })
         );
 
-        let mut damaged = launcher;
-        damaged["pending"]["state"] = json!(false);
-        damaged["active"]["value"]["active"]["controller_sha256"] = json!(123);
-        let proof = LauncherEvidence::from_status(&damaged);
+        proof.pending_state = LauncherSlotState::Invalid;
+        proof.controller_sha256 = None;
         let blocked = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
         assert!(!blocked.matched());
         assert_eq!(
@@ -3139,9 +3184,13 @@ mod tests {
             provenance: None,
             diagnostic: None,
         };
-        let launcher = json!({"active":{"state":"NONE"},"pending":{"state":"NONE"},
-            "entrypoint_is_launcher":false});
-        let launcher_evidence = LauncherEvidence::from_status(&launcher);
+        let launcher_evidence = LauncherEvidence {
+            active_state: LauncherSlotState::None,
+            pending_state: LauncherSlotState::None,
+            controller_sha256: None,
+            source_tree: None,
+            entrypoint_is_launcher: false,
+        };
         let engine_evidence = EngineEvidence::from_status(&installed_agent);
         let owner_diagnostics = crate::owner_diagnostics::summarize_snapshot(
             &launcher_evidence,
@@ -3202,7 +3251,9 @@ mod tests {
                     stdout_bytes: None,
                     stderr_present: false,
                     stderr_bytes: None,
-                    last_runtime_event: None,
+                    runtime_event: RuntimeEventObservation::without_event(
+                        RuntimeEventState::NotObserved,
+                    ),
                     startup_markers: StartupMarkers::observe(""),
                     fatal_error: None,
                     current_process: None,
@@ -3245,7 +3296,7 @@ mod tests {
                         "current_process_scoped":false,"current_startup_attributed":false},
                     "stdout_present":false,"stdout_bytes":null,
                     "stderr_present":false,"stderr_bytes":null,
-                    "last_runtime_event":null,
+                    "runtime_event_state":"NOT_OBSERVED","last_runtime_event":null,
                     "startup_markers":{"reference_registry_ready":false,
                         "mailbox_repository_verified":false,"observer_credential_missing":false,
                         "executor_credential_missing":false},
@@ -3836,8 +3887,12 @@ mod tests {
 
         let (_, stdout_tail) = read_log_tail(&stdout).expect("tail");
         let (_, stderr_tail) = read_log_tail(&stderr).expect("tail");
-        let event = last_runtime_event(&stdout_tail).expect("event");
-        let event = serde_json::to_value(event).unwrap();
+        let observed = last_runtime_event(&stdout_tail);
+        assert!(matches!(
+            observed.runtime_event_state,
+            RuntimeEventState::Observed
+        ));
+        let event = serde_json::to_value(observed.last_runtime_event.expect("event")).unwrap();
         assert_eq!(event["state"], "DEGRADED_MAILBOX");
         assert_eq!(event["mailbox_issue"], 234);
         assert!(event.get("public_key").is_none());
@@ -3894,7 +3949,11 @@ mod tests {
         fs::create_dir_all(&root).expect("root");
         let stdout = root.join("okx-agent.stdout.log");
         let stderr = root.join("okx-agent.stderr.log");
-        fs::write(&stdout, "old runtime event\n").expect("stdout");
+        fs::write(
+            &stdout,
+            "{\"schema\":\"okx.agent.runtime/v1\",\"state\":\"READY\"}\n",
+        )
+        .expect("stdout");
         fs::write(
             &stderr,
             "Error: Reference(MissingRequiredField { instrument_id: \"OLD\", field: \"instId\" })\n",
@@ -3921,6 +3980,8 @@ mod tests {
         assert_eq!(fresh["log_evidence"]["complete_since_launch"], true);
         assert_eq!(fresh["startup_markers"]["reference_registry_ready"], true);
         assert!(fresh["fatal_error"].is_null());
+        assert_eq!(fresh["runtime_event_state"], "ABSENT");
+        assert!(fresh["last_runtime_event"].is_null());
         assert!(!fresh.to_string().contains("OLD"));
         // The previously accepted retained profile diagnostics are still visible
         // as historical, separately labelled evidence.
@@ -3928,6 +3989,8 @@ mod tests {
         let retained = serde_json::to_value(retained).unwrap();
         assert_eq!(retained["fatal_error"]["missing_field"], "instId");
         assert_eq!(retained["log_evidence"]["current_process_scoped"], false);
+        assert_eq!(retained["runtime_event_state"], "OBSERVED");
+        assert_eq!(retained["last_runtime_event"]["state"], "READY");
 
         fs::OpenOptions::new()
             .append(true)
@@ -3948,6 +4011,8 @@ mod tests {
         assert_eq!(unavailable["log_evidence"]["complete_since_launch"], false);
         assert!(unavailable["startup_markers"].is_null());
         assert!(unavailable["fatal_error"].is_null());
+        assert_eq!(unavailable["runtime_event_state"], "NOT_OBSERVED");
+        assert!(unavailable["last_runtime_event"].is_null());
 
         // The bounded tail cannot claim to cover the complete startup.
         let oversized = launch.stderr_offset + RUNTIME_DIAGNOSTIC_TAIL_BYTES + 8;
@@ -3956,6 +4021,8 @@ mod tests {
         let truncated = serde_json::to_value(truncated).unwrap();
         assert_eq!(truncated["log_evidence"]["complete_since_launch"], false);
         assert!(truncated["fatal_error"].is_null());
+        assert_eq!(truncated["runtime_event_state"], "NOT_OBSERVED");
+        assert!(truncated["last_runtime_event"].is_null());
 
         let _ = fs::remove_dir_all(root);
     }
@@ -4897,5 +4964,44 @@ mod tests {
                 .unwrap()
                 .contains("child started")
         );
+    }
+}
+
+#[cfg(test)]
+mod runtime_event_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn newest_recognized_malformed_event_cannot_attest_earlier_ready() {
+        let ready = r#"{"schema":"okx.agent.runtime/v1","state":"READY"}"#;
+        for invalid in [
+            r#"{"schema":"okx.agent.runtime/v1","state":false}"#,
+            r#"{"schema":"okx.agent.runtime/v1","state":null}"#,
+            r#"{"schema":"okx.agent.runtime/v1","state":"#,
+            r#"{"schema":"okx.agent.runtime/v1"}"#,
+            r#"{"schema":"okx.agent.runtime/v1","state":" "}"#,
+        ] {
+            let observation = last_runtime_event(&format!("{ready}\n{invalid}\n"));
+            assert!(matches!(
+                observation.runtime_event_state,
+                RuntimeEventState::Invalid
+            ));
+            assert!(observation.last_runtime_event.is_none());
+        }
+        let observation = last_runtime_event(&format!(
+            "{ready}\n{}\nnoise",
+            r#"{"schema":"foreign/v1","state":"READY"}"#
+        ));
+        assert!(matches!(
+            observation.runtime_event_state,
+            RuntimeEventState::Observed
+        ));
+        assert_eq!(observation.last_runtime_event.unwrap().state, "READY");
+        let missing = last_runtime_event("noise");
+        assert!(matches!(
+            missing.runtime_event_state,
+            RuntimeEventState::Absent
+        ));
+        assert!(missing.last_runtime_event.is_none());
     }
 }

@@ -1,6 +1,5 @@
 use okx_github::GitHubClient;
 use okx_host_launcher::{ControllerVersion, LauncherError};
-use serde_json::Value;
 
 use crate::{
     HostControlResult,
@@ -45,7 +44,9 @@ pub fn prepare_handoff(request_id: &str) -> HostControlResult<okx_host_launcher:
     Ok(okx_host_launcher::prepare_activation(request_id)?)
 }
 
-pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<Value> {
+pub fn mark_terminal_ack(
+    request_id: &str,
+) -> HostControlResult<okx_host_launcher::TerminalAckReceipt> {
     Ok(okx_host_launcher::mark_terminal_ack(request_id)?)
 }
 
