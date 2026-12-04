@@ -174,9 +174,7 @@ fn summary_snapshot_matches_typed_v2_sha256_and_null_sources() {
         time: 1,
         account: "summary".into(),
         id: "component|real|USD|FEE".into(),
-        snapshot: Some(
-            "f95ae506221f90d9f57cd9dfbc91a4b93fa68fa31faf185e394acec4b3e85ec4".into(),
-        ),
+        snapshot: Some("f95ae506221f90d9f57cd9dfbc91a4b93fa68fa31faf185e394acec4b3e85ec4".into()),
     };
     assert_eq!(
         require_cursor_snapshot(Some(&legacy_cursor), &snapshot),
