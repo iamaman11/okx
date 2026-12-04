@@ -23,7 +23,9 @@ use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry as repla
 use okx_research_protocol::analytics::ResearchResultView;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 
 /// Export quality is a claim about all proof layers, not just valid SHA pages.
 #[derive(Clone, Copy, serde::Serialize)]
