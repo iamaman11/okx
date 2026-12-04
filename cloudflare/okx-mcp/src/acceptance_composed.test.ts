@@ -100,10 +100,12 @@ if(nativeSource)check(nativeSource.schema==='okx.e1.native-sql-settlement-source
  /^[a-f0-9]{64}$/.test(nativeSource.plan_hash),
  'native money source must be directly produced by AccountStore SQL');
 const accountKey='okx:demo:'+verifiedUid;
-const success=(data:unknown)=>({schema:'okx.agent.response/v1',request_id:'fixture_native_'+(++id),
+const nativeMetadata={generated_at:'2026-10-23T00:00:00Z',
+ result_schema:'okx.product/v1',failure:null};
+const success=(data:unknown)=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'fixture_native_'+(++id),
  status:'completed',quality:'FRESH',warnings:[],result:{status:'completed',as_of_ms:1792890000000,
  data,quality:{state:'fresh'},warnings:[]}});
-const rejected=(reason:string)=>({schema:'okx.agent.response/v1',request_id:'fixture_native_'+(++id),
+const rejected=(reason:string)=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'fixture_native_'+(++id),
  status:'rejected',quality:'NOT_READY',warnings:[],result:null,
  failure:{code:reason,message:reason,retryable:false}});
 const handler=async(url:string,init?:RequestInit)=>{

@@ -142,22 +142,35 @@ function invalidRuntimeResult(request:Record<string,unknown>,reason:string):Json
 }
 // Match the native Rust status/result/failure invariant at the single Edge
 // boundary. The product stays opaque until its operation-specific consumer.
+type NativeQuality='NOT_READY'|'FRESH'|'STALE'|'DEGRADED';
 type NativeFailure = {code:string;message:string;retryable:boolean};
 type NativeResponse = Record<string,unknown> & {
- schema:'okx.agent.response/v1';request_id:string;
+ schema:'okx.agent.response/v1';request_id:string;generated_at:string;
+ quality:NativeQuality;result_schema:'okx.product/v1';warnings:string[];
 } & (
- {status:'completed';result:unknown;failure?:null} |
- {status:'failed'|'rejected';result?:null;failure:NativeFailure}
+ {status:'completed';result:unknown;failure:null} |
+ {status:'failed'|'rejected';result:null;failure:NativeFailure}
 );
+// Rust jiff serializes the owner's UTC timestamp with up to 9 fractional
+// digits. Reject impossible calendar dates instead of Date.parse rollover.
+function nativeGeneratedAt(value:unknown):number|undefined{
+ if(typeof value!=='string'||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value))return undefined;
+ const ms=Date.parse(value);
+ return Number.isSafeInteger(ms)&&ms>0&&
+   new Date(ms).toISOString().slice(0,19)===value.slice(0,19)?ms:undefined;
+}
 function validNativeResult(value:Record<string,unknown>):value is NativeResponse{
- if(value.schema!=='okx.agent.response/v1'||typeof value.request_id!=='string'||
-    !hasOnlyKeys(value,['schema','request_id','status','generated_at','quality','result_schema','result','failure','warnings']))return false;
- if(value.status==='completed')return 'result' in value&&value.failure==null;
+ if(value.schema!=='okx.agent.response/v1'||publicRequestId(value.request_id)===undefined||
+    !exactKeys(value,['schema','request_id','status','generated_at','quality','result_schema','result','failure','warnings'])||
+    value.result_schema!=='okx.product/v1'||nativeGeneratedAt(value.generated_at)===undefined||
+    (value.quality!=='NOT_READY'&&value.quality!=='FRESH'&&value.quality!=='STALE'&&value.quality!=='DEGRADED')||
+    !Array.isArray(value.warnings)||!value.warnings.every(w=>typeof w==='string'))return false;
+ if(value.status==='completed')return value.failure===null;
  if(value.status!=='failed'&&value.status!=='rejected')return false;
  // A failure carrying business data is contradictory, just as in Rust.
- // Never infer its outcome or retryability from the attached product.
- return value.result==null&&isObject(value.failure)&&
-   hasOnlyKeys(value.failure,['code','message','retryable'])&&
+ return value.result===null&&isObject(value.failure)&&
+   exactKeys(value.failure,['code','message','retryable'])&&
    publicReason(value.failure.code)!==undefined&&
    typeof value.failure.message==='string'&&typeof value.failure.retryable==='boolean';
 }
@@ -297,7 +310,7 @@ type CompletedBusiness = {status:'completed';as_of_ms:number;data:unknown;
  quality:Record<string,unknown>;warnings:string[]};
 function completedBusinessEnvelope(value:unknown):CompletedBusiness|undefined{
  if(!isObject(value)||value.status!=='completed'||!('data' in value)||
-    typeof value.as_of_ms!=='number'||!Number.isSafeInteger(value.as_of_ms)||
+    typeof value.as_of_ms!=='number'||!Number.isSafeInteger(value.as_of_ms)||value.as_of_ms<0||
     !isObject(value.quality)||!Array.isArray(value.warnings)||
     !value.warnings.every(w=>typeof w==='string')||
     !Object.keys(value).every(k=>['status','as_of_ms','data','quality','warnings'].includes(k)))
@@ -368,7 +381,8 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const projected:Record<string,Json>={
    request_id:untrustedOwnerFailure?requestId():
      publicRequestId(frame.request_id)??requestId(),
-   status,as_of_ms:completedInner?.as_of_ms??numericField(frame,'as_of_ms')??Date.now(),
+   status,as_of_ms:completedInner?.as_of_ms??
+     (native?nativeGeneratedAt(frame.generated_at):numericField(frame,'as_of_ms'))??Date.now(),
    data:data as Json,quality,warnings:terminal?[]:
      [...warnings(frame),...(completedInner?.warnings??[])]
  };
@@ -751,16 +765,10 @@ function capturedGraphToolResult(value:Json,input:Record<string,unknown>,named?:
    return baseToolResult({...projected,scope:'research',next_action:'inspect_diagnostics'});
  if(!isObject(value)||value.schema!=='okx.agent.response/v1'||!validNativeResult(value))return invalid();
  if(value.status==='failed'||value.status==='rejected')
-   return value.result==null?baseToolResult({...projected,scope:'research'}):invalid();
+   return baseToolResult({...projected,scope:'research'});
  if(value.status!=='completed'||!['completed','partial'].includes(String(projected.status))||
-    !exactKeys(value,['schema','request_id','status','generated_at','quality','result_schema','result','failure','warnings'])||
-    value.result_schema!=='okx.product/v1'||value.failure!==null||
-    !Array.isArray(value.warnings)||!value.warnings.every(w=>typeof w==='string')||
-    projected.data!==value.result||typeof value.generated_at!=='string'||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value.generated_at))return invalid();
+    projected.data!==value.result)return invalid();
  const generatedAt=Date.parse(value.generated_at);
- if(!Number.isSafeInteger(generatedAt)||generatedAt<=0||
-    new Date(generatedAt).toISOString().slice(0,19)!==value.generated_at.slice(0,19))return invalid();
  const outcome=named?namedCapturedGraphOutcome(value.result,input,generatedAt,named.replay):
    capturedGraphOutcome(value.result,input,generatedAt);
  if(!outcome||value.quality!==(outcome==='known'?(named?.replay?'STALE':'FRESH'):'DEGRADED'))return invalid();
