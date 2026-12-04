@@ -497,35 +497,33 @@ async fn execute(
         | AgentOperation::MarketMicrostructure { .. }
         | AgentOperation::FindInstruments { .. }
         | AgentOperation::MarketOverview { .. } => Err("RESEARCH_OWNER_REQUIRED".into()),
-        AgentOperation::Trade { request } => {
-            ctx.finance
-                .trade()?
-                .trade_with_invocation(
-                    account.unwrap_or_default(),
-                    request,
-                    g,
-                    Some(crate::trade_service::TradeInvocation {
-                        request_id: &r.request_id,
-                        origin: if matches!(
-                            request,
-                            okx_ipc_contracts::trading::TradeRequest::Status { .. }
-                        ) {
-                            "agent_request.trade.status"
-                        } else {
-                            "agent_request.trade"
-                        },
-                    }),
-                )
-                .await
-                .map(OperationResult::Trade)
-        }
-        AgentOperation::Strategies { request } => {
-            ctx.finance
-                .trade()?
-                .strategy_result(account.unwrap_or_default(), request, g)
-                .await
-                .map(OperationResult::Strategies)
-        }
+        AgentOperation::Trade { request } => ctx
+            .finance
+            .trade()?
+            .trade_with_invocation(
+                account.unwrap_or_default(),
+                request,
+                g,
+                Some(crate::trade_service::TradeInvocation {
+                    request_id: &r.request_id,
+                    origin: if matches!(
+                        request,
+                        okx_ipc_contracts::trading::TradeRequest::Status { .. }
+                    ) {
+                        "agent_request.trade.status"
+                    } else {
+                        "agent_request.trade"
+                    },
+                }),
+            )
+            .await
+            .map(OperationResult::Trade),
+        AgentOperation::Strategies { request } => ctx
+            .finance
+            .trade()?
+            .strategy_result(account.unwrap_or_default(), request, g)
+            .await
+            .map(OperationResult::Strategies),
         AgentOperation::Portfolio { request } => {
             crate::portfolio::portfolio(ctx.finance.accounts()?, request, ctx.finance.trade()?)
                 .await
@@ -583,12 +581,12 @@ async fn execute(
             };
             Ok(OperationResult::AccountSummary(Box::new(result)))
         }
-        AgentOperation::MailboxTelemetry => Ok(OperationResult::MailboxTelemetry(
-            MailboxTelemetryResult {
+        AgentOperation::MailboxTelemetry => {
+            Ok(OperationResult::MailboxTelemetry(MailboxTelemetryResult {
                 contract: "okx.product/v1",
                 installation_id: ctx.finance.accounts()?.installation_id().to_owned(),
-            },
-        )),
+            }))
+        }
         // In `cargo check --all-targets`, Cargo can unify the test-only IPC
         // feature into an ordinary library build even though `cfg(test)` is
         // false for that target. Reject only the retired Research variants;

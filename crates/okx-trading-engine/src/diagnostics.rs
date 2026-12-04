@@ -697,14 +697,9 @@ mod tests {
         assert_eq!(budget["reason_code"], "NO_LOCAL_RISKBOOK_SNAPSHOT");
         assert_eq!(budget["source"], "none");
         assert_eq!(budget["external_calls"], false);
-        let result = DiagnosticResult(DiagnosticBody::Default(Box::new(aggregate::default_report(
-            "test",
-            "OBSERVED",
-            "engine",
-            vec![],
-            false,
-            "inspect",
-        ))));
+        let result = DiagnosticResult(DiagnosticBody::Default(Box::new(
+            aggregate::default_report("test", "OBSERVED", "engine", vec![], false, "inspect"),
+        )));
         assert_eq!(result.quality(), okx_ipc_contracts::DataQuality::Degraded);
         let wire = result.into_wire().unwrap();
         assert_eq!(wire["quality"], "complete");

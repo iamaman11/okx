@@ -954,8 +954,9 @@ impl TradeService {
         request: &'a TradeRequest,
         governance: Option<&'a CentralGovernanceSnapshot>,
         invocation: Option<TradeInvocation<'a>>,
-    ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<TradeResult, String>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<
+        Box<impl std::future::Future<Output = Result<TradeResult, String>> + Send + 'a>,
+    > {
         // Bound the state embedded in callers. Otherwise every composed caller
         // inherits the largest trade branch's future layout; even an unpolled
         // campaign can overflow a standard Windows thread stack. One allocation
@@ -1046,7 +1047,9 @@ impl TradeService {
                         protection: ["stop_price", "stop_distance_bps"],
                         account_level: snapshot.as_ref().map(|s| s.account_level.clone()),
                         position_mode: snapshot.as_ref().map(|s| s.position_mode.clone()),
-                        api_key_permissions: snapshot.as_ref().map(|s| s.api_key_permissions.clone()),
+                        api_key_permissions: snapshot
+                            .as_ref()
+                            .map(|s| s.api_key_permissions.clone()),
                         observer: CapabilitiesObserverReadback {
                             source: "observer_account_snapshot",
                             permissions: snapshot.as_ref().map(|s| s.api_key_permissions.clone()),

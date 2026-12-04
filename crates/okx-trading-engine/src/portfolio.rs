@@ -624,11 +624,8 @@ pub(crate) async fn portfolio(
             central_budget.is_ok(),
             next.is_none(),
         );
-        let diagnostics = summary_diagnostics(
-            &readiness,
-            &navigation,
-            central_budget.as_ref().err(),
-        );
+        let diagnostics =
+            summary_diagnostics(&readiness, &navigation, central_budget.as_ref().err());
         let (central_budget, central_budget_error) = match central_budget {
             Ok(budget) => (Some(budget), None),
             Err(error) => (None, Some(error)),
