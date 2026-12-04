@@ -286,6 +286,72 @@ impl AnalyticsService {
 
 /// The report is descriptive attribution of one continuous ledger, not an
 /// independently fitted or reset portfolio for each window.
+#[derive(serde::Serialize)]
+struct Metadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    source_oos_cost_stress_artifact: &'a str,
+    source_oos_result_hash: &'a str,
+    selection_artifact: &'a str,
+    dataset_artifact: &'a str,
+    frozen_selected_variant_id: &'a str,
+    split_index: usize,
+    result_hash: &'a str,
+    baseline_execution_hash: &'a str,
+    temporal_attribution_reconciled: bool,
+    window_ledger_mode: &'static str,
+    oos_ranking_performed: bool,
+    selection_uses_holdout: bool,
+    trading_authority: bool,
+}
+
+#[derive(serde::Serialize)]
+struct SummaryPage<'a> {
+    view: &'static str,
+    metadata: Metadata<'a>,
+    windows: &'a [okx_research::graph_grid_oos_temporal::GraphGridOosTemporalSegment],
+    returned_rows: usize,
+    total_rows: usize,
+    next_cursor: (),
+}
+
+#[derive(serde::Serialize)]
+struct DerivedIntegrity {
+    quality: result::DerivedExportQuality,
+    checksums_verified: bool,
+    source_manifest_verified: bool,
+    frozen_train_selection_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_train_selection_lineage_verified: Option<bool>,
+    continuous_holdout_attribution_reconciled: bool,
+    selected_original_oos_semantic_reexecution_verified: bool,
+    full_original_grid_oos_semantic_reexecution_verified: bool,
+    semantic_reexecution_verified: bool,
+    semantic_reexecution_scope: &'static str,
+    reason_code: Option<result::DerivedExportReason>,
+    historical_publication_verified: bool,
+    statistical_significance_verified: bool,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedExport<'a> {
+    schema: &'static str,
+    view: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    source_oos_cost_stress_artifact: &'a str,
+    source_oos_result_hash: &'a str,
+    selection_artifact: &'a str,
+    dataset_artifact: &'a str,
+    frozen_selected_variant_id: &'a str,
+    result_hash: &'a str,
+    total_rows: usize,
+    integrity: DerivedIntegrity,
+    side_effects: &'static str,
+    trading_authority: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project(
     service: &AnalyticsService,
@@ -303,32 +369,36 @@ pub(super) fn project(
     let report = &root.report;
     let windows = &report.windows;
     let cases = &report.scenarios;
-    let metadata = json!({
-        "job_id":job_id,
-        "artifact":root_id,
-        "expires_at_ms":expires_at_ms,
-        "source_oos_cost_stress_artifact":root.source_oos_cost_stress_artifact,
-        "source_oos_result_hash":root.source_oos_result_hash,
-        "selection_artifact":root.selection_artifact,
-        "dataset_artifact":root.dataset_artifact,
-        "frozen_selected_variant_id":report.frozen_selected_variant_id,
-        "split_index":report.split_index,
-        "result_hash":report.result_hash,
-        "baseline_execution_hash":report.baseline_execution_hash,
-        "temporal_attribution_reconciled":true,
-        "window_ledger_mode":"partition_continuous_holdout_equity_and_trades",
-        "oos_ranking_performed":false,
-        "selection_uses_holdout":false,
-        "trading_authority":false,
-    });
+    let metadata = Metadata {
+        job_id,
+        artifact: root_id,
+        expires_at_ms,
+        source_oos_cost_stress_artifact: root.source_oos_cost_stress_artifact.as_str(),
+        source_oos_result_hash: root.source_oos_result_hash.as_str(),
+        selection_artifact: root.selection_artifact.as_str(),
+        dataset_artifact: root.dataset_artifact.as_str(),
+        frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+        split_index: report.split_index,
+        result_hash: report.result_hash.as_str(),
+        baseline_execution_hash: report.baseline_execution_hash.as_str(),
+        temporal_attribution_reconciled: true,
+        window_ledger_mode: "partition_continuous_holdout_equity_and_trades",
+        oos_ranking_performed: false,
+        selection_uses_holdout: false,
+        trading_authority: false,
+    };
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        return Ok(json!({
-            "view":"summary","metadata":metadata,"windows":windows,
-            "returned_rows":windows.len(),"total_rows":windows.len(),"next_cursor":null,
-        }));
+        return serde_json::to_value(SummaryPage {
+            view: "summary",
+            metadata,
+            windows,
+            returned_rows: windows.len(),
+            total_rows: windows.len(),
+            next_cursor: (),
+        }).map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
@@ -367,7 +437,6 @@ pub(super) fn project(
             graph_grid_oos_cost_stress::verify_archived_oos_source(
                 service,
                 &source,
-                &source.report,
                 recorded_version,
             )?;
             let source_cases = &source.report.scenarios;
@@ -383,31 +452,36 @@ pub(super) fn project(
                     return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
                 }
             }
-            return Ok(json!({
-                "schema":"okx.research.graph-grid-oos-temporal-export/v1",
-                "view":"export","job_id":job_id,"result_id":root_id,
-                "source_oos_cost_stress_artifact":source_id,
-                "source_oos_result_hash":root.source_oos_result_hash,
-                "selection_artifact":root.selection_artifact,
-                "dataset_artifact":root.dataset_artifact,
-                "frozen_selected_variant_id":report.frozen_selected_variant_id,
-                "result_hash":report.result_hash,"total_rows":windows.len(),
-                "integrity":{
-                    "quality":"not_verified","checksums_verified":true,
-                    "source_manifest_verified":true,
-                    "frozen_train_selection_verified":false,
-                    "original_train_selection_lineage_verified":true,
-                    "continuous_holdout_attribution_reconciled":false,
-                    "selected_original_oos_semantic_reexecution_verified":false,
-                    "full_original_grid_oos_semantic_reexecution_verified":false,
-                    "semantic_reexecution_verified":false,
-                    "semantic_reexecution_scope":"frozen_winner_continuous_oos_temporal_attribution_only",
-                    "reason_code":"REPLAY_VERSION_UNSUPPORTED",
-                    "historical_publication_verified":false,
-                    "statistical_significance_verified":false,
+            return serde_json::to_value(DerivedExport {
+                schema: "okx.research.graph-grid-oos-temporal-export/v1",
+                view: "export",
+                job_id,
+                result_id: root_id,
+                source_oos_cost_stress_artifact: source_id,
+                source_oos_result_hash: root.source_oos_result_hash.as_str(),
+                selection_artifact: root.selection_artifact.as_str(),
+                dataset_artifact: root.dataset_artifact.as_str(),
+                frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+                result_hash: report.result_hash.as_str(),
+                total_rows: windows.len(),
+                integrity: DerivedIntegrity {
+                    quality: result::DerivedExportQuality::NotVerified,
+                    checksums_verified: true,
+                    source_manifest_verified: true,
+                    frozen_train_selection_verified: false,
+                    original_train_selection_lineage_verified: Some(true),
+                    continuous_holdout_attribution_reconciled: false,
+                    selected_original_oos_semantic_reexecution_verified: false,
+                    full_original_grid_oos_semantic_reexecution_verified: false,
+                    semantic_reexecution_verified: false,
+                    semantic_reexecution_scope: "frozen_winner_continuous_oos_temporal_attribution_only",
+                    reason_code: Some(result::DerivedExportReason::ReplayVersionUnsupported),
+                    historical_publication_verified: false,
+                    statistical_significance_verified: false,
                 },
-                "side_effects":"none","trading_authority":false,
-            }));
+                side_effects: "none",
+                trading_authority: false,
+            }).map_err(|_| BAD.into());
         }
         let reference = CompareResultRef {
             job_id: root.source_oos_cost_stress_job_id.as_str().to_owned(),
@@ -479,34 +553,36 @@ pub(super) fn project(
         } else {
             false
         };
-        return Ok(json!({
-            "schema":"okx.research.graph-grid-oos-temporal-export/v1",
-            "view":"export","job_id":job_id,"result_id":root_id,
-            "source_oos_cost_stress_artifact":checked.source_root_id,
-            "source_oos_result_hash":checked.source_oos_result_hash,
-            "selection_artifact":grid.selection_id,
-            "dataset_artifact":grid.dataset_id,
-            "frozen_selected_variant_id":report.frozen_selected_variant_id,
-            "result_hash":report.result_hash,
-            "total_rows":windows.len(),
-            "integrity":{
-                "quality":if semantic {"partial"} else {"not_verified"},
-                "checksums_verified":true,
-                "source_manifest_verified":true,
-                "frozen_train_selection_verified":true,
-                "continuous_holdout_attribution_reconciled":true,
-                "selected_original_oos_semantic_reexecution_verified":semantic,
-                "full_original_grid_oos_semantic_reexecution_verified":false,
-                "semantic_reexecution_verified":semantic,
-                "semantic_reexecution_scope":"frozen_winner_continuous_oos_temporal_attribution_only",
-                "reason_code":if semantic {Value::Null} else if report.replay_code_version!=replay::CAUSAL_REPLAY_VERSION {
-                    json!("REPLAY_VERSION_UNSUPPORTED")
-                } else {json!("REEXECUTION_BUDGET_EXCEEDED")},
-                "historical_publication_verified":false,
-                "statistical_significance_verified":false,
+        return serde_json::to_value(DerivedExport {
+            schema: "okx.research.graph-grid-oos-temporal-export/v1",
+            view: "export",
+            job_id,
+            result_id: root_id,
+            source_oos_cost_stress_artifact: checked.source_root_id.as_str(),
+            source_oos_result_hash: checked.source_oos_result_hash.as_str(),
+            selection_artifact: grid.selection_id.as_str(),
+            dataset_artifact: grid.dataset_id.as_str(),
+            frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+            result_hash: report.result_hash.as_str(),
+            total_rows: windows.len(),
+            integrity: DerivedIntegrity {
+                quality: if semantic {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                checksums_verified: true,
+                source_manifest_verified: true,
+                frozen_train_selection_verified: true,
+                original_train_selection_lineage_verified: None,
+                continuous_holdout_attribution_reconciled: true,
+                selected_original_oos_semantic_reexecution_verified: semantic,
+                full_original_grid_oos_semantic_reexecution_verified: false,
+                semantic_reexecution_verified: semantic,
+                semantic_reexecution_scope: "frozen_winner_continuous_oos_temporal_attribution_only",
+                reason_code: (!semantic).then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
+                historical_publication_verified: false,
+                statistical_significance_verified: false,
             },
-            "side_effects":"none","trading_authority":false,
-        }));
+            side_effects: "none",
+            trading_authority: false,
+        }).map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_OOS_TEMPORAL_VIEW_UNAVAILABLE".into());
@@ -518,7 +594,7 @@ pub(super) fn project(
     let count = usize::from(limit)
         .min(MAX_WINDOWS)
         .min(windows.len() - offset);
-    let rows = windows[offset..offset + count].to_vec();
+    let rows = &windows[offset..offset + count];
     let next_cursor = if offset + count < windows.len() {
         Some(
             cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
@@ -527,10 +603,14 @@ pub(super) fn project(
     } else {
         None
     };
-    let response = json!({
-        "view":"variants","metadata":metadata,"rows":rows,
-        "returned_rows":rows.len(),"total_rows":windows.len(),"next_cursor":next_cursor,
-    });
+    let response = serde_json::to_value(result::ResultPage {
+        view: "variants",
+        metadata,
+        rows,
+        returned_rows: rows.len(),
+        total_rows: windows.len(),
+        next_cursor,
+    }).map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_OOS_TEMPORAL_RESPONSE_LIMIT".into());
     }

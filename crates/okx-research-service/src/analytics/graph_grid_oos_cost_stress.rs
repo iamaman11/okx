@@ -121,9 +121,9 @@ pub(super) struct VerifiedOosSource {
 pub(super) fn verify_archived_oos_source(
     service: &AnalyticsService,
     root: &OosStressRoot,
-    report: &GraphGridOosCostStressResult,
     recorded_version: &str,
 ) -> Result<(), String> {
+    let report = &root.report;
     let source = CompareResultRef {
         job_id: root.source_cost_stress_job_id.clone(),
         result_id: root.source_cost_stress_artifact.clone(),
@@ -382,6 +382,92 @@ impl AnalyticsService {
 /// Bounded, signed readback of one frozen winner under OOS cost scenarios.
 /// A successful semantic export reruns precisely this winner and its original
 /// baseline; it never ranks competing variants by their holdout scores.
+#[derive(serde::Serialize)]
+struct Metadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    source_cost_stress_artifact: &'a str,
+    source_grid_artifact: &'a str,
+    dataset_artifact: &'a str,
+    selection_artifact: &'a str,
+    frozen_selected_variant_id: &'a str,
+    frozen_selected_graph_hash: &'a str,
+    split_index: usize,
+    result_hash: &'a str,
+    selection_uses_holdout: bool,
+    oos_ranking_performed: bool,
+    trading_authority: bool,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedIntegrity {
+    quality: result::DerivedExportQuality,
+    checksums_verified: bool,
+    source_manifest_verified: bool,
+    frozen_train_selection_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_train_selection_lineage_verified: Option<bool>,
+    selected_original_oos_semantic_reexecution_verified: bool,
+    full_original_grid_oos_semantic_reexecution_verified: bool,
+    semantic_reexecution_verified: bool,
+    semantic_reexecution_scope: &'static str,
+    reason_code: Option<result::DerivedExportReason>,
+    historical_publication_verified: bool,
+    statistical_significance_verified: bool,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedExport<'a> {
+    schema: &'static str,
+    view: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    source_cost_stress_artifact: &'a str,
+    source_grid_artifact: &'a str,
+    selection_artifact: &'a str,
+    dataset_artifact: &'a str,
+    frozen_selected_variant_id: &'a str,
+    baseline_holdout_result_hash: &'a str,
+    result_hash: &'a str,
+    total_rows: usize,
+    integrity: DerivedIntegrity,
+    side_effects: &'static str,
+    trading_authority: bool,
+}
+
+#[derive(serde::Serialize)]
+struct Baseline<'a> {
+    holdout_result_hash: &'a str,
+    holdout_dataset_hash: &'a str,
+    holdout_summary: &'a replay::Summary,
+}
+
+#[derive(serde::Serialize)]
+struct SummaryPage<'a> {
+    view: &'static str,
+    metadata: Metadata<'a>,
+    baseline: Baseline<'a>,
+    scenarios: &'a [okx_research::graph_grid::GraphGridOosCostStressScenarioResult],
+    returned_rows: usize,
+    total_rows: usize,
+    next_cursor: (),
+}
+
+#[derive(serde::Serialize)]
+struct VariantRow<'a> {
+    scenario_id: &'a str,
+    frozen_selected_variant_id: &'a str,
+    holdout_result_hash: &'a str,
+    holdout_dataset_hash: &'a str,
+    holdout_summary: &'a replay::Summary,
+    pnl_delta_from_baseline: f64,
+    sharpe_delta_from_baseline: f64,
+    max_drawdown_delta_from_baseline: f64,
+    trades_delta_from_baseline: i64,
+    scenario_hash: &'a str,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project(
     service: &AnalyticsService,
@@ -399,59 +485,59 @@ pub(super) fn project(
     let report = &root.report;
     let cases = &report.scenarios;
     let inputs = &root.input_scenarios;
-    let metadata = json!({
-        "job_id":job_id,
-        "artifact":root_id,
-        "expires_at_ms":expires_at_ms,
-        "source_cost_stress_artifact":root.source_cost_stress_artifact,
-        "source_grid_artifact":root.source_grid_artifact,
-        "dataset_artifact":root.dataset_artifact,
-        "selection_artifact":root.selection_artifact,
-        "frozen_selected_variant_id":report.frozen_selected_variant_id,
-        "frozen_selected_graph_hash":report.frozen_selected_graph_hash,
-        "split_index":report.split_index,
-        "result_hash":report.result_hash,
-        "selection_uses_holdout":false,
-        "oos_ranking_performed":false,
-        "trading_authority":false,
-    });
+    let metadata = Metadata {
+        job_id,
+        artifact: root_id,
+        expires_at_ms,
+        source_cost_stress_artifact: root.source_cost_stress_artifact.as_str(),
+        source_grid_artifact: root.source_grid_artifact.as_str(),
+        dataset_artifact: root.dataset_artifact.as_str(),
+        selection_artifact: root.selection_artifact.as_str(),
+        frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+        frozen_selected_graph_hash: report.frozen_selected_graph_hash.as_str(),
+        split_index: report.split_index,
+        result_hash: report.result_hash.as_str(),
+        selection_uses_holdout: false,
+        oos_ranking_performed: false,
+        trading_authority: false,
+    };
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
         let recorded_version = report.replay_code_version.as_str();
         if recorded_version != replay::CAUSAL_REPLAY_VERSION {
-            verify_archived_oos_source(service, root, report, recorded_version)?;
-            return Ok(json!({
-                "schema":"okx.research.graph-grid-oos-cost-stress-export/v1",
-                "view":"export",
-                "job_id":job_id,
-                "result_id":root_id,
-                "source_cost_stress_artifact":root.source_cost_stress_artifact,
-                "source_grid_artifact":root.source_grid_artifact,
-                "selection_artifact":root.selection_artifact,
-                "dataset_artifact":root.dataset_artifact,
-                "frozen_selected_variant_id":report.frozen_selected_variant_id,
-                "baseline_holdout_result_hash":report.baseline_holdout_result_hash,
-                "result_hash":report.result_hash,
-                "total_rows":cases.len(),
-                "integrity":{
-                    "quality":"not_verified",
-                    "checksums_verified":true,
-                    "source_manifest_verified":true,
-                    "frozen_train_selection_verified":false,
-                    "original_train_selection_lineage_verified":true,
-                    "selected_original_oos_semantic_reexecution_verified":false,
-                    "full_original_grid_oos_semantic_reexecution_verified":false,
-                    "semantic_reexecution_verified":false,
-                    "semantic_reexecution_scope":"frozen_selected_graph_oos_cost_scenarios_only",
-                    "reason_code":"REPLAY_VERSION_UNSUPPORTED",
-                    "historical_publication_verified":false,
-                    "statistical_significance_verified":false,
+            verify_archived_oos_source(service, root, recorded_version)?;
+            return serde_json::to_value(DerivedExport {
+                schema: "okx.research.graph-grid-oos-cost-stress-export/v1",
+                view: "export",
+                job_id,
+                result_id: root_id,
+                source_cost_stress_artifact: root.source_cost_stress_artifact.as_str(),
+                source_grid_artifact: root.source_grid_artifact.as_str(),
+                selection_artifact: root.selection_artifact.as_str(),
+                dataset_artifact: root.dataset_artifact.as_str(),
+                frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+                baseline_holdout_result_hash: report.baseline_holdout_result_hash.as_str(),
+                result_hash: report.result_hash.as_str(),
+                total_rows: cases.len(),
+                integrity: DerivedIntegrity {
+                    quality: result::DerivedExportQuality::NotVerified,
+                    checksums_verified: true,
+                    source_manifest_verified: true,
+                    frozen_train_selection_verified: false,
+                    original_train_selection_lineage_verified: Some(true),
+                    selected_original_oos_semantic_reexecution_verified: false,
+                    full_original_grid_oos_semantic_reexecution_verified: false,
+                    semantic_reexecution_verified: false,
+                    semantic_reexecution_scope: "frozen_selected_graph_oos_cost_scenarios_only",
+                    reason_code: Some(result::DerivedExportReason::ReplayVersionUnsupported),
+                    historical_publication_verified: false,
+                    statistical_significance_verified: false,
                 },
-                "side_effects":"none",
-                "trading_authority":false,
-            }));
+                side_effects: "none",
+                trading_authority: false,
+            }).map_err(|_| BAD.into());
         }
         let reference = CompareResultRef {
             job_id: root.source_cost_stress_job_id.clone(),
@@ -533,56 +619,54 @@ pub(super) fn project(
         } else {
             false
         };
-        return Ok(json!({
-            "schema":"okx.research.graph-grid-oos-cost-stress-export/v1",
-            "view":"export",
-            "job_id":job_id,
-            "result_id":root_id,
-            "source_cost_stress_artifact":checked.cost_stress_root_id,
-            "source_grid_artifact":checked.grid.source_root_id,
-            "selection_artifact":checked.grid.selection_id,
-            "dataset_artifact":checked.grid.dataset_id,
-            "frozen_selected_variant_id":report.frozen_selected_variant_id,
-            "baseline_holdout_result_hash":report.baseline_holdout_result_hash,
-            "result_hash":report.result_hash,
-            "total_rows":cases.len(),
-            "integrity":{
-                "quality":if semantic_reexecution_verified {"partial"} else {"not_verified"},
-                "checksums_verified":true,
-                "source_manifest_verified":true,
-                "frozen_train_selection_verified":true,
-                "selected_original_oos_semantic_reexecution_verified":true,
-                "full_original_grid_oos_semantic_reexecution_verified":false,
-                "semantic_reexecution_verified":semantic_reexecution_verified,
-                "semantic_reexecution_scope":"frozen_selected_graph_oos_cost_scenarios_only",
-                "reason_code":if semantic_reexecution_verified {Value::Null}
-                    else if report.replay_code_version != replay::CAUSAL_REPLAY_VERSION {
-                        json!("REPLAY_VERSION_UNSUPPORTED")
-                    } else {json!("REEXECUTION_BUDGET_EXCEEDED")},
-                "historical_publication_verified":false,
-                "statistical_significance_verified":false,
+        return serde_json::to_value(DerivedExport {
+            schema: "okx.research.graph-grid-oos-cost-stress-export/v1",
+            view: "export",
+            job_id,
+            result_id: root_id,
+            source_cost_stress_artifact: checked.cost_stress_root_id.as_str(),
+            source_grid_artifact: checked.grid.source_root_id.as_str(),
+            selection_artifact: checked.grid.selection_id.as_str(),
+            dataset_artifact: checked.grid.dataset_id.as_str(),
+            frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+            baseline_holdout_result_hash: report.baseline_holdout_result_hash.as_str(),
+            result_hash: report.result_hash.as_str(),
+            total_rows: cases.len(),
+            integrity: DerivedIntegrity {
+                quality: if semantic_reexecution_verified {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                checksums_verified: true,
+                source_manifest_verified: true,
+                frozen_train_selection_verified: true,
+                original_train_selection_lineage_verified: None,
+                selected_original_oos_semantic_reexecution_verified: true,
+                full_original_grid_oos_semantic_reexecution_verified: false,
+                semantic_reexecution_verified,
+                semantic_reexecution_scope: "frozen_selected_graph_oos_cost_scenarios_only",
+                reason_code: (!semantic_reexecution_verified).then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
+                historical_publication_verified: false,
+                statistical_significance_verified: false,
             },
-            "side_effects":"none",
-            "trading_authority":false,
-        }));
+            side_effects: "none",
+            trading_authority: false,
+        }).map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        return Ok(json!({
-            "view":"summary",
-            "metadata":metadata,
-            "baseline":{
-                "holdout_result_hash":report.baseline_holdout_result_hash,
-                "holdout_dataset_hash":report.baseline_holdout_dataset_hash,
-                "holdout_summary":report.baseline_holdout_summary,
+        return serde_json::to_value(SummaryPage {
+            view: "summary",
+            metadata,
+            baseline: Baseline {
+                holdout_result_hash: report.baseline_holdout_result_hash.as_str(),
+                holdout_dataset_hash: report.baseline_holdout_dataset_hash.as_str(),
+                holdout_summary: &report.baseline_holdout_summary,
             },
-            "scenarios":cases,
-            "returned_rows":cases.len(),
-            "total_rows":cases.len(),
-            "next_cursor":null,
-        }));
+            scenarios: cases,
+            returned_rows: cases.len(),
+            total_rows: cases.len(),
+            next_cursor: (),
+        }).map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_OOS_COST_STRESS_VIEW_UNAVAILABLE".into());
@@ -595,18 +679,18 @@ pub(super) fn project(
     let rows = cases[offset..offset + count]
         .iter()
         .map(|case| {
-            json!({
-                "scenario_id":case.id,
-                "frozen_selected_variant_id":report.frozen_selected_variant_id,
-                "holdout_result_hash":case.holdout_result_hash,
-                "holdout_dataset_hash":case.holdout_dataset_hash,
-                "holdout_summary":case.holdout_summary,
-                "pnl_delta_from_baseline":case.pnl_delta_from_baseline,
-                "sharpe_delta_from_baseline":case.sharpe_delta_from_baseline,
-                "max_drawdown_delta_from_baseline":case.max_drawdown_delta_from_baseline,
-                "trades_delta_from_baseline":case.trades_delta_from_baseline,
-                "scenario_hash":case.scenario_hash,
-            })
+            VariantRow {
+                scenario_id: case.id.as_str(),
+                frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+                holdout_result_hash: case.holdout_result_hash.as_str(),
+                holdout_dataset_hash: case.holdout_dataset_hash.as_str(),
+                holdout_summary: &case.holdout_summary,
+                pnl_delta_from_baseline: case.pnl_delta_from_baseline,
+                sharpe_delta_from_baseline: case.sharpe_delta_from_baseline,
+                max_drawdown_delta_from_baseline: case.max_drawdown_delta_from_baseline,
+                trades_delta_from_baseline: case.trades_delta_from_baseline,
+                scenario_hash: case.scenario_hash.as_str(),
+            }
         })
         .collect::<Vec<_>>();
     let next_cursor = if offset + count < cases.len() {
@@ -617,11 +701,14 @@ pub(super) fn project(
     } else {
         None
     };
-    let response = json!({
-        "view":"variants","metadata":metadata,"rows":rows,
-        "returned_rows":rows.len(),"total_rows":cases.len(),
-        "next_cursor":next_cursor,
-    });
+    let response = serde_json::to_value(result::ResultPage {
+        view: "variants",
+        metadata,
+        rows: &rows,
+        returned_rows: rows.len(),
+        total_rows: cases.len(),
+        next_cursor,
+    }).map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_OOS_COST_STRESS_RESPONSE_LIMIT".into());
     }

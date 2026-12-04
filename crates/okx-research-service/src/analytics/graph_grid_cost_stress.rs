@@ -498,14 +498,14 @@ struct StressVariantPage<'a> {
 
 #[derive(serde::Serialize)]
 struct StressExportIntegrity {
-    quality: &'static str,
+    quality: result::DerivedExportQuality,
     checksums_verified: bool,
     source_manifest_verified: bool,
     original_train_selection_lineage_verified: bool,
     semantic_reexecution_verified: bool,
     semantic_reexecution_scope: &'static str,
     original_grid_oos_semantic_reexecution_verified: bool,
-    reason_code: Option<&'static str>,
+    reason_code: Option<result::DerivedExportReason>,
     historical_publication_verified: bool,
     statistical_significance_verified: bool,
 }
@@ -533,7 +533,7 @@ fn export_page(
     root: &CostStressRoot,
     total: usize,
     verified: bool,
-    reason: Option<&'static str>,
+    reason: Option<result::DerivedExportReason>,
 ) -> Result<Value, String> {
     serde_json::to_value(StressExport {
         schema: "okx.research.graph-grid-cost-stress-export/v1",
@@ -547,7 +547,7 @@ fn export_page(
         total_rows: total,
         cases: root.report.scenarios.len(),
         integrity: StressExportIntegrity {
-            quality: if verified { "partial" } else { "not_verified" },
+            quality: if verified { result::DerivedExportQuality::Partial } else { result::DerivedExportQuality::NotVerified },
             checksums_verified: true,
             source_manifest_verified: true,
             original_train_selection_lineage_verified: true,
@@ -614,7 +614,7 @@ pub(super) fn project(
                 root,
                 total,
                 false,
-                Some("REPLAY_VERSION_UNSUPPORTED"),
+                Some(result::DerivedExportReason::ReplayVersionUnsupported),
             );
         }
         let checked = service.verified_grid_stress_source(&source, scenarios)?;
@@ -671,7 +671,7 @@ pub(super) fn project(
             root,
             total,
             semantic_reexecution_verified,
-            (!semantic_reexecution_verified).then_some("REEXECUTION_BUDGET_EXCEEDED"),
+            (!semantic_reexecution_verified).then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
         );
     }
     if matches!(view, ResearchResultView::Summary) {

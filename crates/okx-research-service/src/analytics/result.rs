@@ -272,13 +272,29 @@ struct BatchResultMetadata<'a> {
 }
 
 #[derive(Serialize)]
-struct ResultPage<R: Serialize, M: Serialize> {
-    view: &'static str,
-    metadata: M,
-    rows: R,
-    total_rows: usize,
-    returned_rows: usize,
-    next_cursor: Option<String>,
+pub(super) struct ResultPage<R: Serialize, M: Serialize> {
+    pub(super) view: &'static str,
+    pub(super) metadata: M,
+    pub(super) rows: R,
+    pub(super) total_rows: usize,
+    pub(super) returned_rows: usize,
+    pub(super) next_cursor: Option<String>,
+}
+
+/// Derived readback reports distinguish bounded partial proof from a
+/// structural read that did not perform the requested semantic computation.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DerivedExportQuality {
+    Partial,
+    NotVerified,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(super) enum DerivedExportReason {
+    ReplayVersionUnsupported,
+    ReexecutionBudgetExceeded,
 }
 
 #[derive(Serialize)]

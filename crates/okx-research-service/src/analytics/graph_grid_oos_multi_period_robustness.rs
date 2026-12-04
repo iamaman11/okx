@@ -375,6 +375,64 @@ impl AnalyticsService {
 
 /// Signed result paging is solely an immutable view over the small verified
 /// report; no statistics are selected, refitted, or ranked on the holdouts.
+#[derive(serde::Serialize)]
+struct Metadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    result_hash: &'a str,
+    instrument: &'a str,
+    timeframe_ms: u64,
+    holdout_bar_count: usize,
+    selected_variant_id: &'a str,
+    selected_graph_hash: &'a str,
+    period_count: usize,
+    disjoint_dataset_ranges_verified: bool,
+    global_frozen_selection_verified: bool,
+    statistical_independence_verified: bool,
+    statistical_significance_verified: bool,
+    trading_authority: bool,
+    portfolio_compounding: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct SummaryPage<'a> {
+    view: &'static str,
+    metadata: Metadata<'a>,
+    baseline_summary: &'a okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodDistribution,
+    scenario_summaries: &'a [okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodCaseAggregate],
+    returned_rows: usize,
+    total_rows: usize,
+    next_cursor: (),
+}
+
+#[derive(serde::Serialize)]
+struct DerivedIntegrity {
+    quality: result::DerivedExportQuality,
+    root_checksum_verified: bool,
+    source_manifest_verified: bool,
+    descriptive_aggregation_recomputed: bool,
+    semantic_reexecution_verified: bool,
+    full_original_grid_semantic_reexecution_verified: bool,
+    global_frozen_selection_verified: bool,
+    statistical_independence_verified: bool,
+    statistical_significance_verified: bool,
+    reason_code: Option<result::DerivedExportReason>,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedExport<'a> {
+    schema: &'static str,
+    view: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    result_hash: &'a str,
+    period_count: usize,
+    integrity: DerivedIntegrity,
+    side_effects: &'static str,
+    trading_authority: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project(
     service: &AnalyticsService,
@@ -395,35 +453,37 @@ pub(super) fn project(
         job_id: entry.job_id.clone(),
         result_id: entry.result_artifact.clone(),
     }).collect::<Vec<_>>();
-    let metadata = json!({
-        "job_id":job_id,
-        "artifact":root_id,
-        "expires_at_ms":expires_at_ms,
-        "result_hash":report.result_hash,
-        "instrument":report.instrument,
-        "timeframe_ms":report.timeframe_ms,
-        "holdout_bar_count":report.holdout_bar_count,
-        "selected_variant_id":report.selected_variant_id,
-        "selected_graph_hash":report.selected_graph_hash,
-        "period_count":periods.len(),
-        "disjoint_dataset_ranges_verified":true,
-        "global_frozen_selection_verified":false,
-        "statistical_independence_verified":false,
-        "statistical_significance_verified":false,
-        "trading_authority":false,
-        "portfolio_compounding":"not_performed",
-    });
+    let metadata = Metadata {
+        job_id,
+        artifact: root_id,
+        expires_at_ms,
+        result_hash: report.result_hash.as_str(),
+        instrument: report.instrument.as_str(),
+        timeframe_ms: report.timeframe_ms,
+        holdout_bar_count: report.holdout_bar_count,
+        selected_variant_id: report.selected_variant_id.as_str(),
+        selected_graph_hash: report.selected_graph_hash.as_str(),
+        period_count: periods.len(),
+        disjoint_dataset_ranges_verified: true,
+        global_frozen_selection_verified: false,
+        statistical_independence_verified: false,
+        statistical_significance_verified: false,
+        trading_authority: false,
+        portfolio_compounding: "not_performed",
+    };
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        return Ok(json!({
-            "view":"summary","metadata":metadata,
-            "baseline_summary":report.baseline_summary,
-            "scenario_summaries":report.scenario_summaries,
-            "returned_rows":0,
-            "total_rows":periods.len(),"next_cursor":null,
-        }));
+        return serde_json::to_value(SummaryPage {
+            view: "summary",
+            metadata,
+            baseline_summary: &report.baseline_summary,
+            scenario_summaries: &report.scenario_summaries,
+            returned_rows: 0,
+            total_rows: periods.len(),
+            next_cursor: (),
+        }).map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
@@ -459,24 +519,28 @@ pub(super) fn project(
             }
             false
         };
-        return Ok(json!({
-            "schema":"okx.research.graph-grid-oos-multi-period-export/v1",
-            "view":"export","job_id":job_id,"result_id":root_id,
-            "result_hash":report.result_hash,"period_count":periods.len(),
-            "integrity":{
-                "quality":if recomputed {"partial"} else {"not_verified"},
-                "root_checksum_verified":true,
-                "source_manifest_verified":recomputed,
-                "descriptive_aggregation_recomputed":recomputed,
-                "semantic_reexecution_verified":false,
-                "full_original_grid_semantic_reexecution_verified":false,
-                "global_frozen_selection_verified":false,
-                "statistical_independence_verified":false,
-                "statistical_significance_verified":false,
-                "reason_code":if recomputed {Value::Null} else {json!("REPLAY_VERSION_UNSUPPORTED")},
+        return serde_json::to_value(DerivedExport {
+            schema: "okx.research.graph-grid-oos-multi-period-export/v1",
+            view: "export",
+            job_id,
+            result_id: root_id,
+            result_hash: report.result_hash.as_str(),
+            period_count: periods.len(),
+            integrity: DerivedIntegrity {
+                quality: if recomputed {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                root_checksum_verified: true,
+                source_manifest_verified: recomputed,
+                descriptive_aggregation_recomputed: recomputed,
+                semantic_reexecution_verified: false,
+                full_original_grid_semantic_reexecution_verified: false,
+                global_frozen_selection_verified: false,
+                statistical_independence_verified: false,
+                statistical_significance_verified: false,
+                reason_code: (!recomputed).then_some(result::DerivedExportReason::ReplayVersionUnsupported),
             },
-            "side_effects":"none","trading_authority":false,
-        }));
+            side_effects: "none",
+            trading_authority: false,
+        }).map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_OOS_MULTI_PERIOD_VIEW_UNAVAILABLE".into());
@@ -486,7 +550,7 @@ pub(super) fn project(
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
     let count = usize::from(limit).min(2).min(periods.len() - offset);
-    let rows = periods[offset..offset + count].to_vec();
+    let rows = &periods[offset..offset + count];
     let next_cursor = if offset + count < periods.len() {
         Some(
             cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
@@ -495,11 +559,14 @@ pub(super) fn project(
     } else {
         None
     };
-    let response = json!({
-        "view":"variants","metadata":metadata,
-        "rows":rows,"returned_rows":rows.len(),
-        "total_rows":periods.len(),"next_cursor":next_cursor,
-    });
+    let response = serde_json::to_value(result::ResultPage {
+        view: "variants",
+        metadata,
+        rows,
+        returned_rows: rows.len(),
+        total_rows: periods.len(),
+        next_cursor,
+    }).map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_OOS_MULTI_PERIOD_RESPONSE_LIMIT".into());
     }

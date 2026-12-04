@@ -369,6 +369,67 @@ impl AnalyticsService {
     }
 }
 
+#[derive(serde::Serialize)]
+struct Metadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    result_hash: &'a str,
+    anchor_variant_id: &'a str,
+    anchor_graph_hash: &'a str,
+    anchor_dataset_end_ms: u64,
+    target_period_count: usize,
+    period_count: usize,
+    fixed_anchor_choice_verified: bool,
+    source_set_preregistration_verified: bool,
+    statistical_significance_verified: bool,
+    trading_authority: bool,
+    portfolio_compounding: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct SummaryPage<'a> {
+    view: &'static str,
+    metadata: Metadata<'a>,
+    anchor: &'a GraphGridAnchorTransferSource,
+    target_summary: &'a okx_research::graph_grid_anchor_transfer::GraphGridAnchorTransferDistribution,
+    local_selection_agreement_count: usize,
+    local_selection_disagreement_count: usize,
+    local_selection_missing_count: usize,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: (),
+}
+
+#[derive(serde::Serialize)]
+struct DerivedIntegrity {
+    quality: result::DerivedExportQuality,
+    root_checksum_verified: bool,
+    source_manifest_verified: bool,
+    train_selection_structure_verified: bool,
+    fixed_anchor_choice_verified: bool,
+    descriptive_aggregation_recomputed: bool,
+    semantic_reexecution_verified: bool,
+    source_set_preregistration_verified: bool,
+    historical_publication_time_verified: bool,
+    statistical_independence_verified: bool,
+    statistical_significance_verified: bool,
+    reason_code: Option<result::DerivedExportReason>,
+}
+
+#[derive(serde::Serialize)]
+struct DerivedExport<'a> {
+    schema: &'static str,
+    view: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    result_hash: &'a str,
+    target_period_count: usize,
+    integrity: DerivedIntegrity,
+    side_effects: &'static str,
+    trading_authority: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project(
     service: &AnalyticsService,
@@ -385,30 +446,38 @@ pub(super) fn project(
     root.validate()?;
     let report = &root.report;
     let targets = &report.targets;
-    let metadata = json!({
-        "job_id":job_id,"artifact":root_id,"expires_at_ms":expires_at_ms,
-        "result_hash":report.result_hash,"anchor_variant_id":report.anchor.anchor_variant_id,
-        "anchor_graph_hash":report.anchor.anchor_graph_hash,
-        "anchor_dataset_end_ms":report.anchor.dataset_end_ms,
-        "target_period_count":targets.len(),"period_count":targets.len()+1,
-        "fixed_anchor_choice_verified":true,
-        "source_set_preregistration_verified":false,
-        "statistical_significance_verified":false,
-        "trading_authority":false,"portfolio_compounding":"not_performed",
-    });
+    let metadata = Metadata {
+        job_id,
+        artifact: root_id,
+        expires_at_ms,
+        result_hash: report.result_hash.as_str(),
+        anchor_variant_id: report.anchor.anchor_variant_id.as_str(),
+        anchor_graph_hash: report.anchor.anchor_graph_hash.as_str(),
+        anchor_dataset_end_ms: report.anchor.dataset_end_ms,
+        target_period_count: targets.len(),
+        period_count: targets.len()+1,
+        fixed_anchor_choice_verified: true,
+        source_set_preregistration_verified: false,
+        statistical_significance_verified: false,
+        trading_authority: false,
+        portfolio_compounding: "not_performed",
+    };
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
-        return Ok(json!({
-            "view":"summary","metadata":metadata,
-            "anchor":report.anchor,
-            "target_summary":report.target_summary,
-            "local_selection_agreement_count":report.local_selection_agreement_count,
-            "local_selection_disagreement_count":report.local_selection_disagreement_count,
-            "local_selection_missing_count":report.local_selection_missing_count,
-            "total_rows":targets.len(),"returned_rows":0,"next_cursor":null,
-        }));
+        return serde_json::to_value(SummaryPage {
+            view: "summary",
+            metadata,
+            anchor: &report.anchor,
+            target_summary: &report.target_summary,
+            local_selection_agreement_count: report.local_selection_agreement_count,
+            local_selection_disagreement_count: report.local_selection_disagreement_count,
+            local_selection_missing_count: report.local_selection_missing_count,
+            total_rows: targets.len(),
+            returned_rows: 0,
+            next_cursor: (),
+        }).map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
@@ -441,26 +510,30 @@ pub(super) fn project(
             }
             false
         };
-        return Ok(json!({
-            "schema":"okx.research.graph-grid-anchor-transfer-export/v1",
-            "view":"export","job_id":job_id,"result_id":root_id,
-            "result_hash":report.result_hash,"target_period_count":targets.len(),
-            "integrity":{
-                "quality":if recomputed {"partial"} else {"not_verified"},
-                "root_checksum_verified":true,
-                "source_manifest_verified":recomputed,
-                "train_selection_structure_verified":recomputed,
-                "fixed_anchor_choice_verified":recomputed,
-                "descriptive_aggregation_recomputed":recomputed,
-                "semantic_reexecution_verified":false,
-                "source_set_preregistration_verified":false,
-                "historical_publication_time_verified":false,
-                "statistical_independence_verified":false,
-                "statistical_significance_verified":false,
-                "reason_code":if recomputed {Value::Null} else {json!("REPLAY_VERSION_UNSUPPORTED")},
+        return serde_json::to_value(DerivedExport {
+            schema: "okx.research.graph-grid-anchor-transfer-export/v1",
+            view: "export",
+            job_id,
+            result_id: root_id,
+            result_hash: report.result_hash.as_str(),
+            target_period_count: targets.len(),
+            integrity: DerivedIntegrity {
+                quality: if recomputed {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                root_checksum_verified: true,
+                source_manifest_verified: recomputed,
+                train_selection_structure_verified: recomputed,
+                fixed_anchor_choice_verified: recomputed,
+                descriptive_aggregation_recomputed: recomputed,
+                semantic_reexecution_verified: false,
+                source_set_preregistration_verified: false,
+                historical_publication_time_verified: false,
+                statistical_independence_verified: false,
+                statistical_significance_verified: false,
+                reason_code: (!recomputed).then_some(result::DerivedExportReason::ReplayVersionUnsupported),
             },
-            "side_effects":"none","trading_authority":false,
-        }));
+            side_effects: "none",
+            trading_authority: false,
+        }).map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_VIEW_UNAVAILABLE".into());
@@ -470,7 +543,7 @@ pub(super) fn project(
         return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
     }
     let count = usize::from(limit).min(2).min(targets.len() - offset);
-    let rows = targets[offset..offset + count].to_vec();
+    let rows = &targets[offset..offset + count];
     let next_cursor = if offset + count < targets.len() {
         Some(
             cursor::Cursor::new(job_id, root_id, root_id, view, offset + count, None)
@@ -479,11 +552,14 @@ pub(super) fn project(
     } else {
         None
     };
-    let response = json!({
-        "view":"variants","metadata":metadata,
-        "rows":rows,"returned_rows":count,"total_rows":targets.len(),
-        "next_cursor":next_cursor,
-    });
+    let response = serde_json::to_value(result::ResultPage {
+        view: "variants",
+        metadata,
+        rows,
+        returned_rows: count,
+        total_rows: targets.len(),
+        next_cursor,
+    }).map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_RESPONSE_TOO_LARGE".into());
     }
