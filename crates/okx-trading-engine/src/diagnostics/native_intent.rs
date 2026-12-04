@@ -1,7 +1,7 @@
 //! One account-scoped durable SQL snapshot; no venue or recovery execution.
 use crate::accounts::AccountResources;
 mod projection;
-pub(super) use projection::NativeIntentReport;
+pub(crate) use projection::NativeIntentReport;
 use std::time::{Duration, Instant};
 
 // #512 S0 fixed read-only diagnostic budget; no financial operation is canceled.
@@ -20,7 +20,7 @@ where
         .map_err(|error| super::storage_failure_code(&error))
 }
 
-pub(super) async fn read(
+pub(crate) async fn read(
     account: &AccountResources,
     installation: &str,
     reference: &str,

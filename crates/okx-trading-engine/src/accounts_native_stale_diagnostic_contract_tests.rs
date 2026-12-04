@@ -124,8 +124,8 @@ async fn risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_an
         fixture.owner.installation_id(),
         &format!("intent:{}", held.intent_id),
     )
-    .await
-    .unwrap();
+    .await;
+    let explanation = serde_json::to_value(explanation).unwrap();
     assert_eq!(explanation["state"], "REJECTED");
     let failure = &explanation["entry_source_failure"];
     assert_eq!(failure["state"], "STORED_FIRST_FAILURE");

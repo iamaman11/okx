@@ -38,7 +38,7 @@ fn incident_evidence(incident: Option<&str>) -> IncidentEvidence {
 }
 
 #[derive(Serialize)]
-pub(in crate::diagnostics) struct NativeIntentReport {
+pub(crate) struct NativeIntentReport {
     schema: &'static str,
     family: &'static str,
     account: String,
