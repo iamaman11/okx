@@ -2201,8 +2201,7 @@ mod tests {
 
     #[test]
     fn execute_typed_exchange_rejection_preserves_null_and_bound_receipt() {
-        let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None)
-            .unwrap();
+        let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None).unwrap();
         assert!(no_central.is_partial());
         let no_central = no_central.into_wire().unwrap();
         assert_eq!(

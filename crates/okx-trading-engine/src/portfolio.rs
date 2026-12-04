@@ -316,7 +316,13 @@ fn summary_snapshot(
         .iter()
         .map(ReadinessRow::snapshot_source)
         .collect::<Vec<_>>();
-    hash(&("portfolio-summary/v2", query, rows, sources, central_budget_available))
+    hash(&(
+        "portfolio-summary/v2",
+        query,
+        rows,
+        sources,
+        central_budget_available,
+    ))
 }
 
 fn require_cursor_snapshot(cursor: Option<&Cursor>, snapshot: &str) -> Result<(), String> {
@@ -1163,8 +1169,14 @@ mod tests {
         let rows = vec![component("real", "13")];
         let readiness = vec![ready("okx:real:a")];
         let wire = to_wire_value(&rows[0]).unwrap();
-        assert_eq!(wire_size(&rows[0]).unwrap(), serde_json::to_vec(&wire).unwrap().len());
-        let sources = readiness.iter().map(ReadinessRow::snapshot_source).collect::<Vec<_>>();
+        assert_eq!(
+            wire_size(&rows[0]).unwrap(),
+            serde_json::to_vec(&wire).unwrap().len()
+        );
+        let sources = readiness
+            .iter()
+            .map(ReadinessRow::snapshot_source)
+            .collect::<Vec<_>>();
         let legacy = hash(&("request", to_wire_value(&rows).unwrap(), sources, true)).unwrap();
         let current = summary_snapshot("request", &rows, &readiness, true).unwrap();
         assert_ne!(legacy, current);

@@ -283,14 +283,16 @@ impl StatusOutcome {
                 report.status != "completed"
                     || (report.data.intent.state.terminal()
                         && !report.data.central_release.is_settled())
-                    || report.data.compensation.as_ref().is_some_and(|action| {
-                        match action {
+                    || report
+                        .data
+                        .compensation
+                        .as_ref()
+                        .is_some_and(|action| match action {
                             ProtectionBeforeFinance::Blocked { .. } => true,
                             ProtectionBeforeFinance::Attempted { action, .. } => {
                                 action.outcome.is_partial()
                             }
-                        }
-                    })
+                        })
             }
         }
     }
