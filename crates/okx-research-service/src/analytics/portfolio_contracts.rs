@@ -202,7 +202,8 @@ impl PortfolioRoot {
         };
         if !port_matches(&self.primary, primary)
             || !port_matches(&self.secondary, secondary)
-            || self.primary.economic_basis.quote_currency() != self.secondary.economic_basis.quote_currency()
+            || self.primary.economic_basis.quote_currency()
+                != self.secondary.economic_basis.quote_currency()
             || primary.timeframe_ms == 0
             || self.data_mode != "counterfactual"
             || self.historical_publication_verified
@@ -695,7 +696,9 @@ fn summary_valid(summary: &PortfolioReplaySummary) -> bool {
             &summary.final_secondary_base_exact,
             &summary.fees_exact,
             &summary.turnover_exact,
-        ].iter().all(|value| parse(value).is_some_and(|number| number >= Decimal::ZERO))
+        ]
+        .iter()
+        .all(|value| parse(value).is_some_and(|number| number >= Decimal::ZERO))
         && summary.return_fraction.is_finite()
         && (0.0..=1.0).contains(&summary.max_drawdown_fraction)
 }
@@ -719,18 +722,35 @@ fn fold_valid(
     taker: f64,
     slippage: f64,
 ) -> bool {
-    use okx_strategy_core::portfolio_validation::{PortfolioCandidateScore, selected_portfolio_index};
-    let expected_ids = std::iter::once("base").chain(candidates.iter().map(|candidate| candidate.id.as_str()));
-    if !fold.candidates.iter().zip(expected_ids).all(|(candidate, id)| {
-        candidate.id == id
-            && candidate.train_net_pnl_exact == candidate.train_summary.net_pnl_exact
-            && candidate.train_max_drawdown_fraction == candidate.train_summary.max_drawdown_fraction
-            && valid_hash(&candidate.train_hash)
-            && summary_valid(&candidate.train_summary)
-    }) || !stress_summaries_valid(&fold.stress)
-        || !fold.stress.iter().zip([(taker + 5.0, slippage), (taker, slippage + 5.0), (taker + 10.0, slippage + 10.0)]).all(|(scenario, (fee, slip))| {
-            scenario.taker_fee_bps == fee && scenario.slippage_bps == slip
+    use okx_strategy_core::portfolio_validation::{
+        PortfolioCandidateScore, selected_portfolio_index,
+    };
+    let expected_ids =
+        std::iter::once("base").chain(candidates.iter().map(|candidate| candidate.id.as_str()));
+    if !fold
+        .candidates
+        .iter()
+        .zip(expected_ids)
+        .all(|(candidate, id)| {
+            candidate.id == id
+                && candidate.train_net_pnl_exact == candidate.train_summary.net_pnl_exact
+                && candidate.train_max_drawdown_fraction
+                    == candidate.train_summary.max_drawdown_fraction
+                && valid_hash(&candidate.train_hash)
+                && summary_valid(&candidate.train_summary)
         })
+        || !stress_summaries_valid(&fold.stress)
+        || !fold
+            .stress
+            .iter()
+            .zip([
+                (taker + 5.0, slippage),
+                (taker, slippage + 5.0),
+                (taker + 10.0, slippage + 10.0),
+            ])
+            .all(|(scenario, (fee, slip))| {
+                scenario.taker_fee_bps == fee && scenario.slippage_bps == slip
+            })
         || !summary_valid(&fold.selected_oos_summary)
         || !summary_valid(&fold.buy_hold_oos_summary)
         || !valid_hash(&fold.selected_oos_hash)
@@ -738,11 +758,15 @@ fn fold_valid(
     {
         return false;
     }
-    let ranking = fold.candidates.iter().map(|candidate| PortfolioCandidateScore {
-        id: &candidate.id,
-        train_pnl_exact: &candidate.train_net_pnl_exact,
-        train_max_drawdown_fraction: candidate.train_max_drawdown_fraction,
-    }).collect::<Vec<_>>();
+    let ranking = fold
+        .candidates
+        .iter()
+        .map(|candidate| PortfolioCandidateScore {
+            id: &candidate.id,
+            train_pnl_exact: &candidate.train_net_pnl_exact,
+            train_max_drawdown_fraction: candidate.train_max_drawdown_fraction,
+        })
+        .collect::<Vec<_>>();
     selected_portfolio_index(&ranking).is_ok_and(|index| {
         let winner = &fold.candidates[index];
         winner.id == fold.selected_id
