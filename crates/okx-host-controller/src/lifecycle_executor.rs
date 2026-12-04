@@ -37,8 +37,8 @@ use crate::{
 };
 
 mod contracts;
-pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 use contracts::*;
+pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 
 const CANONICAL_ROOT: &str = okx_host_launcher::WORKSPACE_ROOT;
 const RUNTIME_ROOT: &str = okx_host_launcher::RUNTIME_ROOT;
