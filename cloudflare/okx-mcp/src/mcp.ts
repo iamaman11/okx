@@ -422,7 +422,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const projected:Record<string,Json>={
    request_id:untrustedOwnerFailure?requestId():
      publicRequestId(frame.request_id)??requestId(),
-   status,as_of_ms:completedInner?.as_of_ms??
+   status,as_of_ms:unknownReceipt?.as_of_ms??completedInner?.as_of_ms??
      (native?nativeGeneratedAt(frame.generated_at):numericField(frame,'as_of_ms'))??Date.now(),
    data:data as Json,quality,warnings:terminal?[]:
      [...warnings(frame),...(completedInner?.warnings??[])]

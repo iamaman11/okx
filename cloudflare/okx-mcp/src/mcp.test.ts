@@ -1,7 +1,7 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
 import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
-import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES} from './shared.js';
+import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES,isObject,type Json} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
 const nativeMetadata={generated_at:'2026-10-23T00:00:00.123456789Z',
  result_schema:'okx.product/v1',quality:'FRESH',warnings:[] as string[],failure:null};
@@ -711,27 +711,31 @@ if(stillUnknown.status!=='unknown'||stillUnknown.reason_code!=='EXCHANGE_POST_OU
 const unresolvedReceipt=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:'req_unresolved_receipt',status:'completed',quality:'DEGRADED',
  result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',
- scope:'intent',next_action:'trade.status',retryable:false,
+ scope:'intent',next_action:'trade.status',retryable:false,as_of_ms:1792713600123,
  unsent_resolution:{state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED'}}});
 if(unresolvedReceipt.status!=='unknown'||unresolvedReceipt.scope!=='intent'||
+ unresolvedReceipt.as_of_ms!==1792713600123||
  unresolvedReceipt.next_action!=='trade.status'||unresolvedReceipt.retryable!==false||
  !isExactNegativeReceipt(unresolvedReceipt.data))
  throw Error('native negative resolution receipt lost its recovery semantics');
-function isExactNegativeReceipt(value:any):boolean{
- return value?.unsent_resolution?.state==='NOT_PROVEN'&&
- value.unsent_resolution.reason_code==='UNSENT_RESOLUTION_NOT_PROVEN'&&
- value.unsent_resolution.send_permission==='NOT_GRANTED';
+function isExactNegativeReceipt(value:unknown):boolean{
+ if(!isObject(value)||!isObject(value.unsent_resolution))return false;
+ const resolution=value.unsent_resolution;
+ return resolution.state==='NOT_PROVEN'&&
+ resolution.reason_code==='UNSENT_RESOLUTION_NOT_PROVEN'&&
+ resolution.send_permission==='NOT_GRANTED';
 }
-for(const unsent_resolution of [
+const invalidResolutions:Json[]=[
  {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'GRANTED'},
  {state:'NOT_PROVEN',reason_code:'private secret_engine_token',send_permission:'NOT_GRANTED'},
  {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED',extra:'secret_engine_token'},
-]){
+];
+for(const unsent_resolution of invalidResolutions){
  const result=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
   request_id:'req_bad_resolution',status:'completed',quality:'DEGRADED',
   result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',unsent_resolution}});
  if(result.status!=='unknown'||result.retryable!==false||
-    (result.data as any)?.unsent_resolution!==undefined||JSON.stringify(result).includes('secret_engine_token'))
+    (isObject(result.data)&&result.data.unsent_resolution!==undefined)||JSON.stringify(result).includes('secret_engine_token'))
   throw Error('unproved resolution minted authority or leaked fields');
 }
 console.log('native_completed_business_envelope_once PASS');
