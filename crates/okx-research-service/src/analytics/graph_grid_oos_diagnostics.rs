@@ -8,8 +8,10 @@ use super::{
     contracts::{GraphGridManifest, GraphGridRow, GraphGridTrainReport},
     graph_grid_lineage::verify_graph_grid_variant_lineage,
 };
-use okx_research::{ResearchArtifactStore, graph_grid::describe_graph_grid_oos};
-use serde_json::Value;
+use okx_research::{
+    ResearchArtifactStore,
+    graph_grid::{GraphGridOosComparison, describe_graph_grid_oos},
+};
 
 fn mismatch() -> String {
     "GRAPH_GRID_OOS_DIAGNOSTICS_MISMATCH".into()
@@ -25,7 +27,7 @@ pub(super) fn describe_grid_row(
     index: usize,
     row: &GraphGridRow,
     verified_selection: &GraphGridTrainReport,
-) -> Result<Value, String> {
+) -> Result<GraphGridOosComparison, String> {
     let lineage = verify_graph_grid_variant_lineage(store, root, index).map_err(|_| mismatch())?;
     if row.variant_id != lineage.variant_id
         || row.graph_hash.as_str() != lineage.graph_hash
@@ -78,7 +80,6 @@ pub(super) fn describe_grid_row(
         return Err(mismatch());
     }
 
-    let comparison = describe_graph_grid_oos(&train, holdout, common_train_bars, holdout_bars)
-        .map_err(|_| mismatch())?;
-    serde_json::to_value(comparison).map_err(|_| mismatch())
+    describe_graph_grid_oos(&train, holdout, common_train_bars, holdout_bars)
+        .map_err(|_| mismatch())
 }

@@ -166,7 +166,8 @@ pub struct GraphGridCandidateResult {
 
 /// One score obtained by replaying the train prefix only. Candidates with no
 /// observed execution remain visible but cannot win on a synthetic Sharpe=0.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridTrainCandidate {
     pub variant_id: String,
     pub graph_hash: String,
@@ -215,7 +216,8 @@ pub struct GraphGridCostScenario {
 /// A descriptive *train-only* cost counterfactual. `scenario_top_ranked` is
 /// not a replacement for the frozen GraphGrid selection and never authorizes
 /// any trade. Each scored candidate is the ordinary native causal replay.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridCostStressScenarioResult {
     pub id: String,
     pub taker_fee_delta_bps: u16,
@@ -233,11 +235,12 @@ pub struct GraphGridCostStressScenarioResult {
 /// Compact, versioned evidence over an unchanged baseline train selection.
 /// The containing Research artifact must independently bind its own pinned
 /// dataset, original GraphGrid root and frozen selection artifact identities.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridCostStressResult {
-    pub schema: &'static str,
-    pub evidence_scope: &'static str,
-    pub replay_code_version: &'static str,
+    pub schema: String,
+    pub evidence_scope: String,
+    pub replay_code_version: String,
     pub common_train_start: usize,
     pub split_index: usize,
     pub train_dataset_hash: String,
@@ -775,9 +778,9 @@ pub fn run_graph_grid_cost_stress(
     ))
     .map_err(|_| "graph_grid.cost_stress:HASH_FAILED")?;
     Ok(GraphGridCostStressResult {
-        schema: "okx.research.graph-grid-cost-stress/v1",
-        evidence_scope: "native_common_train_replay",
-        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION,
+        schema: "okx.research.graph-grid-cost-stress/v1".into(),
+        evidence_scope: "native_common_train_replay".into(),
+        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION.into(),
         common_train_start: baseline.common_train_start,
         split_index: baseline.split_index,
         train_dataset_hash: baseline.train_dataset_hash,

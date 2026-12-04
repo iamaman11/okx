@@ -10,7 +10,6 @@ use okx_research::{
 };
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
-pub(super) const TRAIN_STRESS_SCHEMA: &str = "okx.research.graph-grid-cost-stress/v1";
 const MAX_PAGE: usize = 4;
 const MAX_RESPONSE_BYTES: usize = 10_240;
 
@@ -53,38 +52,23 @@ pub(super) fn verify_archived_oos_source(
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
     }
-    let stress: Value = result::read_verified_result(&service.artifacts, &source.result_id)?;
-    if stress["schema"] != TRAIN_STRESS_SCHEMA
-        || stress["kind"] != "graph_grid_cost_stress"
-        || stress["trading_authority"] != false
-        || stress["selection_uses_holdout"] != false
-        || stress["report"]["schema"] != TRAIN_STRESS_SCHEMA
-        || stress["report"]["replay_code_version"] != recorded_version
-        || stress["report"]["no_holdout_inputs_used"] != true
-        || stress["report"]["baseline_selection_hash"] != report["baseline_selection_hash"]
-        || stress["report"]["split_index"] != report["split_index"]
-        || stress["report"]["baseline_selected_variant_id"] != report["frozen_selected_variant_id"]
-        || stress["input_scenarios"] != root["input_scenarios"]
-        || stress["source_grid_artifact"] != root["source_grid_artifact"]
-        || stress["selection_artifact"] != root["selection_artifact"]
-        || stress["dataset_artifact"] != root["dataset_artifact"]
+    let stress: graph_grid_cost_stress::CostStressRoot =
+        result::read_verified_result(&service.artifacts, &source.result_id)?;
+    stress.validate()?;
+    if stress.report.replay_code_version != recorded_version
+        || Some(stress.report.baseline_selection_hash.as_str()) != report["baseline_selection_hash"].as_str()
+        || Some(stress.report.split_index as u64) != report["split_index"].as_u64()
+        || stress.report.baseline_selected_variant_id.as_deref() != report["frozen_selected_variant_id"].as_str()
+        || stress.input_scenarios != serde_json::from_value::<Vec<GraphGridCostScenario>>(root["input_scenarios"].clone()).map_err(|_| invalid())?
+        || Some(stress.source_grid_artifact.as_str()) != root["source_grid_artifact"].as_str()
+        || Some(stress.selection_artifact.as_str()) != root["selection_artifact"].as_str()
+        || Some(stress.dataset_artifact.as_str()) != root["dataset_artifact"].as_str()
     {
         return Err(invalid());
     }
-    graph_grid_cost_stress::project(
-        service,
-        &source.job_id,
-        &source.result_id,
-        job.expires_at_ms,
-        &stress,
-        None,
-        4,
-        ResearchResultView::Summary,
-        &[],
-    )?;
     let grid_ref = CompareResultRef {
-        job_id: required(&stress, "source_job_id")?.to_owned(),
-        result_id: required(&stress, "source_grid_artifact")?.to_owned(),
+        job_id: stress.source_job_id.clone(),
+        result_id: stress.source_grid_artifact.as_str().to_owned(),
     };
     let grid_job = service.jobs.get(&grid_ref.job_id)?;
     if grid_job.state != jobs::State::Completed
@@ -95,7 +79,7 @@ pub(super) fn verify_archived_oos_source(
     let grid = result::read_graph_grid_manifest(&service.artifacts, &grid_ref.result_id)?;
     result::require_grid_lineage(&service.artifacts, &grid_job, &grid)?;
     if Some(grid.selection_artifact.as_str()) != root["selection_artifact"].as_str()
-        || Some(grid.experiment_artifact.as_str()) != stress["grid_input_artifact"].as_str()
+        || grid.experiment_artifact != stress.grid_input_artifact
         || Some(grid.dataset_artifact.as_str()) != root["dataset_artifact"].as_str()
         || Some(grid.dataset_hash.as_str()) != report["baseline_holdout_dataset_hash"].as_str()
     {
@@ -108,8 +92,7 @@ pub(super) fn verify_archived_oos_source(
         .map(|selected| selected.variant_id.as_str())
         != report["frozen_selected_variant_id"].as_str()
         || Some(selection.common_train.split_index as u64) != report["split_index"].as_u64()
-        || Some(selection.common_train.train_dataset_hash.as_str())
-            != stress["report"]["train_dataset_hash"].as_str()
+        || selection.common_train.train_dataset_hash.as_str() != stress.report.train_dataset_hash
     {
         return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
     }
@@ -164,47 +147,25 @@ impl AnalyticsService {
         {
             return Err("GRAPH_GRID_OOS_COST_STRESS_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
-        let root: Value = result::read_verified_result(&self.artifacts, &reference.result_id)?;
-        if root["schema"] != TRAIN_STRESS_SCHEMA
-            || root["kind"] != "graph_grid_cost_stress"
-            || root["trading_authority"] != false
-            || root["selection_uses_holdout"] != false
-            || root["historical_publication_verified"] != false
-            || root["statistical_significance_verified"] != false
-            || root["report"]["schema"] != TRAIN_STRESS_SCHEMA
-            || root["report"]["no_holdout_inputs_used"] != true
-            || root["report"]["replay_code_version"] != replay::CAUSAL_REPLAY_VERSION
-        {
+        let root: graph_grid_cost_stress::CostStressRoot =
+            result::read_verified_result(&self.artifacts, &reference.result_id)?;
+        root.validate()?;
+        if root.report.replay_code_version != replay::CAUSAL_REPLAY_VERSION {
             return Err(invalid());
         }
-        let input_scenarios: Vec<GraphGridCostScenario> =
-            serde_json::from_value(root["input_scenarios"].clone()).map_err(|_| invalid())?;
-        // Reuse the existing bounded shape/candidate/ID validation for every
-        // train scenario; this read never invokes an expensive native replay.
-        graph_grid_cost_stress::project(
-            self,
-            &reference.job_id,
-            &reference.result_id,
-            job.expires_at_ms,
-            &root,
-            None,
-            4,
-            ResearchResultView::Summary,
-            &[],
-        )?;
+        let input_scenarios = root.input_scenarios;
         let grid_ref = CompareResultRef {
-            job_id: required(&root, "source_job_id")?.to_owned(),
-            result_id: required(&root, "source_grid_artifact")?.to_owned(),
+            job_id: root.source_job_id,
+            result_id: root.source_grid_artifact.as_str().to_owned(),
         };
         let grid = self.verified_grid_stress_source(&grid_ref, &input_scenarios)?;
         let frozen_sha = canonical_sha256(&grid.frozen).map_err(|_| invalid())?;
-        if root["selection_artifact"] != grid.selection_id
-            || root["grid_input_artifact"] != grid.grid_input_id
-            || root["dataset_artifact"] != grid.dataset_id
-            || root["report"]["baseline_selection_hash"] != frozen_sha
-            || root["report"]["baseline_selected_variant_id"]
-                != serde_json::json!(grid.frozen.selected_variant_id.as_deref())
-            || root["report"]["train_dataset_hash"] != grid.frozen.train_dataset_hash
+        if root.selection_artifact.as_str() != grid.selection_id
+            || root.grid_input_artifact.as_str() != grid.grid_input_id
+            || root.dataset_artifact.as_str() != grid.dataset_id
+            || root.report.baseline_selection_hash != frozen_sha
+            || root.report.baseline_selected_variant_id != grid.frozen.selected_variant_id
+            || root.report.train_dataset_hash != grid.frozen.train_dataset_hash
         {
             return Err("GRAPH_GRID_OOS_COST_STRESS_SOURCE_MISMATCH".into());
         }

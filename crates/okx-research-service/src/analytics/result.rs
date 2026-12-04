@@ -990,6 +990,7 @@ pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     GraphGrid(Box<GraphGridManifest>),
+    GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1015,6 +1016,7 @@ impl ResultBody {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
+            Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1059,6 +1061,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
             grid.validate()?;
             Ok(ResultBody::GraphGrid(Box::new(grid)))
+        }
+        ResultKind::GraphGridCostStress => {
+            let root: graph_grid_cost_stress::CostStressRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridCostStress(Box::new(root)))
         }
         ResultKind::JointSeries => {
             let root: JointSeriesManifest =
@@ -1292,7 +1300,74 @@ struct GraphGridProjectedRow {
     #[serde(flatten)]
     row: super::contracts::GraphGridRow,
     #[serde(skip_serializing_if = "Option::is_none")]
-    oos_comparison: Option<Value>,
+    oos_comparison: Option<okx_research::graph_grid::GraphGridOosComparison>,
+}
+
+#[derive(Serialize)]
+struct GraphGridMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: &'a super::contracts::GraphGridSummary,
+    dataset_hash: &'a ArtifactId,
+    experiment_artifact: &'a ArtifactId,
+    selection: &'a super::contracts::GraphGridSelection,
+    selection_artifact: &'a ArtifactId,
+    semantic_reexecution_verified: bool,
+    trading_authority: bool,
+}
+
+#[derive(Serialize)]
+struct GraphGridExportIntegrity {
+    quality: &'static str,
+    checksums_verified: bool,
+    row_references_verified: bool,
+    referenced_replay_roots_verified: bool,
+    variant_lineage_verified: bool,
+    train_selection_lineage_verified: bool,
+    source_manifest_verified: bool,
+    train_selection_semantic_reexecution_verified: bool,
+    train_selection_semantic_reexecution_reason_code: Option<&'static str>,
+    semantic_reexecution_verified: bool,
+    semantic_reexecution_variants_verified: usize,
+    reason_code: Option<&'static str>,
+    historical_publication_verified: bool,
+    page_refs_sha256: String,
+    variant_refs_sha256: String,
+}
+
+#[derive(Serialize)]
+struct GraphGridExport<'a> {
+    view: &'static str,
+    schema: &'static str,
+    job_id: &'a str,
+    result_id: &'a str,
+    expires_at_ms: Option<u64>,
+    dataset_hash: &'a ArtifactId,
+    dataset_artifact: &'a ArtifactId,
+    experiment_artifact: &'a ArtifactId,
+    selection_artifact: &'a ArtifactId,
+    total_rows: usize,
+    integrity: GraphGridExportIntegrity,
+    read_data_via: [&'static str; 2],
+    trading_authority: bool,
+    side_effects: &'static str,
+}
+
+#[derive(Serialize)]
+struct GraphGridPage<'a> {
+    view: &'static str,
+    metadata: &'a GraphGridMetadata<'a>,
+    rows: &'a [GraphGridProjectedRow],
+    returned_rows: usize,
+    total_rows: usize,
+    next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GraphGridPagePayload<'a> {
+    metadata: &'a GraphGridMetadata<'a>,
+    rows: &'a [GraphGridProjectedRow],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1324,10 +1399,10 @@ fn graph_grid_page(
         let (train_selection_semantic_reexecution_verified, train_selection_reason) =
             match train_selection_semantic_reexecution {
                 super::graph_grid_selection::TrainSelectionSemanticProof::Verified => {
-                    (true, Value::Null)
+                    (true, None)
                 }
                 super::graph_grid_selection::TrainSelectionSemanticProof::NotPerformed(reason) => {
-                    (false, json!(reason))
+                    (false, Some(reason))
                 }
             };
         let grid_proof = super::graph_grid_deep_proof::verify_grid_semantics(
@@ -1339,43 +1414,46 @@ fn graph_grid_page(
             match grid_proof {
                 super::graph_grid_deep_proof::GridSemanticProof::Verified {
                     variants_reexecuted,
-                } => (true, Value::Null, variants_reexecuted),
+                } => (true, None, variants_reexecuted),
                 super::graph_grid_deep_proof::GridSemanticProof::NotPerformed(reason) => {
-                    (false, json!(reason), 0)
+                    (false, Some(reason), 0)
                 }
             };
-        let exported = json!({
-            "view":"export","schema":"okx.research.graph-grid-export/v1",
-            "job_id":job_id,"result_id":root,"expires_at_ms":expires_at_ms,
-            "dataset_hash":manifest.dataset_hash,
-            "dataset_artifact":manifest.dataset_artifact,
-            "experiment_artifact":manifest.experiment_artifact,
-            "selection_artifact":manifest.selection_artifact,
-            "total_rows":total,
-            "integrity":{
-                "quality":"partial","checksums_verified":true,
-                "row_references_verified":true,
-                "referenced_replay_roots_verified":true,
-                "variant_lineage_verified":true,
-                "train_selection_lineage_verified":true,
-                "source_manifest_verified":true,
-                "train_selection_semantic_reexecution_verified":train_selection_semantic_reexecution_verified,
-                "train_selection_semantic_reexecution_reason_code":train_selection_reason,
-                // Full proof covers all leaf train/OOS ledgers when bounded;
-                // historical venue publication time remains unproven.
-                "semantic_reexecution_verified":grid_reexecution_verified,
-                "semantic_reexecution_variants_verified":grid_variants_reexecuted,
-                "reason_code":grid_reexecution_reason,
-                "historical_publication_verified":false,
-                "page_refs_sha256":okx_research::canonical_sha256(&manifest.row_pages)
-                    .map_err(|e|e.to_string())?,
-                "variant_refs_sha256":okx_research::canonical_sha256(&manifest.variant_artifacts)
-                    .map_err(|e|e.to_string())?
+        let exported = GraphGridExport {
+            view: "export",
+            schema: "okx.research.graph-grid-export/v1",
+            job_id,
+            result_id: root,
+            expires_at_ms,
+            dataset_hash: &manifest.dataset_hash,
+            dataset_artifact: &manifest.dataset_artifact,
+            experiment_artifact: &manifest.experiment_artifact,
+            selection_artifact: &manifest.selection_artifact,
+            total_rows: total,
+            integrity: GraphGridExportIntegrity {
+                quality: "partial",
+                checksums_verified: true,
+                row_references_verified: true,
+                referenced_replay_roots_verified: true,
+                variant_lineage_verified: true,
+                train_selection_lineage_verified: true,
+                source_manifest_verified: true,
+                train_selection_semantic_reexecution_verified,
+                train_selection_semantic_reexecution_reason_code: train_selection_reason,
+                semantic_reexecution_verified: grid_reexecution_verified,
+                semantic_reexecution_variants_verified: grid_variants_reexecuted,
+                reason_code: grid_reexecution_reason,
+                historical_publication_verified: false,
+                page_refs_sha256: okx_research::canonical_sha256(&manifest.row_pages)
+                    .map_err(|e| e.to_string())?,
+                variant_refs_sha256: okx_research::canonical_sha256(&manifest.variant_artifacts)
+                    .map_err(|e| e.to_string())?,
             },
-            "read_data_via":["summary","variants"],
-            "trading_authority":false,"side_effects":"none"
-        });
-        return Ok(exported);
+            read_data_via: ["summary", "variants"],
+            trading_authority: false,
+            side_effects: "none",
+        };
+        return serialize_result_page(exported);
     }
     if !matches!(
         view,
@@ -1425,28 +1503,30 @@ fn graph_grid_page(
             oos_comparison: comparison,
         });
     }
-    let metadata = json!({
-        "job_id":job_id,"artifact":root,"expires_at_ms":expires_at_ms,
-        "summary":manifest.summary,"dataset_hash":manifest.dataset_hash,
-        "experiment_artifact":manifest.experiment_artifact,
-        "selection":manifest.summary.selection,
-        "selection_artifact":manifest.selection_artifact,
-        "semantic_reexecution_verified":false,"trading_authority":false
-    });
-    while rows.len() > 1
-        && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
-            .map_err(|e| e.to_string())?
-            .len()
-            > 7_500
-    {
+    let metadata = GraphGridMetadata {
+        job_id,
+        artifact: root,
+        expires_at_ms,
+        summary: &manifest.summary,
+        dataset_hash: &manifest.dataset_hash,
+        experiment_artifact: &manifest.experiment_artifact,
+        selection: &manifest.summary.selection,
+        selection_artifact: &manifest.selection_artifact,
+        semantic_reexecution_verified: false,
+        trading_authority: false,
+    };
+    let size = |rows: &[GraphGridProjectedRow]| -> Result<usize, String> {
+        serde_json::to_vec(&GraphGridPagePayload {
+            metadata: &metadata,
+            rows,
+        })
+        .map(|bytes| bytes.len())
+        .map_err(|e| e.to_string())
+    };
+    while rows.len() > 1 && size(&rows)? > 7_500 {
         rows.pop();
     }
-    if rows.len() == 1
-        && serde_json::to_vec(&json!({"metadata":metadata,"rows":rows}))
-            .map_err(|e| e.to_string())?
-            .len()
-            > 7_500
-    {
+    if rows.len() == 1 && size(&rows)? > 7_500 {
         return Err("RESULT_ROW_TOO_LARGE".into());
     }
     let next_cursor = if offset + rows.len() < total {
@@ -1457,11 +1537,19 @@ fn graph_grid_page(
     } else {
         None
     };
-    let response = json!({
-        "view":if matches!(view,ResearchResultView::Summary){"summary"}else{"variants"},
-        "metadata":metadata,"rows":rows,"returned_rows":rows.len(),
-        "total_rows":total,"next_cursor":next_cursor
-    });
+    let response = GraphGridPage {
+        view: if matches!(view, ResearchResultView::Summary) {
+            "summary"
+        } else {
+            "variants"
+        },
+        metadata: &metadata,
+        rows: &rows,
+        returned_rows: rows.len(),
+        total_rows: total,
+        next_cursor,
+    };
+    let response = serialize_result_page(response)?;
     if serde_json::to_vec(&response)
         .map_err(|e| e.to_string())?
         .len()
@@ -2378,6 +2466,31 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
+            ResultBody::GraphGridCostStress(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
             ResultBody::JointSeries(root) => {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
@@ -2590,8 +2703,7 @@ impl AnalyticsService {
         }
         if matches!(
             kind,
-            ResultKind::GraphGridCostStress
-                | ResultKind::GraphGridOosCostStress
+            ResultKind::GraphGridOosCostStress
                 | ResultKind::GraphGridOosTemporalAttribution
                 | ResultKind::GraphGridOosMultiPeriodRobustness
                 | ResultKind::GraphGridAnchorTransfer
@@ -2609,19 +2721,6 @@ impl AnalyticsService {
         match kind {
             ResultKind::PinnedDataset => {
                 return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-            }
-            ResultKind::GraphGridCostStress => {
-                return graph_grid_cost_stress::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
             }
             ResultKind::GraphGridOosCostStress => {
                 return graph_grid_oos_cost_stress::project(
