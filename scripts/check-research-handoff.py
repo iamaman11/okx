@@ -1,4 +1,4 @@
-"""Check CONTROL and Engine readbacks for a Research-only update or rollback."""
+"""Check CONTROL and Engine readbacks for a Research-only forward update."""
 import argparse
 import json
 import re
@@ -59,9 +59,8 @@ def observation(control, result):
 def verify(before_control, before_research, change, after_control, after_research):
     before_engine, before_worker, before_observed_ms = observation(before_control, before_research)
     after_engine, after_worker, after_observed_ms = observation(after_control, after_research)
-    receipt = control_receipt(change, ("deploy_research", "rollback_research"))
-    operation = change["operation"]
-    kind = operation["type"]
+    receipt = control_receipt(change, ("deploy_research",))
+    kind = change["operation"]["type"]
     timeline = [datetime.fromisoformat(result["observed_at"]) for result in
                 (before_control, change, after_control)]
     require(all(time.tzinfo is not None for time in timeline)
@@ -78,13 +77,7 @@ def verify(before_control, before_research, change, after_control, after_researc
             and after_worker["handshake_verified_at_ms"] > before_worker["handshake_verified_at_ms"]
             and after_worker["handshake_verified_at_ms"] > before_observed_ms,
             "the selected Research image did not complete a new handshake")
-    if kind == "rollback_research":
-        require(receipt["rolled_back"] is True
-                and operation["expected_current_worker_sha256"] == before_worker["active"]
-                and operation["expected_rollback_worker_sha256"] == after_worker["active"],
-                "rollback did not restore the named previous image")
-    else:
-        require(receipt["installed"] is True, "CONTROL did not stage the selected Research image")
+    require(receipt["installed"] is True, "CONTROL did not stage the selected Research image")
 
     return {
         "schema": "okx.research.handoff-check/v1",

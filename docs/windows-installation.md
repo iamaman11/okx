@@ -33,8 +33,7 @@ PR `CI` Actions artifact named `okx-research-component-<PR_HEAD_SHA>`, with
 exactly these three root files:
 
 - `Cargo.lock`
-- `manifest.json` (`okx.windows.research-component/v3` for new artifacts;
-  previously accepted `v1` archives retain their exact legacy verification policy)
+- `manifest.json` (only `okx.windows.research-component/v3`)
 - `okx-research-service.exe`
 
 The strict v3 manifest binds repository ID `1388071566`, exact tested head/tree,
@@ -75,68 +74,30 @@ may be absent. Do not bypass the Scheduler checks, install an unverified EXE,
 create a new Engine/account SQL installation, or claim physical S2 acceptance
 until a disposable Windows bootstrap and a real installed handoff have passed.
 
-Preserve prior Research scope, job IDs, catalog/artifacts and stopped-worker
-rollback provenance. Verify CONTROL's installed and active Research hashes,
+Preserve prior Research scope, job IDs, catalog and artifacts. Verify CONTROL's installed and active Research hashes,
 process generation, Windows Job/CPU/RAM limits, authenticated WSS readback,
 existing-job status/result, stopped/restarted behavior and a genuine
-Research-only update/rollback **on the exact accepted installed candidate**.
+Research-only forward update **on the exact accepted installed candidate**. A failed
+activation must remain stopped with a diagnostic; do not restore or launch an old image.
 The artifact and CI controls above establish CODE paths only; physical Windows
 and user-facing Edge acceptance remain **NOT_PROVEN**.
 
-### Legacy Research manifest inventory gate
+### Current Research manifest contract
 
-Keep the `okx.windows.research-component/v1` and `/v2` validators until a
-read-only inventory proves they are no longer needed by **any installed**
-CONTROL version or retained Research rollback. The current
-`installed-research.json` and `rollback-research.json` pointers use their own
-`okx.host-control.installed-research/v1` schema: they record the accepted
-`run_id`, `artifact_id`, source head/tree and worker SHA-256, **not** the
-original three-file archive manifest version. Their `protocol_version` and
-`storage_version` are not archive schema versions.
-
-For each active/rollback pointer and retained `research/versions/<worker_sha256>`
-image, independently account for the immutable image hash and its accepted
-origin; inspect the matching original artifact's `manifest.json` schema and
-Ready-evidence policy where that origin is available. Include CONTROL's
-installed/rollback compatibility in the inventory. Missing origin artifacts,
-unclassified retained images or uncertain CONTROL compatibility are **NO-GO**
-for removing legacy readers. Inventory alone authorizes no deletion,
-installation, process restart or Edge deployment.
-
-Full Native installation/update must retain all of these checks (Research-only
-component validation follows the distinct three-file rules above):
-
-1. Canonical repository/owner identity; successful, completed PR `CI` run.
-2. Unexpired artifact named `okx-windows-bundle-<exact-tested-head>` in that run.
-3. Manifest repository, source SHA and requested tree match that run.
-4. Authenticated GitHub commit-tree readback for both tested HEAD and current
-   `main` equals the manifest tree. A Draft PR PASS alone is not production
-   promotion. No local checkout/fetch is involved in this check.
-5. Hash each component before installation. Launcher-root bootstrap also
-   requires the executing trusted controller to match the accepted bundle.
-6. Preserve the existing activation/terminal-ACK/readiness/rollback protocol;
-   use one fixed Scheduler entrypoint `C:\okx\control\okx-host-control.exe`.
-7. Read installed provenance and actual executable hashes back; controller and
-   Agent must belong to the accepted release set. Recover from failures before
-   reporting the update successful.
-
-Controller handoff is **not** a hot swap of running Engine/Research processes:
-the existing CONTROL owns both children with kill-on-close Windows Jobs.
-The guarded `HandoffControllerUpdate` and `HandoffToAutostart` operations must
-return `CONTROLLER_HANDOFF_NOT_QUIESCENT` while either child, its desired-running
-state, or its Job ownership remains present. A full verified bundle may be
-staged separately, but activation is allowed only after both owners are
-independently stopped and verified; stopping either owner is **not** implicit
-in the handoff. Older installed CONTROL versions have no such guard, so never
-submit a live handoff on them based solely on the new source or CI results.
-
-`.github/workflows/promote-production-recovery.yml` publishes a versioned GitHub
-release from an already tested artifact after main promotion with equal trees.
-It does not rebuild or overwrite an existing release tag. Initial bootstrap must
-download the explicitly accepted GitHub package and verify its manifest/hashes
-before invoking the trusted controller; the bare `install` command is a copy
-operation, not an artifact verifier. Do not install arbitrary local build output,
-pick an old `latest` release automatically, or run copied legacy binaries.
+Owner decision 2026-12-05: do not support backward compatibility. Accept only
+the v3 Research component manifest and v3 Ready policy, with all nine current
+Research-only CI gates. Old archives remain historical provenance, never
+accepted for deployment. The active Research component installed after #789
+was produced by the current v3 pipeline; its image, source tree and live MCP
+readback were confirmed. The installed-pointer schema and storage/protocol
+versions are separate contracts, not old archive readers. Historical images are not needed for compatibility. CONTROL inventories and
+prunes obsolete Research image directories at startup and after a successful
+forward deployment, under the existing pointer lock. It verifies the current
+image and each bounded, SHA-named obsolete directory before deletion. The
+old worker filename is recognized only for deletion, never for execution.
+The obsolete rollback pointer is removed; unknown contents or unsafe links
+block cleanup with a diagnostic. Preserve the active image, Research catalog
+and all Engine files. Do not remove active images or catalog data by hand.
 
 ## Migration from the legacy three-root installation
 

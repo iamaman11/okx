@@ -114,12 +114,6 @@ pub enum HostControlError {
     #[error("independent Research process generation overflow")]
     ResearchGenerationExhausted,
 
-    #[error("Research image activation failed and the previous image was restored")]
-    ResearchActivationRolledBack,
-
-    #[error("Research image transition could not prove restoration of the previous image")]
-    ResearchRollbackUnconfirmed,
-
     #[error("Research image pointer global Windows lock is unavailable or abandoned")]
     ResearchPointerLockUnavailable,
 
@@ -232,8 +226,6 @@ impl HostControlError {
             Self::ResearchStateCorrupt => "RESEARCH_STATE_CORRUPT",
             Self::ResearchIdentityMismatch => "RESEARCH_IDENTITY_MISMATCH",
             Self::ResearchGenerationExhausted => "RESEARCH_GENERATION_EXHAUSTED",
-            Self::ResearchActivationRolledBack => "RESEARCH_ACTIVATION_ROLLED_BACK",
-            Self::ResearchRollbackUnconfirmed => "RESEARCH_ROLLBACK_UNCONFIRMED",
             Self::ResearchPointerLockUnavailable => "RESEARCH_POINTER_LOCK_UNAVAILABLE",
             Self::IndependentEngineRequired => "INDEPENDENT_ENGINE_REQUIRED",
             Self::ResearchCatalogScopeRequired => "RESEARCH_CATALOG_SCOPE_REQUIRED",

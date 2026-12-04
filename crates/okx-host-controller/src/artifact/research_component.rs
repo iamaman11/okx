@@ -30,134 +30,45 @@ struct BundleManifestV2 {
     components: BTreeMap<String, ComponentManifest>,
 }
 
-/// Independent Research release. No Engine, SQL or Launcher payload may be
-/// present in this archive or referenced by its manifest.
+/// The sole current independent Research release contract.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV1 {
-    schema: String,
+struct ResearchComponentManifest {
+    #[serde(rename = "schema")]
+    _schema: ResearchComponentSchema,
     repository_id: u64,
     source_head_sha: String,
     source_tree: String,
     rust_version: String,
     cargo_lock_sha256: String,
+    #[serde(rename = "ci_status_policy")]
+    _ci_status_policy: ResearchReadyPolicy,
     worker: ResearchComponentWorkerV1,
 }
 
-/// A future producer may explicitly opt into a new Ready-evidence policy.
-/// The archive layout stays independent of Engine and remains exactly three
-/// files. A v1 archive cannot acquire v2 semantics through an extra field.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV2 {
-    schema: String,
-    repository_id: u64,
-    source_head_sha: String,
-    source_tree: String,
-    rust_version: String,
-    cargo_lock_sha256: String,
-    ci_status_policy: NamedResearchReadyPolicyV2,
-    worker: ResearchComponentWorkerV1,
+enum ResearchComponentSchema {
+    #[serde(rename = "okx.windows.research-component/v3")]
+    V3,
 }
 
-/// The renamed owner-scoped CI uses a distinct immutable status policy. A
-/// running v1/v2 CONTROL keeps its original seven-job evidence contract.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV3 {
-    schema: String,
-    repository_id: u64,
-    source_head_sha: String,
-    source_tree: String,
-    rust_version: String,
-    cargo_lock_sha256: String,
-    ci_status_policy: NamedResearchReadyPolicyV3,
-    worker: ResearchComponentWorkerV1,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-enum NamedResearchReadyPolicyV2 {
-    #[serde(rename = "okx.github.actions.research-ready/v2")]
-    ReadyV2,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-enum NamedResearchReadyPolicyV3 {
+enum ResearchReadyPolicy {
     #[serde(rename = "okx.github.actions.research-ready/v3")]
-    ReadyV3,
+    V3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadyEvidencePolicy {
-    /// Existing installed CONTROL and the current producer retain this roster.
-    LegacyV1,
-    /// Only the explicit v2 manifest and typed policy string can select this.
-    NamedV2,
-    /// Only a typed v3 manifest may select the new owner-scoped status roster.
-    NamedV3,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResearchReadyGate {
-    Classify,
-    SelectChecks,
-    Architecture,
-    DependencyAudit,
-    CloudflareContracts,
-    CloudflareMcp,
-    ResearchWindows,
-    ResearchWindowsV3,
-    LinuxCore,
-    WindowsNative,
-    Ci,
-}
-
-impl ResearchReadyGate {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Classify => "classify",
-            Self::SelectChecks => "select-checks",
-            Self::Architecture => "architecture-contracts",
-            Self::DependencyAudit => "dependency-audit",
-            Self::CloudflareContracts => "cloudflare-mcp-contracts",
-            Self::CloudflareMcp => "cloudflare-mcp",
-            Self::ResearchWindows => "research-service-tests-windows",
-            Self::ResearchWindowsV3 => "research-windows",
-            Self::LinuxCore => "linux-core",
-            Self::WindowsNative => "windows-native",
-            Self::Ci => "ci",
-        }
-    }
-}
-
-const LEGACY_RESEARCH_READY_GATES: [ResearchReadyGate; 7] = [
-    ResearchReadyGate::Classify,
-    ResearchReadyGate::Architecture,
-    ResearchReadyGate::DependencyAudit,
-    ResearchReadyGate::CloudflareContracts,
-    ResearchReadyGate::ResearchWindows,
-    ResearchReadyGate::LinuxCore,
-    ResearchReadyGate::WindowsNative,
+const RESEARCH_READY_GATES: [&str; 9] = [
+    "select-checks",
+    "architecture-contracts",
+    "dependency-audit",
+    "cloudflare-mcp",
+    "research-windows",
+    "research-ipc-windows",
+    "research-clippy-windows",
+    "research-component-windows",
+    "ci",
 ];
-
-const OWNER_SCOPED_RESEARCH_READY_GATES: [ResearchReadyGate; 6] = [
-    ResearchReadyGate::SelectChecks,
-    ResearchReadyGate::Architecture,
-    ResearchReadyGate::DependencyAudit,
-    ResearchReadyGate::CloudflareMcp,
-    ResearchReadyGate::ResearchWindowsV3,
-    ResearchReadyGate::Ci,
-];
-
-impl ReadyEvidencePolicy {
-    const fn gates(self) -> &'static [ResearchReadyGate] {
-        // Never silently grant a v1/v2 artifact the new v3 status semantics.
-        match self {
-            Self::LegacyV1 | Self::NamedV2 => &LEGACY_RESEARCH_READY_GATES,
-            Self::NamedV3 => &OWNER_SCOPED_RESEARCH_READY_GATES,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -186,7 +97,6 @@ struct InstalledResearch {
 struct StagedResearchTransition {
     target: InstalledResearch,
     current: Option<InstalledResearch>,
-    rollback: Option<InstalledResearch>,
 }
 
 impl StagedResearchTransition {
@@ -215,14 +125,10 @@ const MAX_COMPONENT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_RESEARCH_POINTER_BYTES: u64 = 64 * 1024;
 const MAX_RESEARCH_LOCK_BYTES: u64 = 4 * 1024 * 1024;
 const CURRENT_RESEARCH_POINTER: &str = "installed-research.json";
-const ROLLBACK_RESEARCH_POINTER: &str = "rollback-research.json";
-const RESEARCH_COMPONENT_SCHEMA_V1: &str = "okx.windows.research-component/v1";
-const RESEARCH_COMPONENT_SCHEMA_V2: &str = "okx.windows.research-component/v2";
-const RESEARCH_COMPONENT_SCHEMA_V3: &str = "okx.windows.research-component/v3";
 
 /// The parent CONTROL singleton is scoped to the interactive Windows session.
 /// Independent sessions therefore need an installation-scoped kernel guard
-/// over the entire pointer transition (including failed-activation rollback).
+/// over the entire forward-only pointer transition.
 /// The name contains a path fingerprint, never the installation path itself.
 #[cfg(windows)]
 struct ResearchPointerGuard {
@@ -290,7 +196,7 @@ struct ResearchPointerGuard;
 impl ResearchPointerGuard {
     fn acquire(_root: &Path) -> HostControlResult<Self> {
         // Production Research supervision is Windows-only; this fallback only
-        // allows cross-platform unit tests to exercise pointer compensation.
+        // allows cross-platform unit tests to exercise pointer transitions.
         Ok(Self)
     }
 }
@@ -322,64 +228,6 @@ fn validate_component_bytes(c: &ComponentManifest, bytes: &[u8]) -> HostControlR
     Ok(())
 }
 
-fn decode_research_manifest(
-    bytes: &[u8],
-) -> HostControlResult<(ReadyEvidencePolicy, ResearchComponentManifestV1)> {
-    // Inspect the schema only to select a *strict* typed deserializer below.
-    // Never validate a serde_json::Value and then trust its fields: duplicate
-    // keys must still be rejected by the original typed deserialization.
-    let probe: Value = serde_json::from_slice(bytes)?;
-    match probe.get("schema").and_then(Value::as_str) {
-        Some(RESEARCH_COMPONENT_SCHEMA_V1) => Ok((
-            ReadyEvidencePolicy::LegacyV1,
-            serde_json::from_slice(bytes)?,
-        )),
-        Some(RESEARCH_COMPONENT_SCHEMA_V2) => {
-            let v2: ResearchComponentManifestV2 = serde_json::from_slice(bytes)?;
-            if v2.ci_status_policy != NamedResearchReadyPolicyV2::ReadyV2 {
-                return Err(HostControlError::ArtifactVerification(
-                    "unknown research Ready-evidence policy",
-                ));
-            }
-            Ok((
-                ReadyEvidencePolicy::NamedV2,
-                ResearchComponentManifestV1 {
-                    schema: v2.schema,
-                    repository_id: v2.repository_id,
-                    source_head_sha: v2.source_head_sha,
-                    source_tree: v2.source_tree,
-                    rust_version: v2.rust_version,
-                    cargo_lock_sha256: v2.cargo_lock_sha256,
-                    worker: v2.worker,
-                },
-            ))
-        }
-        Some(RESEARCH_COMPONENT_SCHEMA_V3) => {
-            let v3: ResearchComponentManifestV3 = serde_json::from_slice(bytes)?;
-            if v3.ci_status_policy != NamedResearchReadyPolicyV3::ReadyV3 {
-                return Err(HostControlError::ArtifactVerification(
-                    "unknown research Ready-evidence policy",
-                ));
-            }
-            Ok((
-                ReadyEvidencePolicy::NamedV3,
-                ResearchComponentManifestV1 {
-                    schema: v3.schema,
-                    repository_id: v3.repository_id,
-                    source_head_sha: v3.source_head_sha,
-                    source_tree: v3.source_tree,
-                    rust_version: v3.rust_version,
-                    cargo_lock_sha256: v3.cargo_lock_sha256,
-                    worker: v3.worker,
-                },
-            ))
-        }
-        _ => Err(HostControlError::ArtifactVerification(
-            "unknown research release schema or Ready-evidence version",
-        )),
-    }
-}
-
 /// An upload-artifact archive has exactly these three root files. In particular,
 /// it is not a bundle and cannot borrow an Engine, CONTROL, or Launcher image.
 fn parse_research_component_archive(
@@ -388,7 +236,7 @@ fn parse_research_component_archive(
     expected_tree: &str,
     run_id: u64,
     artifact_id: u64,
-) -> HostControlResult<(InstalledResearch, Vec<u8>, ReadyEvidencePolicy)> {
+) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
     if !valid_hex(expected_head, 40)
         || !valid_hex(expected_tree, 40)
         || run_id == 0
@@ -430,17 +278,12 @@ fn parse_research_component_archive(
         ));
     }
 
-    let (policy, manifest) = decode_research_manifest(&read_entry(
+    let manifest: ResearchComponentManifest = serde_json::from_slice(&read_entry(
         &mut archive,
         "manifest.json",
         MAX_MANIFEST_BYTES,
     )?)?;
-    if !matches!(
-        (policy, manifest.schema.as_str()),
-        (ReadyEvidencePolicy::LegacyV1, RESEARCH_COMPONENT_SCHEMA_V1)
-            | (ReadyEvidencePolicy::NamedV2, RESEARCH_COMPONENT_SCHEMA_V2)
-            | (ReadyEvidencePolicy::NamedV3, RESEARCH_COMPONENT_SCHEMA_V3)
-    ) || manifest.repository_id != REPOSITORY_ID
+    if manifest.repository_id != REPOSITORY_ID
         || manifest.source_head_sha != expected_head
         || manifest.source_tree != expected_tree
         || manifest.rust_version.trim().is_empty()
@@ -484,7 +327,7 @@ fn parse_research_component_archive(
         storage_version: manifest.worker.storage_version,
     };
     validate_research_record(&record)?;
-    Ok((record, worker, policy))
+    Ok((record, worker))
 }
 
 /// This is a CONTROL trust anchor only: it examines its own active record and
@@ -571,8 +414,7 @@ fn is_canonical_ci_workflow_path(path: &str) -> bool {
 /// A green workflow by itself can be a Draft run whose required Ready checks
 /// never executed. Bind the accepted component to *this attempt's* completed
 /// required jobs, not another attempt or a similarly named Draft artifact.
-fn validate_research_ready_jobs_for_policy(
-    policy: ReadyEvidencePolicy,
+fn validate_research_ready_jobs(
     run: &WorkflowRun,
     artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
@@ -614,8 +456,7 @@ fn validate_research_ready_jobs_for_policy(
             ));
         }
     }
-    for gate in policy.gates() {
-        let name = gate.name();
+    for name in RESEARCH_READY_GATES {
         if !jobs.iter().any(|job| {
             job.name == name
                 && job.status == "completed"
@@ -655,10 +496,9 @@ fn verify_research_zip_digest(artifact: &WorkflowArtifact, bytes: &[u8]) -> Host
     Ok(())
 }
 
-/// Single pre-activation verification path for every Research manifest version.
-/// The manifest policy is untrusted until its archive digest, exact three-file
-/// shape, typed schema, source identity and payload hashes have been checked.
-/// Only then may it select the required Ready jobs of this first run attempt.
+/// Single pre-activation verification path for the current Research manifest.
+/// Require the archive digest, exact three-file shape, typed schema, source
+/// identity, payload hashes and all Ready jobs of this first run attempt.
 /// This function is pure: no active CONTROL identity or installation pointer
 /// is consulted or modified until the caller receives its verified result.
 fn verify_research_ready_archive(
@@ -669,14 +509,14 @@ fn verify_research_ready_archive(
     expected_source_tree: &str,
 ) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
     verify_research_zip_digest(artifact, zip_bytes)?;
-    let (record, worker, policy) = parse_research_component_archive(
+    let (record, worker) = parse_research_component_archive(
         zip_bytes,
         &run.head_sha,
         expected_source_tree,
         run.id,
         artifact.id,
     )?;
-    validate_research_ready_jobs_for_policy(policy, run, artifact, jobs)?;
+    validate_research_ready_jobs(run, artifact, jobs)?;
     Ok((record, worker))
 }
 
@@ -696,24 +536,8 @@ pub struct DeployResearchReceipt {
     engine_installation: &'static str,
     activation: &'static str,
     research_process: okx_host_protocol::ResearchRuntimeStatus,
+    image_cleanup: ResearchImageCleanup,
     timing_ms: ResearchDeployTiming,
-}
-
-#[derive(Debug, Serialize)]
-struct ResearchRollbackTiming {
-    verify_current_and_rollback: u128,
-    publish_pointer_and_supervise: u128,
-    control_total: u128,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ResearchRollbackReceipt {
-    rolled_back: bool,
-    provenance: InstalledResearch,
-    agent_lifecycle_changed: bool,
-    activation: &'static str,
-    research_process: okx_host_protocol::ResearchRuntimeStatus,
-    timing_ms: ResearchRollbackTiming,
 }
 
 pub async fn deploy_research(
@@ -738,8 +562,8 @@ pub async fn deploy_research(
         ));
     }
     // DeployResearch accepts only the independent three-file Research archive.
-    // Native bundles cannot enter Research-only deploy, and v1/v2/v3 archives
-    // select their exact Ready policy only after strict archive verification.
+    // Native bundles cannot enter Research-only deploy. Only the current
+    // typed archive and complete Ready roster are accepted.
     if artifact.name != format!("okx-research-component-{}", run.head_sha) {
         return Err(HostControlError::ArtifactVerification(
             "standalone research artifact name does not bind to PR head",
@@ -762,7 +586,8 @@ pub async fn deploy_research(
         verify_research_ready_archive(&run, &artifact, &jobs, &zip_bytes, expected_source_tree)?;
     verify_active_control_identity()?;
     let verified = Instant::now();
-    let (status, staged) = activate_verified_research_image(supervisor, &record, &worker)?;
+    let (status, image_cleanup, staged) =
+        activate_verified_research_image(supervisor, &record, &worker)?;
     Ok(DeployResearchReceipt {
         installed: true,
         provenance: record,
@@ -770,6 +595,7 @@ pub async fn deploy_research(
         engine_installation: "not_observed",
         activation: "requires_research_edge_attestation",
         research_process: status,
+        image_cleanup,
         timing_ms: ResearchDeployTiming {
             fetch_accepted_archive: (archive_ready - started).as_millis(),
             verify_research_component: (verified - archive_ready).as_millis(),
@@ -780,14 +606,18 @@ pub async fn deploy_research(
 }
 
 /// Important: the Win32 mutex is thread-affine. Keep this complete critical
-/// section inside a synchronous function, including all compensating writes;
+/// section inside a synchronous function;
 /// no Tokio `.await` may be introduced while the guard exists. The async
 /// caller finishes all GitHub verification before entering this function.
 fn activate_verified_research_image(
     supervisor: &mut ResearchSupervisor,
     record: &InstalledResearch,
     worker: &[u8],
-) -> HostControlResult<(okx_host_protocol::ResearchRuntimeStatus, Instant)> {
+) -> HostControlResult<(
+    okx_host_protocol::ResearchRuntimeStatus,
+    ResearchImageCleanup,
+    Instant,
+)> {
     let root = Path::new(okx_host_launcher::RUNTIME_ROOT);
     let _pointer_guard = ResearchPointerGuard::acquire(root)?;
     let staged = prepare_research_transition(root, record, worker)?;
@@ -797,138 +627,12 @@ fn activate_verified_research_image(
         expected_generation,
         &record.worker_sha256,
         || commit_research_transition(root, &staged),
-        || restore_research_transition(root, &staged),
     )?;
-    Ok((status, Instant::now()))
-}
-
-/// Restore only the preceding image that CONTROL itself saved while deploying
-/// the current one. Do not require the historical composition to equal today's
-/// main tree; both on-disk images and the requested transition are hash-fenced.
-pub fn rollback_research(
-    supervisor: &mut ResearchSupervisor,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<ResearchRollbackReceipt> {
-    rollback_research_with_supervisor(
-        Path::new(okx_host_launcher::RUNTIME_ROOT),
-        supervisor,
-        expected_current_worker_sha256,
-        expected_rollback_worker_sha256,
-    )
-}
-
-fn rollback_research_with_supervisor(
-    root: &Path,
-    supervisor: &mut ResearchSupervisor,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<ResearchRollbackReceipt> {
-    let started = Instant::now();
-    let _pointer_guard = ResearchPointerGuard::acquire(root)?;
-    validate_existing_ancestors(root)?;
-    existing_plain_directory(root)?;
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("current research provenance missing"),
-    )?;
-    let previous = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("research rollback image missing"),
-    )?;
-    if current.worker_sha256 != expected_current_worker_sha256
-        || previous.worker_sha256 != expected_rollback_worker_sha256
-        || current.worker_sha256 == previous.worker_sha256
-    {
-        return Err(HostControlError::ResearchIdentityMismatch);
-    }
-    verify_staged_research(root, &current)?;
-    verify_staged_research(root, &previous)?;
-    let verified = Instant::now();
-    let expected_generation = supervisor.process_generation();
-    let status = supervisor.transition_image(
-        Some(&current.worker_sha256),
-        expected_generation,
-        &previous.worker_sha256,
-        || {
-            if read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.as_ref() != Some(&current) {
-                return Err(HostControlError::ResearchIdentityMismatch);
-            }
-            write_research_pointer(root, CURRENT_RESEARCH_POINTER, &previous)
-        },
-        || restore_rollback_pointer_if_expected(root, &previous, &current),
-    )?;
-    let restored = Instant::now();
-    Ok(ResearchRollbackReceipt {
-        rolled_back: true,
-        provenance: previous,
-        agent_lifecycle_changed: false,
-        activation: "requires_research_edge_attestation",
-        research_process: status,
-        timing_ms: ResearchRollbackTiming {
-            verify_current_and_rollback: (verified - started).as_millis(),
-            publish_pointer_and_supervise: (restored - verified).as_millis(),
-            control_total: (restored - started).as_millis(),
-        },
-    })
-}
-
-/// A failed process activation may only undo its *own* pointer publication.
-/// Another CONTROL session may have advanced the installed image meanwhile;
-/// an unqualified write here would silently roll that third image back.
-fn restore_rollback_pointer_if_expected(
-    root: &Path,
-    attempted: &InstalledResearch,
-    original: &InstalledResearch,
-) -> HostControlResult<()> {
-    match read_research_pointer(root, CURRENT_RESEARCH_POINTER)? {
-        Some(observed) if observed == *attempted => {
-            write_research_pointer(root, CURRENT_RESEARCH_POINTER, original)
-        }
-        Some(observed) if observed == *original => Ok(()),
-        _ => Err(HostControlError::ResearchRollbackUnconfirmed),
-    }
-}
-
-#[cfg(test)]
-fn rollback_research_at(
-    root: &Path,
-    expected_current_worker_sha256: &str,
-    expected_rollback_worker_sha256: &str,
-) -> HostControlResult<Value> {
-    let started = Instant::now();
-    validate_existing_ancestors(root)?;
-    existing_plain_directory(root)?;
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("current research provenance missing"),
-    )?;
-    let previous = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?.ok_or(
-        HostControlError::ArtifactVerification("research rollback image missing"),
-    )?;
-    if current.worker_sha256 != expected_current_worker_sha256
-        || previous.worker_sha256 != expected_rollback_worker_sha256
-        || current.worker_sha256 == previous.worker_sha256
-    {
-        return Err(HostControlError::ArtifactVerification(
-            "research rollback identity mismatch",
-        ));
-    }
-    verify_staged_research(root, &current)?;
-    verify_staged_research(root, &previous)?;
-    let verified = Instant::now();
-    // One atomic pointer switch. Preserve the saved rollback image so a
-    // repeated or interrupted request cannot accidentally roll forward.
-    write_research_pointer(root, CURRENT_RESEARCH_POINTER, &previous)?;
-    let restored = Instant::now();
-    Ok(json!({
-        "rolled_back": true,
-        "provenance": previous,
-        "agent_lifecycle_changed": false,
-        "activation": "requires_engine_observation",
-        "timing_ms": {
-            "verify_current_and_rollback": (verified - started).as_millis(),
-            "publish_pointer": (restored - verified).as_millis(),
-            "control_total": (restored - started).as_millis()
-        }
-    }))
+    let cleanup = observe_image_cleanup(prune_research_images_locked(
+        root,
+        Some(&record.worker_sha256),
+    ));
+    Ok((status, cleanup, Instant::now()))
 }
 
 fn is_reparse(metadata: &fs::Metadata) -> bool {
@@ -1051,14 +755,7 @@ fn verify_staged_research(root: &Path, record: &InstalledResearch) -> HostContro
     existing_plain_directory(&versions)?;
     let version = versions.join(&record.worker_sha256);
     existing_plain_directory(&version)?;
-    let service = version.join("okx-research-service.exe");
-    let binary = match fs::symlink_metadata(&service) {
-        Ok(_) => service,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            version.join("okx-research-worker.exe")
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let binary = version.join("okx-research-service.exe");
     let metadata = fs::symlink_metadata(&binary)?;
     if !metadata.is_file()
         || is_reparse(&metadata)
@@ -1072,7 +769,7 @@ fn verify_staged_research(root: &Path, record: &InstalledResearch) -> HostContro
 }
 
 /// Read the controller-installed pointer with the same size, reparse-point,
-/// provenance and binary SHA checks used for deployment/rollback. This is the
+/// provenance and binary SHA checks used for deployment. This is the
 /// only capability the independent process supervisor needs from staging.
 pub(crate) fn resolve_verified_installed_research(
     root: &Path,
@@ -1086,17 +783,162 @@ pub(crate) fn resolve_verified_installed_research(
     let version = root
         .join("research/versions")
         .join(&installed.worker_sha256);
-    let preferred = version.join("okx-research-service.exe");
-    let binary = match fs::symlink_metadata(&preferred) {
-        Ok(_) => preferred,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            version.join("okx-research-worker.exe")
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let binary = version.join("okx-research-service.exe");
     Ok(VerifiedResearchImage {
         binary,
         sha256: installed.worker_sha256,
+    })
+}
+
+/// Cleanup is a separate observation of a committed forward transition.
+/// A filesystem refusal must not falsely report that deployment failed or
+/// authorize another image selection.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum ResearchImageCleanup {
+    Completed {
+        removed_images: usize,
+        removed_obsolete_pointer: bool,
+    },
+    Blocked {
+        reason_code: &'static str,
+    },
+}
+
+fn observe_image_cleanup(result: HostControlResult<ResearchImageCleanup>) -> ResearchImageCleanup {
+    result.unwrap_or_else(|error| ResearchImageCleanup::Blocked {
+        reason_code: error.code(),
+    })
+}
+
+pub(crate) fn prune_obsolete_research_images(
+    root: &Path,
+    expected_current: Option<&str>,
+) -> ResearchImageCleanup {
+    observe_image_cleanup((|| {
+        let _guard = ResearchPointerGuard::acquire(root)?;
+        prune_research_images_locked(root, expected_current)
+    })())
+}
+
+/// Only the installed Research pointer grants deletion authority. Validate the
+/// complete bounded inventory before the first removal. No recursive deletion,
+/// no Engine paths and no use of historical bytes as executable input.
+fn prune_research_images_locked(
+    root: &Path,
+    expected_current: Option<&str>,
+) -> HostControlResult<ResearchImageCleanup> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ResearchImageCleanup::Completed {
+                removed_images: 0,
+                removed_obsolete_pointer: false,
+            });
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    validate_existing_ancestors(root)?;
+    existing_plain_directory(root)?;
+    let Some(current) = read_research_pointer(root, CURRENT_RESEARCH_POINTER)? else {
+        return Ok(ResearchImageCleanup::Completed {
+            removed_images: 0,
+            removed_obsolete_pointer: false,
+        });
+    };
+    if expected_current.is_some_and(|sha| sha != current.worker_sha256) {
+        return Err(HostControlError::ResearchIdentityMismatch);
+    }
+    verify_staged_research(root, &current)?;
+    let versions = root.join("research/versions");
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&versions)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(HostControlError::ArtifactVerification(
+            "invalid Research image directory name",
+        ))?;
+        if !valid_hex(name, 64) {
+            return Err(HostControlError::ArtifactVerification(
+                "invalid Research image directory name",
+            ));
+        }
+        let directory = entry.path();
+        existing_plain_directory(&directory)?;
+        if name == current.worker_sha256 {
+            continue;
+        }
+        if candidates.len() >= 256 {
+            return Err(HostControlError::ArtifactVerification(
+                "Research obsolete image inventory limit",
+            ));
+        }
+        let mut contents = fs::read_dir(&directory)?;
+        let file = contents.next().transpose()?;
+        if contents.next().is_some() {
+            return Err(HostControlError::ArtifactVerification(
+                "unexpected obsolete Research image contents",
+            ));
+        }
+        let binary = if let Some(file) = file {
+            if !matches!(
+                file.file_name().to_str(),
+                Some("okx-research-service.exe" | "okx-research-worker.exe")
+            ) {
+                return Err(HostControlError::ArtifactVerification(
+                    "unexpected obsolete Research image contents",
+                ));
+            }
+            let path = file.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file()
+                || is_reparse(&metadata)
+                || metadata.len() == 0
+                || metadata.len() > MAX_COMPONENT_BYTES
+                || okx_host_launcher::sha256_file(&path)? != name
+            {
+                return Err(HostControlError::ArtifactHashMismatch);
+            }
+            Some(path)
+        } else {
+            // An empty SHA directory can remain after an interrupted removal.
+            None
+        };
+        candidates.push((directory, binary));
+    }
+    let obsolete_pointer = root.join("rollback-research.json");
+    let remove_pointer = match fs::symlink_metadata(&obsolete_pointer) {
+        Ok(metadata)
+            if metadata.is_file()
+                && !is_reparse(&metadata)
+                && metadata.len() <= MAX_RESEARCH_POINTER_BYTES =>
+        {
+            true
+        }
+        Ok(_) => {
+            return Err(HostControlError::ArtifactVerification(
+                "obsolete Research pointer is not a plain bounded file",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.as_ref() != Some(&current) {
+        return Err(HostControlError::ResearchIdentityMismatch);
+    }
+    if remove_pointer {
+        fs::remove_file(obsolete_pointer)?;
+    }
+    let removed_images = candidates.len();
+    for (directory, binary) in candidates {
+        if let Some(path) = binary {
+            fs::remove_file(path)?;
+        }
+        fs::remove_dir(directory)?;
+    }
+    Ok(ResearchImageCleanup::Completed {
+        removed_images,
+        removed_obsolete_pointer: remove_pointer,
     })
 }
 
@@ -1183,7 +1025,6 @@ fn prepare_research_transition(
         Err(e) => return Err(e.into()),
     }
     let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?;
-    let rollback = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?;
     if let Some(old) = &current {
         verify_staged_research(root, old)?;
         if old.worker_sha256 == record.worker_sha256 && old != record {
@@ -1191,18 +1032,10 @@ fn prepare_research_transition(
                 "same research bytes with different provenance",
             ));
         }
-    } else if rollback.is_some() {
-        return Err(HostControlError::ArtifactVerification(
-            "orphaned research rollback pointer",
-        ));
-    }
-    if let Some(saved) = &rollback {
-        verify_staged_research(root, saved)?;
     }
     Ok(StagedResearchTransition {
         target: record.clone(),
         current,
-        rollback,
     })
 }
 
@@ -1210,46 +1043,14 @@ fn commit_research_transition(
     root: &Path,
     staged: &StagedResearchTransition,
 ) -> HostControlResult<()> {
-    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)? != staged.current
-        || read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)? != staged.rollback
-    {
+    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)? != staged.current {
         return Err(HostControlError::ResearchIdentityMismatch);
     }
     verify_staged_research(root, &staged.target)?;
     if staged.current.as_ref() == Some(&staged.target) {
         return Ok(());
     }
-    if let Some(old) = &staged.current {
-        write_research_pointer(root, ROLLBACK_RESEARCH_POINTER, old)?;
-    }
     write_research_pointer(root, CURRENT_RESEARCH_POINTER, &staged.target)
-}
-
-/// Compensate a failed activation only while the pointer still matches the
-/// exact snapshot or the expected candidate. Never overwrite a third image.
-fn restore_research_transition(
-    root: &Path,
-    staged: &StagedResearchTransition,
-) -> HostControlResult<()> {
-    let current = read_research_pointer(root, CURRENT_RESEARCH_POINTER)?;
-    if current.as_ref() != Some(&staged.target) && current != staged.current {
-        return Err(HostControlError::ResearchRollbackUnconfirmed);
-    }
-    let rollback = read_research_pointer(root, ROLLBACK_RESEARCH_POINTER)?;
-    if rollback != staged.rollback && rollback != staged.current {
-        return Err(HostControlError::ResearchRollbackUnconfirmed);
-    }
-    match &staged.current {
-        Some(old) => write_research_pointer(root, CURRENT_RESEARCH_POINTER, old)?,
-        None if current.is_some() => fs::remove_file(root.join(CURRENT_RESEARCH_POINTER))?,
-        None => {}
-    }
-    match &staged.rollback {
-        Some(old) => write_research_pointer(root, ROLLBACK_RESEARCH_POINTER, old)?,
-        None if rollback.is_some() => fs::remove_file(root.join(ROLLBACK_RESEARCH_POINTER))?,
-        None => {}
-    }
-    Ok(())
 }
 
 // Existing test fixtures exercise the original staged-pointer contract without
@@ -1374,16 +1175,6 @@ pub(super) fn parse_bundle_compatible(zip_bytes: &[u8]) -> HostControlResult<Ver
 mod tests {
     use super::*;
 
-    fn validate_research_release_jobs(
-        run: &WorkflowRun,
-        artifact: &WorkflowArtifact,
-        jobs: &[WorkflowJob],
-    ) -> HostControlResult<()> {
-        // Preserve every original v1 negative case verbatim; the production
-        // call must always supply a policy selected by the trusted manifest.
-        validate_research_ready_jobs_for_policy(ReadyEvidencePolicy::LegacyV1, run, artifact, jobs)
-    }
-
     use crate::research_supervisor::ResearchSupervisor;
 
     fn fixture_pe_image() -> Vec<u8> {
@@ -1399,7 +1190,8 @@ mod tests {
     ) -> Vec<u8> {
         if manifest.is_null() {
             manifest = json!({
-                "schema": RESEARCH_COMPONENT_SCHEMA_V1,
+                "schema": "okx.windows.research-component/v3",
+                "ci_status_policy": "okx.github.actions.research-ready/v3",
                 "repository_id": REPOSITORY_ID,
                 "source_head_sha": "a".repeat(40),
                 "source_tree": "b".repeat(40),
@@ -1442,22 +1234,6 @@ mod tests {
         (manifest, bytes)
     }
 
-    fn standalone_v2_fixture() -> (Value, Vec<u8>) {
-        let (mut manifest, _) = standalone_fixture();
-        manifest["schema"] = json!(RESEARCH_COMPONENT_SCHEMA_V2);
-        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
-        let zip = standalone_fixture_zip(manifest.clone(), &[], None);
-        (manifest, zip)
-    }
-
-    fn standalone_v3_fixture() -> (Value, Vec<u8>) {
-        let (mut manifest, _) = standalone_fixture();
-        manifest["schema"] = json!(RESEARCH_COMPONENT_SCHEMA_V3);
-        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v3");
-        let zip = standalone_fixture_zip(manifest.clone(), &[], None);
-        (manifest, zip)
-    }
-
     fn standalone_raw_manifest_zip(manifest: &[u8]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
@@ -1473,9 +1249,7 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    fn parse_standalone(
-        bytes: &[u8],
-    ) -> HostControlResult<(InstalledResearch, Vec<u8>, ReadyEvidencePolicy)> {
+    fn parse_standalone(bytes: &[u8]) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
         parse_research_component_archive(bytes, &"a".repeat(40), &"b".repeat(40), 11, 12)
     }
 
@@ -1530,35 +1304,11 @@ mod tests {
                 head_sha: run.head_sha.clone(),
             }),
         };
-        let jobs = [
-            "classify",
-            "architecture-contracts",
-            "dependency-audit",
-            "cloudflare-mcp-contracts",
-            "research-service-tests-windows",
-            "linux-core",
-            "windows-native",
-        ]
-        .into_iter()
-        .map(|name| WorkflowJob {
-            run_id: run.id,
-            name: name.into(),
-            status: "completed".into(),
-            conclusion: Some("success".into()),
-            head_sha: run.head_sha.clone(),
-        })
-        .collect();
-        (run, artifact, jobs)
-    }
-
-    fn ready_jobs_v3() -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>) {
-        let (run, artifact, _) = ready_jobs();
-        let jobs = ReadyEvidencePolicy::NamedV3
-            .gates()
-            .iter()
-            .map(|gate| WorkflowJob {
+        let jobs = RESEARCH_READY_GATES
+            .into_iter()
+            .map(|name| WorkflowJob {
                 run_id: run.id,
-                name: gate.name().into(),
+                name: name.into(),
                 status: "completed".into(),
                 conclusion: Some("success".into()),
                 head_sha: run.head_sha.clone(),
@@ -1567,18 +1317,9 @@ mod tests {
         (run, artifact, jobs)
     }
 
-    fn ready_archive_fixture(
-        policy: ReadyEvidencePolicy,
-    ) -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>, Vec<u8>) {
-        let zip = match policy {
-            ReadyEvidencePolicy::LegacyV1 => standalone_fixture().1,
-            ReadyEvidencePolicy::NamedV2 => standalone_v2_fixture().1,
-            ReadyEvidencePolicy::NamedV3 => standalone_v3_fixture().1,
-        };
-        let (run, mut artifact, jobs) = match policy {
-            ReadyEvidencePolicy::LegacyV1 | ReadyEvidencePolicy::NamedV2 => ready_jobs(),
-            ReadyEvidencePolicy::NamedV3 => ready_jobs_v3(),
-        };
+    fn ready_archive_fixture() -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>, Vec<u8>) {
+        let (_, zip) = standalone_fixture();
+        let (run, mut artifact, jobs) = ready_jobs();
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&zip)));
         (run, artifact, jobs, zip)
     }
@@ -1593,51 +1334,21 @@ mod tests {
     }
 
     #[test]
-    fn deploy_research_pre_activation_path_accepts_exact_v1_v2_v3_ready_rosters() {
-        // Exercise the exact production helper invoked by DeployResearch,
-        // not a manifest parse and separate status check that can conceal an
-        // earlier unconditional legacy gate.
-        for policy in [
-            ReadyEvidencePolicy::LegacyV1,
-            ReadyEvidencePolicy::NamedV2,
-            ReadyEvidencePolicy::NamedV3,
-        ] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
-            let (record, worker) = verify_ready_fixture(&run, &artifact, &jobs, &zip).unwrap();
-            assert_eq!(record.run_id, run.id);
-            assert_eq!(record.artifact_id, artifact.id);
-            assert_eq!(record.source_head_sha, run.head_sha);
-            assert_eq!(record.source_tree, "b".repeat(40));
-            assert_eq!(record.worker_sha256, sha256_hex(&worker));
-            assert_eq!(worker, fixture_pe_image());
-        }
-        let (run, artifact, jobs, zip) = ready_archive_fixture(ReadyEvidencePolicy::NamedV3);
-        assert!(
-            validate_research_ready_jobs_for_policy(
-                ReadyEvidencePolicy::LegacyV1,
-                &run,
-                &artifact,
-                &jobs
-            )
-            .is_err()
-        );
-        assert!(verify_ready_fixture(&run, &artifact, &jobs, &zip).is_ok());
+    fn deploy_research_pre_activation_path_accepts_only_current_ready_contract() {
+        let (run, artifact, jobs, zip) = ready_archive_fixture();
+        let (record, worker) = verify_ready_fixture(&run, &artifact, &jobs, &zip).unwrap();
+        assert_eq!(record.run_id, run.id);
+        assert_eq!(record.artifact_id, artifact.id);
+        assert_eq!(record.source_head_sha, run.head_sha);
+        assert_eq!(record.source_tree, "b".repeat(40));
+        assert_eq!(record.worker_sha256, sha256_hex(&worker));
+        assert_eq!(worker, fixture_pe_image());
     }
 
     #[test]
     fn deploy_research_pre_activation_path_rejects_wrong_ready_policy_or_provenance() {
-        for policy in [
-            ReadyEvidencePolicy::LegacyV1,
-            ReadyEvidencePolicy::NamedV2,
-            ReadyEvidencePolicy::NamedV3,
-        ] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
-            let wrong_jobs = match policy {
-                ReadyEvidencePolicy::LegacyV1 | ReadyEvidencePolicy::NamedV2 => ready_jobs_v3().2,
-                ReadyEvidencePolicy::NamedV3 => ready_jobs().2,
-            };
-            assert!(verify_ready_fixture(&run, &artifact, &wrong_jobs, &zip).is_err());
-
+        {
+            let (run, artifact, jobs, zip) = ready_archive_fixture();
             let mut missing = jobs.clone();
             missing.pop();
             assert!(verify_ready_fixture(&run, &artifact, &missing, &zip).is_err());
@@ -1675,8 +1386,8 @@ mod tests {
         // Recalculate the outer digest to simulate a self-consistent yet
         // malicious archive. Typed v3 policy and the exact three-file shape
         // still must fail before Research activation is reachable.
-        let (run, mut artifact, jobs, _) = ready_archive_fixture(ReadyEvidencePolicy::NamedV3);
-        let (mut manifest, _) = standalone_v3_fixture();
+        let (run, mut artifact, jobs, _) = ready_archive_fixture();
+        let (mut manifest, _) = standalone_fixture();
         manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
         let bad_policy_zip = standalone_fixture_zip(manifest.clone(), &[], None);
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&bad_policy_zip)));
@@ -1705,8 +1416,8 @@ mod tests {
             // skipped, so ensure it cannot be accepted if it later succeeds.
             "trading-engine-regressions-windows (${{ matrix.suite }})",
         ];
-        for policy in [ReadyEvidencePolicy::LegacyV1, ReadyEvidencePolicy::NamedV3] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
+        {
+            let (run, artifact, jobs, zip) = ready_archive_fixture();
             for name in native_names {
                 let mut with_native = jobs.clone();
                 with_native.push(WorkflowJob {
@@ -1718,12 +1429,12 @@ mod tests {
                 });
                 assert!(
                     verify_ready_fixture(&run, &artifact, &with_native, &zip).is_err(),
-                    "{policy:?} accepted successful Native owner {name}"
+                    "accepted successful Native owner {name}"
                 );
                 with_native.last_mut().unwrap().conclusion = Some("skipped".into());
                 assert!(
                     verify_ready_fixture(&run, &artifact, &with_native, &zip).is_ok(),
-                    "{policy:?} rejected skipped Native owner {name}"
+                    "rejected skipped Native owner {name}"
                 );
             }
         }
@@ -1732,8 +1443,7 @@ mod tests {
     #[test]
     fn independent_research_component_strict_three_file_release() {
         let (manifest, zip) = standalone_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::LegacyV1);
+        let (record, worker) = parse_standalone(&zip).unwrap();
         assert_eq!(record.run_id, 11);
         assert_eq!(record.artifact_id, 12);
         assert_eq!(worker, fixture_pe_image());
@@ -1777,203 +1487,47 @@ mod tests {
     }
 
     #[test]
-    fn research_ready_policy_v2_requires_exact_explicit_manifest_and_statuses() {
-        let (manifest, zip) = standalone_v2_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::NamedV2);
-        assert_eq!(record.schema, "okx.host-control.installed-research/v1");
-        assert_eq!(record.worker_sha256, sha256_hex(&worker));
-
-        let (run, artifact, jobs) = ready_jobs();
-        validate_research_ready_jobs_for_policy(policy, &run, &artifact, &jobs).unwrap();
-        assert_eq!(policy.gates().len(), 7);
-        // A Ready policy upgrade does not license a renaming of protected or
-        // installed CONTROL job identities. Every required status is still
-        // an actual completed success in the same first attempt.
-        for gate in policy.gates() {
-            let missing: Vec<_> = jobs
-                .iter()
-                .filter(|job| job.name != gate.name())
-                .cloned()
-                .collect();
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &missing).is_err(),
-                "v2 accepted missing {}",
-                gate.name()
-            );
+    fn obsolete_manifest_and_invalid_current_policy_are_rejected() {
+        let (manifest, _) = standalone_fixture();
+        for version in [1, 2] {
+            let mut obsolete = manifest.clone();
+            obsolete["schema"] = json!(format!("okx.windows.research-component/v{version}"));
+            obsolete["ci_status_policy"] =
+                json!(format!("okx.github.actions.research-ready/v{version}"));
+            if version == 1 {
+                obsolete.as_object_mut().unwrap().remove("ci_status_policy");
+            }
+            assert!(parse_standalone(&standalone_fixture_zip(obsolete, &[], None)).is_err());
         }
-        let mut renamed = jobs.clone();
-        renamed[0].name = "classify-v2".into();
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &renamed).is_err()
-        );
-        let mut skipped = jobs.clone();
-        skipped[1].conclusion = Some("skipped".into());
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &skipped).is_err()
-        );
-        let mut wrong_attempt = run.clone();
-        wrong_attempt.run_attempt = 2;
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &wrong_attempt, &artifact, &jobs)
-                .is_err()
-        );
-        let mut duplicate = jobs.clone();
-        duplicate.push(jobs[0].clone());
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &duplicate).is_err()
-        );
-
-        let mut bad = manifest.clone();
-        bad.as_object_mut().unwrap().remove("ci_status_policy");
-        assert!(parse_standalone(&standalone_fixture_zip(bad, &[], None)).is_err());
-        for value in [
-            json!("okx.github.actions.research-ready/v1"),
-            json!("okx.github.actions.research-ready/v3"),
-            json!(""),
+        for policy in [
             json!(null),
-            json!(["okx.github.actions.research-ready/v2"]),
+            json!("okx.github.actions.research-ready/v1"),
+            json!("okx.github.actions.research-ready/v2"),
+            json!(""),
         ] {
             let mut bad = manifest.clone();
-            bad["ci_status_policy"] = value;
+            bad["ci_status_policy"] = policy;
             assert!(parse_standalone(&standalone_fixture_zip(bad, &[], None)).is_err());
-        }
-        let mut unknown = manifest.clone();
-        unknown["unreviewed_ready_alias"] = json!(true);
-        assert!(parse_standalone(&standalone_fixture_zip(unknown, &[], None)).is_err());
-        let mut unknown_version = manifest.clone();
-        unknown_version["schema"] = json!("okx.windows.research-component/v3");
-        assert!(parse_standalone(&standalone_fixture_zip(unknown_version, &[], None)).is_err());
-
-        let (mut legacy, _) = standalone_fixture();
-        legacy["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
-        assert!(parse_standalone(&standalone_fixture_zip(legacy, &[], None)).is_err());
-
-        // The schema dispatch probe uses serde_json::Value, which ignores
-        // duplicates. Deserializing the original bytes as a strict struct
-        // must still reject a duplicate v2 policy rather than choosing one.
-        let original = serde_json::to_string(&manifest).unwrap();
-        let field = "\"ci_status_policy\":\"okx.github.actions.research-ready/v2\"";
-        assert!(original.contains(field));
-        let duplicate_policy = original.replacen(field, &format!("{field},{field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_policy.as_bytes())).is_err()
-        );
-        let schema_field = format!("\"schema\":\"{RESEARCH_COMPONENT_SCHEMA_V2}\"");
-        assert!(original.contains(&schema_field));
-        let duplicate_schema =
-            original.replacen(&schema_field, &format!("{schema_field},{schema_field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_schema.as_bytes())).is_err()
-        );
-    }
-
-    #[test]
-    fn research_ready_policy_v3_accepts_only_owner_scoped_first_attempt_evidence() {
-        let (manifest, zip) = standalone_v3_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::NamedV3);
-        assert_eq!(record.worker_sha256, sha256_hex(&worker));
-
-        let (run, artifact, jobs) = ready_jobs_v3();
-        assert_eq!(policy.gates().len(), 6);
-        validate_research_ready_jobs_for_policy(policy, &run, &artifact, &jobs).unwrap();
-        for gate in policy.gates() {
-            let missing: Vec<_> = jobs
-                .iter()
-                .filter(|job| job.name != gate.name())
-                .cloned()
-                .collect();
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &missing).is_err(),
-                "v3 accepted missing {}",
-                gate.name()
-            );
-        }
-        let (_, _, old_jobs) = ready_jobs();
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &old_jobs).is_err()
-        );
-        for old in [ReadyEvidencePolicy::LegacyV1, ReadyEvidencePolicy::NamedV2] {
-            assert!(validate_research_ready_jobs_for_policy(old, &run, &artifact, &jobs).is_err());
-        }
-        for changed in [
-            {
-                let mut j = jobs.clone();
-                j[0].name = "select-checks-v2".into();
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[1].conclusion = Some("skipped".into());
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[2].status = "queued".into();
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                let duplicate = j[0].clone();
-                j.push(duplicate);
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[0].head_sha = "b".repeat(40);
-                j
-            },
-        ] {
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &changed).is_err()
-            );
-        }
-        let mut retried = run.clone();
-        retried.run_attempt = 2;
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &retried, &artifact, &jobs).is_err()
-        );
-
-        for (schema, name) in [
-            (
-                RESEARCH_COMPONENT_SCHEMA_V2,
-                "okx.github.actions.research-ready/v3",
-            ),
-            (
-                RESEARCH_COMPONENT_SCHEMA_V3,
-                "okx.github.actions.research-ready/v2",
-            ),
-            (
-                RESEARCH_COMPONENT_SCHEMA_V3,
-                "okx.github.actions.research-ready/v1",
-            ),
-        ] {
-            let mut wrong = manifest.clone();
-            wrong["schema"] = json!(schema);
-            wrong["ci_status_policy"] = json!(name);
-            assert!(parse_standalone(&standalone_fixture_zip(wrong, &[], None)).is_err());
         }
         let mut missing = manifest.clone();
         missing.as_object_mut().unwrap().remove("ci_status_policy");
         assert!(parse_standalone(&standalone_fixture_zip(missing, &[], None)).is_err());
-        let mut unknown = manifest.clone();
-        unknown["engine_source"] = json!("forbidden");
-        assert!(parse_standalone(&standalone_fixture_zip(unknown, &[], None)).is_err());
 
         let original = serde_json::to_string(&manifest).unwrap();
-        let field = "\"ci_status_policy\":\"okx.github.actions.research-ready/v3\"";
-        assert!(original.contains(field));
-        let duplicate_policy = original.replacen(field, &format!("{field},{field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_policy.as_bytes())).is_err()
-        );
+        for field in [
+            "\"ci_status_policy\":\"okx.github.actions.research-ready/v3\"",
+            "\"schema\":\"okx.windows.research-component/v3\"",
+        ] {
+            assert!(original.contains(field));
+            let duplicate = original.replacen(field, &format!("{field},{field}"), 1);
+            assert!(parse_standalone(&standalone_raw_manifest_zip(duplicate.as_bytes())).is_err());
+        }
     }
 
     #[test]
     fn research_component_requires_this_attempts_real_ready_gates() {
         let (run, artifact, jobs) = ready_jobs();
-        validate_research_release_jobs(&run, &artifact, &jobs).unwrap();
+        validate_research_ready_jobs(&run, &artifact, &jobs).unwrap();
         let (_, zip) = standalone_fixture();
         let mut with_real_digest = artifact.clone();
         with_real_digest.digest = Some(format!("sha256:{}", sha256_hex(&zip)));
@@ -1987,7 +1541,7 @@ mod tests {
         ));
         let mut plain = run.clone();
         plain.path = ".github/workflows/ci.yml".into();
-        validate_research_release_jobs(&plain, &artifact, &jobs).unwrap();
+        validate_research_ready_jobs(&plain, &artifact, &jobs).unwrap();
         for path in [
             ".github/workflows/ci.yml@",
             ".github/workflows/ci.yml/evil",
@@ -1999,66 +1553,58 @@ mod tests {
         ] {
             let mut bad = run.clone();
             bad.path = path.into();
-            assert!(validate_research_release_jobs(&bad, &artifact, &jobs).is_err());
+            assert!(validate_research_ready_jobs(&bad, &artifact, &jobs).is_err());
         }
-        for name in [
-            "classify",
-            "architecture-contracts",
-            "dependency-audit",
-            "cloudflare-mcp-contracts",
-            "research-service-tests-windows",
-            "linux-core",
-            "windows-native",
-        ] {
+        for name in RESEARCH_READY_GATES {
             let missing: Vec<_> = jobs
                 .iter()
                 .filter(|job| job.name != name)
                 .cloned()
                 .collect();
             assert!(
-                validate_research_release_jobs(&run, &artifact, &missing).is_err(),
+                validate_research_ready_jobs(&run, &artifact, &missing).is_err(),
                 "Draft/skipped run accepted without {name}"
             );
         }
         let mut previous_attempt = run.clone();
         previous_attempt.run_attempt = 2;
-        assert!(validate_research_release_jobs(&previous_attempt, &artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&previous_attempt, &artifact, &jobs).is_err());
         previous_attempt.run_attempt = 0;
-        assert!(validate_research_release_jobs(&previous_attempt, &artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&previous_attempt, &artifact, &jobs).is_err());
         let mut bad_artifact = artifact.clone();
         bad_artifact.digest = None;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact.digest = Some("sha256:wrong".into());
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact.name = format!("okx-windows-bundle-{}", run.head_sha);
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact.workflow_run.as_mut().unwrap().id = run.id + 1;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact
             .workflow_run
             .as_mut()
             .unwrap()
             .head_repository_id = REPOSITORY_ID + 1;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         let mut wrong_run = jobs.clone();
         wrong_run[0].run_id += 1;
-        assert!(validate_research_release_jobs(&run, &artifact, &wrong_run).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &wrong_run).is_err());
         let mut wrong_head = jobs.clone();
         wrong_head[0].head_sha = "c".repeat(40);
-        assert!(validate_research_release_jobs(&run, &artifact, &wrong_head).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &wrong_head).is_err());
         let mut duplicate = jobs.clone();
         duplicate.push(jobs[0].clone());
-        assert!(validate_research_release_jobs(&run, &artifact, &duplicate).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &duplicate).is_err());
         let mut skipped = jobs;
         skipped[0].conclusion = Some("skipped".into());
-        assert!(validate_research_release_jobs(&run, &artifact, &skipped).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &skipped).is_err());
     }
 
     #[test]
-    fn standalone_research_stages_and_rolls_back_with_engine_entirely_absent() {
+    fn standalone_research_updates_forward_with_engine_entirely_absent() {
         let root = std::env::temp_dir().join(format!(
             "research-no-engine-{}-{}",
             std::process::id(),
@@ -2072,18 +1618,13 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::create_dir_all(&control).unwrap();
         let (_, zip) = standalone_fixture();
-        let (first, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::LegacyV1);
+        let (first, worker) = parse_standalone(&zip).unwrap();
         let mut supervisor = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         let staged = prepare_research_transition(&runtime, &first, &worker).unwrap();
         supervisor
-            .transition_image(
-                None,
-                0,
-                &first.worker_sha256,
-                || commit_research_transition(&runtime, &staged),
-                || restore_research_transition(&runtime, &staged),
-            )
+            .transition_image(None, 0, &first.worker_sha256, || {
+                commit_research_transition(&runtime, &staged)
+            })
             .unwrap();
         let next_bytes = b"standalone research update";
         let mut next = fixture_record(next_bytes, 'c');
@@ -2097,19 +1638,13 @@ mod tests {
                 generation,
                 &next.worker_sha256,
                 || commit_research_transition(&runtime, &prepared),
-                || restore_research_transition(&runtime, &prepared),
             )
             .unwrap();
-        let receipt = rollback_research_with_supervisor(
-            &runtime,
-            &mut supervisor,
-            &next.worker_sha256,
-            &first.worker_sha256,
-        )
-        .unwrap();
-        let receipt = serde_json::to_value(receipt).unwrap();
-        assert_eq!(receipt["rolled_back"], true);
-        assert_eq!(receipt["provenance"]["worker_sha256"], first.worker_sha256);
+        assert_eq!(
+            read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
+            Some(next)
+        );
+        assert!(!runtime.join("rollback-research.json").exists());
         assert!(!runtime.join("okx-agent.exe").exists());
         assert!(!runtime.join("installed-agent.json").exists());
         assert!(!runtime.join("desired-state.json").exists());
@@ -2245,13 +1780,9 @@ mod tests {
         let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         assert_eq!(
             owner
-                .transition_image(
-                    prepared.previous_sha(),
-                    1,
-                    &new.worker_sha256,
-                    || commit_research_transition(&runtime, &prepared),
-                    || restore_research_transition(&runtime, &prepared),
-                )
+                .transition_image(prepared.previous_sha(), 1, &new.worker_sha256, || {
+                    commit_research_transition(&runtime, &prepared)
+                },)
                 .unwrap_err()
                 .code(),
             "RESEARCH_IDENTITY_MISMATCH"
@@ -2261,13 +1792,9 @@ mod tests {
             Some(old)
         );
         let status = owner
-            .transition_image(
-                prepared.previous_sha(),
-                0,
-                &new.worker_sha256,
-                || commit_research_transition(&runtime, &prepared),
-                || restore_research_transition(&runtime, &prepared),
-            )
+            .transition_image(prepared.previous_sha(), 0, &new.worker_sha256, || {
+                commit_research_transition(&runtime, &prepared)
+            })
             .unwrap();
         assert_eq!(
             status.phase,
@@ -2281,7 +1808,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_research_promotion_compensates_both_pointers_without_engine_mutation() {
+    fn failed_research_promotion_never_restores_previous_image() {
         let root = std::env::temp_dir().join(format!(
             "research-promotion-fault-{}-{}",
             std::process::id(),
@@ -2301,29 +1828,20 @@ mod tests {
         let prepared = prepare_research_transition(&runtime, &new, b"candidate version").unwrap();
         let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         let error = owner
-            .transition_image(
-                prepared.previous_sha(),
-                0,
-                &new.worker_sha256,
-                || {
-                    commit_research_transition(&runtime, &prepared)?;
-                    Err(HostControlError::ArtifactVerification(
-                        "injected activation failure",
-                    ))
-                },
-                || restore_research_transition(&runtime, &prepared),
-            )
+            .transition_image(prepared.previous_sha(), 0, &new.worker_sha256, || {
+                commit_research_transition(&runtime, &prepared)?;
+                Err(HostControlError::ArtifactVerification(
+                    "injected activation failure",
+                ))
+            })
             .unwrap_err();
-        assert_eq!(error.code(), "RESEARCH_ACTIVATION_ROLLED_BACK");
+        assert_eq!(error.code(), "ARTIFACT_VERIFICATION_FAILED");
         assert_eq!(
             read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(old)
+            Some(new)
         );
-        assert!(
-            read_research_pointer(&runtime, ROLLBACK_RESEARCH_POINTER)
-                .unwrap()
-                .is_none()
-        );
+        assert!(!runtime.join("rollback-research.json").exists());
+        assert!(!owner.status_snapshot().unwrap().desired_running);
         assert_eq!(
             fs::read(runtime.join("okx-agent.exe")).unwrap(),
             b"untouched"
@@ -2336,57 +1854,70 @@ mod tests {
     }
 
     #[test]
-    fn controlled_research_rollback_restores_prior_hash_with_no_process_spawn() {
+    fn obsolete_research_images_pruned_without_engine_or_catalog_mutation() {
         let root = std::env::temp_dir().join(format!(
-            "research-controlled-rollback-{}-{}",
+            "research-prune-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let runtime = root.join("runtime");
-        let control = root.join("control");
-        fs::create_dir_all(&runtime).unwrap();
-        fs::create_dir_all(&control).unwrap();
-        let old = fixture_record(b"rollback target", 'a');
-        let current = fixture_record(b"running candidate", 'c');
-        stage_research(&runtime, &old, b"rollback target").unwrap();
-        stage_research(&runtime, &current, b"running candidate").unwrap();
-        let mut owner = ResearchSupervisor::at(control, runtime.clone()).unwrap();
-        let receipt = rollback_research_with_supervisor(
-            &runtime,
-            &mut owner,
-            &current.worker_sha256,
-            &old.worker_sha256,
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("okx-agent.exe"), b"engine").unwrap();
+        fs::create_dir(root.join("analytics")).unwrap();
+        fs::write(root.join("analytics/sentinel"), b"catalog").unwrap();
+        let old = fixture_record(b"old", 'a');
+        let current = fixture_record(b"current", 'c');
+        stage_research(&root, &old, b"old").unwrap();
+        stage_research(&root, &current, b"current").unwrap();
+        let old_dir = root.join("research/versions").join(&old.worker_sha256);
+        fs::rename(
+            old_dir.join("okx-research-service.exe"),
+            old_dir.join("okx-research-worker.exe"),
         )
         .unwrap();
-        let receipt = serde_json::to_value(receipt).unwrap();
-        assert_eq!(receipt["rolled_back"], true);
-        assert_eq!(receipt["research_process"]["phase"], "STOPPED");
-        assert_eq!(receipt["activation"], "requires_research_edge_attestation");
+        fs::write(root.join("rollback-research.json"), b"obsolete pointer").unwrap();
+        fs::write(old_dir.join("unexpected"), b"preserve").unwrap();
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Blocked { .. }
+        ));
+        assert!(old_dir.join("okx-research-worker.exe").exists());
+        assert!(root.join("rollback-research.json").exists());
+        fs::remove_file(old_dir.join("unexpected")).unwrap();
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Completed {
+                removed_images: 1,
+                removed_obsolete_pointer: true,
+            }
+        ));
+        assert!(!old_dir.exists());
+        assert!(!root.join("rollback-research.json").exists());
         assert_eq!(
-            read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(old)
+            resolve_verified_installed_research(&root).unwrap().sha256,
+            current.worker_sha256
         );
+        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"engine");
         assert_eq!(
-            rollback_research_with_supervisor(
-                &runtime,
-                &mut owner,
-                &current.worker_sha256,
-                &"0".repeat(64)
-            )
-            .unwrap_err()
-            .code(),
-            "RESEARCH_IDENTITY_MISMATCH"
+            fs::read(root.join("analytics/sentinel")).unwrap(),
+            b"catalog"
         );
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Completed {
+                removed_images: 0,
+                removed_obsolete_pointer: false,
+            }
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn failed_rollback_compensation_never_overwrites_a_third_image() {
+    fn stale_research_transition_cannot_overwrite_a_newer_image() {
         let root = std::env::temp_dir().join(format!(
-            "research-rollback-cas-{}-{}",
+            "research-forward-cas-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2395,33 +1926,20 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         let old = fixture_record(b"old", 'a');
-        let current = fixture_record(b"current", 'c');
-        let third = fixture_record(b"third", 'd');
+        let candidate = fixture_record(b"candidate", 'c');
+        let newer = fixture_record(b"newer", 'd');
         stage_research(&root, &old, b"old").unwrap();
-        stage_research(&root, &current, b"current").unwrap();
-
-        // The failed rollback published the old image. Reverting that exact
-        // write is permitted and restores the original current image.
-        write_research_pointer(&root, CURRENT_RESEARCH_POINTER, &old).unwrap();
-        restore_rollback_pointer_if_expected(&root, &old, &current).unwrap();
+        let staged = prepare_research_transition(&root, &candidate, b"candidate").unwrap();
+        stage_research(&root, &newer, b"newer").unwrap();
         assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(current.clone())
-        );
-
-        // Another owner has advanced the pointer after the first session's
-        // rollback commit. Its candidate must never be overwritten by the
-        // first session's failure compensation.
-        stage_research(&root, &third, b"third").unwrap();
-        assert_eq!(
-            restore_rollback_pointer_if_expected(&root, &old, &current)
+            commit_research_transition(&root, &staged)
                 .unwrap_err()
                 .code(),
-            "RESEARCH_ROLLBACK_UNCONFIRMED"
+            "RESEARCH_IDENTITY_MISMATCH"
         );
         assert_eq!(
             read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(third)
+            Some(newer)
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -2524,7 +2042,7 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join("installed-research.json")).unwrap())
                 .unwrap();
         assert_eq!(pointer["worker_sha256"], record.worker_sha256);
-        assert!(!root.join(ROLLBACK_RESEARCH_POINTER).exists());
+        assert!(!root.join("rollback-research.json").exists());
 
         let mut next = record.clone();
         next.worker_sha256 = sha256_hex(b"research worker v2");
@@ -2532,83 +2050,14 @@ mod tests {
         next.artifact_id = 4;
         next.source_head_sha = "c".repeat(40);
         stage_research(&root, &next, b"research worker v2").unwrap();
-        assert_eq!(
-            read_research_pointer(&root, ROLLBACK_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        // An exact redeploy cannot erase the preceding safe rollback slot.
+        assert!(!root.join("rollback-research.json").exists());
         stage_research(&root, &next, b"research worker v2").unwrap();
-        assert_eq!(
-            read_research_pointer(&root, ROLLBACK_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        assert!(rollback_research_at(&root, &"0".repeat(64), &record.worker_sha256).is_err());
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(next.clone())
-        );
-        let old_binary = root
-            .join("research/versions")
-            .join(&record.worker_sha256)
-            .join("okx-research-service.exe");
-        fs::write(&old_binary, b"tampered").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).is_err());
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(next.clone())
-        );
-        fs::write(old_binary, bytes).unwrap();
-        let receipt =
-            rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).unwrap();
-        assert_eq!(receipt["agent_lifecycle_changed"], false);
-        assert_eq!(receipt["activation"], "requires_engine_observation");
-        assert!(receipt["timing_ms"]["control_total"].is_u64());
-        assert_eq!(receipt["provenance"]["worker_sha256"], record.worker_sha256);
-        assert_eq!(
-            read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
-            Some(record.clone())
-        );
-        assert!(rollback_research_at(&root, &next.worker_sha256, &record.worker_sha256).is_err());
-        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"agent");
-        assert_eq!(fs::read(root.join("desired-state")).unwrap(), b"unchanged");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rollback_fails_closed_for_corrupt_or_missing_previous_provenance() {
-        let root = std::env::temp_dir().join(format!(
-            "research-rollback-negative-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let original = InstalledResearch {
-            schema: "okx.host-control.installed-research/v1".into(),
-            repository_id: REPOSITORY_ID,
-            run_id: 1,
-            artifact_id: 2,
-            source_head_sha: "a".repeat(40),
-            source_tree: "b".repeat(40),
-            worker_sha256: sha256_hex(b"old"),
-            protocol_version: 1,
-            storage_version: 1,
-        };
-        let mut next = original.clone();
-        next.worker_sha256 = sha256_hex(b"new");
-        next.run_id = 3;
-        stage_research(&root, &original, b"old").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &original.worker_sha256).is_err());
-        stage_research(&root, &next, b"new").unwrap();
-        fs::write(root.join(ROLLBACK_RESEARCH_POINTER), b"{}").unwrap();
-        assert!(rollback_research_at(&root, &next.worker_sha256, &original.worker_sha256).is_err());
-        assert!(stage_research(&root, &original, b"old").is_err());
         assert_eq!(
             read_research_pointer(&root, CURRENT_RESEARCH_POINTER).unwrap(),
             Some(next)
         );
+        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"agent");
+        assert_eq!(fs::read(root.join("desired-state")).unwrap(), b"unchanged");
         fs::remove_dir_all(root).unwrap();
     }
 

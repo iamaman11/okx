@@ -22,11 +22,8 @@ BOUNDS = {"Cargo.lock": 4 * 1024 * 1024,
           "okx-research-service.exe": 128 * 1024 * 1024}
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
-READY_POLICIES = {
-    "okx.windows.research-component/v1": None,
-    "okx.windows.research-component/v2": "okx.github.actions.research-ready/v2",
-    "okx.windows.research-component/v3": "okx.github.actions.research-ready/v3",
-}
+RESEARCH_COMPONENT_SCHEMA = "okx.windows.research-component/v3"
+RESEARCH_READY_POLICY = "okx.github.actions.research-ready/v3"
 
 
 def fail(code):
@@ -78,18 +75,15 @@ def verify_bytes(archive_bytes, expected_digest, head, tree):
     except (zipfile.BadZipFile, RuntimeError) as exc:
         raise ValueError("RESEARCH_ARCHIVE_ZIP_UNVERIFIED") from exc
     manifest = parse_manifest(contents["manifest.json"])
-    if type(manifest) is not dict or manifest.get("schema") not in READY_POLICIES:
+    if type(manifest) is not dict or manifest.get("schema") != RESEARCH_COMPONENT_SCHEMA:
         fail("RESEARCH_MANIFEST_SCHEMA_UNSUPPORTED")
-    policy = READY_POLICIES[manifest["schema"]]
     required = {
         "schema", "repository_id", "source_head_sha", "source_tree",
-        "rust_version", "cargo_lock_sha256", "worker"
+        "rust_version", "cargo_lock_sha256", "worker", "ci_status_policy"
     }
-    if policy is not None:
-        required.add("ci_status_policy")
     if set(manifest) != required:
         fail("RESEARCH_MANIFEST_UNKNOWN_OR_MISSING_FIELDS")
-    if policy is not None and manifest["ci_status_policy"] != policy:
+    if manifest["ci_status_policy"] != RESEARCH_READY_POLICY:
         fail("RESEARCH_MANIFEST_READY_POLICY_MISMATCH")
     worker = manifest["worker"]
     if type(worker) is not dict or set(worker) != {
@@ -116,7 +110,7 @@ def verify_bytes(archive_bytes, expected_digest, head, tree):
     return {
         "schema": "okx.windows.research-release-validation/v1",
         "component_schema": manifest["schema"],
-        "ci_status_policy": policy,
+        "ci_status_policy": RESEARCH_READY_POLICY,
         "repository_id": 1388071566,
         "source_head_sha": head,
         "source_tree": tree,
