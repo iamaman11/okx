@@ -232,10 +232,7 @@ fn t13_typed_composition_uses_a_distinct_job_namespace() {
         market_request_schema(&fields, false, false, false)
     );
     assert_eq!(oi_correlated, oi_composed);
-    assert_eq!(
-        funding_composed,
-        "market/733.typed-result-composition-v2"
-    );
+    assert_eq!(funding_composed, "market/733.typed-result-composition-v2");
     assert_eq!(
         funding_composed,
         market_request_schema(&fields, true, true, true)
