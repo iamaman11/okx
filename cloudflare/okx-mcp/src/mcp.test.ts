@@ -425,6 +425,17 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
  ['schemaless failure with nested native success',id=>({status:'FAILED',reason:'TRANSPORT_FAILURE',
   data:{schema:'okx.agent.response/v1',request_id:id,
    status:'completed',quality:'FRESH',warnings:[],result:{ok:true}}})],
+ ['schemaless success wrapping native data',id=>({status:'completed',
+  data:{schema:'okx.agent.response/v1',request_id:id,status:'completed',result:{ok:true}}})],
+ ['schemaless success wrapping native result',id=>({status:'completed',
+  result:{schema:'okx.agent.response/v1',request_id:id,status:'completed',result:{ok:true}}})],
+ ['native failure with result',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'rejected',result:{status:'completed',ok:true},
+  failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:true}})],
+ ['native failure missing retry flag',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential'}})],
+ ['native failure extra field',id=>({schema:'okx.agent.response/v1',request_id:id,
+  status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:false,private_token:'secret_engine_token'}})],
  ['native completed plus failure',id=>({schema:'okx.agent.response/v1',request_id:id,
   status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
  ['native success missing result',id=>({schema:'okx.agent.response/v1',request_id:id,
@@ -498,7 +509,7 @@ for(const [label,makeReply,expectedStatus,expectedReason] of [
     (expectedStatus==='completed'&&projected.data?.marker!=='native_ok'))
   throw Error(`typed dispatch ${label} did not preserve identity/outcome`);
 }
-console.log('mcp_dispatch_protocol_fail_closed PASS 10 invalid replies × 2 routes, native/direct matched and mismatched');
+console.log('mcp_dispatch_protocol_fail_closed PASS '+invalidDoReplies.length+' invalid replies × 2 routes, native/direct matched and mismatched');
 for(const [tool,args,expectedStatus,expectedReason] of [
  ['trade',fixture.positive,'unknown','MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT'],
  ['research',{action:'benchmark',idempotency_key:'research_benchmark_01'},'unknown',
@@ -799,8 +810,6 @@ const nativeResponse=(response:unknown):any=>({RUNTIME:{idFromName:()=>0,get:()=
   return Response.json({schema:'okx.agent.response/v1',request_id:id,
    status:'completed',quality:fixed.status==='partial'?'partial':'FRESH',
    warnings:[],result:fixed.data});
- if(fixed?.data&&isNative(fixed.data))fixed.data=align(fixed.data);
- if(fixed?.result&&isNative(fixed.result))fixed.result=align(fixed.result);
  return Response.json(fixed);
 }})}});
 const mcpResponse=async(tool:string,args:unknown,response:unknown,releaseTree?:string):Promise<any>=>{
@@ -2133,16 +2142,16 @@ const rawFailure=(code:string)=>({schema:'okx.agent.response/v1',request_id:'nat
  status:'rejected',generated_at:'2026-10-23T00:00:00Z',quality:'NOT_READY',result_schema:'okx.product/v1',
  result:null,failure:{code,message:code,retryable:false},warnings:[]});
 const nativeNotFound=await mcpResponse('research',{action:'status',job_id:'missing_job_398'},
- {status:'completed',data:rawFailure('JOB_NOT_FOUND')});
+ rawFailure('JOB_NOT_FOUND'));
 if(nativeNotFound.status!=='rejected'||nativeNotFound.reason_code!=='JOB_NOT_FOUND'||
  nativeNotFound.data!==null||nativeNotFound.retryable!==false||
- !nativeNotFound.request_id.startsWith('req_mcp_'))throw Error('DO wrapped JOB_NOT_FOUND code lost');
+ !nativeNotFound.request_id.startsWith('req_mcp_'))throw Error('native JOB_NOT_FOUND code lost');
 console.log('native_failure_code_passthrough PASS');
 
 // Research publishes exactly this colon-bearing rank limit by contract. Do
 // not broaden the exception to arbitrary free-form error strings.
 const nativeGlobalRankLimit=await mcpResponse('research',{action:'status',job_id:'missing_job_398'},
- {status:'completed',data:rawFailure('GLOBAL_RANK_UNIVERSE_LIMIT:512')});
+ rawFailure('GLOBAL_RANK_UNIVERSE_LIMIT:512'));
 if(nativeGlobalRankLimit.status!=='rejected'||
  nativeGlobalRankLimit.reason_code!=='GLOBAL_RANK_UNIVERSE_LIMIT:512'||
  nativeGlobalRankLimit.data!==null||nativeGlobalRankLimit.retryable!==false)
@@ -2150,9 +2159,9 @@ if(nativeGlobalRankLimit.status!=='rejected'||
 
 const previewFixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='preview')!;
 const nativeNotional=await mcpResponse('trade',previewFixture.positive,
- {status:'completed',result:rawFailure('ORDER_NOTIONAL_LIMIT')});
+ rawFailure('ORDER_NOTIONAL_LIMIT'));
 if(nativeNotional.status!=='rejected'||nativeNotional.reason_code!=='ORDER_NOTIONAL_LIMIT'||
- nativeNotional.data!==null)throw Error('DO wrapped ORDER_NOTIONAL_LIMIT code lost');
+ nativeNotional.data!==null)throw Error('native ORDER_NOTIONAL_LIMIT code lost');
 
 const gridFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='grid')!;
 const nativeQueued=await mcpResponse('research',gridFixture.positive,

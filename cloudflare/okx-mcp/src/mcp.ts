@@ -115,24 +115,6 @@ function partialQuality(value:unknown):boolean {
  }
  return false;
 }
-function nativeEnvelope(value:Record<string,unknown>):Record<string,unknown>|undefined {
- // /dispatch returns the native AgentResponse as the DO reply. Test harnesses
- // and intermediate transports may contain one or two typed wrapping layers.
- // Only the exact schema is unwrapped, never an arbitrary result.data object.
- let current=value;
- for(let i=0;i<3;i++){
-   if(current.schema==='okx.agent.response/v1')return current;
-   const nested=isObject(current.data)&&current.data.schema==='okx.agent.response/v1'
-     ?current.data:isObject(current.result)&&current.result.schema==='okx.agent.response/v1'?current.result:undefined;
-   if(nested)return nested;
-   if(isObject(current.data)&&isObject(current.data.result)&&
-      current.data.result.schema==='okx.agent.response/v1'){current=current.data;continue;}
-   if(isObject(current.result)&&isObject(current.result.data)&&
-      current.result.data.schema==='okx.agent.response/v1'){current=current.result;continue;}
-   break;
- }
- return undefined;
-}
 function readOnlyRetention(action:unknown,operation:unknown):boolean{
  return action==='retention'&&isObject(operation)&&
    (operation.type==='inspect'||(operation.type==='collect'&&
@@ -158,21 +140,25 @@ function invalidRuntimeResult(request:Record<string,unknown>,reason:string):Json
    next_action:mutation?(retention?'inspect_retention_or_collect_dry_run_before_retry':
      research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'):'inspect_diagnostics'};
 }
-function validNativeResult(value:Record<string,unknown>):boolean{
- if(typeof value.request_id!=='string'||!['completed','failed','rejected'].includes(String(value.status))||
-    !('result' in value||'failure' in value))return false;
- // A successful AgentResponse with a failure is contradictory, even if it
- // contains a well-formed result. Failure status may contain null result.
- if(value.status==='completed')return 'result' in value&&
-   (value.failure===undefined||value.failure===null);
- // Accept schema-owned native reason identifiers only. A free-form Engine or
- // Research exception is never a public MCP reason_code, even when the native
- // frame is otherwise well formed. Exact known codes are owned by the native
- // producers; Edge enforces the shared bounded wire grammar.
- // Research's bounded global-ranking limit predates the generic identifier
- // grammar and is an exact intentional public code, not an error detail.
- return isObject(value.failure)&&publicReason(value.failure.code)!==undefined&&
-   (value.failure.retryable===undefined||typeof value.failure.retryable==='boolean');
+// Match the native Rust status/result/failure invariant at the single Edge
+// boundary. The product stays opaque until its operation-specific consumer.
+type NativeFailure = {code:string;message:string;retryable:boolean};
+type NativeResponse = Record<string,unknown> & {
+ schema:'okx.agent.response/v1';request_id:string;
+} & (
+ {status:'completed';result:unknown;failure?:null} |
+ {status:'failed'|'rejected';result?:null;failure:NativeFailure}
+);
+function validNativeResult(value:Record<string,unknown>):value is NativeResponse{
+ if(value.schema!=='okx.agent.response/v1'||typeof value.request_id!=='string')return false;
+ if(value.status==='completed')return 'result' in value&&value.failure==null;
+ if(value.status!=='failed'&&value.status!=='rejected')return false;
+ // A failure carrying business data is contradictory, just as in Rust.
+ // Never infer its outcome or retryability from the attached product.
+ return value.result==null&&isObject(value.failure)&&
+   hasOnlyKeys(value.failure,['code','message','retryable'])&&
+   publicReason(value.failure.code)!==undefined&&
+   typeof value.failure.message==='string'&&typeof value.failure.retryable==='boolean';
 }
 function validDirectFailure(value:Record<string,unknown>):boolean{
  return ['FAILED','UNKNOWN'].includes(String(value.status))&&
@@ -259,26 +245,17 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
  const expected=String(request.request_id);
  const raw=await dispatchRuntime(env,request);
  if(!isObject(raw))return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
- const native=nativeEnvelope(raw);
- if((raw.request_id!==undefined&&raw.request_id!==expected)||
-    (native&&native.request_id!==expected)){
+ if(raw.request_id!==undefined&&raw.request_id!==expected){
    const research=request.target_owner==='research';
    return {schema:'okx.direct-transport.result/v1',request_id:expected,
      status:'UNKNOWN',data:null,reason:'RESPONSE_REQUEST_ID_MISMATCH',retryable:false,
      scope:research?'research':'engine',
      next_action:research?'inspect_research_job_or_idempotency_receipt':'inspect_exact_intent'};
  }
- // /dispatch has only two valid result protocols: the native AgentResponse
- // (possibly inside a typed native wrapper) and the explicit direct-transport
- // failure. A free-form DO object must never inherit `completed` from the
- // projection's legacy non-dispatch fallback.
- const direct=raw.schema==='okx.direct-transport.result/v1';
- if((raw.schema!==undefined&&raw.schema!=='okx.agent.response/v1'&&!direct)||
-    (!native&&!direct)||
-    (native&&!validNativeResult(native))||
-    (native!==raw&&native&&['failed','rejected','unknown'].includes(String(raw.status).toLowerCase())&&
-      native.status==='completed')||
-    (direct&&(!validDirectFailure(raw)||native!==undefined)))
+ // RuntimeSession returns the native response directly, or its own
+ // transport failure. A wrapper is not a third result protocol.
+ if(!(validNativeResult(raw)||
+    (raw.schema==='okx.direct-transport.result/v1'&&validDirectFailure(raw))))
    return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
  // A pre-delivery typed transport error has no native request_id and is safe
  // to bind. A malformed native envelope fails validation at projection.
@@ -322,7 +299,7 @@ function completedBusinessEnvelope(value:unknown):Record<string,unknown>|undefin
 /** Normalize exactly one native product response, not a nested JSON passthrough. */
 export function projectNativeResponse(value:Json):Record<string,Json>{
  const outer=isObject(value)?value:{data:value};
- const native=nativeEnvelope(outer);
+ const native=outer.schema==='okx.agent.response/v1'?outer:undefined;
  if(native&&!validNativeResult(native)){
    return {request_id:publicRequestId(outer.request_id)??requestId(),status:'failed',as_of_ms:Date.now(),
      data:null,quality:'NOT_READY',warnings:[],reason_code:'INVALID_NATIVE_ENVELOPE',scope:'transport',retryable:false,next_action:'inspect_diagnostics'};
