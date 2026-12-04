@@ -808,6 +808,7 @@ fn serialize_result_page(payload: impl Serialize) -> Result<Value, String> {
 /// Link the replay's immutable summary to its verified pages, and bind graph
 /// declarations even when bounded semantic reexecution cannot run. This is a
 /// structural proof, never a substitute for rerunning the native Rust replay.
+#[cfg(test)]
 fn verify_replay_manifest_links(
     inputs: Option<&Value>,
     manifest: &Value,
@@ -1652,6 +1653,7 @@ fn graph_grid_page(
 }
 /// Traverse all immutable pages, checking SHA and exact count without
 /// materializing the complete result. Row export uses the paged result view.
+#[cfg(test)]
 fn verify_export_pages(
     store: &ResearchArtifactStore,
     manifest: &Value,
@@ -1752,6 +1754,7 @@ pub(super) fn require_grid_lineage(
     lineage.verify(input.named_grid_recipe.as_ref().ok_or_else(missing)?)
 }
 
+#[cfg(test)]
 pub(super) fn require_named_lineage(
     store: &ResearchArtifactStore,
     job: &jobs::Job,
@@ -1809,6 +1812,7 @@ pub(super) fn verify_export_manifest(
     serialize_result_page(verify_export_integrity(store, manifest)?)
 }
 
+#[cfg(test)]
 pub(super) fn verify_export_integrity(
     store: &ResearchArtifactStore,
     manifest: &Value,

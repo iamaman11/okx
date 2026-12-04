@@ -642,11 +642,11 @@ impl MarketCompleted {
         let next_offset = offset + self.returned_rows;
         self.next_cursor =
             (next_offset < self.total_rows).then(|| format!("{}:{next_offset}", self.job_id));
-        if let Some(page) = self.universe_page.as_mut() {
-            if offset != 0 || page["global_ranking"] == true {
-                page["has_more"] = json!(self.next_cursor.is_some());
-                page["page_count"] = json!(self.returned_rows);
-            }
+        if let Some(page) = self.universe_page.as_mut()
+            && (offset != 0 || page["global_ranking"] == true)
+        {
+            page["has_more"] = json!(self.next_cursor.is_some());
+            page["page_count"] = json!(self.returned_rows);
         }
     }
 }
