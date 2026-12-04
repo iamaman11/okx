@@ -211,20 +211,21 @@ async fn t02_composed_market_binds_legacy_source_ports_before_job_admission() {
 }
 
 #[test]
-fn t13_composition_evidence_uses_a_new_namespace_without_invalidating_legacy_results() {
+fn t13_typed_composition_uses_a_distinct_job_namespace() {
     let fields = vec!["returns".to_owned()];
     let oi_fields = vec!["pearson_correlation".to_owned()];
     assert_eq!(
         market_request_schema(&fields, false, false, false),
-        "market/518.11.source-io-flat-v1"
+        "market/733.typed-result-flat-v1"
     );
     let composed = market_request_schema(&fields, true, false, false);
     let oi_composed = market_request_schema(&fields, true, true, false);
     let oi_correlated = market_request_schema(&oi_fields, true, true, false);
     let funding_composed = market_request_schema(&fields, true, false, true);
-    assert_eq!(composed, "market/518.12.typed-source-ports-composition-v1");
+    assert_eq!(composed, "market/733.typed-result-composition-v2");
     assert_eq!(oi_composed, composed);
     assert_ne!(composed, "market/518.2.composition-quality-v1");
+    assert_ne!(composed, "market/518.12.typed-source-ports-composition-v1");
     assert_ne!(oi_composed, "market/518.2.oi-composition-quality-v1");
     assert_ne!(
         composed,
@@ -233,7 +234,7 @@ fn t13_composition_evidence_uses_a_new_namespace_without_invalidating_legacy_res
     assert_eq!(oi_correlated, oi_composed);
     assert_eq!(
         funding_composed,
-        "market/518.12.typed-source-ports-composition-v1"
+        "market/733.typed-result-composition-v2"
     );
     assert_eq!(
         funding_composed,
@@ -241,12 +242,12 @@ fn t13_composition_evidence_uses_a_new_namespace_without_invalidating_legacy_res
     );
     assert_eq!(
         market_request_schema(&oi_fields, false, false, false),
-        "market/518.11.source-io-correlation-v1"
+        "market/733.typed-result-correlation-v1"
     );
 }
 
 #[test]
-fn t06_funding_result_schema_invalidates_only_funding_jobs() {
+fn t06_typed_market_job_namespaces_do_not_reuse_prior_results() {
     let funding = request(vec!["funding_sum"]);
     let mixed = request(vec!["returns", "funding_sum", "spread_bps"]);
     let returns = request(vec!["returns"]);
@@ -258,11 +259,11 @@ fn t06_funding_result_schema_invalidates_only_funding_jobs() {
     );
     assert_eq!(
         market_job_schema(&returns.fields),
-        "market/518.11.source-io-flat-v1"
+        "market/733.typed-result-flat-v1"
     );
     assert_eq!(
         market_job_schema(&correlation.fields),
-        "market/518.11.source-io-correlation-v1"
+        "market/733.typed-result-correlation-v1"
     );
     assert_ne!(
         market_job_schema(&combined.fields),
@@ -312,6 +313,25 @@ fn t06_funding_result_schema_invalidates_only_funding_jobs() {
     ))
     .unwrap();
     assert_ne!(legacy_returns, current_returns);
+    // Every Market result now has a typed owner contract, including flat
+    // queries. New jobs must not reuse artifacts from the immediately prior
+    // namespace; archived data itself is not rewritten or deleted.
+    let previous_returns = okx_research::canonical_sha256(&(
+        "market/518.11.source-io-flat-v1",
+        &returns,
+        &Option::<Value>::None,
+        0_i64,
+    ))
+    .unwrap();
+    assert_ne!(previous_returns, current_returns);
+    let previous_funding = okx_research::canonical_sha256(&(
+        "market/518.11.source-io-funding-v1",
+        &funding,
+        &Option::<Value>::None,
+        0_i64,
+    ))
+    .unwrap();
+    assert_ne!(previous_funding, new);
 }
 
 #[test]

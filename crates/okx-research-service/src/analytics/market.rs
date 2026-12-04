@@ -39,9 +39,9 @@ fn market_source_rate_deferred(loaded: &[Loaded]) -> bool {
     })
 }
 
-// Completed market jobs survive Worker releases. Each changed result contract
-// needs a new namespace; older immutable jobs remain readable by their IDs.
-// This revision adds per-job source I/O evidence to every new Market result.
+// Each changed result contract needs a new job namespace. This revision
+// binds new Market jobs to native result DTOs, not the previous JSON root.
+// Archived artifacts remain immutable; reading them requires validation.
 fn market_job_schema(fields: &[String]) -> &'static str {
     let funding = fields.iter().any(|field| field == "funding_sum");
     let correlation = fields.iter().any(|field| field == "pearson_correlation");

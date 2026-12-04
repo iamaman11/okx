@@ -11,8 +11,6 @@ use okx_research::{
 };
 use std::sync::atomic::Ordering;
 
-pub(super) const PIN_RESULT_SCHEMA: &str = "okx.research.pinned-dataset-result/v1";
-
 #[derive(serde::Serialize, serde::Deserialize)]
 enum PinSchema {
     #[serde(rename = "okx.research.pinned-dataset-result/v1")]
