@@ -2216,6 +2216,7 @@ fn verify_experiment_dataset(
             bar_count: pages.bar_count,
             economic_basis: basis.clone(),
             mechanics: okx_research::strategy_registry::Mechanics::Spot,
+            source: dataset.source.clone(),
         })
     } else {
         None
