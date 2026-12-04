@@ -216,7 +216,6 @@ pub(crate) enum LifecycleResult {
     Transport(Box<TransportStatusDetails>),
     DeployAgent(artifact::DeployAgentReceipt),
     DeployResearch(Box<artifact::DeployResearchReceipt>),
-    ResearchRollback(Box<artifact::ResearchRollbackReceipt>),
     InstallLauncher(artifact::InstallLauncherRootReceipt),
     UpgradeLauncher(artifact::UpgradeLauncherRootReceipt),
     StageController(okx_host_launcher::StageUpdateReceipt),
@@ -885,7 +884,6 @@ impl HostExecutor {
             HostControlOperation::BuildAgent => Err(HostControlError::InvalidExecutionPath),
             HostControlOperation::DeployAgent { .. }
             | HostControlOperation::DeployResearch { .. }
-            | HostControlOperation::RollbackResearch { .. }
             | HostControlOperation::InstallLauncherRoot { .. }
             | HostControlOperation::UpgradeLauncherRoot { .. }
             | HostControlOperation::StageControllerUpdate { .. }
@@ -1004,18 +1002,6 @@ impl HostExecutor {
         .await
     }
 
-    pub fn rollback_research(
-        &mut self,
-        expected_current_worker_sha256: &str,
-        expected_rollback_worker_sha256: &str,
-    ) -> HostControlResult<artifact::ResearchRollbackReceipt> {
-        artifact::rollback_research(
-            &mut self.research,
-            expected_current_worker_sha256,
-            expected_rollback_worker_sha256,
-        )
-    }
-
     /// Single common gate for both ordinary CONTROL dispatch and privileged
     /// runtime operations (release install, launcher and controller handoff).
     /// A corrupt file is not an absent file: its read returns an error.
@@ -1027,7 +1013,6 @@ impl HostExecutor {
                 | HostControlOperation::StartResearch { .. }
                 | HostControlOperation::StopResearch { .. }
                 | HostControlOperation::DeployResearch { .. }
-                | HostControlOperation::RollbackResearch { .. }
                 | HostControlOperation::ProvisionResearchRuntimeToken {}
                 | HostControlOperation::AccountCatalog
                 | HostControlOperation::TransportStatus
@@ -3490,14 +3475,6 @@ mod tests {
                     run_id: 1,
                     artifact_id: 2,
                     expected_source_tree: "a".repeat(40),
-                })
-                .is_ok()
-        );
-        assert!(
-            owner
-                .lifecycle_gate(&HostControlOperation::RollbackResearch {
-                    expected_current_worker_sha256: "b".repeat(64),
-                    expected_rollback_worker_sha256: "c".repeat(64),
                 })
                 .is_ok()
         );

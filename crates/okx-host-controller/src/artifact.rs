@@ -25,7 +25,7 @@ use crate::{
 mod research_component;
 pub(crate) use research_component::resolve_verified_installed_research;
 pub use research_component::{
-    DeployResearchReceipt, ResearchRollbackReceipt, deploy_research, rollback_research,
+    DeployResearchReceipt, deploy_research,
 };
 use research_component::{parse_bundle_compatible, parse_persisted_manifest};
 

@@ -52,7 +52,7 @@ class ResearchHandoff(unittest.TestCase):
                 path.write_text(json.dumps(value), encoding="utf-8")
             return subprocess.run([sys.executable, CHECK, *paths], capture_output=True, text=True)
 
-    def test_update_then_rollback_with_same_engine(self):
+    def test_forward_update_and_reject_obsolete_rollback(self):
         old, new = "a" * 64, "b" * 64
         deploy = control({"type": "deploy_research"}, 2, {
             "installed": True, "agent_lifecycle_changed": False,
@@ -69,8 +69,8 @@ class ResearchHandoff(unittest.TestCase):
             "provenance": {"worker_sha256": old}})
         result = self.check(status(3), updated, rollback, status(5),
                             research(old, 102, 4_000, observed=5_500))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["research_after_sha256"], old)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("successful CONTROL receipt for deploy_research", result.stderr)
 
     def test_ack_without_activation_and_reused_engine_pid_are_rejected(self):
         old, new = "a" * 64, "b" * 64

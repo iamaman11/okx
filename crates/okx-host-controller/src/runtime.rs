@@ -418,18 +418,6 @@ async fn process_control_batch(
                         .map(|value| LifecycleResult::DeployResearch(Box::new(value))),
                     ProcessTransition::None,
                 ),
-                HostControlOperation::RollbackResearch {
-                    expected_current_worker_sha256,
-                    expected_rollback_worker_sha256,
-                } => (
-                    executor
-                        .rollback_research(
-                            expected_current_worker_sha256,
-                            expected_rollback_worker_sha256,
-                        )
-                        .map(|value| LifecycleResult::ResearchRollback(Box::new(value))),
-                    ProcessTransition::None,
-                ),
                 HostControlOperation::DeployAgent {
                     run_id,
                     artifact_id,

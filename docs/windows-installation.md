@@ -74,11 +74,11 @@ may be absent. Do not bypass the Scheduler checks, install an unverified EXE,
 create a new Engine/account SQL installation, or claim physical S2 acceptance
 until a disposable Windows bootstrap and a real installed handoff have passed.
 
-Preserve prior Research scope, job IDs, catalog/artifacts and stopped-worker
-rollback provenance. Verify CONTROL's installed and active Research hashes,
+Preserve prior Research scope, job IDs, catalog and artifacts. Verify CONTROL's installed and active Research hashes,
 process generation, Windows Job/CPU/RAM limits, authenticated WSS readback,
 existing-job status/result, stopped/restarted behavior and a genuine
-Research-only update/rollback **on the exact accepted installed candidate**.
+Research-only forward update **on the exact accepted installed candidate**. A failed
+activation must remain stopped with a diagnostic; do not restore or launch an old image.
 The artifact and CI controls above establish CODE paths only; physical Windows
 and user-facing Edge acceptance remain **NOT_PROVEN**.
 

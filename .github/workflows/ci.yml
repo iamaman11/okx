@@ -903,7 +903,9 @@ jobs:
             'research_state_is_strict_and_independent_of_engine_state',
             'control_reconciles_research_when_engine_image_is_incompatible',
             'independent_engine_runtime_receipt_is_strict',
-            'typed_research_rollback_requires_two_distinct_exact_hashes',
+            'obsolete_research_rollback_command_is_rejected',
+            'failed_research_promotion_never_restores_previous_image',
+            'stale_research_transition_cannot_overwrite_a_newer_image',
             'standalone_research_lifecycle_requires_exact_image_and_process_generation',
             'standalone_research_status_is_typed_and_does_not_claim_edge_online',
             'research_token_provision_command_has_no_bearer_fields',
@@ -1472,7 +1474,9 @@ jobs:
               'research_state_is_strict_and_independent_of_engine_state',
               'control_reconciles_research_when_engine_image_is_incompatible',
               'independent_engine_runtime_receipt_is_strict',
-              'typed_research_rollback_requires_two_distinct_exact_hashes',
+              'obsolete_research_rollback_command_is_rejected',
+            'failed_research_promotion_never_restores_previous_image',
+            'stale_research_transition_cannot_overwrite_a_newer_image',
               'standalone_research_lifecycle_requires_exact_image_and_process_generation',
               'standalone_research_status_is_typed_and_does_not_claim_edge_online',
               'research_token_provision_command_has_no_bearer_fields',
@@ -3293,7 +3297,7 @@ jobs:
             > "$RUNNER_TEMP/SHA256SUMS.txt"
           echo "zip=$zip" >> "$GITHUB_OUTPUT"
 
-      - name: Publish exact Research component and retain rollback origins
+      - name: Publish exact Research component and immutable origin
         if: steps.select.outputs.publish == 'true'
         shell: bash
         run: |
@@ -3477,4 +3481,4 @@ jobs:
           verify_tag_target required
           test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$PUBLISH_TIP"
           echo 'RESEARCH_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY' >> "$GITHUB_STEP_SUMMARY"
-          echo 'RESEARCH_ROLLBACK_RELEASE_RETENTION=KEEP_ALL_ACCEPTED' >> "$GITHUB_STEP_SUMMARY"
+          echo 'RESEARCH_RELEASE_PROVENANCE=IMMUTABLE' >> "$GITHUB_STEP_SUMMARY"
