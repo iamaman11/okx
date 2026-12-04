@@ -9,7 +9,7 @@ impl TradeService {
         key: &str,
         reference: &str,
         request: &TradeRequest,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         let capacity = r
             .mutation_capacity
             .try_acquire()

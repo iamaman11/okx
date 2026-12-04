@@ -20,36 +20,28 @@ pub struct DispatchContext {
 // its versioned, JSON-valued envelope. Do not change nullable monetary fields
 // to omitted fields: callers already receive explicit JSON nulls.
 #[derive(serde::Serialize)]
-struct AccountSummaryCurrency<'a> {
-    currency: &'a str,
-    equity: &'a str,
-    available: Option<&'a str>,
+struct AccountSummaryCurrency {
+    currency: String,
+    equity: String,
+    available: Option<String>,
 }
 
 #[derive(serde::Serialize)]
-struct AccountSummaryResult<'a> {
+struct AccountSummaryResult {
     account: String,
-    source_received_at: &'a str,
-    total_equity_usd: &'a str,
-    initial_margin_usd: Option<&'a str>,
-    notional_usd: Option<&'a str>,
+    source_received_at: String,
+    total_equity_usd: String,
+    initial_margin_usd: Option<String>,
+    notional_usd: Option<String>,
     position_count: usize,
     pending_order_count: usize,
-    currencies: Vec<AccountSummaryCurrency<'a>>,
+    currencies: Vec<AccountSummaryCurrency>,
 }
 
 #[derive(serde::Serialize)]
-struct MailboxTelemetryResult<'a> {
+struct MailboxTelemetryResult {
     contract: &'static str,
-    installation_id: &'a str,
-}
-
-fn mailbox_telemetry(installation_id: &str) -> Result<Value, String> {
-    serde_json::to_value(MailboxTelemetryResult {
-        contract: "okx.product/v1",
-        installation_id,
-    })
-    .map_err(|_| "SERIALIZATION_FAILED".into())
+    installation_id: String,
 }
 
 #[cfg(test)]
@@ -75,9 +67,36 @@ pub async fn dispatch_with_governance(
     response_for_operation(&r.request_id, result, &r.operation)
 }
 
+// Each operation carries its actual owner result to the single IPC boundary.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum OperationResult {
+    Connect(Box<okx_ipc_contracts::accounts::VerifiedAccountConfig>),
+    Trade(crate::trade_service::TradeResult),
+    Strategies(crate::trade_service::StrategyResult),
+    Portfolio(crate::portfolio::PortfolioResult),
+    Diagnostics(Box<crate::diagnostics::DiagnosticResult>),
+    AccountSummary(Box<AccountSummaryResult>),
+    MailboxTelemetry(MailboxTelemetryResult),
+}
+
+impl OperationResult {
+    fn quality(&self) -> DataQuality {
+        match self {
+            Self::Trade(report) => report.quality(),
+            Self::Strategies(report) => report.quality(),
+            Self::Portfolio(report) => report.quality(),
+            Self::Diagnostics(report) => report.quality(),
+            Self::Connect(_) | Self::AccountSummary(_) | Self::MailboxTelemetry(_) => {
+                DataQuality::Fresh
+            }
+        }
+    }
+}
+
 fn response_for_operation(
     id: &str,
-    result: Result<Value, String>,
+    result: Result<OperationResult, String>,
     operation: &AgentOperation,
 ) -> AgentResponse {
     let mut reply = response(id, result);
@@ -91,20 +110,6 @@ fn response_for_operation(
     }
     reply
 }
-fn incomplete(v: &Value) -> bool {
-    match v {
-        Value::Object(fields) => {
-            fields
-                .get("quality")
-                .and_then(Value::as_str)
-                .is_some_and(|q| matches!(q, "partial" | "missing" | "stale" | "degraded"))
-                || fields.values().any(incomplete)
-        }
-        Value::Array(rows) => rows.iter().any(incomplete),
-        _ => false,
-    }
-}
-
 /// Only reviewed, fixed owner reason codes may cross the public Agent boundary.
 /// Owner errors are still strings internally (including third-party IO, SQL and
 /// exchange errors); they must never become public code *or* public message.
@@ -418,14 +423,26 @@ fn public_failure(owner_reason: &str) -> PublicFailure {
     }
 }
 
-pub fn response(id: &str, result: Result<Value, String>) -> AgentResponse {
-    let quality = match &result {
-        Ok(value) if incomplete(value) => DataQuality::Degraded,
-        Ok(_) => DataQuality::Fresh,
-        Err(_) => DataQuality::NotReady,
-    };
-    let (status, data, failure) = match result {
-        Ok(v) => (AgentResponseStatus::Completed, Some(v), None),
+/// Transport failures before dispatch have no operation result to serialize.
+pub(crate) fn rejected_response(id: &str, reason: &str) -> AgentResponse {
+    response(id, Err(reason.to_owned()))
+}
+
+fn response(id: &str, result: Result<OperationResult, String>) -> AgentResponse {
+    seal_response(
+        id,
+        result.and_then(|report| {
+            let quality = report.quality();
+            serde_json::to_value(report)
+                .map(|wire| (wire, quality))
+                .map_err(|_| "SERIALIZATION_FAILED".into())
+        }),
+    )
+}
+
+fn seal_response(id: &str, result: Result<(Value, DataQuality), String>) -> AgentResponse {
+    let (status, data, failure, quality) = match result {
+        Ok((v, quality)) => (AgentResponseStatus::Completed, Some(v), None, quality),
         Err(owner_reason) => {
             let public = public_failure(&owner_reason);
             (
@@ -436,6 +453,7 @@ pub fn response(id: &str, result: Result<Value, String>) -> AgentResponse {
                     code: public.code.into(),
                     retryable: public.retryable,
                 }),
+                DataQuality::NotReady,
             )
         }
     };
@@ -455,7 +473,7 @@ async fn execute(
     ctx: &DispatchContext,
     r: &AgentRequest,
     g: Option<&CentralGovernanceSnapshot>,
-) -> Result<Value, String> {
+) -> Result<OperationResult, String> {
     let account = r.account.as_deref();
     if r.operation.requires_account() && account.is_none() {
         return Err("EXPLICIT_ACCOUNT_REQUIRED".into());
@@ -473,42 +491,43 @@ async fn execute(
                 .connect(credential_ref, alias, operation_id, request_digest)
                 .await
                 .map_err(|e| e.to_string())?;
-            serde_json::to_value(c).map_err(|_| "SERIALIZATION_FAILED".into())
+            Ok(OperationResult::Connect(Box::new(c)))
         }
         AgentOperation::MarketCapabilities
         | AgentOperation::MarketMicrostructure { .. }
         | AgentOperation::FindInstruments { .. }
         | AgentOperation::MarketOverview { .. } => Err("RESEARCH_OWNER_REQUIRED".into()),
-        AgentOperation::Trade { request } => {
-            ctx.finance
-                .trade()?
-                .trade_with_invocation(
-                    account.unwrap_or_default(),
-                    request,
-                    g,
-                    Some(crate::trade_service::TradeInvocation {
-                        request_id: &r.request_id,
-                        origin: if matches!(
-                            request,
-                            okx_ipc_contracts::trading::TradeRequest::Status { .. }
-                        ) {
-                            "agent_request.trade.status"
-                        } else {
-                            "agent_request.trade"
-                        },
-                    }),
-                )
-                .await
-        }
-        AgentOperation::Strategies { request } => {
-            ctx.finance
-                .trade()?
-                .strategies(account.unwrap_or_default(), request, g)
-                .await
-        }
+        AgentOperation::Trade { request } => ctx
+            .finance
+            .trade()?
+            .trade_with_invocation(
+                account.unwrap_or_default(),
+                request,
+                g,
+                Some(crate::trade_service::TradeInvocation {
+                    request_id: &r.request_id,
+                    origin: if matches!(
+                        request,
+                        okx_ipc_contracts::trading::TradeRequest::Status { .. }
+                    ) {
+                        "agent_request.trade.status"
+                    } else {
+                        "agent_request.trade"
+                    },
+                }),
+            )
+            .await
+            .map(OperationResult::Trade),
+        AgentOperation::Strategies { request } => ctx
+            .finance
+            .trade()?
+            .strategy_result(account.unwrap_or_default(), request, g)
+            .await
+            .map(OperationResult::Strategies),
         AgentOperation::Portfolio { request } => {
             crate::portfolio::portfolio(ctx.finance.accounts()?, request, ctx.finance.trade()?)
                 .await
+                .map(OperationResult::Portfolio)
         }
         AgentOperation::Diagnostics { request }
             if request.view == Some(DiagnosticsView::Research) =>
@@ -516,7 +535,9 @@ async fn execute(
             Err("RESEARCH_OWNER_REQUIRED".into())
         }
         AgentOperation::Diagnostics { request } => {
-            crate::diagnostics::diagnostics(ctx, request, account).await
+            crate::diagnostics::diagnostics(ctx, request, account)
+                .await
+                .map(|report| OperationResult::Diagnostics(Box::new(report)))
         }
         AgentOperation::AccountSummary => {
             let a = ctx
@@ -540,10 +561,10 @@ async fn execute(
             }
             let result = AccountSummaryResult {
                 account: a.configuration.account_key.wire(),
-                source_received_at: &snapshot.source_received_at,
-                total_equity_usd: &snapshot.balance.total_equity_usd,
-                initial_margin_usd: snapshot.balance.initial_margin_requirement_usd.as_deref(),
-                notional_usd: snapshot.balance.notional_usd.as_deref(),
+                source_received_at: snapshot.source_received_at.clone(),
+                total_equity_usd: snapshot.balance.total_equity_usd.clone(),
+                initial_margin_usd: snapshot.balance.initial_margin_requirement_usd.clone(),
+                notional_usd: snapshot.balance.notional_usd.clone(),
                 position_count: snapshot.positions.len(),
                 pending_order_count: snapshot.pending_orders.len(),
                 currencies: snapshot
@@ -552,16 +573,19 @@ async fn execute(
                     .iter()
                     .take(16)
                     .map(|detail| AccountSummaryCurrency {
-                        currency: &detail.currency,
-                        equity: &detail.equity,
-                        available: detail.available_equity.as_deref(),
+                        currency: detail.currency.clone(),
+                        equity: detail.equity.clone(),
+                        available: detail.available_equity.clone(),
                     })
                     .collect(),
             };
-            serde_json::to_value(result).map_err(|_| "SERIALIZATION_FAILED".into())
+            Ok(OperationResult::AccountSummary(Box::new(result)))
         }
         AgentOperation::MailboxTelemetry => {
-            mailbox_telemetry(ctx.finance.accounts()?.installation_id())
+            Ok(OperationResult::MailboxTelemetry(MailboxTelemetryResult {
+                contract: "okx.product/v1",
+                installation_id: ctx.finance.accounts()?.installation_id().to_owned(),
+            }))
         }
         // In `cargo check --all-targets`, Cargo can unify the test-only IPC
         // feature into an ordinary library build even though `cfg(test)` is

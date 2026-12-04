@@ -38,12 +38,12 @@ fn incident_evidence(incident: Option<&str>) -> IncidentEvidence {
 }
 
 #[derive(Serialize)]
-pub(super) struct NativeIntentReport<'a> {
+pub(crate) struct NativeIntentReport {
     schema: &'static str,
     family: &'static str,
     account: String,
-    installation_id: &'a str,
-    reference: &'a str,
+    installation_id: String,
+    reference: String,
     owner: &'static str,
     state: &'static str,
     quality: &'static str,
@@ -59,7 +59,7 @@ pub(super) struct NativeIntentReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     missing_evidence: Option<Vec<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) origin_request_id: Option<&'a str>,
+    pub(super) origin_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) resolved_intent_reference: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -68,14 +68,14 @@ pub(super) struct NativeIntentReport<'a> {
     intent: Option<IntentEvidence>,
 }
 
-impl<'a> NativeIntentReport<'a> {
-    pub(super) fn new(account: String, installation_id: &'a str, reference: &'a str) -> Self {
+impl NativeIntentReport {
+    pub(super) fn new(account: String, installation_id: &str, reference: &str) -> Self {
         Self {
             schema: "okx.operation-diagnostics/v1",
             family: "native_intent",
             account,
-            installation_id,
-            reference,
+            installation_id: installation_id.to_owned(),
+            reference: reference.to_owned(),
             owner: "execution.unified_finance",
             state: "NOT_EVALUATED",
             quality: "partial",
@@ -116,6 +116,7 @@ impl<'a> NativeIntentReport<'a> {
         self.unavailable(reason, missing);
     }
 
+    #[cfg(test)]
     pub(super) fn into_wire(self) -> Result<serde_json::Value, String> {
         serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
     }

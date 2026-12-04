@@ -273,6 +273,7 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
     .with_subscriber(subscriber)
     .await
     .unwrap();
+    let denied = serde_json::to_value(denied).unwrap();
     assert!(
         denied.to_string().contains("CAMPAIGN_ENTRY_BUDGET"),
         "{denied}"
@@ -314,8 +315,8 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
         fixture.owner.installation_id(),
         &diagnostic_reference,
     )
-    .await
-    .unwrap();
+    .await;
+    let explanation = serde_json::to_value(explanation).unwrap();
     let evidence = &explanation["budget_denial"];
     assert_eq!(explanation["reference"], diagnostic_reference);
     assert_eq!(explanation["stage"], "REJECTED");
@@ -523,8 +524,8 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
             fixture.owner.installation_id(),
             &reference,
         )
-        .await
-        .unwrap();
+        .await;
+        let observed = serde_json::to_value(observed).unwrap();
         if observed["state"] != "NOT_EVALUATED" {
             break observed;
         }

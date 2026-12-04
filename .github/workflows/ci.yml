@@ -1381,11 +1381,12 @@ jobs:
               # termination and SQLite lease within 3s. Do not race their
               # clocks against hundreds of independent Engine fixtures.
               $testArgs += @('--skip','accounts::native_connect_contracts::')
-              # These two real-clock source-frontier tests must not race each
-              # other for 2s market / 5s account freshness on a loaded runner.
-              # They are mandatory in the explicitly counted serial step below.
+              # Terminal-release fixtures share real-clock policy/readiness
+              # deadlines with the source-frontier tests. Keep all three
+              # mandatory in the explicitly counted serial step below.
               $testArgs += @('--skip','trade_service::terminal_release::tests::stale_fill_coverage_blocks_release_before_worker')
               $testArgs += @('--skip','trade_service::terminal_release::tests::stale_bill_coverage_blocks_settlement_after_inspect')
+              $testArgs += @('--skip','trade_service::terminal_release::tests::missing_real_sql_reservation_denies_opening_but_not_reduction')
             }
             foreach ($witness in @($covered | Where-Object package -eq $package)) { $testArgs += @('--skip',$witness.test) }
             Write-Host "Remaining regression: $package; financial witnesses routed to full collector: $(@($covered | Where-Object package -eq $package).Count)"
@@ -1480,6 +1481,18 @@ jobs:
           if ($code -ne 0) { exit $code }
           if (($output -join "`n") -notmatch 'test result: ok\. 2 passed; 0 failed;') {
             throw 'BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED'
+          }
+          # The no-reservation gate also builds the full real-clock Native
+          # fixture. Run it once in isolation; never retry a failed witness.
+          $testName = 'trade_service::terminal_release::tests::missing_real_sql_reservation_denies_opening_but_not_reduction'
+          $output = & cargo test --locked -p okx-trading-engine --lib $testName -- --exact --test-threads 1 2>&1
+          $code = $LASTEXITCODE
+          $output | Out-Host
+          if ($code -ne 0) { exit $code }
+          $log = $output -join "`n"
+          if ($log -notmatch ('(?m)^test ' + [regex]::Escape($testName) + ' \.\.\. ok$') -or
+              $log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out;') {
+            throw 'TERMINAL_NO_RESERVATION_WITNESS_REQUIRED'
           }
 
       - name: Exact source-capture queue retry negative control

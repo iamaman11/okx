@@ -20,6 +20,7 @@ use okx_trade_execution::{
     },
 };
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     str::FromStr,
@@ -27,6 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 fn wire(report: impl Serialize) -> Result<Value, String> {
     serde_json::to_value(report).map_err(|_| "SERIALIZATION_FAILED".into())
 }
@@ -44,6 +46,10 @@ pub(super) struct ReportHeader {
 }
 
 impl ReportHeader {
+    pub(super) fn is_partial(&self) -> bool {
+        !self.blockers.is_empty()
+    }
+
     pub(super) fn new(
         stage: &str,
         reason: &str,
@@ -186,7 +192,7 @@ impl From<&SourceCaptureHealth> for CaptureObservation {
 }
 
 #[derive(Serialize)]
-struct StorageReport {
+pub(super) struct StorageReport {
     schema: &'static str,
     owner: &'static str,
     account: String,
@@ -248,7 +254,7 @@ struct OperationalFindings {
 }
 
 #[derive(Serialize)]
-struct FinanceReport {
+pub(super) struct FinanceReport {
     schema: &'static str,
     quality: &'static str,
     account: String,
@@ -259,6 +265,12 @@ struct FinanceReport {
     current_readiness: DiagnosticBudget,
     central_budget: DiagnosticBudget,
     next_action: &'static str,
+}
+
+impl FinanceReport {
+    pub(super) fn is_partial(&self) -> bool {
+        self.quality == "partial"
+    }
 }
 
 #[derive(Serialize)]
@@ -524,7 +536,7 @@ pub(super) async fn storage_diagnostics(
     ctx: &DispatchContext,
     request: &DiagnosticsRequest,
     route: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<StorageReport, String> {
     if request.reference.is_some() || request.cycle_id.is_some() || request.limit.is_some() {
         return Err("INVALID_DIAGNOSTICS_VIEW".into());
     }
@@ -579,7 +591,7 @@ pub(super) async fn storage_diagnostics(
         .snapshot
         .as_ref()
         .map(|s| now.saturating_sub(s.observed_at_ms).max(0));
-    wire(StorageReport {
+    Ok(StorageReport {
         schema: "okx.storage-diagnostics/v1",
         owner: "account_sql",
         account: resources.configuration.account_key.wire(),
@@ -607,7 +619,7 @@ pub(super) async fn finance_diagnostics(
     ctx: &DispatchContext,
     request: &DiagnosticsRequest,
     route: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<FinanceReport, String> {
     if request.reference.is_some() {
         return Err("INVALID_DIAGNOSTICS_VIEW".into());
     }
@@ -692,7 +704,7 @@ pub(super) async fn finance_diagnostics(
     } else {
         "inspect measured cycle and failing phase"
     };
-    wire(FinanceReport {
+    Ok(FinanceReport {
         schema: "okx.finance-diagnostics/v1",
         quality: if partial { "partial" } else { "complete" },
         account: resources.configuration.account_key.wire(),

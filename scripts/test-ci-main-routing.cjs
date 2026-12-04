@@ -1184,6 +1184,16 @@ function validate(yaml, fileNames) {
   assert.match(regression, /cargo test --locked -p okx-trading-engine --lib trade_service::terminal_release::tests::stale_ -- --test-threads 1/);
   assert.match(regression, /2 passed; 0 failed;/);
   assert.match(regression, /BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED/);
+  const terminalWitness = 'trade_service::terminal_release::tests::missing_real_sql_reservation_denies_opening_but_not_reduction';
+  assert.ok(regression.includes("$testArgs += @('--skip','" + terminalWitness + "')"));
+  const terminalStep = namedStep('trading_engine_regressions_windows', 'Serial terminal release source-frontier regression');
+  assert.match(terminalStep, /if: matrix\.suite == 'engine'/);
+  assert.ok(terminalStep.includes("$testName = '" + terminalWitness + "'"));
+  assert.ok(terminalStep.includes('cargo test --locked -p okx-trading-engine --lib $testName -- --exact --test-threads 1'));
+  assert.ok(terminalStep.includes('if ($code -ne 0) { exit $code }'));
+  assert.ok(terminalStep.includes(String.raw`$log -notmatch ('(?m)^test ' + [regex]::Escape($testName) + ' \.\.\. ok$') -or`));
+  assert.ok(terminalStep.includes(String.raw`$log -notmatch 'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out;'`));
+  assert.ok(terminalStep.includes("throw 'TERMINAL_NO_RESERVATION_WITNESS_REQUIRED'"));
   const fixtureRetryStep = regression.slice(
     regression.indexOf('      - name: Exact source-capture queue retry negative control'),
     regression.indexOf('      # K9 runs once'));
@@ -2120,6 +2130,20 @@ assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
   'RESEARCH_CACHE_PRIME_MUST_NOT_BE_SILENTLY_DISABLED');
 assert.throws(() => validate(source.replace('BOTH_TERMINAL_SOURCE_FRONTIER_WITNESSES_REQUIRED',
   'WE_DID_NOT_VERIFY_THE_TWO_TESTS'), workflows));
+for (const [before, after] of [
+  ['TERMINAL_NO_RESERVATION_WITNESS_REQUIRED', 'TERMINAL_WITNESS_SKIPPED'],
+  ['missing_real_sql_reservation_denies_opening_but_not_reduction', 'irrelevant_test'],
+  ['--exact --test-threads 1', '--test-threads 1'],
+  [String.raw`test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out;`,
+    String.raw`test result: ok\. 0 passed; 0 failed; 0 ignored; 0 measured; [1-9][0-9]* filtered out;`],
+  [String.raw`(?m)^test ' + [regex]::Escape($testName) + ' \.\.\. ok$') -or`,
+    String.raw`(?m)^test ' + [regex]::Escape($testName) + ' \.\.\. ok$') -and`],
+]) {
+  const mutated = changeNamedStepInput(source, 'trading_engine_regressions_windows',
+    'Serial terminal release source-frontier regression', before, after);
+  assert.notEqual(mutated, source);
+  assert.throws(() => validate(mutated, workflows), 'TERMINAL_NO_RESERVATION_MUST_RUN_EXACT_WITNESS');
+}
 assert.throws(() => validate(source.replace('SOURCE_CAPTURE_QUEUE_RETRY_NEGATIVE_TEST_NOT_EXECUTED',
   'SOURCE_CAPTURE_QUEUE_NEGATIVE_TEST_SKIPPED'), workflows),
   'FINITE_SOURCE_READ_RETRY_NEGATIVE_MUST_EXECUTE_IN_FULL_WINDOWS_ENGINE');
@@ -2380,7 +2404,8 @@ for (const [before, after, reason] of [
 // Apply each mutation *before* asserting failure: a stale `before` substring
 // must not count as a successfully exercised negative control.
 function rejectFinanceDenialMutation(before, after, reason) {
-  const mutated = changeJobInput(source, 'trading_engine_regressions_windows', before, after);
+  const mutated = changeNamedStepInput(source, 'trading_engine_regressions_windows',
+    'Engine rejects Research owner attempts to mutate Native finance', before, after);
   assert.notEqual(mutated, source, `MISSING_FINANCE_DENIAL_MUTATION:${reason}`);
   assert.throws(() => validate(mutated, workflows), reason);
 }

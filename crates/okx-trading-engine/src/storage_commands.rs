@@ -12,7 +12,9 @@ use okx_ipc_contracts::{
 };
 use okx_trade_execution::AccountStore;
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -227,6 +229,16 @@ async fn initialize_finance(
     }
     Ok(result?)
 }
+/// Durable identity of the stopped-Engine initialization operation. The
+/// receipt must match exactly before any catalog or financial writer is opened.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallationOperation {
+    installation_id: String,
+    operation_id: String,
+    release: String,
+}
+
 pub async fn initialize_installation(
     root: &Path,
     installation_id: &str,
@@ -241,9 +253,14 @@ pub async fn initialize_installation(
     }
     let _lease = engine_lease(root)?;
     let op_path = root.join("installation-operation.json");
-    let expected = json!({"installation_id":installation_id,"operation_id":operation_id,"release":expected_release});
+    let expected = InstallationOperation {
+        installation_id: installation_id.to_owned(),
+        operation_id: operation_id.to_owned(),
+        release: expected_release.to_owned(),
+    };
     if op_path.exists() {
-        let old: Value = serde_json::from_slice(&fs::read(&op_path)?)?;
+        let old: InstallationOperation = serde_json::from_slice(&fs::read(&op_path)?)
+            .map_err(|_| error("INITIALIZE_OPERATION_CONFLICT"))?;
         if old != expected {
             return Err(error("INITIALIZE_OPERATION_CONFLICT"));
         }
@@ -385,6 +402,35 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         path
     }
+    #[test]
+    fn installation_operation_identity_is_strict_and_roundtrips() {
+        let identity = InstallationOperation {
+            installation_id: "installation-1".into(),
+            operation_id: "operation-1".into(),
+            release: "release-1".into(),
+        };
+        let bytes = serde_json::to_vec(&identity).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<InstallationOperation>(&bytes).unwrap(),
+            identity
+        );
+        let mut wire = serde_json::to_value(&identity).unwrap();
+        wire["release"] = json!("different-release");
+        assert_ne!(
+            serde_json::from_value::<InstallationOperation>(wire.clone()).unwrap(),
+            identity
+        );
+        wire["extra"] = json!(true);
+        assert!(serde_json::from_value::<InstallationOperation>(wire).is_err());
+        assert!(
+            serde_json::from_value::<InstallationOperation>(json!({
+                "installation_id": "installation-1",
+                "operation_id": "operation-1"
+            }))
+            .is_err()
+        );
+    }
+
     #[test]
     fn account_initialization_receipt_has_exact_identity_and_no_finance_field() {
         let key = parse_key(&format!("okx:demo:{}", "a".repeat(64))).unwrap();

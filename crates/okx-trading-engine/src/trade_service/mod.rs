@@ -72,11 +72,12 @@ mod protection_resize;
 mod reconcile;
 mod recovery;
 mod strategies;
+pub(crate) use strategies::StrategyResult;
 mod strategy_signal;
 mod submission;
 mod terminal_release;
 mod terminal_release_trace;
-pub(crate) use terminal_release_trace::TerminalReleaseTrace;
+pub(crate) use terminal_release_trace::{TerminalReleaseRead, TerminalReleaseTrace};
 mod unsent_release;
 pub struct TradeService {
     accounts: Arc<AccountRuntimeRegistry>,
@@ -250,10 +251,10 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 #[derive(Serialize)]
-struct CompletedTradeReadback<'a, T: Serialize> {
+struct CompletedTradeReadback<T: Serialize> {
     status: &'static str,
     as_of_ms: i64,
-    data: &'a T,
+    data: T,
     quality: UnevaluatedQuality,
     warnings: [&'static str; 0],
 }
@@ -264,50 +265,87 @@ struct UnevaluatedQuality {
 }
 
 #[derive(Serialize)]
-struct UnknownTradeReadback<'a> {
+struct UnknownTradeReadback {
     status: &'static str,
-    intent_id: &'a str,
-    reason_code: &'a str,
+    intent_id: String,
+    reason_code: String,
     scope: &'static str,
     retryable: bool,
     next_action: &'static str,
     as_of_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unsent_resolution: Option<UnsentResolutionReadback<'a>>,
+    unsent_resolution: Option<UnsentResolutionReadback>,
 }
 
 #[derive(Serialize)]
-struct UnsentResolutionReadback<'a> {
+struct UnsentResolutionReadback {
     state: &'static str,
-    reason_code: &'a str,
+    reason_code: String,
     send_permission: &'static str,
 }
 
-fn completed_checked(data: impl Serialize) -> Result<Value, String> {
-    serde_json::to_value(CompletedTradeReadback {
+/// Closed native outcome of a mutating Trade command or its Status readback.
+/// Nested protective actions carry the same outcome, never an opaque JSON
+/// map. The larger variant payloads are boxed by their owning modules.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TradeOutcome {
+    Execute(execute::ExecuteOutcome),
+    Status(reconcile::status::StatusOutcome),
+    Unknown(UnknownTradeReadback),
+}
+
+impl std::fmt::Debug for TradeOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Execute(_) => "TradeOutcome::Execute",
+            Self::Status(_) => "TradeOutcome::Status",
+            Self::Unknown(_) => "TradeOutcome::Unknown",
+        })
+    }
+}
+
+impl TradeOutcome {
+    fn is_partial(&self) -> bool {
+        match self {
+            Self::Unknown(_) => true,
+            Self::Execute(outcome) => outcome.is_partial(),
+            Self::Status(outcome) => outcome.is_partial(),
+        }
+    }
+
+    #[cfg(test)]
+    fn into_wire(self) -> Result<Value, String> {
+        serde_json::to_value(self).map_err(err)
+    }
+}
+
+fn completed_readback<T: Serialize>(data: T) -> CompletedTradeReadback<T> {
+    CompletedTradeReadback {
         status: "completed",
         as_of_ms: now(),
-        data: &data,
+        data,
         quality: UnevaluatedQuality {
             state: "not_evaluated",
         },
         warnings: [],
-    })
-    .map_err(err)
-}
-fn completed(data: impl Serialize) -> Value {
-    // Preserve the existing infallible adapter for established callers.
-    completed_checked(data).expect("trade readback serialization")
-}
-fn uncertain(intent: &str, reason: &str) -> Value {
-    json!(unknown_trade_readback(intent, reason))
+    }
 }
 
-fn unknown_trade_readback<'a>(intent: &'a str, reason: &'a str) -> UnknownTradeReadback<'a> {
+#[cfg(test)]
+fn completed_checked(data: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(completed_readback(data)).map_err(err)
+}
+
+fn uncertain(intent: &str, reason: &str) -> TradeOutcome {
+    TradeOutcome::Unknown(unknown_trade_readback(intent, reason))
+}
+
+fn unknown_trade_readback(intent: &str, reason: &str) -> UnknownTradeReadback {
     UnknownTradeReadback {
         status: "unknown",
-        intent_id: intent,
-        reason_code: reason,
+        intent_id: intent.to_owned(),
+        reason_code: reason.to_owned(),
         scope: "intent",
         retryable: false,
         next_action: "trade.status",
@@ -320,14 +358,14 @@ fn uncertain_with_unproved_unsent_resolution(
     intent: &str,
     reason: &str,
     resolution_reason: &str,
-) -> Value {
+) -> TradeOutcome {
     let mut readback = unknown_trade_readback(intent, reason);
     readback.unsent_resolution = Some(UnsentResolutionReadback {
         state: "NOT_PROVEN",
-        reason_code: resolution_reason,
+        reason_code: resolution_reason.to_owned(),
         send_permission: "NOT_GRANTED",
     });
-    json!(readback)
+    TradeOutcome::Unknown(readback)
 }
 
 /// A finite SQL-policy readback. The unavailable variant intentionally omits
@@ -447,25 +485,25 @@ impl ExecutorConfigReadback {
 }
 
 #[derive(Serialize)]
-struct CapabilitiesObserverReadback<'a> {
+struct CapabilitiesObserverReadback {
     source: &'static str,
-    permissions: Option<&'a Vec<String>>,
-    source_received_at: Option<&'a str>,
+    permissions: Option<Vec<String>>,
+    source_received_at: Option<String>,
 }
 
 #[derive(Serialize)]
-struct CapabilitiesReadback<'a> {
+struct CapabilitiesReadback {
     schema: &'static str,
     account: String,
     order_types: [&'static str; 5],
     operations: [&'static str; 5],
     protection: [&'static str; 2],
-    account_level: Option<&'a str>,
-    position_mode: Option<&'a str>,
-    api_key_permissions: Option<&'a Vec<String>>,
-    observer: CapabilitiesObserverReadback<'a>,
+    account_level: Option<String>,
+    position_mode: Option<String>,
+    api_key_permissions: Option<Vec<String>>,
+    observer: CapabilitiesObserverReadback,
     executor: ExecutorConfigReadback,
-    account_source_received_at: Option<&'a str>,
+    account_source_received_at: Option<String>,
     account_source_fresh: bool,
     governance: DiagnosticAccess,
     native_sql_policy: SqlPolicyReceipt,
@@ -476,7 +514,7 @@ struct CapabilitiesReadback<'a> {
 }
 
 #[derive(Serialize)]
-struct PreflightReadback<'a> {
+struct PreflightReadback {
     schema: &'static str,
     account: String,
     state: &'static str,
@@ -485,9 +523,9 @@ struct PreflightReadback<'a> {
     blockers: Vec<&'static str>,
     account_source_fresh: bool,
     identity_verified: bool,
-    financial_risk: &'a okx_trade_execution::FinancialRisk,
+    financial_risk: okx_trade_execution::FinancialRisk,
     stops: usize,
-    central_budget: Option<Value>,
+    central_budget: Option<RiskBudgetSnapshot>,
     side_effects: &'static str,
     quality: &'static str,
 }
@@ -495,7 +533,7 @@ struct PreflightReadback<'a> {
 /// Preview observations are finite and non-authoritative; a typed readback
 /// cannot be mistaken for an admission or permission to send a venue order.
 #[derive(Serialize)]
-struct PreviewEntryCostsReadback<'a> {
+struct PreviewEntryCostsReadback {
     price_bound_usdt: String,
     notional_usdt: String,
     entry_fee_usdt: String,
@@ -510,7 +548,7 @@ struct PreviewEntryCostsReadback<'a> {
     actual_fee_settlement_currency_state: &'static str,
     fee_rounding: &'static str,
     entry_cap_usd: Option<String>,
-    account_entry_cap_usd: Option<&'a String>,
+    account_entry_cap_usd: Option<String>,
     price_enforcement: &'static str,
     remaining_cap_for_unproven_costs_usd: Option<String>,
     all_in_entry_cost_proven: bool,
@@ -561,9 +599,9 @@ struct PreviewFinancialAdmissionReadback {
 }
 
 #[derive(Serialize)]
-struct PreviewOperationReadback<'a> {
-    plan: &'a IntentPlan,
-    entry_costs: Option<PreviewEntryCostsReadback<'a>>,
+struct PreviewOperationReadback {
+    plan: IntentPlan,
+    entry_costs: Option<PreviewEntryCostsReadback>,
     access: bool,
     policy_revision: u64,
     admission: &'static str,
@@ -572,6 +610,46 @@ struct PreviewOperationReadback<'a> {
     account_exposure: PreviewExposureReadback,
     financial_admission: PreviewFinancialAdmissionReadback,
 }
+/// Operation-owned result carried to the IPC boundary, including the original
+/// observation and any financial uncertainty. No erased JSON variant.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TradeResultBody {
+    Capabilities(Box<CapabilitiesReadback>),
+    Preflight(Box<PreflightReadback>),
+    Preview(Box<CompletedTradeReadback<PreviewOperationReadback>>),
+    Outcome(Box<TradeOutcome>),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct TradeResult(TradeResultBody);
+
+impl TradeResult {
+    pub(crate) fn quality(&self) -> okx_ipc_contracts::DataQuality {
+        use okx_ipc_contracts::DataQuality;
+        let partial = match &self.0 {
+            TradeResultBody::Capabilities(value) => {
+                !value.account_source_fresh
+                    || !value.native_sql_policy.matches_governance()
+                    || !value.executor.verified()
+                    || matches!(&value.governance, DiagnosticAccess::Busy { .. })
+            }
+            TradeResultBody::Preflight(_) | TradeResultBody::Preview(_) => true,
+            TradeResultBody::Outcome(value) => value.is_partial(),
+        };
+        if partial {
+            DataQuality::Degraded
+        } else {
+            DataQuality::Fresh
+        }
+    }
+
+    fn from_outcome(value: TradeOutcome) -> Self {
+        Self(TradeResultBody::Outcome(Box::new(value)))
+    }
+}
+
 /// Observational context supplied by the public dispatcher.
 #[derive(Clone, Copy)]
 pub(crate) struct TradeInvocation<'a> {
@@ -714,7 +792,7 @@ impl TradeService {
             },
         }
     }
-    pub async fn risk_summary(&self) -> Result<Value, String> {
+    pub async fn risk_summary(&self) -> Result<RiskBudgetSnapshot, String> {
         let snapshot = self
             .governance
             .read()
@@ -735,7 +813,9 @@ impl TradeService {
                 .reason
                 .unwrap_or("CENTRAL_BUDGET_UNAVAILABLE".into()));
         }
-        serde_json::to_value(response.budget.ok_or("CENTRAL_BUDGET_MISSING")?).map_err(err)
+        response
+            .budget
+            .ok_or_else(|| "CENTRAL_BUDGET_MISSING".into())
     }
     async fn resources(&self, account: &str) -> Result<Arc<AccountResources>, String> {
         self.accounts
@@ -853,15 +933,21 @@ impl TradeService {
         }
     }
 
-    pub fn trade<'a>(
+    #[cfg(test)]
+    pub(crate) fn trade<'a>(
         &'a self,
         account: &'a str,
         request: &'a TradeRequest,
         governance: Option<&'a CentralGovernanceSnapshot>,
     ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'a {
-        // Return the same future directly. An extra async wrapper embeds another
-        // large trade state machine in callers without providing any behavior.
-        self.trade_with_invocation(account, request, governance, None)
+        // Contract witnesses inspect the real final wire representation. The
+        // boxed future keeps their stack budget independent of trade internals.
+        Box::pin(async move {
+            let result = self
+                .trade_with_invocation(account, request, governance, None)
+                .await?;
+            serde_json::to_value(result).map_err(err)
+        })
     }
 
     /// Dispatcher entry preserving the public request identity for diagnostics.
@@ -872,8 +958,9 @@ impl TradeService {
         request: &'a TradeRequest,
         governance: Option<&'a CentralGovernanceSnapshot>,
         invocation: Option<TradeInvocation<'a>>,
-    ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Value, String>> + Send + 'a>>
-    {
+    ) -> std::pin::Pin<
+        Box<impl std::future::Future<Output = Result<TradeResult, String>> + Send + 'a>,
+    > {
         // Bound the state embedded in callers. Otherwise every composed caller
         // inherits the largest trade branch's future layout; even an unpolled
         // campaign can overflow a standard Windows thread stack. One allocation
@@ -956,26 +1043,28 @@ impl TradeService {
                         },
                     };
                     let executor_verified = executor.verified();
-                    Ok(json!(CapabilitiesReadback {
+                    let report = CapabilitiesReadback {
                         schema: "okx.trade.capabilities/v1",
                         account: r.configuration.account_key.wire(),
                         order_types: ["limit", "market", "post_only", "ioc", "fok"],
                         operations: ["open", "add", "reduce", "close", "replace"],
                         protection: ["stop_price", "stop_distance_bps"],
-                        account_level: snapshot.as_ref().map(|s| s.account_level.as_str()),
-                        position_mode: snapshot.as_ref().map(|s| s.position_mode.as_str()),
-                        api_key_permissions: snapshot.as_ref().map(|s| &s.api_key_permissions),
+                        account_level: snapshot.as_ref().map(|s| s.account_level.clone()),
+                        position_mode: snapshot.as_ref().map(|s| s.position_mode.clone()),
+                        api_key_permissions: snapshot
+                            .as_ref()
+                            .map(|s| s.api_key_permissions.clone()),
                         observer: CapabilitiesObserverReadback {
                             source: "observer_account_snapshot",
-                            permissions: snapshot.as_ref().map(|s| &s.api_key_permissions),
+                            permissions: snapshot.as_ref().map(|s| s.api_key_permissions.clone()),
                             source_received_at: snapshot
                                 .as_ref()
-                                .map(|s| s.source_received_at.as_str()),
+                                .map(|s| s.source_received_at.clone()),
                         },
                         executor,
                         account_source_received_at: snapshot
                             .as_ref()
-                            .map(|s| s.source_received_at.as_str()),
+                            .map(|s| s.source_received_at.clone()),
                         account_source_fresh: fresh,
                         governance: access,
                         native_sql_policy: sql_receipt,
@@ -993,7 +1082,8 @@ impl TradeService {
                         } else {
                             "VENUE_PER_INSTRUMENT_ADMISSION_REQUIRES_TRADE_PLAN"
                         },
-                    }))
+                    };
+                    Ok(TradeResult(TradeResultBody::Capabilities(Box::new(report))))
                 }
                 TradeRequest::Preflight {} => {
                     let access = self
@@ -1034,7 +1124,7 @@ impl TradeService {
                     if budget.is_err() {
                         blockers.push("CENTRAL_BUDGET_UNAVAILABLE");
                     }
-                    Ok(json!(PreflightReadback {
+                    let report = PreflightReadback {
                         schema: "okx.trade.preflight/v1",
                         account: r.configuration.account_key.wire(),
                         state: if blockers.is_empty() {
@@ -1051,15 +1141,16 @@ impl TradeService {
                         blockers,
                         account_source_fresh: fresh,
                         identity_verified: identity,
-                        financial_risk: &financial,
+                        financial_risk: financial,
                         stops,
                         central_budget: budget.ok(),
                         side_effects: "none",
                         quality: "partial",
-                    }))
+                    };
+                    Ok(TradeResult(TradeResultBody::Preflight(Box::new(report))))
                 }
-                TradeRequest::Status { reference } => {
-                    self.status_intent(
+                TradeRequest::Status { reference } => self
+                    .status_intent(
                         &r,
                         reference,
                         invocation.and_then(|v| {
@@ -1072,17 +1163,20 @@ impl TradeService {
                         }),
                     )
                     .await
-                }
+                    .map(TradeResult::from_outcome),
                 TradeRequest::Cancel {
                     idempotency_key,
                     reference,
-                } => self.cancel(&r, idempotency_key, reference, request).await,
+                } => self
+                    .cancel(&r, idempotency_key, reference, request)
+                    .await
+                    .map(TradeResult::from_outcome),
                 TradeRequest::Close {
                     idempotency_key,
                     reference,
                     expires_in_ms,
-                } => {
-                    self.close(
+                } => self
+                    .close(
                         &r,
                         idempotency_key,
                         reference,
@@ -1091,7 +1185,7 @@ impl TradeService {
                         None,
                     )
                     .await
-                }
+                    .map(TradeResult::from_outcome),
                 TradeRequest::Preview {
                     operation,
                     strategy_instance,
@@ -1254,7 +1348,7 @@ impl TradeService {
                             actual_fee_settlement_currency_state: "UNPROVEN",
                             fee_rounding: "CEIL_0.000001",
                             entry_cap_usd: entry_ceiling.map(exact),
-                            account_entry_cap_usd: c.limits.max_entry_usd.as_ref(),
+                            account_entry_cap_usd: c.limits.max_entry_usd.clone(),
                             price_enforcement: "VENUE_LIMIT_OR_IOC_FOK",
                             remaining_cap_for_unproven_costs_usd: unproven_headroom.map(exact),
                             all_in_entry_cost_proven: all_in_upper.is_some(),
@@ -1329,8 +1423,8 @@ impl TradeService {
                         flat_verified: false,
                         reason_code: "ALGO_INTENTS_AND_RESERVATIONS_REQUIRE_INDEPENDENT_READBACK",
                     };
-                    completed_checked(PreviewOperationReadback {
-                        plan: &plan,
+                    let report = PreviewOperationReadback {
+                        plan,
                         entry_costs: costs,
                         access: c.access_enabled(),
                         policy_revision: a.state.revision,
@@ -1357,14 +1451,20 @@ impl TradeService {
                                 "account"
                             },
                         },
-                    })
+                    };
+                    Ok(TradeResult(TradeResultBody::Preview(Box::new(
+                        completed_readback(report),
+                    ))))
                 }
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
                     ..
-                } => self.replace(&r, request, governance).await,
-                TradeRequest::Execute { .. } => {
-                    self.execute(
+                } => self
+                    .replace(&r, request, governance)
+                    .await
+                    .map(TradeResult::from_outcome),
+                TradeRequest::Execute { .. } => self
+                    .execute(
                         &r,
                         request,
                         governance,
@@ -1373,7 +1473,7 @@ impl TradeService {
                             .map(|v| v.request_id),
                     )
                     .await
-                }
+                    .map(TradeResult::from_outcome),
             }
         }))
     }
@@ -1603,7 +1703,7 @@ mod governance_sql_proof_tests {
             serde_json::to_value(unavailable).unwrap(),
             json!({"state":"not_evaluated","reason_code":"AUTHORITY_UNAVAILABLE"})
         );
-        let wire = completed(json!({"operation":"preview"}));
+        let wire = completed_checked(json!({"operation":"preview"})).unwrap();
         let at = wire["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             wire,
@@ -1615,7 +1715,9 @@ mod governance_sql_proof_tests {
                 "warnings":[]
             })
         );
-        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN");
+        let unknown = TradeResult::from_outcome(uncertain("intent-1", "VENUE_REPLY_UNKNOWN"));
+        assert_eq!(unknown.quality(), okx_ipc_contracts::DataQuality::Degraded);
+        let wire = serde_json::to_value(unknown).unwrap();
         let at = wire["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             wire,
@@ -1772,7 +1874,7 @@ mod governance_sql_proof_tests {
             blockers: vec!["ACCOUNT_ACCESS_UNAVAILABLE", "NAV_SOURCE_INCOMPLETE"],
             account_source_fresh: false,
             identity_verified: false,
-            financial_risk: &financial,
+            financial_risk: financial,
             stops: 0,
             central_budget: None,
             side_effects: "none",

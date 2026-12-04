@@ -75,9 +75,8 @@ async fn risk_book_native_diagnostic_measurement_first_and_100_warm_reads() {
     let mut samples = Vec::with_capacity(101);
     for _ in 0..101 {
         let started = Instant::now();
-        let result = read(&account, fixture.owner.installation_id(), &reference)
-            .await
-            .unwrap();
+        let report = read(&account, fixture.owner.installation_id(), &reference).await;
+        let result = serde_json::to_value(report).unwrap();
         samples.push(started.elapsed().as_micros() as u64);
         assert_eq!(result["reference"], reference);
         assert_eq!(result["account"], key);

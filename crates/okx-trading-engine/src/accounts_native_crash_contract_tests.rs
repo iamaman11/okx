@@ -249,8 +249,8 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
         owner.installation_id(),
         &format!("intent:{}", before.intent_id),
     )
-    .await
-    .unwrap();
+    .await;
+    let diagnostic = serde_json::to_value(diagnostic).unwrap();
     assert_eq!(diagnostic["state"], "UNKNOWN", "{diagnostic}");
     assert_eq!(diagnostic["intent"]["plan_hash"], before.plan_hash);
     assert_eq!(

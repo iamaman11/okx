@@ -36,6 +36,49 @@ struct StrategyMutationResponse {
     configuration_restore_receipt: Option<StrategyConfigurationRestoreReceipt>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StrategyResultBody {
+    Status(Box<CompletedTradeReadback<StrategyStatusResponse>>),
+    List(Box<CompletedTradeReadback<StrategyListResponse>>),
+    Capital(Box<CompletedTradeReadback<okx_trade_execution::CapitalAssignmentResult>>),
+    Mutation(Box<CompletedTradeReadback<StrategyMutationResponse>>),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct StrategyResult(StrategyResultBody);
+
+impl StrategyResult {
+    pub(crate) fn quality(&self) -> okx_ipc_contracts::DataQuality {
+        use okx_ipc_contracts::DataQuality;
+        let partial = match &self.0 {
+            StrategyResultBody::Status(report) => {
+                report.data.owner.positions_partial
+                    || !report.data.owner.risk.nav_complete
+                    || report.data.owner.nav.iter().any(|window| {
+                        window.coverage != "COMPLETE"
+                            && !(window.scope_id == "strategy:manual"
+                                && window.coverage == "NOT_APPLICABLE")
+                    })
+                    || matches!(
+                        &report.data.runtime_observation,
+                        StrategyRuntimeObservation::Missing(_)
+                    )
+            }
+            StrategyResultBody::Capital(report) => {
+                report.data.capital.is_none() || report.data.capital_coverage != "COMPLETE"
+            }
+            StrategyResultBody::List(_) | StrategyResultBody::Mutation(_) => false,
+        };
+        if partial {
+            DataQuality::Degraded
+        } else {
+            DataQuality::Fresh
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 struct StrategyActivationReceipt {
     operation_id: String,
@@ -276,12 +319,23 @@ impl TradeService {
         }
     }
 
-    pub async fn strategies(
+    #[cfg(test)]
+    pub(crate) async fn strategies(
         &self,
         account: &str,
         request: &StrategyRequest,
         supplied: Option<&CentralGovernanceSnapshot>,
     ) -> Result<Value, String> {
+        let result = self.strategy_result(account, request, supplied).await?;
+        serde_json::to_value(result).map_err(err)
+    }
+
+    pub(crate) async fn strategy_result(
+        &self,
+        account: &str,
+        request: &StrategyRequest,
+        supplied: Option<&CentralGovernanceSnapshot>,
+    ) -> Result<StrategyResult, String> {
         if !request.valid() {
             return Err("INVALID_STRATEGY_REQUEST".into());
         }
@@ -291,7 +345,7 @@ impl TradeService {
             request,
             StrategyRequest::List {} | StrategyRequest::Status { .. }
         ) {
-            let result = match request {
+            return match request {
                 StrategyRequest::Status { instance_id } => {
                     let instance_id = instance_id.clone();
                     let status = r
@@ -300,25 +354,30 @@ impl TradeService {
                         .strategy_status(deadline(), instance_id.clone(), now())
                         .await
                         .map_err(err)?;
-                    serde_json::to_value(StrategyStatusResponse {
+                    let report = StrategyStatusResponse {
                         owner: status,
                         runtime_observation: self
                             .strategy_runtime_observation(&account_key, &instance_id)
                             .await,
-                    })
-                    .map_err(err)?
+                    };
+                    Ok(StrategyResult(StrategyResultBody::Status(Box::new(
+                        completed_readback(report),
+                    ))))
                 }
-                _ => serde_json::to_value(StrategyListResponse {
-                    instances: r
-                        .execution
-                        .store
-                        .strategy_instances(deadline())
-                        .await
-                        .map_err(err)?,
-                })
-                .map_err(err)?,
+                _ => {
+                    let report = StrategyListResponse {
+                        instances: r
+                            .execution
+                            .store
+                            .strategy_instances(deadline())
+                            .await
+                            .map_err(err)?,
+                    };
+                    Ok(StrategyResult(StrategyResultBody::List(Box::new(
+                        completed_readback(report),
+                    ))))
+                }
             };
-            return Ok(completed(result));
         }
 
         let _capacity = r
@@ -376,7 +435,9 @@ impl TradeService {
                 )
                 .await
                 .map_err(err)?;
-            return Ok(completed(serde_json::to_value(result).map_err(err)?));
+            return Ok(StrategyResult(StrategyResultBody::Capital(Box::new(
+                completed_readback(result),
+            ))));
         }
         let body = request.clone();
         let result = async {
@@ -704,7 +765,9 @@ impl TradeService {
             activation_receipt,
             configuration_restore_receipt,
         };
-        Ok(completed(serde_json::to_value(reply).map_err(err)?))
+        Ok(StrategyResult(StrategyResultBody::Mutation(Box::new(
+            completed_readback(reply),
+        ))))
     }
     pub async fn run(&self, shutdown: tokio::sync::watch::Receiver<bool>) {
         tokio::join!(

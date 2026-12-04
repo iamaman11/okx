@@ -1,5 +1,6 @@
 use super::*;
 use okx_ipc_contracts::storage_receipts::{AccountBackupReceipt, AccountRestoreReceipt};
+use serde_json::json;
 
 fn backup_receipt(installation: &str, key: &AccountKey, snapshot_id: &str) -> AgentResult<Value> {
     typed_receipt(AccountBackupReceipt::new(

@@ -7,7 +7,7 @@ impl TradeService {
         r: &Arc<AccountResources>,
         request: &TradeRequest,
         governance: Option<&CentralGovernanceSnapshot>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         let TradeRequest::Execute {
             idempotency_key,
             order,

@@ -2,9 +2,13 @@
 use crate::accounts::AccountRuntimeRegistry;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jiff::Timestamp;
-use okx_ipc_contracts::trading::{PortfolioAction, PortfolioRequest};
+use okx_ipc_contracts::{
+    risk_authority::RiskBudgetSnapshot,
+    trading::{PortfolioAction, PortfolioRequest},
+};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -228,33 +232,59 @@ enum SummaryDiagnostic {
 }
 
 #[derive(Serialize)]
-struct HistoryPage<'a> {
+struct HistoryPage {
     rows: Vec<HistoryRow>,
     next_cursor: Option<String>,
-    central_budget: Option<&'a Value>,
-    central_budget_error: Option<&'a String>,
+    central_budget: Option<RiskBudgetSnapshot>,
+    central_budget_error: Option<String>,
     as_of_ms: i64,
 }
 
 #[derive(Serialize)]
-struct SummaryPage<'a> {
+struct SummaryPage {
     rows: Vec<SummaryRow>,
     next_cursor: Option<String>,
     pagination_complete: bool,
-    central_budget: Option<&'a Value>,
-    central_budget_error: Option<&'a String>,
+    central_budget: Option<RiskBudgetSnapshot>,
+    central_budget_error: Option<String>,
     account_count: usize,
     quality: &'static str,
     diagnostics: Vec<SummaryDiagnostic>,
     as_of_ms: i64,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PortfolioBody {
+    History(Box<HistoryPage>),
+    Summary(Box<SummaryPage>),
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct PortfolioResult(PortfolioBody);
+
+impl PortfolioResult {
+    pub(crate) fn quality(&self) -> okx_ipc_contracts::DataQuality {
+        use okx_ipc_contracts::DataQuality;
+        let partial = match &self.0 {
+            PortfolioBody::History(page) => page.central_budget.is_none(),
+            PortfolioBody::Summary(page) => page.quality != "complete",
+        };
+        if partial {
+            DataQuality::Degraded
+        } else {
+            DataQuality::Fresh
+        }
+    }
+}
+
+#[cfg(test)]
 fn to_wire_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 fn wire_size<T: Serialize + ?Sized>(row: &T) -> Result<usize, String> {
-    let value = to_wire_value(row)?;
-    serde_json::to_vec(&value)
+    serde_json::to_vec(row)
         .map(|encoded| encoded.len())
         .map_err(|e| e.to_string())
 }
@@ -280,15 +310,19 @@ fn summary_snapshot(
     readiness: &[ReadinessRow],
     central_budget_available: bool,
 ) -> Result<String, String> {
-    // Historic cursors hashed serde_json::Value objects whose map keys are
-    // lexicographically sorted. Preserve those exact bytes while keeping all
-    // sorting, quality and diagnostic decisions on typed projections.
-    let rows_wire = to_wire_value(rows)?;
+    // A summary cursor is ephemeral, not a financial journal identity.
+    // Domain-separate the typed preimage so old cursors fail closed.
     let sources = readiness
         .iter()
         .map(ReadinessRow::snapshot_source)
         .collect::<Vec<_>>();
-    hash(&(query, rows_wire, sources, central_budget_available))
+    hash(&(
+        "portfolio-summary/v2",
+        query,
+        rows,
+        sources,
+        central_budget_available,
+    ))
 }
 
 fn require_cursor_snapshot(cursor: Option<&Cursor>, snapshot: &str) -> Result<(), String> {
@@ -297,11 +331,11 @@ fn require_cursor_snapshot(cursor: Option<&Cursor>, snapshot: &str) -> Result<()
     }
     Ok(())
 }
-pub async fn portfolio(
+pub(crate) async fn portfolio(
     accounts: &Arc<AccountRuntimeRegistry>,
     request: &PortfolioRequest,
     trade: &crate::trade_service::TradeService,
-) -> Result<Value, String> {
+) -> Result<PortfolioResult, String> {
     let central_budget = trade.risk_summary().await;
     let from = i64::try_from(request.start_ms).map_err(|_| "RANGE_OVERFLOW")?;
     let through = i64::try_from(request.end_ms).map_err(|_| "RANGE_OVERFLOW")?;
@@ -503,13 +537,18 @@ pub async fn portfolio(
         } else {
             None
         };
-        to_wire_value(&HistoryPage {
+        let (central_budget, central_budget_error) = match central_budget {
+            Ok(budget) => (Some(budget), None),
+            Err(error) => (None, Some(error)),
+        };
+        let page = HistoryPage {
             rows: output,
             next_cursor: next,
-            central_budget: central_budget.as_ref().ok(),
-            central_budget_error: central_budget.as_ref().err(),
+            central_budget,
+            central_budget_error,
             as_of_ms: Timestamp::now().as_millisecond(),
-        })
+        };
+        Ok(PortfolioResult(PortfolioBody::History(Box::new(page))))
     } else {
         let mut all = totals
             .into_iter()
@@ -590,21 +629,24 @@ pub async fn portfolio(
             central_budget.is_ok(),
             next.is_none(),
         );
-        to_wire_value(&SummaryPage {
+        let diagnostics =
+            summary_diagnostics(&readiness, &navigation, central_budget.as_ref().err());
+        let (central_budget, central_budget_error) = match central_budget {
+            Ok(budget) => (Some(budget), None),
+            Err(error) => (None, Some(error)),
+        };
+        let page = SummaryPage {
             rows: output,
             pagination_complete: next.is_none(),
             next_cursor: next,
-            central_budget: central_budget.as_ref().ok(),
-            central_budget_error: central_budget.as_ref().err(),
+            central_budget,
+            central_budget_error,
             account_count: readiness.len(),
             quality: if complete { "complete" } else { "partial" },
-            diagnostics: summary_diagnostics(
-                &readiness,
-                &navigation,
-                central_budget.as_ref().err(),
-            ),
+            diagnostics,
             as_of_ms: Timestamp::now().as_millisecond(),
-        })
+        };
+        Ok(PortfolioResult(PortfolioBody::Summary(Box::new(page))))
     }
 }
 
@@ -1119,6 +1161,35 @@ mod tests {
             stores[0].finance_totals_filtered(12, 13, &[], &[]).unwrap()
                 [&("USD".into(), "REALIZED_PNL".into())],
             Decimal::from(10)
+        );
+    }
+
+    #[test]
+    fn typed_row_size_matches_public_json_and_rejects_legacy_summary_cursor() {
+        let rows = vec![component("real", "13")];
+        let readiness = vec![ready("okx:real:a")];
+        let wire = to_wire_value(&rows[0]).unwrap();
+        assert_eq!(
+            wire_size(&rows[0]).unwrap(),
+            serde_json::to_vec(&wire).unwrap().len()
+        );
+        let sources = readiness
+            .iter()
+            .map(ReadinessRow::snapshot_source)
+            .collect::<Vec<_>>();
+        let legacy = hash(&("request", to_wire_value(&rows).unwrap(), sources, true)).unwrap();
+        let current = summary_snapshot("request", &rows, &readiness, true).unwrap();
+        assert_ne!(legacy, current);
+        let cursor = Cursor {
+            query: "request".into(),
+            time: 1,
+            account: "summary".into(),
+            id: "component|real|USD|REALIZED_PNL".into(),
+            snapshot: Some(legacy),
+        };
+        assert_eq!(
+            require_cursor_snapshot(Some(&cursor), &current),
+            Err("CURSOR_SNAPSHOT_CHANGED".into())
         );
     }
 

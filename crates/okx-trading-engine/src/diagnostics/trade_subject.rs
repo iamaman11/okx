@@ -3,6 +3,7 @@
 //! A returned local receipt is not a venue readback or send authorization.
 use crate::accounts::AccountResources;
 use okx_trade_execution::{TradeDiagnosticSubject, TradeSubjectDiagnosticSnapshot};
+#[cfg(test)]
 use serde_json::Value;
 use std::time::Instant;
 
@@ -277,12 +278,12 @@ fn project(
 }
 
 #[derive(serde::Serialize)]
-struct SubjectDiagnostic<'a> {
+pub(super) struct SubjectDiagnostic {
     schema: &'static str,
     owner: &'static str,
     account: String,
-    installation_id: &'a str,
-    reference: &'a str,
+    installation_id: String,
+    reference: String,
     reference_kind: &'static str,
     quality: &'static str,
     read_only: bool,
@@ -295,14 +296,14 @@ struct SubjectDiagnostic<'a> {
     projection: SubjectProjection,
 }
 
-impl<'a> SubjectDiagnostic<'a> {
-    fn new(account: String, installation_id: &'a str, reference: &'a str) -> Self {
+impl SubjectDiagnostic {
+    fn new(account: String, installation_id: &str, reference: &str) -> Self {
         Self {
             schema: "okx.operation-diagnostics/v1",
             owner: "execution.unified_finance",
             account,
-            installation_id,
-            reference,
+            installation_id: installation_id.to_owned(),
+            reference: reference.to_owned(),
             reference_kind: "idempotency_key",
             quality: "partial",
             read_only: true,
@@ -320,6 +321,7 @@ impl<'a> SubjectDiagnostic<'a> {
         }
     }
 
+    #[cfg(test)]
     fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
     }
@@ -329,14 +331,14 @@ pub(super) async fn read(
     account: &AccountResources,
     installation: &str,
     reference: &str,
-) -> Result<Value, String> {
+) -> SubjectDiagnostic {
     let mut result = SubjectDiagnostic::new(
         account.configuration.account_key.wire(),
         installation,
         reference,
     );
     let Some((subject, key, family)) = parse(reference) else {
-        return result.into_wire();
+        return result;
     };
     result.family = Some(family);
     if !(8..=128).contains(&key.len())
@@ -344,7 +346,7 @@ pub(super) async fn read(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        return result.into_wire();
+        return result;
     }
     let (owner, scope) = account.execution.store.scope();
     if owner.installation_id() != installation || scope != result.account {
@@ -355,7 +357,7 @@ pub(super) async fn read(
             "ACCOUNT_IDENTITY_MISMATCH",
             "verify_account_and_installation_identity",
         );
-        return result.into_wire();
+        return result;
     }
     let until = Instant::now() + super::native_intent::READ_BUDGET;
     result.projection = match super::native_intent::bounded_snapshot(
@@ -373,7 +375,7 @@ pub(super) async fn read(
             "retry_read_only_diagnostic",
         ),
     };
-    result.into_wire()
+    result
 }
 
 #[cfg(test)]
