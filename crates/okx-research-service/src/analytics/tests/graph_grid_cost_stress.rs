@@ -405,7 +405,10 @@ async fn cost_stress_is_shabound_train_only_and_paged_without_new_sources() {
     let prepared = service
         .prepare_result(&wrapped_job.id, ResearchResultView::Export, None)
         .unwrap();
-    assert_eq!(prepared.kind(), super::result::ResultKind::GraphGridCostStress);
+    assert_eq!(
+        prepared.kind(),
+        super::result::ResultKind::GraphGridCostStress
+    );
     assert_eq!(prepared.export_mib, 256);
     assert_eq!(prepared.root_id, wrapper);
     assert_eq!(prepared.leaf_id, artifact);

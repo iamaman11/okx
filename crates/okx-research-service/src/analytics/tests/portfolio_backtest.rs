@@ -883,15 +883,47 @@ async fn ordinary_export_waits_for_shared_admission_and_cancelled_waiter_leaks_n
 fn prepared_export_rejects_kind_only_native_roots_before_reserving_replay_memory() {
     let (root, service) = artifact_job_fixtures::service();
     for (index, leaf_kind, expected) in [
-        (1, "portfolio_validation", "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID"),
-        (2, "portfolio_anchor_transfer", "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
+        (
+            1,
+            "portfolio_validation",
+            "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID",
+        ),
+        (
+            2,
+            "portfolio_anchor_transfer",
+            "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID",
+        ),
         (3, "portfolio_backtest", "PORTFOLIO_RESULT_MANIFEST_INVALID"),
-        (4, "joint_gate_portfolio_backtest", "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"),
-        (5, "graph_grid_cost_stress", "GRAPH_GRID_COST_STRESS_RESULT_INVALID"),
-        (6, "graph_grid_oos_cost_stress", "GRAPH_GRID_OOS_COST_STRESS_RESULT_INVALID"),
-        (7, "graph_grid_oos_temporal_attribution", "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID"),
-        (8, "graph_grid_oos_multi_period_robustness", "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID"),
-        (9, "graph_grid_anchor_transfer", "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID"),
+        (
+            4,
+            "joint_gate_portfolio_backtest",
+            "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID",
+        ),
+        (
+            5,
+            "graph_grid_cost_stress",
+            "GRAPH_GRID_COST_STRESS_RESULT_INVALID",
+        ),
+        (
+            6,
+            "graph_grid_oos_cost_stress",
+            "GRAPH_GRID_OOS_COST_STRESS_RESULT_INVALID",
+        ),
+        (
+            7,
+            "graph_grid_oos_temporal_attribution",
+            "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID",
+        ),
+        (
+            8,
+            "graph_grid_oos_multi_period_robustness",
+            "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID",
+        ),
+        (
+            9,
+            "graph_grid_anchor_transfer",
+            "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID",
+        ),
     ] {
         let (leaf_id, _) = service
             .artifacts
