@@ -99,7 +99,18 @@ fn global_rank_cursor_uses_persisted_pages_without_refetch() {
         57,
         &"f".repeat(64),
         &fixture_request(),
-        Some(json!({"global_ranking":true,"has_more":true,"page_count":12})),
+        Some(json!({
+            "schema":"okx.market.universe-page/v1",
+            "source":"venue_reference_registry",
+            "reference_generation":"generation-a",
+            "reference_received_at":"2026-12-04T00:00:00Z",
+            "global_ranking":true,
+            "scope":"complete_venue_universe",
+            "has_more":true,
+            "next_after_instrument":null,
+            "universe_size":57,
+            "page_count":12
+        })),
     );
     let page = next_page(&service.artifacts, result.clone(), "48").unwrap();
     assert_eq!(page["rows"][0]["instrument"], "A048");
@@ -291,10 +302,16 @@ fn t13_t14_retention_traverses_market_source_pages_and_preserves_pinned_twin() {
 #[test]
 fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
     let page = json!({
+        "schema":"okx.market.universe-page/v1",
+        "source":"venue_reference_registry",
         "reference_generation":"generation-a",
+        "reference_received_at":"2026-12-04T00:00:00Z",
         "next_after_instrument":"BTC-USDT-SWAP",
         "has_more":true,
-        "global_ranking":false
+        "global_ranking":false,
+        "scope":"bounded_market_page",
+        "universe_size":2,
+        "page_count":1
     });
     let (root, service) = super::artifact_job_fixtures::service();
     let manifest = service
@@ -323,8 +340,10 @@ fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
         persisted["universe_page"]["next_after_instrument"],
         "BTC-USDT-SWAP"
     );
+    let typed: crate::public_catalog::UniversePage =
+        serde_json::from_value(page.clone()).unwrap();
     assert_eq!(
-        with_universe_page(json!({"state":"queued"}), Some(&page)).unwrap()["universe_page"],
+        with_universe_page(json!({"state":"queued"}), Some(&typed)).unwrap()["universe_page"],
         page
     );
     drop(service);

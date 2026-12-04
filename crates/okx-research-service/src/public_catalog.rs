@@ -214,18 +214,65 @@ struct InstrumentMatches<'a> {
     reference_generation: &'a str,
 }
 
-#[derive(Serialize)]
-struct UniversePage<'a> {
-    schema: &'static str,
-    source: &'static str,
-    reference_generation: &'a str,
-    reference_received_at: &'a str,
-    global_ranking: bool,
-    scope: &'static str,
-    has_more: bool,
-    next_after_instrument: Option<&'a str>,
-    universe_size: usize,
-    page_count: usize,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum UniversePageSchema {
+    #[serde(rename = "okx.market.universe-page/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UniverseSource {
+    VenueReferenceRegistry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UniverseScope {
+    CompleteVenueUniverse,
+    BoundedMarketPage,
+}
+
+/// The public catalog owns this receipt. Market stores and pages it natively.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UniversePage {
+    schema: UniversePageSchema,
+    source: UniverseSource,
+    reference_generation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_received_at: Option<String>,
+    pub(crate) global_ranking: bool,
+    scope: UniverseScope,
+    pub(crate) has_more: bool,
+    next_after_instrument: Option<String>,
+    pub(crate) universe_size: usize,
+    pub(crate) page_count: usize,
+}
+
+impl UniversePage {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.reference_generation.is_empty()
+            || self.reference_received_at.as_ref().is_none_or(String::is_empty)
+            || self.universe_size == 0
+            || self.page_count > self.universe_size
+            || self.global_ranking != (self.scope == UniverseScope::CompleteVenueUniverse)
+            || (self.global_ranking
+                && (self.universe_size > 512 || self.next_after_instrument.is_some()))
+            || (!self.global_ranking
+                && (self.page_count == 0
+                    || self.has_more != self.next_after_instrument.is_some()))
+            || self.next_after_instrument.as_ref().is_some_and(String::is_empty)
+        {
+            return Err("INVALID_MARKET_UNIVERSE_PAGE".into());
+        }
+        Ok(())
+    }
+
+    /// The observed receipt time is not a standalone content identity.
+    pub(crate) fn remove_receipt_time(&mut self) {
+        self.reference_received_at = None;
+    }
 }
 
 pub(crate) async fn catalog(source: &dyn PublicGet) -> Result<Catalog, String> {
@@ -287,7 +334,7 @@ pub(crate) async fn find_instruments(
 pub(crate) async fn resolve_universe(
     source: &IndependentOkxPublicSource,
     request: &MarketRequest,
-) -> Result<(Value, Vec<String>), String> {
+) -> Result<(UniversePage, Vec<String>), String> {
     let Catalog {
         instruments,
         generation,
@@ -305,7 +352,7 @@ fn resolve(
     generation: &str,
     received: &str,
     request: &MarketRequest,
-) -> Result<(Value, Vec<String>), String> {
+) -> Result<(UniversePage, Vec<String>), String> {
     let universe = request.universe.as_ref().ok_or("UNIVERSE_PAGE_EMPTY")?;
     if universe
         .reference_generation
@@ -352,30 +399,30 @@ fn resolve(
     }
     let (scope, count, next) = if universe.rank_globally {
         (
-            "complete_venue_universe",
+            UniverseScope::CompleteVenueUniverse,
             names.len().min(usize::from(request.limit)),
             None,
         )
     } else {
         (
-            "bounded_market_page",
+            UniverseScope::BoundedMarketPage,
             names.len(),
             names.last().filter(|_| more),
         )
     };
-    let page = serde_json::to_value(UniversePage {
-        schema: "okx.market.universe-page/v1",
-        source: "venue_reference_registry",
-        reference_generation: generation,
-        reference_received_at: received,
+    let page = UniversePage {
+        schema: UniversePageSchema::V1,
+        source: UniverseSource::VenueReferenceRegistry,
+        reference_generation: generation.to_owned(),
+        reference_received_at: Some(received.to_owned()),
         global_ranking: universe.rank_globally,
         scope,
         has_more: more,
-        next_after_instrument: next.map(|name| name.as_str()),
+        next_after_instrument: next.cloned(),
         universe_size: size,
         page_count: count,
-    })
-    .map_err(|_| "REFERENCE_SOURCE_INVALID")?;
+    };
+    page.validate()?;
     Ok((page, names))
 }
 
@@ -460,7 +507,7 @@ mod tests {
         let (page, names) = resolve(&rows, &generation, "now", &request).unwrap();
         assert_eq!(names, vec!["B"]);
         assert_eq!(
-            page,
+            serde_json::to_value(&page).unwrap(),
             json!({
                 "schema":"okx.market.universe-page/v1",
                 "source":"venue_reference_registry",
@@ -477,6 +524,7 @@ mod tests {
         request.universe.as_mut().unwrap().after_instrument = Some("B".into());
         let (last_page, names) = resolve(&rows, &generation, "now", &request).unwrap();
         assert_eq!(names, vec!["C"]);
+        let last_page = serde_json::to_value(last_page).unwrap();
         assert_eq!(last_page["has_more"], false);
         assert!(
             last_page
@@ -485,6 +533,13 @@ mod tests {
                 .contains_key("next_after_instrument")
         );
         assert!(last_page["next_after_instrument"].is_null());
+        let mut malformed = serde_json::to_value(&page).unwrap();
+        malformed["scope"] = json!("complete_venue_universe");
+        let malformed: UniversePage = serde_json::from_value(malformed).unwrap();
+        assert!(malformed.validate().is_err());
+        let mut malformed = serde_json::to_value(&page).unwrap();
+        malformed["schema"] = json!("unknown");
+        assert!(serde_json::from_value::<UniversePage>(malformed).is_err());
         request.universe.as_mut().unwrap().reference_generation = Some("old".into());
         assert_eq!(
             resolve(&rows, &generation, "now", &request).unwrap_err(),

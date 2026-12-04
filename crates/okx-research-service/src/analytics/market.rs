@@ -1,4 +1,5 @@
 use super::*;
+use crate::public_catalog::UniversePage;
 use okx_analysis::operators::{Operator, registry, scalar};
 use replay::Bar;
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
@@ -73,7 +74,7 @@ fn market_request_schema(
 
 fn market_request_fingerprint(
     request: &MarketRequest,
-    page: &Option<Value>,
+    page: &Option<UniversePage>,
 ) -> Result<String, String> {
     okx_research::canonical_sha256(&("market/448.cursor-v1", request, page))
         .map_err(|e| e.to_string())
@@ -82,28 +83,23 @@ fn market_request_fingerprint(
 fn recorded_universe_input(
     result: &MarketCompleted,
     request: &MarketRequest,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<UniversePage>, String> {
     let mut page = result
         .universe_page
-        .as_ref()
-        .filter(|page| page.is_object())
-        .cloned()
+        .clone()
         .ok_or("MARKET_CURSOR_REQUEST_MISMATCH")?;
-    if page["global_ranking"] == true {
-        // Completion adjusted these two display fields. Reconstruct the input
-        // values used by both historical venue registry and paging contracts.
-        let size = page["universe_size"]
-            .as_u64()
-            .ok_or("MARKET_CURSOR_REQUEST_MISMATCH")?;
-        page["has_more"] = json!(size > u64::from(request.limit));
-        page["page_count"] = json!(size.min(u64::from(request.limit)));
+    page.validate()?;
+    if page.global_ranking {
+        // Restore the catalog receipt used by the original request identity.
+        page.has_more = page.universe_size > usize::from(request.limit);
+        page.page_count = page.universe_size.min(usize::from(request.limit));
     }
     Ok(Some(page))
 }
 
-fn remove_universe_receipt_time(page: &mut Option<Value>) {
-    if let Some(fields) = page.as_mut().and_then(Value::as_object_mut) {
-        fields.remove("reference_received_at");
+fn remove_universe_receipt_time(page: &mut Option<UniversePage>) {
+    if let Some(page) = page {
+        page.remove_receipt_time();
     }
 }
 
@@ -138,7 +134,7 @@ pub(super) fn continue_market_page(
         return Err(if root
             .universe_page
             .as_ref()
-            .is_some_and(|page| page["global_ranking"] == true)
+            .is_some_and(|page| page.global_ranking)
         {
             "GLOBAL_RANK_CURSOR_OUT_OF_RANGE"
         } else {
@@ -180,6 +176,15 @@ impl AnalyticsService {
         universe_page: Option<Value>,
         resolved_instruments: Option<Vec<String>>,
     ) -> Result<Value, String> {
+        // The IPC envelope owns the wire Value. Decode exactly once before
+        // entering the Research business path.
+        let universe_page: Option<UniversePage> = universe_page
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "INVALID_MARKET_UNIVERSE_PAGE")?;
+        if let Some(page) = &universe_page {
+            page.validate()?;
+        }
         self.run_market(request, universe_page, resolved_instruments, None)
             .await
     }
@@ -195,7 +200,7 @@ impl AnalyticsService {
     async fn run_market(
         &self,
         request: MarketRequest,
-        mut universe_page: Option<Value>,
+        mut universe_page: Option<UniversePage>,
         mut resolved_instruments: Option<Vec<String>>,
         standalone_source: Option<&crate::independent_source::IndependentOkxPublicSource>,
     ) -> Result<Value, String> {
@@ -2020,48 +2025,57 @@ fn compute_market_row(
             let mut issues = Vec::new();
             if missing_candles {
                 issues.push(MarketIssue::SourceGap {
-                    source: "candles".into(),
-                    reason: "CANDLE_RANGE_INCOMPLETE_OR_GAPPED".into(),
+                    source: NormalizedSourceKind::Candles,
+                    reason: MarketIssueReason::CandleRangeIncompleteOrGapped,
                     first_missing_ms: Some(
                         candle_coverage.as_ref().and_then(|c| c.first_missing_ms),
                     ),
                     origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
                     origin_event_ms,
-                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                    causal_null_reason: null_causes
+                        .get(&id)
+                        .map(|c| MarketIssueReason::from_causal(c.reason))
+                        .transpose()?,
                 });
             }
             if missing_oi {
                 issues.push(MarketIssue::SourceGap {
-                    source: "open_interest".into(),
-                    reason: "OI_RANGE_INCOMPLETE_OR_GAPPED".into(),
+                    source: NormalizedSourceKind::OpenInterest,
+                    reason: MarketIssueReason::OiRangeIncompleteOrGapped,
                     first_missing_ms: Some(oi_coverage.as_ref().and_then(|c| c.first_missing_ms)),
                     origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
                     origin_event_ms,
-                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                    causal_null_reason: null_causes
+                        .get(&id)
+                        .map(|c| MarketIssueReason::from_causal(c.reason))
+                        .transpose()?,
                 });
             }
             if missing_funding {
                 issues.push(MarketIssue::SourceGap {
-                    source: "funding_rate".into(),
-                    reason: "FUNDING_SOURCE_UNAVAILABLE".into(),
+                    source: NormalizedSourceKind::FundingRate,
+                    reason: MarketIssueReason::FundingSourceUnavailable,
                     first_missing_ms: None,
                     origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
                     origin_event_ms,
-                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                    causal_null_reason: null_causes
+                        .get(&id)
+                        .map(|c| MarketIssueReason::from_causal(c.reason))
+                        .transpose()?,
                 });
             }
             if unavailable_causal_oi {
                 gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
                 issues.push(MarketIssue::SourceUnavailable {
-                    source: "open_interest".into(),
-                    reason: "CAUSAL_PUBLICATION_TIME_UNVERIFIED".into(),
+                    source: NormalizedSourceKind::OpenInterest,
+                    reason: MarketIssueReason::CausalPublicationTimeUnverified,
                 });
             }
             if unavailable_causal_funding {
                 gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
                 issues.push(MarketIssue::SourceUnavailable {
-                    source: "funding_rate".into(),
-                    reason: "CAUSAL_PUBLICATION_TIME_UNVERIFIED".into(),
+                    source: NormalizedSourceKind::FundingRate,
+                    reason: MarketIssueReason::CausalPublicationTimeUnverified,
                 });
             }
             if value.is_none() {
@@ -2073,18 +2087,17 @@ fn compute_market_row(
                 if issues.is_empty() {
                     if let Some(cause) = null_causes.get(&id) {
                         issues.push(MarketIssue::NullOrigin {
-                            reason: cause.reason.into(),
+                            reason: MarketIssueReason::from_causal(cause.reason)?,
                             origin_step: cause.origin_step.clone(),
                             origin_event_ms,
                         });
                     } else {
                         issues.push(MarketIssue::Reason {
                             reason: if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
-                                "OUTCOME_UNCONFIRMED"
+                                MarketIssueReason::OutcomeUnconfirmed
                             } else {
-                                "MISSING_INPUT_OR_WARMUP"
-                            }
-                            .into(),
+                                MarketIssueReason::MissingInputOrWarmup
+                            },
                         });
                     }
                 }

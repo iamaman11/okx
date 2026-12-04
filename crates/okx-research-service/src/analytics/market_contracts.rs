@@ -86,12 +86,46 @@ where
     Option::<T>::deserialize(d)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(super) enum MarketIssueReason {
+    SourceObservationMissing,
+    NonFiniteResult,
+    Warmup,
+    ZeroVariance,
+    DivisionByZero,
+    NonPositiveReturnInput,
+    OutcomeUnconfirmed,
+    EventNotTriggered,
+    CandleRangeIncompleteOrGapped,
+    OiRangeIncompleteOrGapped,
+    FundingSourceUnavailable,
+    CausalPublicationTimeUnverified,
+    MissingInputOrWarmup,
+}
+
+impl MarketIssueReason {
+    pub(super) fn from_causal(reason: &str) -> Result<Self, String> {
+        match reason {
+            "SOURCE_OBSERVATION_MISSING" => Ok(Self::SourceObservationMissing),
+            "NON_FINITE_RESULT" => Ok(Self::NonFiniteResult),
+            "WARMUP" => Ok(Self::Warmup),
+            "ZERO_VARIANCE" => Ok(Self::ZeroVariance),
+            "DIVISION_BY_ZERO" => Ok(Self::DivisionByZero),
+            "NON_POSITIVE_RETURN_INPUT" => Ok(Self::NonPositiveReturnInput),
+            "OUTCOME_UNCONFIRMED" => Ok(Self::OutcomeUnconfirmed),
+            "EVENT_NOT_TRIGGERED" => Ok(Self::EventNotTriggered),
+            _ => Err("UNKNOWN_COMPOSITION_NULL_CAUSE".into()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub(super) enum MarketIssue {
     SourceGap {
-        source: String,
-        reason: String,
+        source: NormalizedSourceKind,
+        reason: MarketIssueReason,
         #[serde(
             default,
             deserialize_with = "present_nullable",
@@ -103,19 +137,19 @@ pub(super) enum MarketIssue {
         #[serde(deserialize_with = "required_nullable")]
         origin_event_ms: Option<u64>,
         #[serde(deserialize_with = "required_nullable")]
-        causal_null_reason: Option<String>,
+        causal_null_reason: Option<MarketIssueReason>,
     },
     SourceUnavailable {
-        source: String,
-        reason: String,
+        source: NormalizedSourceKind,
+        reason: MarketIssueReason,
     },
     NullOrigin {
-        reason: String,
+        reason: MarketIssueReason,
         origin_step: String,
         origin_event_ms: Option<u64>,
     },
     Reason {
-        reason: String,
+        reason: MarketIssueReason,
     },
 }
 
@@ -721,7 +755,7 @@ pub(super) struct MarketContext {
     pub(super) query_plan: okx_analysis::query_plan::QueryPlan,
     pub(super) rank_request_fingerprint: Option<ArtifactId>,
     pub(super) market_request_fingerprint: ArtifactId,
-    pub(super) universe_page: Option<Value>,
+    pub(super) universe_page: Option<UniversePage>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -743,7 +777,7 @@ pub(in crate::analytics) struct MarketCompleted {
     pub(super) rank_request_fingerprint: Option<ArtifactId>,
     pub(super) market_request_fingerprint: ArtifactId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) universe_page: Option<Value>,
+    pub(super) universe_page: Option<UniversePage>,
 }
 
 impl MarketCompleted {
@@ -772,7 +806,7 @@ impl MarketCompleted {
             || self
                 .universe_page
                 .as_ref()
-                .is_some_and(|page| !page.is_object())
+                .is_some_and(|page| page.validate().is_err())
             || !self.source_io.valid()
             || self
                 .correlation_matrix
@@ -791,10 +825,10 @@ impl MarketCompleted {
         self.next_cursor =
             (next_offset < self.total_rows).then(|| format!("{}:{next_offset}", self.job_id));
         if let Some(page) = self.universe_page.as_mut()
-            && (offset != 0 || page["global_ranking"] == true)
+            && page.global_ranking
         {
-            page["has_more"] = json!(self.next_cursor.is_some());
-            page["page_count"] = json!(self.returned_rows);
+            page.has_more = self.next_cursor.is_some();
+            page.page_count = self.returned_rows;
         }
     }
 }

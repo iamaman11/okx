@@ -1371,12 +1371,15 @@ mod pair_walk_forward_tests;
 #[path = "tests/pair_p1a3c3.rs"]
 mod pair_p1a3c3_tests;
 
-fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
+fn with_universe_page(
+    mut result: Value,
+    page: Option<&crate::public_catalog::UniversePage>,
+) -> Result<Value, String> {
     if let Some(page) = page {
         result
             .as_object_mut()
             .ok_or("INVALID_MARKET_RESULT")?
-            .insert("universe_page".into(), page.clone());
+            .insert("universe_page".into(), serde_json::to_value(page).map_err(|e| e.to_string())?);
     }
     Ok(result)
 }
