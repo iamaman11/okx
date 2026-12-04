@@ -64,7 +64,8 @@ impl OpeningInventory {
         let complete = complete_within_bound && algo_scopes_checked == 16;
         let state = if !complete {
             OpeningInventoryState::Incomplete
-        } else if position_rows == 0 && pending_order_rows == 0 && pending_derivative_algo_rows == 0 {
+        } else if position_rows == 0 && pending_order_rows == 0 && pending_derivative_algo_rows == 0
+        {
             OpeningInventoryState::DerivativesExposureEmpty
         } else {
             OpeningInventoryState::ExposurePresent
