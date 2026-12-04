@@ -544,12 +544,17 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             .is_err()
     );
     assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    let mut connected = Vec::with_capacity(prepared.len());
     for (connected_config, clients) in prepared {
         registry
             .connect_prepared(connected_config.clone(), clients)
             .await
             .unwrap();
         let account = registry.resolve(&connected_config.alias).await.unwrap();
+        connected.push((connected_config, account));
+    }
+    let mut capture_leases = Vec::with_capacity(connected.len());
+    for (connected_config, account) in &connected {
         // Only production login, identity validation and capture publish readiness.
         // No fixture mutates verified_source_generation, SQL cursors or NAV.
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -559,6 +564,16 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
         })
         .await
         .expect("NATIVE_FINANCE_TIMEOUT_PHASE=READINESS");
+        // Finish the in-flight production source turn and keep subsequent
+        // timer turns outside this explicit fixture setup boundary. The
+        // manual capture below still uses the original venue and SQL owners.
+        let lease = tokio::time::timeout(
+            Duration::from_secs(10),
+            account.recorded_capture_gate.write(),
+        )
+        .await
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=SETUP_CAPTURE_BARRIER");
+        capture_leases.push(lease);
         crate::source_capture::capture_account_sources_measured(
             &account.observer,
             &account.private_ws,
@@ -588,7 +603,17 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
     }
     let account = registry.resolve(&config.alias).await.unwrap();
 
-    trade.update_governance(&authority).await.unwrap();
+    // Do not race timer-driven history ingestion against the initial policy
+    // transaction. No deadline, financial permission or SQL fact is changed.
+    trade
+        .update_governance(&authority)
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "NATIVE_FINANCE_SETUP_PHASE=GOVERNANCE error={error}; sql_timing={:?}",
+                owner.sql_timing()
+            )
+        });
     assert_eq!(
         owner
             .configured_campaign(Instant::now() + Duration::from_secs(2))
@@ -609,6 +634,9 @@ pub(super) async fn fixture_for_accounts(labels: &[&str]) -> NativeFixture {
             .await
             .is_err()
     );
+    // Release every source task before the test exercises the actual runtime.
+    drop(capture_leases);
+    drop(connected);
     NativeFixture {
         root,
         registry,
