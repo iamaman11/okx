@@ -287,7 +287,12 @@ fn bearer_token(request: &Request<Incoming>) -> Option<String> {
 }
 
 fn unauthorized(id: RpcId) -> Response<Body> {
-    rpc_error_response(StatusCode::UNAUTHORIZED, id, -32001, "authorization required")
+    rpc_error_response(
+        StatusCode::UNAUTHORIZED,
+        id,
+        -32001,
+        "authorization required",
+    )
 }
 
 fn jsonrpc_result<T: Serialize>(id: RpcId, result: T) -> Response<Body> {
@@ -362,7 +367,10 @@ mod tests {
         assert_eq!(notification.status(), StatusCode::NO_CONTENT);
         for id in [Value::Null, json!(7), json!("client")] {
             let reply = handle_mcp(json!({"jsonrpc":"2.0","method":"ping","id":id}), None).await;
-            assert_eq!(body(reply).await, json!({"jsonrpc":"2.0","id":id,"result":{}}));
+            assert_eq!(
+                body(reply).await,
+                json!({"jsonrpc":"2.0","id":id,"result":{}})
+            );
         }
         for id in [json!(true), json!([]), json!({})] {
             let reply = handle_mcp(json!({"jsonrpc":"2.0","method":"ping","id":id}), None).await;
@@ -370,14 +378,20 @@ mod tests {
             assert_eq!(value["id"], Value::Null);
             assert_eq!(value["error"]["code"], -32600);
         }
-        for malformed in [json!(["2.0",7,"ping",null]), json!({"jsonrpc":{"2.0":null},"method":"ping","id":7})] {
+        for malformed in [
+            json!(["2.0", 7, "ping", null]),
+            json!({"jsonrpc":{"2.0":null},"method":"ping","id":7}),
+        ] {
             let reply = handle_mcp(malformed, None).await;
             assert_eq!(body(reply).await["error"]["code"], -32600);
         }
         let reply = handle_mcp(json!({"jsonrpc":"1.0","method":"ping","id":7}), None).await;
-        assert_eq!(body(reply).await, json!({
-            "jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"invalid request"}
-        }));
+        assert_eq!(
+            body(reply).await,
+            json!({
+                "jsonrpc":"2.0","id":7,"error":{"code":-32600,"message":"invalid request"}
+            })
+        );
     }
 
     #[tokio::test]
@@ -392,7 +406,8 @@ mod tests {
             let reply = handle_mcp(
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}),
                 Some("fixture".into()),
-            ).await;
+            )
+            .await;
             assert_eq!(body(reply).await["error"]["code"], -32602);
         }
     }
@@ -403,15 +418,19 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":"private-input-marker"}}),
             Some("fixture".into()),
-        ).await;
+        )
+        .await;
         let value = body(reply).await;
-        assert_eq!(value, json!({
-            "jsonrpc":"2.0","id":1,"result":{
-                "content":[{"type":"text","text":"unknown tool"}],
-                "structuredContent":{"error":{"code":"OKX_BRIDGE_ERROR","message":"unknown tool"}},
-                "isError":true
-            }
-        }));
+        assert_eq!(
+            value,
+            json!({
+                "jsonrpc":"2.0","id":1,"result":{
+                    "content":[{"type":"text","text":"unknown tool"}],
+                    "structuredContent":{"error":{"code":"OKX_BRIDGE_ERROR","message":"unknown tool"}},
+                    "isError":true
+                }
+            })
+        );
         assert!(!value.to_string().contains("private-input-marker"));
     }
 
