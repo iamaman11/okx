@@ -18,6 +18,7 @@ struct Loaded {
 
 #[path = "market_contracts.rs"]
 mod contracts;
+pub(super) use contracts::{MarketPages, MarketRow};
 use contracts::*;
 
 #[path = "market_replay_proof.rs"]
@@ -103,6 +104,16 @@ fn remove_universe_receipt_time(page: &mut Option<Value>) {
     if let Some(fields) = page.as_mut().and_then(Value::as_object_mut) {
         fields.remove("reference_received_at");
     }
+}
+
+pub(super) fn read_market_pages(
+    store: &ResearchArtifactStore,
+    id: &str,
+) -> Result<MarketPages, String> {
+    let address = ArtifactId::try_from(id).map_err(|_| "MARKET_ARTIFACT_INVALID")?;
+    let manifest: MarketPages = result::read_bounded_evidence(store, &address)?;
+    manifest.validate()?;
+    Ok(manifest)
 }
 
 impl AnalyticsService {
@@ -418,7 +429,7 @@ impl AnalyticsService {
             self.market_rows(&request, cancel.clone(), global_rank, plan.clone()),
         )
         .await?;
-        let source_io = meter.snapshot();
+        let source_io = meter.market_snapshot()?;
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
         self.cpu.run(cancel,move |cancel| {
@@ -429,14 +440,20 @@ impl AnalyticsService {
         let total = rows.len();
         let mut row_pages = Vec::new();
         for chunk in rows.chunks(50) {
-            row_pages.push(
-                store
-                    .publish_evidence(&chunk)
-                    .map_err(|e| e.to_string())?
-                    .0,
-            );
+            let id = store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0;
+            row_pages.push(ArtifactId::try_from(id.as_str()).map_err(|e| e.to_string())?);
         }
-        let result_artifact=store.publish_evidence(&json!({"kind":"market_pages","producer":producer,"row_pages":row_pages,"total_rows":total,"sources":plan.sources,"correlation_matrix":correlation_matrix,"source_io":source_io})).map_err(|e|e.to_string())?.0;
+        let manifest = MarketPages {
+            kind: MarketPagesKind::MarketPages,
+            producer,
+            row_pages,
+            total_rows: total,
+            sources: plan.sources.clone(),
+            correlation_matrix: correlation_matrix.clone(),
+            source_io: source_io.clone(),
+        };
+        manifest.validate()?;
+        let result_artifact = store.publish_evidence(&manifest).map_err(|e| e.to_string())?.0;
         let mut page = rows
             .into_iter()
             .skip(offset)
@@ -565,7 +582,7 @@ impl AnalyticsService {
         cancel: Arc<super::cpu_executor::Cancel>,
         global_rank: bool,
         plan: okx_analysis::query_plan::QueryPlan,
-    ) -> Result<(Vec<MarketRow>, Option<Value>), String> {
+    ) -> Result<(Vec<MarketRow>, Option<CorrelationMatrix>), String> {
         let need_candles = plan
             .sources
             .contains(&okx_analysis::query_plan::Source::Candles);
@@ -706,7 +723,7 @@ impl AnalyticsService {
                     if loaded.len() > 8 {
                         return Err("CORRELATION_MATRIX_LIMIT:8".into());
                     }
-                    Some(pairwise_matrix(
+                    Some(compute_correlation_matrix(
                         &loaded,
                         request.timeframe_ms,
                         request.end_ms,
@@ -2091,7 +2108,12 @@ fn log_returns(
     }
     Some(out)
 }
+#[cfg(test)]
 fn pairwise_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> Value {
+    serde_json::to_value(compute_correlation_matrix(loaded, timeframe_ms, end_ms)).unwrap()
+}
+
+fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> CorrelationMatrix {
     let series = loaded
         .iter()
         .map(|row| {
@@ -2117,38 +2139,43 @@ fn pairwise_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> Value {
                     Ok((pairs, alignment)) => {
                         let correlation = okx_analysis::operators::correlation_pairs(&pairs);
                         if left_idx < right_idx {
-                            pair_diagnostics.push(json!({
-                                "left_index":left_idx,"right_index":right_idx,
-                                "matched":alignment.matched,
-                                "left_unmatched":alignment.left_unmatched,
-                                "right_unmatched":alignment.right_unmatched,
-                                "first_unmatched_ms":alignment.first_unmatched_ms,
-                                "left_unavailable_at_cutoff":alignment.left_unavailable,
-                                "right_unavailable_at_cutoff":alignment.right_unavailable,
-                                "first_unavailable_ms":alignment.first_unavailable_ms,
-                                "reason":if correlation.is_some() {"AVAILABLE"}
-                                    else if alignment.matched < 30 {"INSUFFICIENT_COMMON_PAIRS"}
-                                    else {"ZERO_VARIANCE_OR_NONFINITE_CORRELATION"}
-                            }));
+                            pair_diagnostics.push(PairDiagnostic::Aligned {
+                                left_index: left_idx,
+                                right_index: right_idx,
+                                matched: alignment.matched,
+                                left_unmatched: alignment.left_unmatched,
+                                right_unmatched: alignment.right_unmatched,
+                                first_unmatched_ms: alignment.first_unmatched_ms,
+                                left_unavailable_at_cutoff: alignment.left_unavailable,
+                                right_unavailable_at_cutoff: alignment.right_unavailable,
+                                first_unavailable_ms: alignment.first_unavailable_ms,
+                                reason: if correlation.is_some() { CorrelationReason::Available }
+                                    else if alignment.matched < 30 { CorrelationReason::InsufficientCommonPairs }
+                                    else { CorrelationReason::ZeroVarianceOrNonfiniteCorrelation },
+                            });
                         }
                         (correlation, alignment.matched)
                     }
                     Err(reason) => {
                         if left_idx < right_idx {
-                            pair_diagnostics.push(json!({
-                                "left_index":left_idx,"right_index":right_idx,
-                                "matched":0,"reason":reason
-                            }));
+                            pair_diagnostics.push(PairDiagnostic::Unavailable {
+                                left_index: left_idx, right_index: right_idx, matched: 0,
+                                reason: if reason == "ALIGNMENT_INVALID_AVAILABILITY" {
+                                    CorrelationReason::AlignmentInvalidAvailability
+                                } else {
+                                    CorrelationReason::AlignmentDuplicateOrUnorderedTime
+                                },
+                            });
                         }
                         (None, 0)
                     }
                 },
                 _ => {
                     if left_idx < right_idx {
-                        pair_diagnostics.push(json!({
-                            "left_index":left_idx,"right_index":right_idx,
-                            "matched":0,"reason":"SOURCE_SERIES_UNAVAILABLE_OR_GAPPED"
-                        }));
+                        pair_diagnostics.push(PairDiagnostic::Unavailable {
+                            left_index: left_idx, right_index: right_idx, matched: 0,
+                            reason: CorrelationReason::SourceSeriesUnavailableOrGapped,
+                        });
                     }
                     (None, 0)
                 }
@@ -2181,36 +2208,42 @@ fn pairwise_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> Value {
         .zip(series.iter())
         .zip(per_source.iter())
         .map(|((source, returns), counts)| match (returns, counts) {
-            (Some(returns), Some(counts)) => json!({
-                "instrument":source.instrument,
-                "source_state":"valid_closed_return_series",
-                "return_observations":counts.left_total,
-                "usable_at_cutoff":counts.left_usable,
-                "not_available_at_cutoff":counts.left_unavailable,
-                "nonfinite_observations":counts.left_nonfinite,
-                "first_return_event_ms":returns.first().map(|v|v.time_ms),
-                "last_return_event_ms":returns.last().map(|v|v.time_ms),
-            }),
-            _ => json!({
-                "instrument":source.instrument,
-                "source_state": if source.bars.is_err() {"source_unavailable"}
-                    else {"invalid_or_gapped_closed_candles"},
-                "return_observations":0,
-                "usable_at_cutoff":0,
-                "not_available_at_cutoff":0,
-                "nonfinite_observations":0,
-                "first_return_event_ms":null,
-                "last_return_event_ms":null,
-            }),
+            (Some(returns), Some(counts)) => CorrelationSourceCoverage {
+                instrument: source.instrument.clone(),
+                source_state: CorrelationSourceState::ValidClosedReturnSeries,
+                return_observations: counts.left_total,
+                usable_at_cutoff: counts.left_usable,
+                not_available_at_cutoff: counts.left_unavailable,
+                nonfinite_observations: counts.left_nonfinite,
+                first_return_event_ms: returns.first().map(|v| v.time_ms),
+                last_return_event_ms: returns.last().map(|v| v.time_ms),
+            },
+            _ => CorrelationSourceCoverage {
+                instrument: source.instrument.clone(),
+                source_state: if source.bars.is_err() { CorrelationSourceState::SourceUnavailable }
+                    else { CorrelationSourceState::InvalidOrGappedClosedCandles },
+                return_observations: 0,
+                usable_at_cutoff: 0,
+                not_available_at_cutoff: 0,
+                nonfinite_observations: 0,
+                first_return_event_ms: None,
+                last_return_event_ms: None,
+            },
         })
-        .collect::<Vec<_>>();
-    json!({"basis":"aligned_closed_bar_log_returns","instruments":loaded.iter()
-        .map(|r|r.instrument.clone()).collect::<Vec<_>>(),"values":values,
-        "sample_counts":counts,"usable_samples":usable_samples,
-        "source_coverage":source_coverage,"pair_diagnostics":pair_diagnostics,
-        "join_semantics":"exact_event_time_no_forward_fill",
-        "availability_rule":"candle_close_boundary","decision_cutoff_ms":end_ms,
-        "quality":if complete{"complete"}else{"partial"}})
+        .collect();
+    CorrelationMatrix {
+        basis: "aligned_closed_bar_log_returns".into(),
+        instruments: loaded.iter().map(|r| r.instrument.clone()).collect(),
+        values,
+        sample_counts: counts,
+        usable_samples,
+        source_coverage,
+        pair_diagnostics,
+        join_semantics: "exact_event_time_no_forward_fill".into(),
+        availability_rule: "candle_close_boundary".into(),
+        decision_cutoff_ms: end_ms,
+        quality: if complete { MarketQuality::Complete } else { MarketQuality::Partial },
+    }
 }
 
 #[cfg(test)]

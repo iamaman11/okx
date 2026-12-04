@@ -1,10 +1,27 @@
 use super::*;
 
+fn market_row(instrument: String, score: f64) -> Value {
+    json!({
+        "instrument": instrument, "metrics": {"returns": score}, "units": {"returns": "ratio"},
+        "parameters": {"ema_period": null, "atr_period": null, "rsi_period": null},
+        "source_start_ms": null, "source_end_ms": null, "unclosed_candles_excluded": null,
+        "candle_coverage": null, "quality": "complete", "gaps": []
+    })
+}
+
+fn market_manifest(pages: Vec<String>, total: usize) -> Value {
+    json!({
+        "kind": "market_pages", "producer": null, "row_pages": pages, "total_rows": total,
+        "sources": ["candles"], "correlation_matrix": null,
+        "source_io": crate::source_io::SourceIoMeter::default().snapshot()
+    })
+}
+
 #[test]
 fn global_rank_cursor_uses_persisted_pages_without_refetch() {
     let (root, service) = super::artifact_job_fixtures::service();
     let scores = (0..57)
-        .map(|i| json!({"instrument":format!("A{i:03}"),"metrics":{"returns":57-i}}))
+        .map(|i| market_row(format!("A{i:03}"), (57 - i) as f64))
         .collect::<Vec<_>>();
     let first = service
         .artifacts
@@ -18,9 +35,26 @@ fn global_rank_cursor_uses_persisted_pages_without_refetch() {
         .0;
     let manifest = service
         .artifacts
-        .publish_evidence(&json!({"row_pages":[first,second],"total_rows":57}))
+        .publish_evidence(&market_manifest(vec![first, second], 57))
         .unwrap()
         .0;
+    let stored: Value = service.artifacts.read_evidence_json(&manifest).unwrap();
+    let result::ResultBody::MarketPages(typed) =
+        result::read_result_document(&service.artifacts, &manifest).unwrap()
+    else {
+        panic!("typed MarketPages required");
+    };
+    assert_eq!(serde_json::to_value(&*typed).unwrap(), stored);
+    for (field, replacement) in [
+        ("total_rows", json!(512)),
+        ("row_pages", json!(["invalid"])),
+        ("unexpected", json!(true)),
+    ] {
+        let mut malformed = stored.clone();
+        malformed[field] = replacement;
+        let id = service.artifacts.publish_evidence(&malformed).unwrap().0;
+        assert!(result::read_result_document(&service.artifacts, &id).is_err());
+    }
     let result = json!({"result_artifact":manifest,"total_rows":57,"returned_rows":12,
             "page_limit":12,"rows":scores[..12],"next_cursor":"12",
             "universe_page":{"global_ranking":true,"has_more":true,"page_count":12}});
@@ -46,7 +80,7 @@ fn global_rank_cursor_uses_persisted_pages_without_refetch() {
 fn ordinary_market_cursor_reads_exact_persisted_pages() {
     let (root, service) = super::artifact_job_fixtures::service();
     let scores = (0..105)
-        .map(|i| json!({"instrument":format!("I{i:03}")}))
+        .map(|i| market_row(format!("I{i:03}"), i as f64))
         .collect::<Vec<_>>();
     let mut pages = Vec::new();
     for chunk in scores.chunks(50) {
@@ -54,7 +88,7 @@ fn ordinary_market_cursor_reads_exact_persisted_pages() {
     }
     let manifest = service
         .artifacts
-        .publish_evidence(&json!({"row_pages":pages,"total_rows":105}))
+        .publish_evidence(&market_manifest(pages, 105))
         .unwrap()
         .0;
     let job = "a".repeat(64);

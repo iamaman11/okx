@@ -1401,33 +1401,17 @@ fn global_rank_page(
     let root_id = root["result_artifact"]
         .as_str()
         .ok_or("MARKET_ARTIFACT_MISSING")?;
-    let manifest: Value = store
-        .read_evidence_json(root_id)
-        .map_err(|e| e.to_string())?;
-    let chunks = manifest["row_pages"]
-        .as_array()
-        .ok_or("MARKET_ARTIFACT_INVALID")?;
-    let limit = root["page_limit"]
-        .as_u64()
-        .ok_or("MARKET_ARTIFACT_INVALID")? as usize;
-    if !(1..=50).contains(&limit) {
+    let manifest = market::read_market_pages(store, root_id)?;
+    if manifest.total_rows != total {
         return Err("MARKET_ARTIFACT_INVALID".into());
     }
-    let mut rows = Vec::new();
-    for (idx, chunk) in chunks.iter().enumerate().skip(offset / 50) {
-        let artifact = chunk.as_str().ok_or("MARKET_ARTIFACT_INVALID")?;
-        let values: Vec<Value> = store
-            .read_evidence_json(artifact)
-            .map_err(|e| e.to_string())?;
-        for (index, row) in values.into_iter().enumerate() {
-            if idx * 50 + index >= offset && rows.len() < limit {
-                rows.push(row);
-            }
-        }
-        if rows.len() >= limit {
-            break;
-        }
-    }
+    let limit = root["page_limit"]
+        .as_u64()
+        .filter(|limit| (1..=50).contains(limit))
+        .ok_or("MARKET_ARTIFACT_INVALID")? as u16;
+    let mut rows: Vec<market::MarketRow> = result::read_page_window(
+        store, &manifest.row_pages, total, 50, offset, limit, true,
+    )?;
     while rows.len() > 1
         && serde_json::to_vec(&rows)
             .map_err(|_| "SERIALIZATION_FAILED")?

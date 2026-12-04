@@ -370,3 +370,135 @@ impl MarketRow {
         self
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CorrelationSourceState {
+    ValidClosedReturnSeries,
+    SourceUnavailable,
+    InvalidOrGappedClosedCandles,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CorrelationSourceCoverage {
+    pub(super) instrument: String,
+    pub(super) source_state: CorrelationSourceState,
+    pub(super) return_observations: usize,
+    pub(super) usable_at_cutoff: usize,
+    pub(super) not_available_at_cutoff: usize,
+    pub(super) nonfinite_observations: usize,
+    pub(super) first_return_event_ms: Option<u64>,
+    pub(super) last_return_event_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(super) enum CorrelationReason {
+    Available,
+    InsufficientCommonPairs,
+    ZeroVarianceOrNonfiniteCorrelation,
+    SourceSeriesUnavailableOrGapped,
+    AlignmentDuplicateOrUnorderedTime,
+    AlignmentInvalidAvailability,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum PairDiagnostic {
+    Aligned {
+        left_index: usize,
+        right_index: usize,
+        matched: usize,
+        left_unmatched: usize,
+        right_unmatched: usize,
+        #[serde(deserialize_with = "required_nullable")]
+        first_unmatched_ms: Option<u64>,
+        left_unavailable_at_cutoff: usize,
+        right_unavailable_at_cutoff: usize,
+        #[serde(deserialize_with = "required_nullable")]
+        first_unavailable_ms: Option<u64>,
+        reason: CorrelationReason,
+    },
+    Unavailable {
+        left_index: usize,
+        right_index: usize,
+        matched: usize,
+        reason: CorrelationReason,
+    },
+}
+
+impl PairDiagnostic {
+    fn indices(&self) -> (usize, usize) {
+        match self {
+            Self::Aligned { left_index, right_index, .. }
+            | Self::Unavailable { left_index, right_index, .. } => (*left_index, *right_index),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::analytics) struct CorrelationMatrix {
+    pub(super) basis: String,
+    pub(super) instruments: Vec<String>,
+    pub(super) values: Vec<Vec<Option<f64>>>,
+    pub(super) sample_counts: Vec<Vec<usize>>,
+    pub(super) usable_samples: Vec<Option<usize>>,
+    pub(super) source_coverage: Vec<CorrelationSourceCoverage>,
+    pub(super) pair_diagnostics: Vec<PairDiagnostic>,
+    pub(super) join_semantics: String,
+    pub(super) availability_rule: String,
+    pub(super) decision_cutoff_ms: u64,
+    pub(super) quality: MarketQuality,
+}
+
+impl CorrelationMatrix {
+    fn valid(&self) -> bool {
+        let n = self.instruments.len();
+        (1..=8).contains(&n)
+            && self.basis == "aligned_closed_bar_log_returns"
+            && self.join_semantics == "exact_event_time_no_forward_fill"
+            && self.availability_rule == "candle_close_boundary"
+            && self.values.len() == n && self.sample_counts.len() == n
+            && self.usable_samples.len() == n && self.source_coverage.len() == n
+            && self.pair_diagnostics.len() == n * (n - 1) / 2
+            && self.values.iter().all(|row| row.len() == n
+                && row.iter().flatten().all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-12))
+            && self.sample_counts.iter().all(|row| row.len() == n)
+            && self.source_coverage.iter().zip(&self.instruments).all(|(s, i)| &s.instrument == i)
+            && self.pair_diagnostics.iter().map(PairDiagnostic::indices)
+                .eq((0..n).flat_map(|left| ((left + 1)..n).map(move |right| (left, right))))
+            && (self.quality == MarketQuality::Complete) == self.values.iter().flatten().all(Option::is_some)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(in crate::analytics) enum MarketPagesKind {
+    #[serde(rename = "market_pages")]
+    MarketPages,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::analytics) struct MarketPages {
+    pub(super) kind: MarketPagesKind,
+    pub(in crate::analytics) producer: Option<crate::producer::Producer>,
+    pub(in crate::analytics) row_pages: Vec<ArtifactId>,
+    pub(in crate::analytics) total_rows: usize,
+    pub(super) sources: BTreeSet<okx_analysis::query_plan::Source>,
+    pub(super) correlation_matrix: Option<CorrelationMatrix>,
+    pub(super) source_io: crate::source_io::MarketSourceObservation,
+}
+
+impl MarketPages {
+    pub(in crate::analytics) fn validate(&self) -> Result<(), String> {
+        if self.total_rows > 512 || self.row_pages.len() != self.total_rows.div_ceil(50)
+            || self.correlation_matrix.as_ref().is_some_and(|matrix| !matrix.valid())
+            || !self.source_io.valid()
+        {
+            return Err("MARKET_ARTIFACT_INVALID".into());
+        }
+        Ok(())
+    }
+}

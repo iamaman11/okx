@@ -12,7 +12,7 @@ use super::{
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
-    joint_graph_result, joint_result,
+    joint_graph_result, joint_result, market::{MarketPages, MarketRow},
     pair_contracts::{LaggedRoot, ResidualRoot, SensitivityRoot, WalkForwardRoot},
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
@@ -136,6 +136,7 @@ impl ExportIntegrity {
 // has a finite owner-owned shape and must not be assembled by indexing a
 // second mutable JSON object. The Option fields below intentionally serialize
 // as explicit nulls unless a public field was historically conditional.
+#[cfg(test)]
 #[derive(Serialize)]
 struct GridResultMetadata<'a> {
     selected: Option<&'a Value>,
@@ -151,6 +152,7 @@ struct GridResultMetadata<'a> {
     selection_warning: Option<&'a Value>,
 }
 
+#[cfg(test)]
 #[derive(Serialize)]
 struct ResultMetadata<'a> {
     job_id: &'a str,
@@ -170,6 +172,7 @@ struct ResultMetadata<'a> {
     graph_oos: Option<&'a Value>,
 }
 
+#[cfg(test)]
 impl<'a> ResultMetadata<'a> {
     fn new(
         job_id: &'a str,
@@ -299,6 +302,36 @@ pub(super) enum DerivedExportReason {
     ReexecutionBudgetExceeded,
 }
 
+#[derive(Serialize)]
+struct MarketResultMetadata<'a> {
+    job_id: &'a str,
+    artifact: &'a str,
+    expires_at_ms: Option<u64>,
+    summary: (),
+    economic_audit: (),
+    grid: (),
+    dataset_hash: (),
+    code_version: (),
+    producer: Option<&'a crate::producer::Producer>,
+    result_hash: (),
+    experiment_artifact: (),
+}
+
+#[derive(Serialize)]
+struct MarketTradesPage<'a> {
+    view: &'static str,
+    metadata: MarketResultMetadata<'a>,
+    assumptions: (),
+    job_id: &'a str,
+    artifact: &'a str,
+    summary: (),
+    rows: Vec<MarketRow>,
+    total_rows: usize,
+    returned_rows: usize,
+    next_cursor: Option<String>,
+}
+
+#[cfg(test)]
 #[derive(Serialize)]
 struct TradesPage<'a> {
     view: &'static str,
@@ -579,7 +612,7 @@ impl ReplayProjection<'_> {
 
 /// A page is a bounded, typed slice of one immutable result. Verify the
 /// manifest layout and the exact size of every page that is actually read.
-fn read_page_window<T: DeserializeOwned>(
+pub(super) fn read_page_window<T: DeserializeOwned>(
     store: &ResearchArtifactStore,
     refs: &[ArtifactId],
     total: usize,
@@ -1008,6 +1041,7 @@ pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     PinnedDataset(Box<pin_dataset::PinResult>),
+    MarketPages(Box<MarketPages>),
     GraphGrid(Box<GraphGridManifest>),
     GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
     GraphGridOosCostStress(Box<graph_grid_oos_cost_stress::OosStressRoot>),
@@ -1027,10 +1061,6 @@ pub(super) enum ResultBody {
         kind: ResultKind,
         target: ArtifactId,
     },
-    Specialized {
-        kind: ResultKind,
-        value: Value,
-    },
 }
 
 impl ResultBody {
@@ -1039,6 +1069,7 @@ impl ResultBody {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
             Self::PinnedDataset(_) => ResultKind::PinnedDataset,
+            Self::MarketPages(_) => ResultKind::MarketPages,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
             Self::GraphGridOosCostStress(_) => ResultKind::GraphGridOosCostStress,
@@ -1059,7 +1090,7 @@ impl ResultBody {
             Self::PairLagged(_) => ResultKind::PairReturnLaggedOls,
             Self::PairWalkForward(_) => ResultKind::PairReturnWalkForward,
             Self::PairSensitivity(_) => ResultKind::PairReturnSensitivity,
-            Self::Link { kind, .. } | Self::Specialized { kind, .. } => *kind,
+            Self::Link { kind, .. } => *kind,
         }
     }
 }
@@ -1198,12 +1229,11 @@ pub(super) fn read_result_document(
                 target: ArtifactId::try_from(target).map_err(artifact_read_error)?,
             })
         }
-        _ => {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT")?;
-            if kind == ResultKind::MarketPages && !value["row_pages"].is_array() {
-                return Err("RESULT_MANIFEST_INVALID".into());
-            }
-            Ok(ResultBody::Specialized { kind, value })
+        ResultKind::MarketPages => {
+            let root: MarketPages = serde_json::from_slice(&bytes)
+                .map_err(|_| "MARKET_ARTIFACT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::MarketPages(Box::new(root)))
         }
     }
 }
@@ -2853,45 +2883,17 @@ impl AnalyticsService {
                 }
                 return pin_dataset::result_page(&self.artifacts, root, cursor.as_deref(), view);
             }
-            ResultBody::Specialized { .. } => {}
+            ResultBody::MarketPages(_) => {}
             ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
         }
-        let ResultBody::Specialized { value, .. } = body else {
+        let ResultBody::MarketPages(root) = body else {
             return Err("RESULT_MANIFEST_INVALID".into());
         };
-        require_named_lineage(&self.artifacts, &j, &value)?;
-        if cursor
-            .as_deref()
-            .is_some_and(|token| token.starts_with("case:"))
-            && kind != ResultKind::PairReturnSensitivity
-        {
-            return Err("INVALID_CURSOR".into());
+        if j.named_lineage.is_some() {
+            return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
         }
-        match kind {
-            ResultKind::MarketPages => {}
-            ResultKind::Replay
-            | ResultKind::Batch
-            | ResultKind::GraphGrid
-            | ResultKind::PinnedDataset
-            | ResultKind::GraphGridCostStress
-            | ResultKind::GraphGridOosCostStress
-            | ResultKind::GraphGridOosTemporalAttribution
-            | ResultKind::GraphGridOosMultiPeriodRobustness
-            | ResultKind::GraphGridAnchorTransfer
-            | ResultKind::JointSeries
-            | ResultKind::JointGraph
-            | ResultKind::PortfolioValidation
-            | ResultKind::PortfolioAnchorTransfer
-            | ResultKind::PortfolioBacktest
-            | ResultKind::JointGatePortfolioBacktest
-            | ResultKind::PairReturnResidual
-            | ResultKind::PairReturnLaggedOls
-            | ResultKind::PairReturnWalkForward
-            | ResultKind::PairReturnSensitivity
-            | ResultKind::Wrapper
-            | ResultKind::Market => {
-                return Err("RESULT_MANIFEST_INVALID".into());
-            }
+        if cursor.as_deref().is_some_and(|token| token.starts_with("case:")) {
+            return Err("INVALID_CURSOR".into());
         }
         if matches!(
             view,
@@ -2910,29 +2912,41 @@ impl AnalyticsService {
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            return serialize_result_page(ExportPage::<Value, Value> {
+            return serialize_result_page(ExportPage::<crate::producer::Producer, Value> {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: &job_id,
                 result_id: &artifact,
                 leaf_id: &leaf_artifact,
                 expires_at_ms: j.expires_at_ms,
-                integrity: verify_export_integrity(&self.artifacts, &value)?,
-                dataset_hash: value.get("dataset_hash"),
-                result_hash: value.get("hash"),
-                economic_audit: value.get("economic_audit"),
-                code_version: value.get("code_version"),
-                producer: value.get("producer"),
-                experiment_artifact: value.get("experiment_artifact"),
+                integrity: finish_export_integrity(
+                    None,
+                    result_reexecution::ReexecutionProof::missing_inputs(),
+                    false,
+                    None,
+                    Some(replay_page_proof::<MarketRow>(
+                        &self.artifacts, &root.row_pages, root.total_rows, 50, false,
+                    )?),
+                    None,
+                )?,
+                dataset_hash: None,
+                result_hash: None,
+                economic_audit: None,
+                code_version: None,
+                producer: root.producer.as_ref(),
+                experiment_artifact: None,
                 batch_summary: None,
                 read_data_via: &["trades"],
                 side_effects: "none",
-                graph_oos: value.get("graph_oos").filter(|entry| !entry.is_null()),
+                graph_oos: None,
             });
         }
-        // The metadata and page shapes are fixed owner-owned DTOs; the
-        // immutable, versioned result body remains verified artifact JSON.
-        let metadata = ResultMetadata::new(&job_id, &artifact, j.expires_at_ms, &value);
+        let metadata = MarketResultMetadata {
+            job_id: &job_id, artifact: &artifact, expires_at_ms: j.expires_at_ms,
+            summary: (), economic_audit: (), grid: (), dataset_hash: (),
+            code_version: (), producer: root.producer.as_ref(), result_hash: (),
+            experiment_artifact: (),
+        };
         if matches!(view, ResearchResultView::Summary) {
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
@@ -2946,15 +2960,10 @@ impl AnalyticsService {
                 next_cursor: None,
             });
         }
-        let refs: Vec<ArtifactId> = serde_json::from_value(value["row_pages"].clone())
-            .map_err(|_| "RESULT_MANIFEST_INVALID")?;
-        let total = value["total_rows"]
-            .as_u64()
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or("RESULT_MANIFEST_INVALID")?;
-        let mut page: Vec<Value> = read_page_window(
+        let total = root.total_rows;
+        let mut page: Vec<MarketRow> = read_page_window(
             &self.artifacts,
-            &refs,
+            &root.row_pages,
             total,
             50,
             offset,
@@ -2977,17 +2986,13 @@ impl AnalyticsService {
         } else {
             None
         };
-        serialize_result_page(TradesPage {
+        serialize_result_page(MarketTradesPage {
             view: "trades",
             metadata,
-            assumptions: value
-                .pointer("/summary/assumptions")
-                .or_else(|| value.pointer("/test/summary/assumptions")),
+            assumptions: (),
             job_id: &job_id,
             artifact: &artifact,
-            summary: value
-                .get("summary")
-                .or_else(|| value.pointer("/test/summary")),
+            summary: (),
             returned_rows: page.len(),
             rows: page,
             total_rows: total,
