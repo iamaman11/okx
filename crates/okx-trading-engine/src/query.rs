@@ -75,12 +75,26 @@ pub async fn dispatch_with_governance(
     response_for_operation(&r.request_id, result, &r.operation)
 }
 
+// The remaining operation families still produce their existing wire values.
+// Diagnostic reports stay native through dispatch and provide owner quality.
+enum OperationResult {
+    Wire(Value),
+    Diagnostics(crate::diagnostics::DiagnosticResult),
+}
+
 fn response_for_operation(
     id: &str,
-    result: Result<Value, String>,
+    result: Result<OperationResult, String>,
     operation: &AgentOperation,
 ) -> AgentResponse {
-    let mut reply = response(id, result);
+    let mut reply = match result {
+        Ok(OperationResult::Diagnostics(report)) => {
+            let quality = report.quality();
+            seal_response(id, report.into_wire().map(|value| (value, quality)))
+        }
+        Ok(OperationResult::Wire(value)) => response(id, Ok(value)),
+        Err(reason) => response(id, Err(reason)),
+    };
     // A deferred source read may be retried, but a financial mutation with an
     // uncertain outcome must never acquire retry permission from an error's
     // text. In particular, neither Trade nor ConnectAccount is resubmitted.
@@ -419,13 +433,22 @@ fn public_failure(owner_reason: &str) -> PublicFailure {
 }
 
 pub fn response(id: &str, result: Result<Value, String>) -> AgentResponse {
-    let quality = match &result {
-        Ok(value) if incomplete(value) => DataQuality::Degraded,
-        Ok(_) => DataQuality::Fresh,
-        Err(_) => DataQuality::NotReady,
-    };
-    let (status, data, failure) = match result {
-        Ok(v) => (AgentResponseStatus::Completed, Some(v), None),
+    seal_response(
+        id,
+        result.map(|value| {
+            let quality = if incomplete(&value) {
+                DataQuality::Degraded
+            } else {
+                DataQuality::Fresh
+            };
+            (value, quality)
+        }),
+    )
+}
+
+fn seal_response(id: &str, result: Result<(Value, DataQuality), String>) -> AgentResponse {
+    let (status, data, failure, quality) = match result {
+        Ok((v, quality)) => (AgentResponseStatus::Completed, Some(v), None, quality),
         Err(owner_reason) => {
             let public = public_failure(&owner_reason);
             (
@@ -436,6 +459,7 @@ pub fn response(id: &str, result: Result<Value, String>) -> AgentResponse {
                     code: public.code.into(),
                     retryable: public.retryable,
                 }),
+                DataQuality::NotReady,
             )
         }
     };
@@ -455,7 +479,7 @@ async fn execute(
     ctx: &DispatchContext,
     r: &AgentRequest,
     g: Option<&CentralGovernanceSnapshot>,
-) -> Result<Value, String> {
+) -> Result<OperationResult, String> {
     let account = r.account.as_deref();
     if r.operation.requires_account() && account.is_none() {
         return Err("EXPLICIT_ACCOUNT_REQUIRED".into());
@@ -473,7 +497,9 @@ async fn execute(
                 .connect(credential_ref, alias, operation_id, request_digest)
                 .await
                 .map_err(|e| e.to_string())?;
-            serde_json::to_value(c).map_err(|_| "SERIALIZATION_FAILED".into())
+            serde_json::to_value(c)
+                .map(OperationResult::Wire)
+                .map_err(|_| "SERIALIZATION_FAILED".into())
         }
         AgentOperation::MarketCapabilities
         | AgentOperation::MarketMicrostructure { .. }
@@ -499,16 +525,19 @@ async fn execute(
                     }),
                 )
                 .await
+                .map(OperationResult::Wire)
         }
         AgentOperation::Strategies { request } => {
             ctx.finance
                 .trade()?
                 .strategies(account.unwrap_or_default(), request, g)
                 .await
+                .map(OperationResult::Wire)
         }
         AgentOperation::Portfolio { request } => {
             crate::portfolio::portfolio(ctx.finance.accounts()?, request, ctx.finance.trade()?)
                 .await
+                .map(OperationResult::Wire)
         }
         AgentOperation::Diagnostics { request }
             if request.view == Some(DiagnosticsView::Research) =>
@@ -518,7 +547,7 @@ async fn execute(
         AgentOperation::Diagnostics { request } => {
             crate::diagnostics::diagnostics(ctx, request, account)
                 .await
-                .and_then(crate::diagnostics::DiagnosticResult::into_wire)
+                .map(OperationResult::Diagnostics)
         }
         AgentOperation::AccountSummary => {
             let a = ctx
@@ -560,10 +589,12 @@ async fn execute(
                     })
                     .collect(),
             };
-            serde_json::to_value(result).map_err(|_| "SERIALIZATION_FAILED".into())
+            serde_json::to_value(result)
+                .map(OperationResult::Wire)
+                .map_err(|_| "SERIALIZATION_FAILED".into())
         }
         AgentOperation::MailboxTelemetry => {
-            mailbox_telemetry(ctx.finance.accounts()?.installation_id())
+            mailbox_telemetry(ctx.finance.accounts()?.installation_id()).map(OperationResult::Wire)
         }
         // In `cargo check --all-targets`, Cargo can unify the test-only IPC
         // feature into an ordinary library build even though `cfg(test)` is

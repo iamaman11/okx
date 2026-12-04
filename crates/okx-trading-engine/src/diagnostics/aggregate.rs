@@ -46,6 +46,10 @@ pub(super) struct ReportHeader {
 }
 
 impl ReportHeader {
+    pub(super) fn is_partial(&self) -> bool {
+        !self.blockers.is_empty()
+    }
+
     pub(super) fn new(
         stage: &str,
         reason: &str,
@@ -261,6 +265,12 @@ pub(super) struct FinanceReport {
     current_readiness: DiagnosticBudget,
     central_budget: DiagnosticBudget,
     next_action: &'static str,
+}
+
+impl FinanceReport {
+    pub(super) fn is_partial(&self) -> bool {
+        self.quality == "partial"
+    }
 }
 
 #[derive(Serialize)]

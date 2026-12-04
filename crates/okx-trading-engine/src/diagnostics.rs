@@ -96,6 +96,28 @@ enum DiagnosticBody {
 pub struct DiagnosticResult(DiagnosticBody);
 
 impl DiagnosticResult {
+    pub(crate) fn quality(&self) -> okx_ipc_contracts::DataQuality {
+        use okx_ipc_contracts::DataQuality;
+        let partial = match &self.0 {
+            DiagnosticBody::Header(report) => report.is_partial(),
+            DiagnosticBody::Finance(report) => report.is_partial(),
+            // These reports explicitly lack current central budget or venue
+            // evidence. A successful read does not prove complete evidence.
+            DiagnosticBody::Default(_)
+            | DiagnosticBody::Storage(_)
+            | DiagnosticBody::Intent(_)
+            | DiagnosticBody::Subject(_)
+            | DiagnosticBody::Terminal(_)
+            | DiagnosticBody::Protection(_)
+            | DiagnosticBody::ProtectionUnavailable(_) => true,
+        };
+        if partial {
+            DataQuality::Degraded
+        } else {
+            DataQuality::Fresh
+        }
+    }
+
     pub(crate) fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
     }
@@ -675,11 +697,18 @@ mod tests {
         assert_eq!(budget["reason_code"], "NO_LOCAL_RISKBOOK_SNAPSHOT");
         assert_eq!(budget["source"], "none");
         assert_eq!(budget["external_calls"], false);
-        let response = crate::query::response(
-            "local-diagnostic",
-            Ok(json!({"quality":"complete", "central_budget":budget})),
-        );
-        assert_eq!(response.quality, okx_ipc_contracts::DataQuality::Degraded);
+        let result = DiagnosticResult(DiagnosticBody::Default(Box::new(aggregate::default_report(
+            "test",
+            "OBSERVED",
+            "engine",
+            vec![],
+            false,
+            "inspect",
+        ))));
+        assert_eq!(result.quality(), okx_ipc_contracts::DataQuality::Degraded);
+        let wire = result.into_wire().unwrap();
+        assert_eq!(wire["quality"], "complete");
+        assert_eq!(wire["central_budget"], budget);
     }
 
     #[test]
