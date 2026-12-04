@@ -55,7 +55,11 @@ pub(super) enum MarketIssue {
     SourceGap {
         source: String,
         reason: String,
-        #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
         first_missing_ms: Option<Option<u64>>,
         #[serde(deserialize_with = "required_nullable")]
         origin_step: Option<String>,
@@ -200,25 +204,43 @@ impl SourceCapture {
 
     pub(super) fn count(&self) -> usize {
         match self {
-            Self::Candles { observed_points, .. }
-            | Self::OpenInterest { observed_points, .. } => *observed_points,
-            Self::FundingRate { observed_events, .. } => *observed_events,
+            Self::Candles {
+                observed_points, ..
+            }
+            | Self::OpenInterest {
+                observed_points, ..
+            } => *observed_points,
+            Self::FundingRate {
+                observed_events, ..
+            } => *observed_events,
         }
     }
 
     pub(super) fn artifact(&self) -> Option<&ArtifactId> {
         match self {
-            Self::Candles { evidence_artifact, .. }
-            | Self::OpenInterest { evidence_artifact, .. }
-            | Self::FundingRate { evidence_artifact, .. } => evidence_artifact.as_ref(),
+            Self::Candles {
+                evidence_artifact, ..
+            }
+            | Self::OpenInterest {
+                evidence_artifact, ..
+            }
+            | Self::FundingRate {
+                evidence_artifact, ..
+            } => evidence_artifact.as_ref(),
         }
     }
 
     pub(super) fn set_artifact(&mut self, id: Option<ArtifactId>) {
         match self {
-            Self::Candles { evidence_artifact, .. }
-            | Self::OpenInterest { evidence_artifact, .. }
-            | Self::FundingRate { evidence_artifact, .. } => *evidence_artifact = id,
+            Self::Candles {
+                evidence_artifact, ..
+            }
+            | Self::OpenInterest {
+                evidence_artifact, ..
+            }
+            | Self::FundingRate {
+                evidence_artifact, ..
+            } => *evidence_artifact = id,
         }
     }
 }
@@ -308,7 +330,8 @@ pub(super) struct SourceIntegrity {
 
 impl SourceIntegrity {
     pub(super) fn with_reexecution(mut self, proof: MetricReexecution) -> Self {
-        self.replay_metric_reexecution_verified = matches!(&proof, MetricReexecution::VerifiedReexecution { .. });
+        self.replay_metric_reexecution_verified =
+            matches!(&proof, MetricReexecution::VerifiedReexecution { .. });
         self.metric_reexecution = Some(proof);
         self
     }
@@ -329,7 +352,11 @@ pub(in crate::analytics) struct MarketRow {
     pub(super) gaps: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) composition_quality: Option<BTreeMap<String, CompositionQuality>>,
-    #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) oi_coverage: Option<Option<okx_analysis::time_series::BarCoverage>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) source_captures: Option<BTreeMap<NormalizedSourceKind, Option<SourceCapture>>>,
@@ -337,7 +364,11 @@ pub(in crate::analytics) struct MarketRow {
     pub(super) source_alignment: Option<SourceAlignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) funding_event_alignment: Option<FundingEventAlignment>,
-    #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub(super) funding_observations: Option<Option<FundingObservations>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) metric_time_basis: BTreeMap<String, MetricTimeBasis>,
@@ -431,8 +462,16 @@ pub(super) enum PairDiagnostic {
 impl PairDiagnostic {
     fn indices(&self) -> (usize, usize) {
         match self {
-            Self::Aligned { left_index, right_index, .. }
-            | Self::Unavailable { left_index, right_index, .. } => (*left_index, *right_index),
+            Self::Aligned {
+                left_index,
+                right_index,
+                ..
+            }
+            | Self::Unavailable {
+                left_index,
+                right_index,
+                ..
+            } => (*left_index, *right_index),
         }
     }
 }
@@ -460,16 +499,31 @@ impl CorrelationMatrix {
             && self.basis == "aligned_closed_bar_log_returns"
             && self.join_semantics == "exact_event_time_no_forward_fill"
             && self.availability_rule == "candle_close_boundary"
-            && self.values.len() == n && self.sample_counts.len() == n
-            && self.usable_samples.len() == n && self.source_coverage.len() == n
+            && self.values.len() == n
+            && self.sample_counts.len() == n
+            && self.usable_samples.len() == n
+            && self.source_coverage.len() == n
             && self.pair_diagnostics.len() == n * (n - 1) / 2
-            && self.values.iter().all(|row| row.len() == n
-                && row.iter().flatten().all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-12))
+            && self.values.iter().all(|row| {
+                row.len() == n
+                    && row
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite() && v.abs() <= 1.0 + 1e-12)
+            })
             && self.sample_counts.iter().all(|row| row.len() == n)
-            && self.source_coverage.iter().zip(&self.instruments).all(|(s, i)| &s.instrument == i)
-            && self.pair_diagnostics.iter().map(PairDiagnostic::indices)
+            && self
+                .source_coverage
+                .iter()
+                .zip(&self.instruments)
+                .all(|(s, i)| &s.instrument == i)
+            && self
+                .pair_diagnostics
+                .iter()
+                .map(PairDiagnostic::indices)
                 .eq((0..n).flat_map(|left| ((left + 1)..n).map(move |right| (left, right))))
-            && (self.quality == MarketQuality::Complete) == self.values.iter().flatten().all(Option::is_some)
+            && (self.quality == MarketQuality::Complete)
+                == self.values.iter().flatten().all(Option::is_some)
     }
 }
 
@@ -493,8 +547,12 @@ pub(in crate::analytics) struct MarketPages {
 
 impl MarketPages {
     pub(in crate::analytics) fn validate(&self) -> Result<(), String> {
-        if self.total_rows > 512 || self.row_pages.len() != self.total_rows.div_ceil(50)
-            || self.correlation_matrix.as_ref().is_some_and(|matrix| !matrix.valid())
+        if self.total_rows > 512
+            || self.row_pages.len() != self.total_rows.div_ceil(50)
+            || self
+                .correlation_matrix
+                .as_ref()
+                .is_some_and(|matrix| !matrix.valid())
             || !self.source_io.valid()
         {
             return Err("MARKET_ARTIFACT_INVALID".into());
@@ -545,19 +603,33 @@ pub(in crate::analytics) struct MarketCompleted {
 
 impl MarketCompleted {
     pub(super) fn validate(&self) -> Result<(), String> {
-        if self.job_id.len() != 64 || !self.job_id.bytes().all(|b| b.is_ascii_hexdigit())
-            || self.total_rows > 512 || self.rows.len() != self.returned_rows
-            || self.returned_rows > self.total_rows || self.returned_rows > self.page_limit
-            || self.page_limit > 50 || (self.total_rows > 0 && self.page_limit == 0)
+        if self.job_id.len() != 64
+            || !self.job_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.total_rows > 512
+            || self.rows.len() != self.returned_rows
+            || self.returned_rows > self.total_rows
+            || self.returned_rows > self.page_limit
+            || self.page_limit > 50
+            || (self.total_rows > 0 && self.page_limit == 0)
             || (self.total_rows == 0 && self.next_cursor.is_some())
             || self.next_cursor.as_ref().is_some_and(|cursor| {
                 cursor.split_once(':').is_none_or(|(job, offset)| {
-                    job != self.job_id || offset.parse::<usize>().ok().is_none_or(|offset| offset == 0 || offset >= self.total_rows)
+                    job != self.job_id
+                        || offset
+                            .parse::<usize>()
+                            .ok()
+                            .is_none_or(|offset| offset == 0 || offset >= self.total_rows)
                 })
             })
-            || self.universe_page.as_ref().is_some_and(|page| !page.is_object())
+            || self
+                .universe_page
+                .as_ref()
+                .is_some_and(|page| !page.is_object())
             || !self.source_io.valid()
-            || self.correlation_matrix.as_ref().is_some_and(|matrix| !matrix.valid())
+            || self
+                .correlation_matrix
+                .as_ref()
+                .is_some_and(|matrix| !matrix.valid())
         {
             return Err("INVALID_MARKET_RESULT".into());
         }
@@ -568,8 +640,8 @@ impl MarketCompleted {
         self.returned_rows = rows.len();
         self.rows = rows;
         let next_offset = offset + self.returned_rows;
-        self.next_cursor = (next_offset < self.total_rows)
-            .then(|| format!("{}:{next_offset}", self.job_id));
+        self.next_cursor =
+            (next_offset < self.total_rows).then(|| format!("{}:{next_offset}", self.job_id));
         if let Some(page) = self.universe_page.as_mut() {
             if offset != 0 || page["global_ranking"] == true {
                 page["has_more"] = json!(self.next_cursor.is_some());

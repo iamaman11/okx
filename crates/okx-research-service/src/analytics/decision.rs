@@ -205,7 +205,9 @@ impl AnalyticsService {
                     }
                     let record = Decision {
                         schema: match selected.as_ref() {
-                            Some(value) if value.selection_artifact.is_some() => DecisionSchema::TrainSelectedGraph,
+                            Some(value) if value.selection_artifact.is_some() => {
+                                DecisionSchema::TrainSelectedGraph
+                            }
                             Some(_) => DecisionSchema::ManualGraph,
                             None => DecisionSchema::Replay,
                         },
@@ -213,7 +215,11 @@ impl AnalyticsService {
                         result_artifact: decision_address(root_id)?,
                         graph_variant: selected.clone(),
                         experiment_artifact: evidence.experiment.clone(),
-                        previous_decision_artifact: job.decision_artifact.as_deref().map(decision_address).transpose()?,
+                        previous_decision_artifact: job
+                            .decision_artifact
+                            .as_deref()
+                            .map(decision_address)
+                            .transpose()?,
                         revision,
                         created_ms: jiff::Timestamp::now().as_millisecond().max(0) as u64,
                         name: name.clone(),
@@ -316,7 +322,9 @@ impl AnalyticsService {
                 .bounded_json();
             }
             expected_revision = record.revision.checked_sub(1);
-            next = record.previous_decision_artifact.map(|id| id.as_str().to_owned());
+            next = record
+                .previous_decision_artifact
+                .map(|id| id.as_str().to_owned());
         }
         Err("DECISION_NOT_FOUND".into())
     }
@@ -405,12 +413,21 @@ impl AnalyticsService {
         // second set of validation constants in the artifact reader.
         let annotation = ResearchRequest::RecordDecision {
             job_id: record.job_id.clone(),
-            result_id: record.graph_variant.as_ref()
-                .map_or_else(|| record.result_artifact.as_str(), |v| v.leaf_result.as_str())
+            result_id: record
+                .graph_variant
+                .as_ref()
+                .map_or_else(
+                    || record.result_artifact.as_str(),
+                    |v| v.leaf_result.as_str(),
+                )
                 .to_owned(),
-            expected_decision_id: record.previous_decision_artifact.as_ref()
+            expected_decision_id: record
+                .previous_decision_artifact
+                .as_ref()
                 .map(|id| id.as_str().to_owned()),
-            selection_artifact: record.graph_variant.as_ref()
+            selection_artifact: record
+                .graph_variant
+                .as_ref()
                 .and_then(|v| v.selection_artifact.as_ref())
                 .map(|id| id.as_str().to_owned()),
             name: record.name.clone(),
@@ -418,7 +435,8 @@ impl AnalyticsService {
             status: record.status,
             reason: record.reason.clone(),
         };
-        if !annotation.valid() || record.job_id != job.id
+        if !annotation.valid()
+            || record.job_id != job.id
             || Some(record.result_artifact.as_str()) != job.artifact.as_deref()
             || record.experiment_artifact != evidence.experiment
             || record.revision == 0

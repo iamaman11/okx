@@ -122,10 +122,13 @@ fn read_dataset_manifest(
     struct ProductHeader {
         product: Option<String>,
     }
-    let header: Header =
-        serde_json::from_slice(&bytes).map_err(|_| "PINNED_DATASET_INVALID")?;
+    let header: Header = serde_json::from_slice(&bytes).map_err(|_| "PINNED_DATASET_INVALID")?;
     if header.schema.as_deref() != Some(DATASET_SCHEMA)
-        || header.economic_basis.as_ref().and_then(|basis| basis.product.as_deref()) != Some("spot")
+        || header
+            .economic_basis
+            .as_ref()
+            .and_then(|basis| basis.product.as_deref())
+            != Some("spot")
     {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }

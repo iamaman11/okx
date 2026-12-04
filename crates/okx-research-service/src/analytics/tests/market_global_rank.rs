@@ -31,7 +31,12 @@ fn sorted_global_rank_has_stable_ties_and_no_page_local_shortcut() {
             "candle_coverage":null,"quality":"complete","gaps":[]
         })).unwrap()
     };
-    let mut rows = vec![fixture("AA", 0.05), fixture("ZZ", 0.09), fixture("BB", 0.09), fixture("CC", -0.02)];
+    let mut rows = vec![
+        fixture("AA", 0.05),
+        fixture("ZZ", 0.09),
+        fixture("BB", 0.09),
+        fixture("CC", -0.02),
+    ];
     let sort = MarketSort {
         field: "returns".into(),
         descending: true,

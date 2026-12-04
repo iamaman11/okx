@@ -161,7 +161,8 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
         };
         assert_eq!(
             manifest["source_ports"],
-            serde_json::to_value(capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap()).unwrap()
+            serde_json::to_value(capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap())
+                .unwrap()
         );
         let expected_port_count = if *source == "candles" { 5 } else { 1 };
         assert_eq!(

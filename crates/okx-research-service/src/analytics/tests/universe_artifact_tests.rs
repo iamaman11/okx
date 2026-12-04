@@ -45,14 +45,11 @@ fn fixture_request() -> MarketRequest {
     serde_json::from_value(json!({
         "action":"screen","instruments":["BTC-USDT-SWAP"],"fields":["returns"],
         "timeframe_ms":60000,"start_ms":0,"end_ms":6000000,"limit":12
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
-fn next_page(
-    store: &ResearchArtifactStore,
-    root: Value,
-    cursor: &str,
-) -> Result<Value, String> {
+fn next_page(store: &ResearchArtifactStore, root: Value, cursor: &str) -> Result<Value, String> {
     let root: market::MarketCompleted = serde_json::from_value(root).map_err(|e| e.to_string())?;
     serde_json::to_value(market::continue_market_page(store, root, cursor)?)
         .map_err(|e| e.to_string())
@@ -97,7 +94,11 @@ fn global_rank_cursor_uses_persisted_pages_without_refetch() {
         assert!(result::read_result_document(&service.artifacts, &id).is_err());
     }
     let result = completed_market(
-        &manifest, &scores[..12], 57, &"f".repeat(64), &fixture_request(),
+        &manifest,
+        &scores[..12],
+        57,
+        &"f".repeat(64),
+        &fixture_request(),
         Some(json!({"global_ranking":true,"has_more":true,"page_count":12})),
     );
     let page = next_page(&service.artifacts, result.clone(), "48").unwrap();
@@ -128,7 +129,14 @@ fn ordinary_market_cursor_reads_exact_persisted_pages() {
         .unwrap()
         .0;
     let job = "a".repeat(64);
-    let first = completed_market(&manifest, &scores[..13], 105, &job, &fixture_request(), None);
+    let first = completed_market(
+        &manifest,
+        &scores[..13],
+        105,
+        &job,
+        &fixture_request(),
+        None,
+    );
     assert_eq!(first["next_cursor"], format!("{job}:13"));
     assert_eq!(first["page_limit"], 13);
     let next = next_page(&service.artifacts, first, "49").unwrap();
@@ -157,8 +165,16 @@ async fn queued_market_page_zero_reads_the_original_job_after_its_time_bucket() 
     assert!(request.valid());
     let job_id = "a".repeat(64);
     let row = market_row("BTC-USDT-SWAP".into(), 0.1);
-    let row_page = service.artifacts.publish_evidence(&vec![row.clone()]).unwrap().0;
-    let manifest = service.artifacts.publish_evidence(&market_manifest(vec![row_page], 1)).unwrap().0;
+    let row_page = service
+        .artifacts
+        .publish_evidence(&vec![row.clone()])
+        .unwrap()
+        .0;
+    let manifest = service
+        .artifacts
+        .publish_evidence(&market_manifest(vec![row_page], 1))
+        .unwrap()
+        .0;
     let first_page = completed_market(&manifest, &[row], 1, &job_id, &request, None);
     let artifact = service.artifacts.publish_evidence(&first_page).unwrap().0;
     let (_, created, _) = service
@@ -281,9 +297,20 @@ fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
         "global_ranking":false
     });
     let (root, service) = super::artifact_job_fixtures::service();
-    let manifest = service.artifacts.publish_evidence(&market_manifest(vec![], 0)).unwrap().0;
+    let manifest = service
+        .artifacts
+        .publish_evidence(&market_manifest(vec![], 0))
+        .unwrap()
+        .0;
     let job = "e".repeat(64);
-    let complete = completed_market(&manifest, &[], 0, &job, &fixture_request(), Some(page.clone()));
+    let complete = completed_market(
+        &manifest,
+        &[],
+        0,
+        &job,
+        &fixture_request(),
+        Some(page.clone()),
+    );
     assert_eq!(complete["universe_page"], page);
     assert_eq!(complete["job_id"], job);
     let artifact = service.artifacts.publish_evidence(&complete).unwrap().0;

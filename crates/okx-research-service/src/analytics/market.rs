@@ -18,8 +18,8 @@ struct Loaded {
 
 #[path = "market_contracts.rs"]
 mod contracts;
-pub(super) use contracts::{MarketCompleted, MarketPages, MarketRow};
 use contracts::*;
+pub(super) use contracts::{MarketCompleted, MarketPages, MarketRow};
 
 #[path = "market_replay_proof.rs"]
 mod replay_proof;
@@ -84,7 +84,8 @@ fn recorded_universe_input(
     request: &MarketRequest,
 ) -> Result<Option<Value>, String> {
     let mut page = result
-        .universe_page.as_ref()
+        .universe_page
+        .as_ref()
         .filter(|page| page.is_object())
         .cloned()
         .ok_or("MARKET_CURSOR_REQUEST_MISMATCH")?;
@@ -134,18 +135,29 @@ pub(super) fn continue_market_page(
     root.validate()?;
     let offset = cursor.parse::<usize>().map_err(|_| "INVALID_CURSOR")?;
     if offset == 0 || offset >= root.total_rows {
-        return Err(if root.universe_page.as_ref().is_some_and(|page| page["global_ranking"] == true) {
+        return Err(if root
+            .universe_page
+            .as_ref()
+            .is_some_and(|page| page["global_ranking"] == true)
+        {
             "GLOBAL_RANK_CURSOR_OUT_OF_RANGE"
         } else {
             "MARKET_CURSOR_OUT_OF_RANGE"
-        }.into());
+        }
+        .into());
     }
     let manifest = read_market_pages(store, root.result_artifact.as_str())?;
     if manifest.total_rows != root.total_rows || manifest.sources != root.sources {
         return Err("MARKET_ARTIFACT_INVALID".into());
     }
     let mut rows: Vec<MarketRow> = result::read_page_window(
-        store, &manifest.row_pages, root.total_rows, 50, offset, root.page_limit as u16, true,
+        store,
+        &manifest.row_pages,
+        root.total_rows,
+        50,
+        offset,
+        root.page_limit as u16,
+        true,
     )?;
     while rows.len() > 1 && serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len() > 6500 {
         rows.pop();
@@ -376,8 +388,13 @@ impl AnalyticsService {
         let context = MarketContext {
             job_id: hash.clone(),
             query_plan,
-            rank_request_fingerprint: rank_fingerprint.as_deref().map(ArtifactId::try_from).transpose().map_err(|e| e.to_string())?,
-            market_request_fingerprint: ArtifactId::try_from(request_fingerprint.as_str()).map_err(|e| e.to_string())?,
+            rank_request_fingerprint: rank_fingerprint
+                .as_deref()
+                .map(ArtifactId::try_from)
+                .transpose()
+                .map_err(|e| e.to_string())?,
+            market_request_fingerprint: ArtifactId::try_from(request_fingerprint.as_str())
+                .map_err(|e| e.to_string())?,
             universe_page,
         };
         let this = self.clone();
@@ -470,58 +487,68 @@ impl AnalyticsService {
         let source_io = meter.market_snapshot()?;
         let store = self.artifacts.clone();
         let producer = self.producer.clone();
-        self.cpu.run(cancel,move |cancel| {
-        if cancel.load(Ordering::Acquire){return Err("CANCELLED".into())}
-        // Only the first page computes; subsequent pages read exact stored
-        // pages rather than reading new venue data or accepting bare offsets.
-        let offset = 0usize;
-        let total = rows.len();
-        let mut row_pages = Vec::new();
-        for chunk in rows.chunks(50) {
-            let id = store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0;
-            row_pages.push(ArtifactId::try_from(id.as_str()).map_err(|e| e.to_string())?);
-        }
-        let manifest = MarketPages {
-            kind: MarketPagesKind::MarketPages,
-            producer,
-            row_pages,
-            total_rows: total,
-            sources: plan.sources.clone(),
-            correlation_matrix: correlation_matrix.clone(),
-            source_io: source_io.clone(),
-        };
-        manifest.validate()?;
-        let result_artifact = store.publish_evidence(&manifest).map_err(|e| e.to_string())?.0;
-        let mut page = rows
-            .into_iter()
-            .skip(offset)
-            .take(request.limit as usize)
-            .collect::<Vec<_>>();
-        while page.len() > 1 && serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() > 6500 {
-            page.pop();
-        }
-        let returned = page.len();
-        let mut completed = MarketCompleted {
-            kind: MarketResultKind::Market,
-            result_artifact: ArtifactId::try_from(result_artifact.as_str()).map_err(|e| e.to_string())?,
-            rows: Vec::new(),
-            returned_rows: 0,
-            total_rows: total,
-            next_cursor: None,
-            sources: plan.sources,
-            correlation_matrix,
-            source_io,
-            job_id: context.job_id,
-            page_limit: returned,
-            query_plan: context.query_plan,
-            rank_request_fingerprint: context.rank_request_fingerprint,
-            market_request_fingerprint: context.market_request_fingerprint,
-            universe_page: context.universe_page,
-        };
-        completed.update_page(offset, page);
-        completed.validate()?;
-        Ok(completed)
-        }).await
+        self.cpu
+            .run(cancel, move |cancel| {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                // Only the first page computes; subsequent pages read exact stored
+                // pages rather than reading new venue data or accepting bare offsets.
+                let offset = 0usize;
+                let total = rows.len();
+                let mut row_pages = Vec::new();
+                for chunk in rows.chunks(50) {
+                    let id = store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0;
+                    row_pages.push(ArtifactId::try_from(id.as_str()).map_err(|e| e.to_string())?);
+                }
+                let manifest = MarketPages {
+                    kind: MarketPagesKind::MarketPages,
+                    producer,
+                    row_pages,
+                    total_rows: total,
+                    sources: plan.sources.clone(),
+                    correlation_matrix: correlation_matrix.clone(),
+                    source_io: source_io.clone(),
+                };
+                manifest.validate()?;
+                let result_artifact = store
+                    .publish_evidence(&manifest)
+                    .map_err(|e| e.to_string())?
+                    .0;
+                let mut page = rows
+                    .into_iter()
+                    .skip(offset)
+                    .take(request.limit as usize)
+                    .collect::<Vec<_>>();
+                while page.len() > 1
+                    && serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() > 6500
+                {
+                    page.pop();
+                }
+                let returned = page.len();
+                let mut completed = MarketCompleted {
+                    kind: MarketResultKind::Market,
+                    result_artifact: ArtifactId::try_from(result_artifact.as_str())
+                        .map_err(|e| e.to_string())?,
+                    rows: Vec::new(),
+                    returned_rows: 0,
+                    total_rows: total,
+                    next_cursor: None,
+                    sources: plan.sources,
+                    correlation_matrix,
+                    source_io,
+                    job_id: context.job_id,
+                    page_limit: returned,
+                    query_plan: context.query_plan,
+                    rank_request_fingerprint: context.rank_request_fingerprint,
+                    market_request_fingerprint: context.market_request_fingerprint,
+                    universe_page: context.universe_page,
+                };
+                completed.update_page(offset, page);
+                completed.validate()?;
+                Ok(completed)
+            })
+            .await
     }
     pub fn market_capabilities(&self) -> Value {
         let correlation_matrix = json!({"input":"closed_candle_log_returns",
@@ -842,7 +869,9 @@ impl AnalyticsService {
                         if cancel.load(Ordering::Acquire) {
                             return Err("CANCELLED".into());
                         }
-                        let index = result.evidence_source_index.take()
+                        let index = result
+                            .evidence_source_index
+                            .take()
                             .ok_or("COMPOSITION_SOURCE_INDEX_MISSING")?;
                         let inputs = source_inputs
                             .get(index)
@@ -851,9 +880,16 @@ impl AnalyticsService {
                             &store, inputs, &request, &plan, &cancel,
                         )?;
                         attach_source_evidence(result, evidence)?;
-                        let integrity = verify_source_pages(&store, result, &request, &plan, &cancel)?;
+                        let integrity =
+                            verify_source_pages(&store, result, &request, &plan, &cancel)?;
                         let proof = replay_proof::verify_metrics(
-                            &store, result, &integrity, &request, &plan, need_candles, &cancel,
+                            &store,
+                            result,
+                            &integrity,
+                            &request,
+                            &plan,
+                            need_candles,
+                            &cancel,
                         )?;
                         result.source_integrity = Some(integrity.with_reexecution(proof));
                     }
@@ -926,18 +962,20 @@ impl NormalizedSourceKind {
         match self {
             Self::Candles => NormalizedSourceTime::ClosedCandleTime,
             Self::OpenInterest => NormalizedSourceTime::ObservationEventTimePublicationUnverified,
-            Self::FundingRate => NormalizedSourceTime::RealizedSettlementEventTimePublicationUnverified,
+            Self::FundingRate => {
+                NormalizedSourceTime::RealizedSettlementEventTimePublicationUnverified
+            }
         }
     }
-
 
     fn availability(self) -> NormalizedSourceAvailability {
         match self {
             Self::Candles => NormalizedSourceAvailability::AfterClosedBar,
-            Self::OpenInterest | Self::FundingRate => NormalizedSourceAvailability::HistoricalEventOnly,
+            Self::OpenInterest | Self::FundingRate => {
+                NormalizedSourceAvailability::HistoricalEventOnly
+            }
         }
     }
-
 }
 
 fn present_ports<'de, D, P>(deserializer: D) -> Result<Option<P>, D::Error>
@@ -963,7 +1001,11 @@ struct NormalizedSourceManifest<P> {
     timeframe_ms: u64,
     capture_hash: ArtifactId,
     hash_domain: String,
-    #[serde(default, deserialize_with = "present_ports", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_ports",
+        skip_serializing_if = "Option::is_none"
+    )]
     source_ports: Option<P>,
     observed_points: usize,
     chunk_size: usize,
@@ -1207,7 +1249,9 @@ fn verify_source_pages(
     cancel: &super::cpu_executor::Cancel,
 ) -> Result<SourceIntegrity, String> {
     use okx_analysis::query_plan::Source;
-    plan.composition.as_ref().ok_or("COMPOSITION_EVIDENCE_WITHOUT_PLAN")?;
+    plan.composition
+        .as_ref()
+        .ok_or("COMPOSITION_EVIDENCE_WITHOUT_PLAN")?;
     let mut verified = Vec::new();
     let mut unavailable = Vec::new();
     for (name, kind) in [
@@ -1225,14 +1269,28 @@ fn verify_source_pages(
         let expected_ports = capture_source_ports(plan, &row.instrument, kind)?;
         verified.push(match kind {
             Source::Candles => verify_one_source_pages::<Bar>(
-                store, request, &row.instrument, capture, name, &expected_ports, cancel,
+                store,
+                request,
+                &row.instrument,
+                capture,
+                name,
+                &expected_ports,
+                cancel,
             )?,
             _ => verify_one_source_pages::<(u64, f64)>(
-                store, request, &row.instrument, capture, name, &expected_ports, cancel,
+                store,
+                request,
+                &row.instrument,
+                capture,
+                name,
+                &expected_ports,
+                cancel,
             )?,
         });
     }
-    let typed_ports_verified = verified.iter().all(|source| source.source_port_bindings_verified);
+    let typed_ports_verified = verified
+        .iter()
+        .all(|source| source.source_port_bindings_verified);
     Ok(SourceIntegrity {
         schema: "okx.market.composition-source-integrity/v1".into(),
         quality: if !unavailable.is_empty() {
@@ -1258,14 +1316,18 @@ fn attach_source_evidence(
 ) -> Result<(), String> {
     for (source, capture_hash, artifact) in evidence {
         let kind = NormalizedSourceKind::from_name(source)?;
-        let capture = row.source_captures.as_mut()
+        let capture = row
+            .source_captures
+            .as_mut()
             .and_then(|captures| captures.get_mut(&kind))
             .and_then(Option::as_mut)
             .ok_or("COMPOSITION_SOURCE_CAPTURE_MISSING")?;
         if capture.hash().as_str() != capture_hash || capture.kind() != kind {
             return Err("COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH".into());
         }
-        capture.set_artifact(Some(ArtifactId::try_from(artifact.as_str()).map_err(|e| e.to_string())?));
+        capture.set_artifact(Some(
+            ArtifactId::try_from(artifact.as_str()).map_err(|e| e.to_string())?,
+        ));
     }
     Ok(())
 }
@@ -1280,8 +1342,8 @@ fn verify_composition_source_pages(
     plan: &okx_analysis::query_plan::QueryPlan,
     cancel: &super::cpu_executor::Cancel,
 ) -> Result<Value, String> {
-    let row: MarketRow = serde_json::from_value(row.clone())
-        .map_err(|_| "COMPOSITION_SOURCE_EVIDENCE_MISMATCH")?;
+    let row: MarketRow =
+        serde_json::from_value(row.clone()).map_err(|_| "COMPOSITION_SOURCE_EVIDENCE_MISMATCH")?;
     serde_json::to_value(verify_source_pages(store, &row, request, plan, cancel)?)
         .map_err(|e| e.to_string())
 }
@@ -1291,8 +1353,8 @@ fn attach_composition_source_evidence(
     result: Value,
     evidence: Vec<PublishedMarketSource>,
 ) -> Result<Value, String> {
-    let mut row: MarketRow = serde_json::from_value(result)
-        .map_err(|_| "COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH")?;
+    let mut row: MarketRow =
+        serde_json::from_value(result).map_err(|_| "COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH")?;
     attach_source_evidence(&mut row, evidence)?;
     serde_json::to_value(row).map_err(|e| e.to_string())
 }
@@ -1304,9 +1366,14 @@ fn capture_hash<T: Serialize + ?Sized>(
     observations: &T,
 ) -> Result<ArtifactId, String> {
     let hash = okx_research::canonical_sha256(&(
-        kind.hash_domain(), instrument, request.start_ms, request.end_ms,
-        request.timeframe_ms, observations,
-    )).map_err(|e| e.to_string())?;
+        kind.hash_domain(),
+        instrument,
+        request.start_ms,
+        request.end_ms,
+        request.timeframe_ms,
+        observations,
+    ))
+    .map_err(|e| e.to_string())?;
     ArtifactId::try_from(hash.as_str()).map_err(|e| e.to_string())
 }
 
@@ -1444,10 +1511,15 @@ fn sort_market_rows(
     }
     if let Some(sort) = sort {
         rows.sort_by(|a, b| {
-            let order = a.metric(&sort.field)
+            let order = a
+                .metric(&sort.field)
                 .partial_cmp(&b.metric(&sort.field))
                 .unwrap_or(std::cmp::Ordering::Equal);
-            let primary = if sort.descending { order.reverse() } else { order };
+            let primary = if sort.descending {
+                order.reverse()
+            } else {
+                order
+            };
             primary.then_with(|| a.instrument.cmp(&b.instrument))
         });
     }
@@ -1735,7 +1807,10 @@ fn compute_market_row(
         if value.is_none() {
             gaps.push(format!("MISSING_INPUT_OR_MINIMUM_SAMPLES:{field}"));
         }
-        metrics.insert(field.clone(), value.filter(|v| v.is_finite()).map(MarketMetric::Number));
+        metrics.insert(
+            field.clone(),
+            value.filter(|v| v.is_finite()).map(MarketMetric::Number),
+        );
         units.insert(field.clone(), registry(op).unit.to_owned());
     }
     let mut composition_quality = BTreeMap::new();
@@ -1749,147 +1824,150 @@ fn compute_market_row(
         // A missing candle in a close-only graph also requires exact-grid
         // evaluation. Compacting the remaining bars would hide the null's
         // origin and shift rolling windows across the missing timestamp.
-        let evaluated = if composition_oi
-            || composition_funding
-            || composition_ohlcv
-            || incomplete_candles
-        {
-            let count = ((request.end_ms - request.start_ms) / request.timeframe_ms) as usize;
-            let mut prices = vec![f64::NAN; count];
-            // Allocate only projected dependencies. Unused OHLC branches do
-            // not consume buffers or cause any extra source reads.
-            let mut opens = composition
-                .uses_source("open")
-                .then(|| vec![f64::NAN; count]);
-            let mut highs = composition
-                .uses_source("high")
-                .then(|| vec![f64::NAN; count]);
-            let mut lows = composition
-                .uses_source("low")
-                .then(|| vec![f64::NAN; count]);
-            let mut volumes = composition
-                .uses_source("volume")
-                .then(|| vec![f64::NAN; count]);
-            let range = okx_analysis::time_series::ClosedRange::strict(
-                request.start_ms,
-                request.end_ms,
-                request.timeframe_ms,
-            )?;
-            for bar in bars.iter() {
-                if let Some(offset) = bar.time.checked_sub(request.start_ms)
-                    && offset.is_multiple_of(request.timeframe_ms)
-                {
-                    let index = (offset / request.timeframe_ms) as usize;
-                    if let Some(slot) = prices.get_mut(index) {
-                        *slot = bar.close;
-                        if let Some(column) = &mut opens {
-                            column[index] = bar.open;
-                        }
-                        if let Some(column) = &mut highs {
-                            column[index] = bar.high;
-                        }
-                        if let Some(column) = &mut lows {
-                            column[index] = bar.low;
-                        }
-                        if let Some(column) = &mut volumes {
-                            column[index] = bar.volume;
+        let evaluated =
+            if composition_oi || composition_funding || composition_ohlcv || incomplete_candles {
+                let count = ((request.end_ms - request.start_ms) / request.timeframe_ms) as usize;
+                let mut prices = vec![f64::NAN; count];
+                // Allocate only projected dependencies. Unused OHLC branches do
+                // not consume buffers or cause any extra source reads.
+                let mut opens = composition
+                    .uses_source("open")
+                    .then(|| vec![f64::NAN; count]);
+                let mut highs = composition
+                    .uses_source("high")
+                    .then(|| vec![f64::NAN; count]);
+                let mut lows = composition
+                    .uses_source("low")
+                    .then(|| vec![f64::NAN; count]);
+                let mut volumes = composition
+                    .uses_source("volume")
+                    .then(|| vec![f64::NAN; count]);
+                let range = okx_analysis::time_series::ClosedRange::strict(
+                    request.start_ms,
+                    request.end_ms,
+                    request.timeframe_ms,
+                )?;
+                for bar in bars.iter() {
+                    if let Some(offset) = bar.time.checked_sub(request.start_ms)
+                        && offset.is_multiple_of(request.timeframe_ms)
+                    {
+                        let index = (offset / request.timeframe_ms) as usize;
+                        if let Some(slot) = prices.get_mut(index) {
+                            *slot = bar.close;
+                            if let Some(column) = &mut opens {
+                                column[index] = bar.open;
+                            }
+                            if let Some(column) = &mut highs {
+                                column[index] = bar.high;
+                            }
+                            if let Some(column) = &mut lows {
+                                column[index] = bar.low;
+                            }
+                            if let Some(column) = &mut volumes {
+                                column[index] = bar.volume;
+                            }
                         }
                     }
                 }
-            }
-            let oi_grid = if composition_oi {
-                let points = row
-                    .oi
+                let oi_grid = if composition_oi {
+                    let points = row
+                        .oi
+                        .as_ref()
+                        .and_then(|source| source.as_ref().ok())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    Some(range.align_event_values(points.iter().copied())?)
+                } else {
+                    None
+                };
+                let open_interest = oi_grid
                     .as_ref()
-                    .and_then(|source| source.as_ref().ok())
-                    .map(Vec::as_slice)
+                    .map(|grid| grid.values.as_slice())
                     .unwrap_or(&[]);
-                Some(range.align_event_values(points.iter().copied())?)
-            } else {
-                None
-            };
-            let open_interest = oi_grid
-                .as_ref()
-                .map(|grid| grid.values.as_slice())
-                .unwrap_or(&[]);
-            let funding_grid = if composition_funding {
-                let events = row
-                    .funding
+                let funding_grid = if composition_funding {
+                    let events = row
+                        .funding
+                        .as_ref()
+                        .and_then(|source| source.as_ref().ok())
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    Some(range.align_event_values(events.iter().copied())?)
+                } else {
+                    None
+                };
+                let funding_rate = funding_grid
                     .as_ref()
-                    .and_then(|source| source.as_ref().ok())
-                    .map(Vec::as_slice)
+                    .map(|grid| grid.values.as_slice())
                     .unwrap_or(&[]);
-                Some(range.align_event_values(events.iter().copied())?)
-            } else {
-                None
-            };
-            let funding_rate = funding_grid
-                .as_ref()
-                .map(|grid| grid.values.as_slice())
-                .unwrap_or(&[]);
-            if composition_funding {
-                let grid = funding_grid.as_ref().expect("required funding grid");
-                funding_event_alignment = Some(FundingEventAlignment {
-                    join_semantics: "exact_event_timestamp_no_forward_fill".into(),
-                    rate_basis: "realized_settlement_rate".into(),
-                    observed_events: row.funding.as_ref().and_then(|v| v.as_ref().ok()).map(Vec::len),
-                    aligned_events: grid.aligned_events,
-                    off_grid_events: grid.off_grid_events,
-                    first_off_grid_ms: grid.first_off_grid_ms,
-                    first_empty_grid_ms: grid.first_empty_grid_ms,
-                    expected_events: (),
-                    publication_time_verified: false,
-                    last_bar_has_event: funding_rate.last().is_some_and(Option::is_some),
-                });
-            }
-            if composition_oi {
-                let (mut candle_points, mut oi_points, mut aligned, mut paired_returns) =
-                    (0usize, 0usize, 0usize, 0usize);
-                let (mut first_unaligned_ms, mut prior_return_pair) = (None, false);
-                for (i, (&price, &oi)) in prices.iter().zip(open_interest).enumerate() {
-                    let candle_present = price.is_finite();
-                    let oi_present = oi.is_some();
-                    candle_points += usize::from(candle_present);
-                    oi_points += usize::from(oi_present);
-                    aligned += usize::from(candle_present && oi_present);
-                    if !(candle_present && oi_present) && first_unaligned_ms.is_none() {
-                        first_unaligned_ms =
-                            Some(request.start_ms + i as u64 * request.timeframe_ms);
-                    }
-                    let return_pair =
-                        price.is_finite() && price > 0.0 && oi.is_some_and(|v| v > 0.0);
-                    if i > 0 && prior_return_pair && return_pair {
-                        paired_returns += 1;
-                    }
-                    prior_return_pair = return_pair;
+                if composition_funding {
+                    let grid = funding_grid.as_ref().expect("required funding grid");
+                    funding_event_alignment = Some(FundingEventAlignment {
+                        join_semantics: "exact_event_timestamp_no_forward_fill".into(),
+                        rate_basis: "realized_settlement_rate".into(),
+                        observed_events: row
+                            .funding
+                            .as_ref()
+                            .and_then(|v| v.as_ref().ok())
+                            .map(Vec::len),
+                        aligned_events: grid.aligned_events,
+                        off_grid_events: grid.off_grid_events,
+                        first_off_grid_ms: grid.first_off_grid_ms,
+                        first_empty_grid_ms: grid.first_empty_grid_ms,
+                        expected_events: (),
+                        publication_time_verified: false,
+                        last_bar_has_event: funding_rate.last().is_some_and(Option::is_some),
+                    });
                 }
-                source_alignment = Some(SourceAlignment {
-                    join_semantics: "exact_closed_bar_timestamp_no_forward_fill".into(),
-                    expected_observations: count,
-                    observed_candle_observations: candle_points,
-                    observed_oi_observations: oi_points,
-                    aligned_observations: aligned,
-                    paired_return_observations: paired_returns,
-                    first_unaligned_ms,
-                    oi_off_grid_events: oi_grid.as_ref().map(|grid| grid.off_grid_events),
-                    oi_first_off_grid_ms: oi_grid.as_ref().and_then(|grid| grid.first_off_grid_ms),
-                    oi_publication_time_verified: false,
-                });
-            }
-            composition.evaluate_with_candle_sources_diagnostics(
-                &prices,
-                okx_analysis::query_plan::CandlePriceInputs {
-                    open: opens.as_deref(),
-                    high: highs.as_deref(),
-                    low: lows.as_deref(),
-                    volume: volumes.as_deref(),
-                },
-                composition_oi.then_some(open_interest),
-                composition_funding.then_some(funding_rate),
-            )?
-        } else {
-            composition.evaluate_with_diagnostics(close)
-        };
+                if composition_oi {
+                    let (mut candle_points, mut oi_points, mut aligned, mut paired_returns) =
+                        (0usize, 0usize, 0usize, 0usize);
+                    let (mut first_unaligned_ms, mut prior_return_pair) = (None, false);
+                    for (i, (&price, &oi)) in prices.iter().zip(open_interest).enumerate() {
+                        let candle_present = price.is_finite();
+                        let oi_present = oi.is_some();
+                        candle_points += usize::from(candle_present);
+                        oi_points += usize::from(oi_present);
+                        aligned += usize::from(candle_present && oi_present);
+                        if !(candle_present && oi_present) && first_unaligned_ms.is_none() {
+                            first_unaligned_ms =
+                                Some(request.start_ms + i as u64 * request.timeframe_ms);
+                        }
+                        let return_pair =
+                            price.is_finite() && price > 0.0 && oi.is_some_and(|v| v > 0.0);
+                        if i > 0 && prior_return_pair && return_pair {
+                            paired_returns += 1;
+                        }
+                        prior_return_pair = return_pair;
+                    }
+                    source_alignment = Some(SourceAlignment {
+                        join_semantics: "exact_closed_bar_timestamp_no_forward_fill".into(),
+                        expected_observations: count,
+                        observed_candle_observations: candle_points,
+                        observed_oi_observations: oi_points,
+                        aligned_observations: aligned,
+                        paired_return_observations: paired_returns,
+                        first_unaligned_ms,
+                        oi_off_grid_events: oi_grid.as_ref().map(|grid| grid.off_grid_events),
+                        oi_first_off_grid_ms: oi_grid
+                            .as_ref()
+                            .and_then(|grid| grid.first_off_grid_ms),
+                        oi_publication_time_verified: false,
+                    });
+                }
+                composition.evaluate_with_candle_sources_diagnostics(
+                    &prices,
+                    okx_analysis::query_plan::CandlePriceInputs {
+                        open: opens.as_deref(),
+                        high: highs.as_deref(),
+                        low: lows.as_deref(),
+                        volume: volumes.as_deref(),
+                    },
+                    composition_oi.then_some(open_interest),
+                    composition_funding.then_some(funding_rate),
+                )?
+            } else {
+                composition.evaluate_with_diagnostics(close)
+            };
         let (evaluated, null_causes) = evaluated;
         for (id, (value, unit)) in evaluated {
             let dependencies = &source_dependencies[&id];
@@ -1940,7 +2018,9 @@ fn compute_market_row(
                 issues.push(MarketIssue::SourceGap {
                     source: "candles".into(),
                     reason: "CANDLE_RANGE_INCOMPLETE_OR_GAPPED".into(),
-                    first_missing_ms: Some(candle_coverage.as_ref().and_then(|c| c.first_missing_ms)),
+                    first_missing_ms: Some(
+                        candle_coverage.as_ref().and_then(|c| c.first_missing_ms),
+                    ),
                     origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
                     origin_event_ms,
                     causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
@@ -1997,7 +2077,10 @@ fn compute_market_row(
                         issues.push(MarketIssue::Reason {
                             reason: if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
                                 "OUTCOME_UNCONFIRMED"
-                            } else {"MISSING_INPUT_OR_WARMUP"}.into(),
+                            } else {
+                                "MISSING_INPUT_OR_WARMUP"
+                            }
+                            .into(),
                         });
                     }
                 }
@@ -2011,7 +2094,11 @@ fn compute_market_row(
             };
             composition_quality.insert(
                 id.clone(),
-                CompositionQuality { status, dependencies: dependencies.clone(), issues },
+                CompositionQuality {
+                    status,
+                    dependencies: dependencies.clone(),
+                    issues,
+                },
             );
             let metric = match unit {
                 okx_analysis::query_plan::Unit::Boolean | okx_analysis::query_plan::Unit::Event => {
@@ -2037,9 +2124,17 @@ fn compute_market_row(
     let source_captures = if composition.is_some() {
         let mut captures = BTreeMap::new();
         if capture_oi {
-            let capture = row.oi.as_ref().and_then(|source| source.as_ref().ok())
+            let capture = row
+                .oi
+                .as_ref()
+                .and_then(|source| source.as_ref().ok())
                 .map(|points| -> Result<SourceCapture, String> {
-                    let hash = capture_hash(NormalizedSourceKind::OpenInterest, &row.instrument, request, points)?;
+                    let hash = capture_hash(
+                        NormalizedSourceKind::OpenInterest,
+                        &row.instrument,
+                        request,
+                        points,
+                    )?;
                     Ok(SourceCapture::OpenInterest {
                         capture_hash: hash,
                         requested_start_ms: request.start_ms,
@@ -2051,13 +2146,22 @@ fn compute_market_row(
                         publication_time_verified: false,
                         evidence_artifact: None,
                     })
-                }).transpose()?;
+                })
+                .transpose()?;
             captures.insert(NormalizedSourceKind::OpenInterest, capture);
         }
         if capture_funding {
-            let capture = row.funding.as_ref().and_then(|source| source.as_ref().ok())
+            let capture = row
+                .funding
+                .as_ref()
+                .and_then(|source| source.as_ref().ok())
                 .map(|events| -> Result<SourceCapture, String> {
-                    let hash = capture_hash(NormalizedSourceKind::FundingRate, &row.instrument, request, events)?;
+                    let hash = capture_hash(
+                        NormalizedSourceKind::FundingRate,
+                        &row.instrument,
+                        request,
+                        events,
+                    )?;
                     Ok(SourceCapture::FundingRate {
                         capture_hash: hash,
                         requested_start_ms: request.start_ms,
@@ -2071,19 +2175,26 @@ fn compute_market_row(
                         expected_events: (),
                         evidence_artifact: None,
                     })
-                }).transpose()?;
+                })
+                .transpose()?;
             captures.insert(NormalizedSourceKind::FundingRate, capture);
         }
         let candle_capture = (needs_candles && candles_available)
             .then(|| -> Result<SourceCapture, String> {
-                let hash = capture_hash(NormalizedSourceKind::Candles, &row.instrument, request, bars.as_ref())?;
+                let hash = capture_hash(
+                    NormalizedSourceKind::Candles,
+                    &row.instrument,
+                    request,
+                    bars.as_ref(),
+                )?;
                 Ok(SourceCapture::Candles {
                     capture_hash: hash,
                     observed_points: bars.len(),
                     availability: "after_close".into(),
                     evidence_artifact: None,
                 })
-            }).transpose()?;
+            })
+            .transpose()?;
         captures.insert(NormalizedSourceKind::Candles, candle_capture);
         Some(captures)
     } else {
@@ -2093,18 +2204,27 @@ fn compute_market_row(
     if let Some(composition) = composition {
         for (id, sources) in composition.result_sources() {
             if sources.contains(&okx_analysis::query_plan::Source::Funding) {
-                metric_time_basis.insert(id, MetricTimeBasis::FundingEventTimePublicationUnverified);
+                metric_time_basis
+                    .insert(id, MetricTimeBasis::FundingEventTimePublicationUnverified);
             } else if sources.contains(&okx_analysis::query_plan::Source::OpenInterest) {
                 metric_time_basis.insert(id, MetricTimeBasis::OiEventTimePublicationUnverified);
             }
         }
     }
     if spread_requested {
-        metric_time_basis.insert("spread_bps".into(), MetricTimeBasis::CurrentSnapshotUnaligned);
+        metric_time_basis.insert(
+            "spread_bps".into(),
+            MetricTimeBasis::CurrentSnapshotUnaligned,
+        );
     }
     let funding_observations = funding_requested.then(|| {
-        metric_time_basis.insert("funding_sum".into(), MetricTimeBasis::FundingEventTimePublicationUnverified);
-        row.funding.as_ref().and_then(|source| source.as_ref().ok())
+        metric_time_basis.insert(
+            "funding_sum".into(),
+            MetricTimeBasis::FundingEventTimePublicationUnverified,
+        );
+        row.funding
+            .as_ref()
+            .and_then(|source| source.as_ref().ok())
             .map(|events| FundingObservations::new(events))
     });
     Ok(MarketRow {
@@ -2120,10 +2240,15 @@ fn compute_market_row(
         source_end_ms: bars.last().map(|b| b.time),
         unclosed_candles_excluded: row.excluded,
         candle_coverage,
-        quality: if gaps.is_empty() { MarketQuality::Complete } else { MarketQuality::Partial },
+        quality: if gaps.is_empty() {
+            MarketQuality::Complete
+        } else {
+            MarketQuality::Partial
+        },
         gaps,
         composition_quality: composition.is_some().then_some(composition_quality),
-        oi_coverage: (request.fields.iter().any(|field| field == "oi_change") || composition_oi).then_some(oi_coverage),
+        oi_coverage: (request.fields.iter().any(|field| field == "oi_change") || composition_oi)
+            .then_some(oi_coverage),
         source_captures,
         source_alignment,
         funding_event_alignment,
@@ -2132,7 +2257,6 @@ fn compute_market_row(
         source_integrity: None,
         evidence_source_index: None,
     })
-
 }
 
 /// Closed-bar log returns indexed by the *later* candle. Missing, duplicate,
@@ -2168,7 +2292,11 @@ fn pairwise_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> Value {
     serde_json::to_value(compute_correlation_matrix(loaded, timeframe_ms, end_ms)).unwrap()
 }
 
-fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> CorrelationMatrix {
+fn compute_correlation_matrix(
+    loaded: &[Loaded],
+    timeframe_ms: u64,
+    end_ms: u64,
+) -> CorrelationMatrix {
     let series = loaded
         .iter()
         .map(|row| {
@@ -2204,9 +2332,13 @@ fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64)
                                 left_unavailable_at_cutoff: alignment.left_unavailable,
                                 right_unavailable_at_cutoff: alignment.right_unavailable,
                                 first_unavailable_ms: alignment.first_unavailable_ms,
-                                reason: if correlation.is_some() { CorrelationReason::Available }
-                                    else if alignment.matched < 30 { CorrelationReason::InsufficientCommonPairs }
-                                    else { CorrelationReason::ZeroVarianceOrNonfiniteCorrelation },
+                                reason: if correlation.is_some() {
+                                    CorrelationReason::Available
+                                } else if alignment.matched < 30 {
+                                    CorrelationReason::InsufficientCommonPairs
+                                } else {
+                                    CorrelationReason::ZeroVarianceOrNonfiniteCorrelation
+                                },
                             });
                         }
                         (correlation, alignment.matched)
@@ -2214,7 +2346,9 @@ fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64)
                     Err(reason) => {
                         if left_idx < right_idx {
                             pair_diagnostics.push(PairDiagnostic::Unavailable {
-                                left_index: left_idx, right_index: right_idx, matched: 0,
+                                left_index: left_idx,
+                                right_index: right_idx,
+                                matched: 0,
                                 reason: if reason == "ALIGNMENT_INVALID_AVAILABILITY" {
                                     CorrelationReason::AlignmentInvalidAvailability
                                 } else {
@@ -2228,7 +2362,9 @@ fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64)
                 _ => {
                     if left_idx < right_idx {
                         pair_diagnostics.push(PairDiagnostic::Unavailable {
-                            left_index: left_idx, right_index: right_idx, matched: 0,
+                            left_index: left_idx,
+                            right_index: right_idx,
+                            matched: 0,
                             reason: CorrelationReason::SourceSeriesUnavailableOrGapped,
                         });
                     }
@@ -2275,8 +2411,11 @@ fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64)
             },
             _ => CorrelationSourceCoverage {
                 instrument: source.instrument.clone(),
-                source_state: if source.bars.is_err() { CorrelationSourceState::SourceUnavailable }
-                    else { CorrelationSourceState::InvalidOrGappedClosedCandles },
+                source_state: if source.bars.is_err() {
+                    CorrelationSourceState::SourceUnavailable
+                } else {
+                    CorrelationSourceState::InvalidOrGappedClosedCandles
+                },
                 return_observations: 0,
                 usable_at_cutoff: 0,
                 not_available_at_cutoff: 0,
@@ -2297,7 +2436,11 @@ fn compute_correlation_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64)
         join_semantics: "exact_event_time_no_forward_fill".into(),
         availability_rule: "candle_close_boundary".into(),
         decision_cutoff_ms: end_ms,
-        quality: if complete { MarketQuality::Complete } else { MarketQuality::Partial },
+        quality: if complete {
+            MarketQuality::Complete
+        } else {
+            MarketQuality::Partial
+        },
     }
 }
 

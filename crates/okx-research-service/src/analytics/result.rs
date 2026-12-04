@@ -12,7 +12,8 @@ use super::{
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
-    joint_graph_result, joint_result, market::{MarketPages, MarketRow},
+    joint_graph_result, joint_result,
+    market::{MarketPages, MarketRow},
     pair_contracts::{LaggedRoot, ResidualRoot, SensitivityRoot, WalkForwardRoot},
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
@@ -1118,8 +1119,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::Batch(Box::new(batch)))
         }
         ResultKind::PinnedDataset => {
-            let root: pin_dataset::PinResult = serde_json::from_slice(&bytes)
-                .map_err(|_| "PIN_DATASET_RESULT_INVALID")?;
+            let root: pin_dataset::PinResult =
+                serde_json::from_slice(&bytes).map_err(|_| "PIN_DATASET_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::PinnedDataset(Box::new(root)))
         }
@@ -1230,8 +1231,8 @@ pub(super) fn read_result_document(
             })
         }
         ResultKind::MarketPages => {
-            let root: MarketPages = serde_json::from_slice(&bytes)
-                .map_err(|_| "MARKET_ARTIFACT_INVALID")?;
+            let root: MarketPages =
+                serde_json::from_slice(&bytes).map_err(|_| "MARKET_ARTIFACT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::MarketPages(Box::new(root)))
         }
@@ -2892,7 +2893,10 @@ impl AnalyticsService {
         if j.named_lineage.is_some() {
             return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
         }
-        if cursor.as_deref().is_some_and(|token| token.starts_with("case:")) {
+        if cursor
+            .as_deref()
+            .is_some_and(|token| token.starts_with("case:"))
+        {
             return Err("INVALID_CURSOR".into());
         }
         if matches!(
@@ -2925,7 +2929,11 @@ impl AnalyticsService {
                     false,
                     None,
                     Some(replay_page_proof::<MarketRow>(
-                        &self.artifacts, &root.row_pages, root.total_rows, 50, false,
+                        &self.artifacts,
+                        &root.row_pages,
+                        root.total_rows,
+                        50,
+                        false,
                     )?),
                     None,
                 )?,
@@ -2942,9 +2950,16 @@ impl AnalyticsService {
             });
         }
         let metadata = MarketResultMetadata {
-            job_id: &job_id, artifact: &artifact, expires_at_ms: j.expires_at_ms,
-            summary: (), economic_audit: (), grid: (), dataset_hash: (),
-            code_version: (), producer: root.producer.as_ref(), result_hash: (),
+            job_id: &job_id,
+            artifact: &artifact,
+            expires_at_ms: j.expires_at_ms,
+            summary: (),
+            economic_audit: (),
+            grid: (),
+            dataset_hash: (),
+            code_version: (),
+            producer: root.producer.as_ref(),
+            result_hash: (),
             experiment_artifact: (),
         };
         if matches!(view, ResearchResultView::Summary) {

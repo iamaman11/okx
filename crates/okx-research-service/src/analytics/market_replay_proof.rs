@@ -24,7 +24,8 @@ fn load_pages<T: DeserializeOwned>(
 ) -> Result<Vec<T>, String> {
     let invalid = || "COMPOSITION_SOURCE_REEXECUTION_MISMATCH".to_owned();
     let manifest_id = capture.artifact().ok_or_else(invalid)?;
-    let (manifest, _) = read_normalized_source(store, manifest_id.as_str()).map_err(|_| invalid())?;
+    let (manifest, _) =
+        read_normalized_source(store, manifest_id.as_str()).map_err(|_| invalid())?;
     if manifest.schema != NormalizedSourceSchema::V2
         || capture.hash() != &manifest.capture_hash
         || capture.kind() != manifest.source
@@ -70,7 +71,9 @@ pub(super) fn verify_metrics(
     cancel: &super::super::cpu_executor::Cancel,
 ) -> Result<MetricReexecution, String> {
     if integrity.quality == SourceIntegrityQuality::PartialLegacySourceBindings {
-        return Ok(not_verified(ReexecutionReason::LegacySourcePortBindingUnverified));
+        return Ok(not_verified(
+            ReexecutionReason::LegacySourcePortBindingUnverified,
+        ));
     }
     if integrity.quality != SourceIntegrityQuality::VerifiedNormalizedSources {
         return Ok(not_verified(ReexecutionReason::SourceUnavailable));
@@ -78,7 +81,11 @@ pub(super) fn verify_metrics(
     if plan.sources.contains(&Source::Ticker) {
         return Ok(not_verified(ReexecutionReason::UnpersistedTickerSnapshot));
     }
-    if request.fields.iter().any(|field| field == "pearson_correlation") {
+    if request
+        .fields
+        .iter()
+        .any(|field| field == "pearson_correlation")
+    {
         return Ok(not_verified(ReexecutionReason::UnpersistedCorrelationPeer));
     }
 
@@ -98,33 +105,58 @@ pub(super) fn verify_metrics(
         if capture.artifact().is_none() {
             return Ok(not_verified(ReexecutionReason::UnpersistedSourceInput));
         }
-        let observed = integrity.verified_sources.iter().find(|source| source.source == name)
-            .filter(|source| &source.capture_hash == capture.hash()
-                && source.observed_points == capture.count()
-                && source.source_port_bindings_verified)
+        let observed = integrity
+            .verified_sources
+            .iter()
+            .find(|source| source.source == name)
+            .filter(|source| {
+                &source.capture_hash == capture.hash()
+                    && source.observed_points == capture.count()
+                    && source.source_port_bindings_verified
+            })
             .map(|source| source.observed_points as u64)
             .ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
-        total = total.checked_add(observed).ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
+        total = total
+            .checked_add(observed)
+            .ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
     }
     if total > MAX_REEXECUTION_OBSERVATIONS {
-        return Ok(not_verified(ReexecutionReason::ReexecutionObservationBudgetExceeded));
+        return Ok(not_verified(
+            ReexecutionReason::ReexecutionObservationBudgetExceeded,
+        ));
     }
     if cancel.load(Ordering::Acquire) {
         return Err("CANCELLED".into());
     }
-    let capture = |kind| linked.capture(kind).ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH");
+    let capture = |kind| {
+        linked
+            .capture(kind)
+            .ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")
+    };
     let bars = if need_candles {
-        Arc::new(load_pages::<Bar>(store, capture(NormalizedSourceKind::Candles)?, cancel)?)
+        Arc::new(load_pages::<Bar>(
+            store,
+            capture(NormalizedSourceKind::Candles)?,
+            cancel,
+        )?)
     } else {
         Arc::new(Vec::new())
     };
     let oi = if plan.sources.contains(&Source::OpenInterest) {
-        Some(Ok(load_pages::<(u64, f64)>(store, capture(NormalizedSourceKind::OpenInterest)?, cancel)?))
+        Some(Ok(load_pages::<(u64, f64)>(
+            store,
+            capture(NormalizedSourceKind::OpenInterest)?,
+            cancel,
+        )?))
     } else {
         None
     };
     let funding = if plan.sources.contains(&Source::Funding) {
-        Some(Ok(load_pages::<(u64, f64)>(store, capture(NormalizedSourceKind::FundingRate)?, cancel)?))
+        Some(Ok(load_pages::<(u64, f64)>(
+            store,
+            capture(NormalizedSourceKind::FundingRate)?,
+            cancel,
+        )?))
     } else {
         None
     };
@@ -143,8 +175,9 @@ pub(super) fn verify_metrics(
         return Err("COMPOSITION_SOURCE_REEXECUTION_MISMATCH".into());
     }
     // V2 commits to the typed row encoding, not the retired dynamic JSON map.
-    let hash = okx_research::canonical_sha256(&("okx.market.composition-semantic-row/v2", &replayed))
-        .map_err(|error| error.to_string())?;
+    let hash =
+        okx_research::canonical_sha256(&("okx.market.composition-semantic-row/v2", &replayed))
+            .map_err(|error| error.to_string())?;
     Ok(MetricReexecution::VerifiedReexecution {
         schema: "okx.market.composition-metric-reexecution/v1".into(),
         semantic_row_hash: ArtifactId::try_from(hash.as_str()).map_err(|e| e.to_string())?,
@@ -167,7 +200,18 @@ pub(super) fn verify_persisted_market_metrics(
 ) -> Result<Value, String> {
     let row: MarketRow = serde_json::from_value(linked.clone())
         .map_err(|_| "COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
-    let integrity = row.source_integrity.as_ref().ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
-    serde_json::to_value(verify_metrics(store, &row, integrity, request, plan, need_candles, cancel)?)
-        .map_err(|e| e.to_string())
+    let integrity = row
+        .source_integrity
+        .as_ref()
+        .ok_or("COMPOSITION_SOURCE_REEXECUTION_MISMATCH")?;
+    serde_json::to_value(verify_metrics(
+        store,
+        &row,
+        integrity,
+        request,
+        plan,
+        need_candles,
+        cancel,
+    )?)
+    .map_err(|e| e.to_string())
 }

@@ -106,7 +106,8 @@ impl MarketSourceObservation {
                 source_calls: self.source_calls.clone(),
                 candle_cache_hits: self.candle_cache_hits,
                 venue_http_requests: None,
-            }.valid()
+            }
+            .valid()
     }
 }
 
