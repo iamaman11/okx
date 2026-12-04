@@ -1272,11 +1272,8 @@ pub(super) struct PreparedResult {
 
 #[cfg(test)]
 impl PreparedResult {
-    pub(super) fn specialist_value(&self) -> Option<&Value> {
-        match &self.body {
-            ResultBody::Specialized { value, .. } => Some(value),
-            _ => None,
-        }
+    pub(super) fn kind(&self) -> ResultKind {
+        self.body.kind()
     }
 }
 

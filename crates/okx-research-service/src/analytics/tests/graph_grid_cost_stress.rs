@@ -378,6 +378,39 @@ async fn cost_stress_is_shabound_train_only_and_paged_without_new_sources() {
     };
     assert_eq!(typed.validate().unwrap(), 4);
     assert_eq!(serde_json::to_value(&*typed).unwrap(), root);
+
+    // Check admission of an actual published leaf, including the distinct
+    // immutable wrapper identity. A synthetic kind-only manifest is invalid.
+    let wrapper = service
+        .artifacts
+        .publish_evidence(&json!({
+            "kind": "research_wrapper",
+            "result_artifact": artifact,
+        }))
+        .unwrap()
+        .0;
+    let (wrapped_job, _, _) = service
+        .jobs
+        .enqueue("cost-stress-prepared-wrapper".into(), "c".repeat(64))
+        .unwrap();
+    service
+        .jobs
+        .update(
+            &wrapped_job.id,
+            jobs::State::Completed,
+            Some(wrapper.clone()),
+            None,
+        )
+        .unwrap();
+    let prepared = service
+        .prepare_result(&wrapped_job.id, ResearchResultView::Export, None)
+        .unwrap();
+    assert_eq!(prepared.kind(), super::result::ResultKind::GraphGridCostStress);
+    assert_eq!(prepared.export_mib, 256);
+    assert_eq!(prepared.root_id, wrapper);
+    assert_eq!(prepared.leaf_id, artifact);
+    service.validate_prepared_job(&prepared).unwrap();
+
     for (field, replacement) in [
         ("trading_authority", json!(true)),
         ("schema", json!("future")),

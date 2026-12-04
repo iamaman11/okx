@@ -880,14 +880,18 @@ async fn ordinary_export_waits_for_shared_admission_and_cancelled_waiter_leaks_n
 }
 
 #[test]
-fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
+fn prepared_export_rejects_kind_only_native_roots_before_reserving_replay_memory() {
     let (root, service) = artifact_job_fixtures::service();
-    for (index, leaf_kind, mib) in [
-        (1, "portfolio_validation", 2304),
-        (2, "portfolio_anchor_transfer", 3072),
-        (3, "portfolio_backtest", 256),
-        (4, "joint_gate_portfolio_backtest", 256),
-        (5, "graph_grid_cost_stress", 256),
+    for (index, leaf_kind, expected) in [
+        (1, "portfolio_validation", "PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID"),
+        (2, "portfolio_anchor_transfer", "PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
+        (3, "portfolio_backtest", "PORTFOLIO_RESULT_MANIFEST_INVALID"),
+        (4, "joint_gate_portfolio_backtest", "JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"),
+        (5, "graph_grid_cost_stress", "GRAPH_GRID_COST_STRESS_RESULT_INVALID"),
+        (6, "graph_grid_oos_cost_stress", "GRAPH_GRID_OOS_COST_STRESS_RESULT_INVALID"),
+        (7, "graph_grid_oos_temporal_attribution", "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID"),
+        (8, "graph_grid_oos_multi_period_robustness", "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID"),
+        (9, "graph_grid_anchor_transfer", "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID"),
     ] {
         let (leaf_id, _) = service
             .artifacts
@@ -906,33 +910,8 @@ fn prepared_export_classifies_verified_root_and_leaf_without_a_second_probe() {
             .update(&job.id, jobs::State::Completed, Some(root_id.clone()), None)
             .unwrap();
         let prepared = service.prepare_result(&job.id, ResearchResultView::Export, None);
-        // A kind-only fixture is no longer sufficient for a native portfolio
-        // root. It must fail before reserving replay resources.
-        match leaf_kind {
-            "portfolio_validation" => assert_eq!(
-                prepared.err().as_deref(),
-                Some("PORTFOLIO_VALIDATION_RESULT_MANIFEST_INVALID"),
-            ),
-            "portfolio_anchor_transfer" => assert_eq!(
-                prepared.err().as_deref(),
-                Some("PORTFOLIO_ANCHOR_TRANSFER_RESULT_MANIFEST_INVALID"),
-            ),
-            "portfolio_backtest" => assert_eq!(
-                prepared.err().as_deref(),
-                Some("PORTFOLIO_RESULT_MANIFEST_INVALID"),
-            ),
-            "joint_gate_portfolio_backtest" => assert_eq!(
-                prepared.err().as_deref(),
-                Some("JOINT_GATE_PORTFOLIO_RESULT_MANIFEST_INVALID"),
-            ),
-            _ => {
-                let prepared = prepared.unwrap();
-                assert_eq!(prepared.export_mib, mib);
-                assert_eq!(prepared.root_id, root_id);
-                assert_eq!(prepared.leaf_id, leaf_id);
-                assert_eq!(prepared.specialist_value().unwrap()["kind"], leaf_kind);
-            }
-        }
+        // A kind alone cannot establish an immutable native result.
+        assert_eq!(prepared.err().as_deref(), Some(expected), "{leaf_kind}");
         // A tagged specialist cannot also act as a wrapper.
         let mixed = service
             .artifacts
