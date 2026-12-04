@@ -844,15 +844,23 @@ impl HostExecutor {
     ) -> HostControlResult<LifecycleResult> {
         self.lifecycle_gate(&operation)?;
         match operation {
-            HostControlOperation::Status => self.status_snapshot().map(|value| LifecycleResult::Status(Box::new(value))),
-            HostControlOperation::StatusResearch {} => self.research.status_snapshot().map(|value| LifecycleResult::Research(Box::new(value))),
+            HostControlOperation::Status => self
+                .status_snapshot()
+                .map(|value| LifecycleResult::Status(Box::new(value))),
+            HostControlOperation::StatusResearch {} => self
+                .research
+                .status_snapshot()
+                .map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StartResearch {
                 expected_installed_worker_sha256,
                 existing_catalog_scope_sha256,
-            } => self.research.start(
-                &expected_installed_worker_sha256,
-                existing_catalog_scope_sha256.as_deref(),
-            ).map(|value| LifecycleResult::Research(Box::new(value))),
+            } => self
+                .research
+                .start(
+                    &expected_installed_worker_sha256,
+                    existing_catalog_scope_sha256.as_deref(),
+                )
+                .map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StopResearch {
                 expected_active_worker_sha256,
                 expected_process_generation,
@@ -860,10 +868,12 @@ impl HostExecutor {
                 .research
                 .stop(&expected_active_worker_sha256, expected_process_generation)
                 .map(|value| LifecycleResult::Research(Box::new(value))),
-            HostControlOperation::ProvisionResearchRuntimeToken {} => {
-                self.provision_research_runtime_token().map(LifecycleResult::RuntimeCredential)
-            }
-            HostControlOperation::AccountCatalog => AccountCatalogStore::canonical().status().map(LifecycleResult::Catalog),
+            HostControlOperation::ProvisionResearchRuntimeToken {} => self
+                .provision_research_runtime_token()
+                .map(LifecycleResult::RuntimeCredential),
+            HostControlOperation::AccountCatalog => AccountCatalogStore::canonical()
+                .status()
+                .map(LifecycleResult::Catalog),
             HostControlOperation::Sync => self.sync().map(LifecycleResult::Sync),
             HostControlOperation::BuildAgent => Err(HostControlError::InvalidExecutionPath),
             HostControlOperation::DeployAgent { .. }
@@ -877,63 +887,93 @@ impl HostExecutor {
             | HostControlOperation::AcceptanceCrashController => {
                 Err(HostControlError::InvalidExecutionPath)
             }
-            HostControlOperation::AbortControllerUpdate => controller_update::abort().map(LifecycleResult::Abort),
-            HostControlOperation::ControllerUpdateStatus => {
-                Ok(LifecycleResult::Launcher(Box::new(controller_update::status_snapshot())))
+            HostControlOperation::AbortControllerUpdate => {
+                controller_update::abort().map(LifecycleResult::Abort)
             }
-            HostControlOperation::WorkspaceStatus => self.workspace_status().map(LifecycleResult::Workspace),
-            HostControlOperation::TestWorkspace => self.test_workspace().map(LifecycleResult::WorkspaceTest),
-            HostControlOperation::InitAgentIdentity => self.init_agent_identity().map(LifecycleResult::InitIdentity),
-            HostControlOperation::AgentIdentity => self.agent_identity().map(LifecycleResult::Identity),
-            HostControlOperation::BootstrapAgentGithubToken => self.bootstrap_agent_github_token().map(LifecycleResult::Credential),
-            HostControlOperation::ProvisionCloudflareRuntimeToken => {
-                self.provision_cloudflare_runtime_token().map(LifecycleResult::RuntimeCredential)
+            HostControlOperation::ControllerUpdateStatus => Ok(LifecycleResult::Launcher(
+                Box::new(controller_update::status_snapshot()),
+            )),
+            HostControlOperation::WorkspaceStatus => {
+                self.workspace_status().map(LifecycleResult::Workspace)
             }
-            HostControlOperation::StartAgent => self.start_agent().map(LifecycleResult::AgentLifecycle),
-            HostControlOperation::StopAgent => self.stop_agent().map(LifecycleResult::AgentLifecycle),
-            HostControlOperation::RestartAgent => self.restart_agent().map(LifecycleResult::AgentLifecycle),
+            HostControlOperation::TestWorkspace => {
+                self.test_workspace().map(LifecycleResult::WorkspaceTest)
+            }
+            HostControlOperation::InitAgentIdentity => self
+                .init_agent_identity()
+                .map(LifecycleResult::InitIdentity),
+            HostControlOperation::AgentIdentity => {
+                self.agent_identity().map(LifecycleResult::Identity)
+            }
+            HostControlOperation::BootstrapAgentGithubToken => self
+                .bootstrap_agent_github_token()
+                .map(LifecycleResult::Credential),
+            HostControlOperation::ProvisionCloudflareRuntimeToken => self
+                .provision_cloudflare_runtime_token()
+                .map(LifecycleResult::RuntimeCredential),
+            HostControlOperation::StartAgent => {
+                self.start_agent().map(LifecycleResult::AgentLifecycle)
+            }
+            HostControlOperation::StopAgent => {
+                self.stop_agent().map(LifecycleResult::AgentLifecycle)
+            }
+            HostControlOperation::RestartAgent => {
+                self.restart_agent().map(LifecycleResult::AgentLifecycle)
+            }
             HostControlOperation::InitializeInstallation {
                 installation_id,
                 expected_release,
                 operation_id,
-            } => self.initialize_native(None, &installation_id, &expected_release, &operation_id).map(LifecycleResult::Initialization),
+            } => self
+                .initialize_native(None, &installation_id, &expected_release, &operation_id)
+                .map(LifecycleResult::Initialization),
             HostControlOperation::InitializeAccount {
                 account_key,
                 installation_id,
                 expected_release,
                 operation_id,
-            } => self.initialize_native(
-                Some(&account_key),
-                &installation_id,
-                &expected_release,
-                &operation_id,
-            ).map(LifecycleResult::Initialization),
-            HostControlOperation::BackupAccount { account_key } => {
-                self.storage_maintenance("backup-account", &account_key, None, None, None).map(LifecycleResult::Storage)
-            }
+            } => self
+                .initialize_native(
+                    Some(&account_key),
+                    &installation_id,
+                    &expected_release,
+                    &operation_id,
+                )
+                .map(LifecycleResult::Initialization),
+            HostControlOperation::BackupAccount { account_key } => self
+                .storage_maintenance("backup-account", &account_key, None, None, None)
+                .map(LifecycleResult::Storage),
             HostControlOperation::RestoreAccount {
                 account_key,
                 snapshot_id,
                 expected_release,
                 operation_id,
-            } => self.storage_maintenance(
-                "restore-account",
-                &account_key,
-                Some(&snapshot_id),
-                Some(&expected_release),
-                Some(&operation_id),
-            ).map(LifecycleResult::Storage),
+            } => self
+                .storage_maintenance(
+                    "restore-account",
+                    &account_key,
+                    Some(&snapshot_id),
+                    Some(&expected_release),
+                    Some(&operation_id),
+                )
+                .map(LifecycleResult::Storage),
             HostControlOperation::InstallAutostart => {
                 autostart::install().map(LifecycleResult::Autostart)
             }
             HostControlOperation::AutostartStatus => {
                 autostart::status_snapshot().map(LifecycleResult::Autostart)
             }
-            HostControlOperation::AcceptanceKillAgent => self.acceptance_kill_agent().map(LifecycleResult::AcceptanceKill),
+            HostControlOperation::AcceptanceKillAgent => self
+                .acceptance_kill_agent()
+                .map(LifecycleResult::AcceptanceKill),
             HostControlOperation::AcceptanceFailNextControllerActivation => {
-                Ok(LifecycleResult::ActivationFailureArm(okx_host_launcher::arm_fail_next_activation()?))
+                Ok(LifecycleResult::ActivationFailureArm(
+                    okx_host_launcher::arm_fail_next_activation()?,
+                ))
             }
-            HostControlOperation::TransportStatus => self.transport_status().map(|value| LifecycleResult::Transport(Box::new(value))),
+            HostControlOperation::TransportStatus => self
+                .transport_status()
+                .map(|value| LifecycleResult::Transport(Box::new(value))),
         }
     }
 
@@ -1297,7 +1337,9 @@ impl HostExecutor {
         })
     }
 
-    fn provision_cloudflare_runtime_token(&mut self) -> HostControlResult<RuntimeCredentialReceipt> {
+    fn provision_cloudflare_runtime_token(
+        &mut self,
+    ) -> HostControlResult<RuntimeCredentialReceipt> {
         self.require_independent_agent()?;
 
         let mut random = [0u8; 32];
@@ -1458,9 +1500,7 @@ impl HostExecutor {
         self.terminate_agent_owned()?;
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(AgentLifecycleDetails::Stopped {
-            auto_close: false,
-        })
+        Ok(AgentLifecycleDetails::Stopped { auto_close: false })
     }
 
     fn restart_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
@@ -1468,9 +1508,7 @@ impl HostExecutor {
         self.persist_desired(AgentDesiredState::running())?;
         self.terminate_agent_owned()?;
         let pid = self.start_agent_process_inner()?;
-        Ok(AgentLifecycleDetails::Restarted {
-            pid,
-        })
+        Ok(AgentLifecycleDetails::Restarted { pid })
     }
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
