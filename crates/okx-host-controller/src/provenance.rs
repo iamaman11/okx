@@ -391,11 +391,19 @@ mod tests {
             (okx_github::REPOSITORY_ID, 1, 2, &head, "invalid", &sha),
             (okx_github::REPOSITORY_ID, 1, 2, &head, &tree, "SECRET"),
         ] {
-            assert!(super::OwnerReleaseIdentity::checked(repo, run, artifact, h, t, image).is_none());
+            assert!(
+                super::OwnerReleaseIdentity::checked(repo, run, artifact, h, t, image).is_none()
+            );
         }
         let identity = super::OwnerReleaseIdentity::checked(
-            okx_github::REPOSITORY_ID, 1, 2, &head, &tree, &sha,
-        ).unwrap();
+            okx_github::REPOSITORY_ID,
+            1,
+            2,
+            &head,
+            &tree,
+            &sha,
+        )
+        .unwrap();
         assert_eq!(identity.image_sha256(), sha);
         assert_eq!(identity.source_tree(), tree);
     }

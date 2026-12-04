@@ -698,7 +698,8 @@ impl ResearchSupervisor {
     /// The single typed Research status observation shared by CONTROL and its
     /// attestor. It does not launch a child or change desired process state.
     pub fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
-        self.status_with_release_identity().map(|(status, _)| status)
+        self.status_with_release_identity()
+            .map(|(status, _)| status)
     }
 
     /// The process and origin use the same verified installed image read.
@@ -728,7 +729,9 @@ impl ResearchSupervisor {
             Err(_) => (None, Some("RESEARCH_IMAGE_INVALID".to_owned())),
         };
         let mismatched = self.desired.desired_running
-            && installed.as_ref().map(|image| image.identity.image_sha256())
+            && installed
+                .as_ref()
+                .map(|image| image.identity.image_sha256())
                 != self.desired.expected_worker_sha256.as_deref();
         let phase = if self.state_error.is_some()
             || (self.job.is_some() && !running)

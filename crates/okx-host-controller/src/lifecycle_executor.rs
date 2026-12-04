@@ -2692,9 +2692,18 @@ fn finance_release_parity(
     running_controller_sha256: Option<&str>,
 ) -> FinanceReleaseParity {
     let mut blockers = Vec::new();
-    let agent_tree = agent.identity.as_ref().map(|identity| identity.source_tree());
-    let controller_tree = launcher.identity.as_ref().map(|identity| identity.source_tree());
-    let expected_controller_sha256 = launcher.identity.as_ref().map(|identity| identity.image_sha256());
+    let agent_tree = agent
+        .identity
+        .as_ref()
+        .map(|identity| identity.source_tree());
+    let controller_tree = launcher
+        .identity
+        .as_ref()
+        .map(|identity| identity.source_tree());
+    let expected_controller_sha256 = launcher
+        .identity
+        .as_ref()
+        .map(|identity| identity.image_sha256());
 
     if agent.identity.is_none() {
         blockers.push(FinanceParityBlocker::AgentBinaryOrProvenanceUnverified);
@@ -3141,13 +3150,23 @@ mod tests {
             active_state: LauncherSlotState::Ready,
             pending_state: LauncherSlotState::None,
             identity: crate::provenance::OwnerReleaseIdentity::checked(
-                okx_github::REPOSITORY_ID, 1, 2, &"a".repeat(40), &tree, &controller_hash,
+                okx_github::REPOSITORY_ID,
+                1,
+                2,
+                &"a".repeat(40),
+                &tree,
+                &controller_hash,
             ),
             entrypoint_is_launcher: true,
         };
         let engine = EngineEvidence {
             identity: crate::provenance::OwnerReleaseIdentity::checked(
-                okx_github::REPOSITORY_ID, 3, 4, &"d".repeat(40), &tree, &"c".repeat(64),
+                okx_github::REPOSITORY_ID,
+                3,
+                4,
+                &"d".repeat(40),
+                &tree,
+                &"c".repeat(64),
             ),
         };
         let matched = finance_release_parity(&engine, &proof, Some(&controller_hash));
@@ -3167,8 +3186,12 @@ mod tests {
         // finance operations that require an exact ReleaseSet.
         let independent = EngineEvidence {
             identity: crate::provenance::OwnerReleaseIdentity::checked(
-                okx_github::REPOSITORY_ID, 3, 4, &"d".repeat(40),
-                &"e".repeat(40), &"c".repeat(64),
+                okx_github::REPOSITORY_ID,
+                3,
+                4,
+                &"d".repeat(40),
+                &"e".repeat(40),
+                &"c".repeat(64),
             ),
         };
         let distinct = finance_release_parity(&independent, &proof, Some(&controller_hash));

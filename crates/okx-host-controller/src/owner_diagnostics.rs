@@ -242,14 +242,15 @@ pub(crate) fn summarize_snapshot(
             status.installed_worker_sha256.as_deref() == Some(identity.image_sha256())
         })
     });
-    let research_proved = research_release.is_some() && research.is_some_and(|r| {
-        r.phase == ResearchRuntimePhase::RunningUnverified
-            && r.desired_running
-            && r.process_generation > 0
-            && r.pid.is_some_and(|pid| pid > 0)
-            && exact_hex(r.active_worker_sha256.as_deref(), 64).is_some()
-            && r.active_worker_sha256 == r.installed_worker_sha256
-    });
+    let research_proved = research_release.is_some()
+        && research.is_some_and(|r| {
+            r.phase == ResearchRuntimePhase::RunningUnverified
+                && r.desired_running
+                && r.process_generation > 0
+                && r.pid.is_some_and(|pid| pid > 0)
+                && exact_hex(r.active_worker_sha256.as_deref(), 64).is_some()
+                && r.active_worker_sha256 == r.installed_worker_sha256
+        });
     let research_expected_stopped =
         research.is_some_and(|r| r.phase == ResearchRuntimePhase::Stopped && !r.desired_running);
     let research_invalid =
@@ -352,8 +353,12 @@ mod tests {
 
     fn fixture_identity(hash: char, tree: char) -> Option<OwnerReleaseIdentity> {
         OwnerReleaseIdentity::checked(
-            okx_github::REPOSITORY_ID, 1, 2, &"f".repeat(40),
-            &tree.to_string().repeat(40), &hash.to_string().repeat(64),
+            okx_github::REPOSITORY_ID,
+            1,
+            2,
+            &"f".repeat(40),
+            &tree.to_string().repeat(40),
+            &hash.to_string().repeat(64),
         )
     }
 
@@ -455,7 +460,8 @@ mod tests {
                 true,
                 Some(&status),
                 identity.as_ref(),
-            )).unwrap();
+            ))
+            .unwrap();
             assert_eq!(result["owners"][2]["state"], "UNVERIFIED");
             assert!(result["owners"][2].get("image_sha256").is_none());
             assert_eq!(result["first_unproven_stage"], "RESEARCH_PROCESS_OR_IMAGE");
@@ -514,7 +520,12 @@ mod tests {
             active_state: LauncherSlotState::Invalid,
             pending_state: LauncherSlotState::None,
             identity: OwnerReleaseIdentity::checked(
-                okx_github::REPOSITORY_ID, 1, 2, &"a".repeat(40), &"b".repeat(40), "SECRET",
+                okx_github::REPOSITORY_ID,
+                1,
+                2,
+                &"a".repeat(40),
+                &"b".repeat(40),
+                "SECRET",
             ),
             entrypoint_is_launcher: false,
         };
