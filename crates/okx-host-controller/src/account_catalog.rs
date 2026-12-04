@@ -107,7 +107,8 @@ mod tests {
         };
         assert!(catalog.valid());
 
-        let status = serde_json::to_value(AccountCatalogStatus::new(catalog.clone(), 12345)).unwrap();
+        let status =
+            serde_json::to_value(AccountCatalogStatus::new(catalog.clone(), 12345)).unwrap();
         assert_eq!(
             status,
             json!({

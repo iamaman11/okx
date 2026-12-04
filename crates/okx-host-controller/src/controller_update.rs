@@ -73,8 +73,8 @@ pub fn abort() -> HostControlResult<Value> {
     Ok(okx_host_launcher::abort_update()?)
 }
 
-pub fn status_value() -> Value {
-    okx_host_launcher::status_value()
+pub fn status_snapshot() -> okx_host_launcher::LauncherStatus {
+    okx_host_launcher::status_snapshot()
 }
 
 pub fn launcher_error_code(error: &LauncherError) -> &'static str {

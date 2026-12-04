@@ -618,55 +618,151 @@ pub fn abort_update() -> LauncherResult<Value> {
     }))
 }
 
-pub fn status_value() -> Value {
-    let active = load_active()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"READY","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let staged = load_staged()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"STAGED","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let pending = load_pending()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"PENDING","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let last_result = load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH))
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"RECORDED","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
+/// A read-only slot observation. Missing and invalid files are distinct
+/// from verified owner records; neither can attest an active version.
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+enum StatusObservation<T> {
+    None,
+    Invalid { error: String },
+    Ready { value: T },
+    Staged { value: T },
+    Pending { value: T },
+    Recorded { value: T },
+}
 
-    json!({
-        "schema": "okx.host-launcher.status/v1",
-        "launcher_present": Path::new(LAUNCHER_PATH).is_file(),
-        "entrypoint_path": ENTRYPOINT_PATH,
-        "launcher_sha256": sha256_file(Path::new(LAUNCHER_PATH)).ok(),
-        "entrypoint_sha256": sha256_file(Path::new(ENTRYPOINT_PATH)).ok(),
-        "entrypoint_is_launcher": Path::new(ENTRYPOINT_PATH).is_file()
-            && sha256_file(Path::new(ENTRYPOINT_PATH)).ok()
-                == sha256_file(Path::new(LAUNCHER_PATH)).ok(),
-        "active": active,
-        "staged": staged,
-        "pending": pending,
-        "last_result": last_result,
-        "fail_next_activation_armed": Path::new(FAIL_NEXT_PATH).is_file()
-    })
+impl<T> StatusObservation<T> {
+    fn observe(
+        result: LauncherResult<Option<T>>,
+        present: impl FnOnce(T) -> Self,
+    ) -> Self {
+        match result {
+            Ok(Some(value)) => present(value),
+            Ok(None) => Self::None,
+            Err(error) => Self::Invalid {
+                error: error.to_string(),
+            },
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::Invalid { .. } => "INVALID",
+            Self::Ready { .. } => "READY",
+            Self::Staged { .. } => "STAGED",
+            Self::Pending { .. } => "PENDING",
+            Self::Recorded { .. } => "RECORDED",
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct LauncherStatus {
+    schema: &'static str,
+    launcher_present: bool,
+    entrypoint_path: &'static str,
+    launcher_sha256: Option<String>,
+    entrypoint_sha256: Option<String>,
+    entrypoint_is_launcher: bool,
+    active: StatusObservation<ActiveController>,
+    staged: StatusObservation<StagedController>,
+    pending: StatusObservation<ActivationRecord>,
+    last_result: StatusObservation<ActivationResult>,
+    fail_next_activation_armed: bool,
+}
+
+impl LauncherStatus {
+    pub fn active_state(&self) -> &'static str {
+        self.active.state()
+    }
+
+    pub fn pending_state(&self) -> &'static str {
+        self.pending.state()
+    }
+
+    pub fn active_version(&self) -> Option<&ControllerVersion> {
+        match &self.active {
+            StatusObservation::Ready { value } => Some(&value.active),
+            _ => None,
+        }
+    }
+
+    pub fn entrypoint_is_launcher(&self) -> bool {
+        self.entrypoint_is_launcher
+    }
+}
+
+fn matching_image_hashes(launcher: Option<&str>, entrypoint: Option<&str>) -> bool {
+    launcher.is_some() && launcher == entrypoint
+}
+
+pub fn status_snapshot() -> LauncherStatus {
+    let launcher_sha256 = sha256_file(Path::new(LAUNCHER_PATH)).ok();
+    let entrypoint_sha256 = sha256_file(Path::new(ENTRYPOINT_PATH)).ok();
+    let entrypoint_is_launcher = matching_image_hashes(
+        launcher_sha256.as_deref(),
+        entrypoint_sha256.as_deref(),
+    );
+    LauncherStatus {
+        schema: "okx.host-launcher.status/v1",
+        launcher_present: Path::new(LAUNCHER_PATH).is_file(),
+        entrypoint_path: ENTRYPOINT_PATH,
+        launcher_sha256,
+        entrypoint_sha256,
+        entrypoint_is_launcher,
+        active: StatusObservation::observe(load_active(), |value| StatusObservation::Ready {
+            value,
+        }),
+        staged: StatusObservation::observe(load_staged(), |value| StatusObservation::Staged {
+            value,
+        }),
+        pending: StatusObservation::observe(load_pending(), |value| StatusObservation::Pending {
+            value,
+        }),
+        last_result: StatusObservation::observe(
+            load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH)),
+            |value| StatusObservation::Recorded { value },
+        ),
+        fail_next_activation_armed: Path::new(FAIL_NEXT_PATH).is_file(),
+    }
+}
+
+#[cfg(test)]
+mod status_observation_tests {
+    use super::*;
+
+    #[test]
+    fn missing_hashes_never_attest_launcher_identity() {
+        assert!(!matching_image_hashes(None, None));
+        assert!(!matching_image_hashes(Some("a"), None));
+        assert!(!matching_image_hashes(None, Some("a")));
+        assert!(!matching_image_hashes(Some("a"), Some("b")));
+        assert!(matching_image_hashes(Some("a"), Some("a")));
+    }
+
+    #[test]
+    fn status_slots_preserve_exact_wire_and_distinguish_invalid_from_absent() {
+        let missing = StatusObservation::<u64>::observe(Ok(None), |value| {
+            StatusObservation::Ready { value }
+        });
+        let invalid = StatusObservation::<u64>::observe(
+            Err(LauncherError::InvalidState),
+            |value| StatusObservation::Ready { value },
+        );
+        let ready = StatusObservation::observe(Ok(Some(7_u64)), |value| {
+            StatusObservation::Ready { value }
+        });
+        assert_eq!(serde_json::to_value(missing).unwrap(), json!({"state":"NONE"}));
+        assert_eq!(
+            serde_json::to_value(invalid).unwrap(),
+            json!({"state":"INVALID","error":LauncherError::InvalidState.to_string()})
+        );
+        assert_eq!(
+            serde_json::to_value(ready).unwrap(),
+            json!({"state":"READY","value":7})
+        );
+    }
 }
 
 pub fn signal_controller_ready(request_id: &str) -> LauncherResult<Value> {

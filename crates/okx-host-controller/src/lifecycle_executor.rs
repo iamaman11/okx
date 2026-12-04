@@ -183,8 +183,81 @@ struct TransportStatusDetails {
     host: ControlStatusDetails,
     identity: NativeAgentIdentity,
     autostart: autostart::AutostartStatus,
-    controller_update: Value,
-    controller_capabilities: Value,
+    controller_update: okx_host_launcher::LauncherStatus,
+    controller_capabilities: ControllerCapabilities,
+}
+
+#[derive(serde::Serialize)]
+struct DirectTransportCapabilities {
+    configured: bool,
+    runtime_id: &'static str,
+    ws_url: &'static str,
+    github_fallback_preserved: bool,
+}
+
+#[derive(serde::Serialize)]
+struct EngineCapabilities {
+    runtime_root: &'static str,
+    mailbox_issue: u64,
+    cloudflare_attached: bool,
+    single_owner: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ControllerCapabilities {
+    schema: &'static str,
+    verified_self_update: bool,
+    bounded_control_results: bool,
+    bounded_workspace_status: bool,
+    self_update_acceptance_marker: &'static str,
+    scheduler_action_handoff: bool,
+    transient_activator_handoff: bool,
+    immutable_launcher_root: bool,
+    controller_self_overwrite: bool,
+    scheduler_mutation_during_update: bool,
+    abort_controller_update: bool,
+    acceptance_fail_next_controller_activation: bool,
+    background_process_windows: &'static str,
+    launcher_console_subsystem: bool,
+    remote_launcher_root_upgrade: bool,
+    launcher: okx_host_launcher::LauncherStatus,
+    cloudflare_direct_transport: DirectTransportCapabilities,
+    engine: EngineCapabilities,
+}
+
+impl ControllerCapabilities {
+    fn new(launcher: okx_host_launcher::LauncherStatus) -> Self {
+        Self {
+            schema: HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
+            verified_self_update: true,
+            bounded_control_results: true,
+            bounded_workspace_status: true,
+            self_update_acceptance_marker: "production-baseline-v1",
+            scheduler_action_handoff: false,
+            transient_activator_handoff: false,
+            immutable_launcher_root: true,
+            controller_self_overwrite: false,
+            scheduler_mutation_during_update: false,
+            abort_controller_update: true,
+            acceptance_fail_next_controller_activation: true,
+            background_process_windows: "CREATE_NO_WINDOW",
+            launcher_console_subsystem: false,
+            remote_launcher_root_upgrade: true,
+            launcher,
+            cloudflare_direct_transport: DirectTransportCapabilities {
+                configured: true,
+                runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
+                ws_url: AGENT_CLOUDFLARE_WS_URL,
+                github_fallback_preserved: true,
+            },
+            engine: EngineCapabilities {
+                runtime_root: RUNTIME_ROOT,
+                mailbox_issue: 10,
+                cloudflare_attached: true,
+                single_owner: true,
+            },
+        }
+    }
 }
 
 /// Native initialization is a potentially irreversible storage mutation.
@@ -731,9 +804,9 @@ impl HostExecutor {
             HostControlOperation::ProvisionResearchRuntimeToken {} => {
                 self.provision_research_runtime_token()
             }
-            HostControlOperation::AccountCatalog => {
-                Ok(serde_json::to_value(AccountCatalogStore::canonical().status()?)?)
-            }
+            HostControlOperation::AccountCatalog => Ok(serde_json::to_value(
+                AccountCatalogStore::canonical().status()?,
+            )?),
             HostControlOperation::Sync => self.sync(),
             HostControlOperation::BuildAgent => Err(HostControlError::InvalidExecutionPath),
             HostControlOperation::DeployAgent { .. }
@@ -748,7 +821,9 @@ impl HostExecutor {
                 Err(HostControlError::InvalidExecutionPath)
             }
             HostControlOperation::AbortControllerUpdate => controller_update::abort(),
-            HostControlOperation::ControllerUpdateStatus => Ok(controller_update::status_value()),
+            HostControlOperation::ControllerUpdateStatus => {
+                Ok(serde_json::to_value(controller_update::status_snapshot())?)
+            }
             HostControlOperation::WorkspaceStatus => self.workspace_status(),
             HostControlOperation::TestWorkspace => self.test_workspace(),
             HostControlOperation::InitAgentIdentity => self.init_agent_identity(),
@@ -938,6 +1013,14 @@ impl HostExecutor {
     }
 
     fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
+        let launcher = okx_host_launcher::status_snapshot();
+        self.status_snapshot_with_launcher(&launcher)
+    }
+
+    fn status_snapshot_with_launcher(
+        &mut self,
+        launcher: &okx_host_launcher::LauncherStatus,
+    ) -> HostControlResult<ControlStatusDetails> {
         let repo_present = self.repo_root.join(".git").is_dir();
         let mut head = None;
         let mut branch = None;
@@ -959,8 +1042,7 @@ impl HostExecutor {
         let installed_agent = self.agent_provenance().status_snapshot(&agent_binary);
         // Read-only release identity: the controller must not mistake an
         // independently updated agent for the same tested release set.
-        let launcher = okx_host_launcher::status_value();
-        let launcher_evidence = LauncherEvidence::from_status(&launcher);
+        let launcher_evidence = LauncherEvidence::from_snapshot(launcher);
         let engine_evidence = EngineEvidence::from_status(&installed_agent);
         let current_controller_sha256 = std::env::current_exe()
             .ok()
@@ -1476,36 +1558,13 @@ impl HostExecutor {
     }
 
     fn transport_status(&mut self) -> HostControlResult<Value> {
+        let launcher = controller_update::status_snapshot();
         Ok(serde_json::to_value(TransportStatusDetails {
-            host: self.status_snapshot()?,
+            host: self.status_snapshot_with_launcher(&launcher)?,
             identity: self.read_agent_identity()?,
             autostart: autostart::status_snapshot()?,
-            controller_update: controller_update::status_value(),
-            controller_capabilities: json!({
-                "schema": HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
-                "verified_self_update": true,
-                "bounded_control_results": true,
-                "bounded_workspace_status": true,
-                "self_update_acceptance_marker": "production-baseline-v1",
-                "scheduler_action_handoff": false,
-                "transient_activator_handoff": false,
-                "immutable_launcher_root": true,
-                "controller_self_overwrite": false,
-                "scheduler_mutation_during_update": false,
-                "abort_controller_update": true,
-                "acceptance_fail_next_controller_activation": true,
-                "background_process_windows": "CREATE_NO_WINDOW",
-                "launcher_console_subsystem": false,
-                "remote_launcher_root_upgrade": true,
-                "launcher": okx_host_launcher::status_value(),
-                "cloudflare_direct_transport": {
-                    "configured": true,
-                    "runtime_id": AGENT_CLOUDFLARE_RUNTIME_ID,
-                    "ws_url": AGENT_CLOUDFLARE_WS_URL,
-                    "github_fallback_preserved": true
-                },
-                "engine": {"runtime_root":RUNTIME_ROOT,"mailbox_issue":10,"cloudflare_attached":true,"single_owner":true}
-            }),
+            controller_update: launcher.clone(),
+            controller_capabilities: ControllerCapabilities::new(launcher),
         })?)
     }
 
@@ -2408,10 +2467,16 @@ fn current_launch_summary(root: &Path, launch: &AgentLaunchEvidence) -> CurrentL
             complete_since_launch: Some(fully_observed),
         },
         // A cropped / rotated log cannot establish absence of an earlier error.
-        last_runtime_event: fully_observed.then(|| last_runtime_event(stdout_text)).flatten(),
-        last_account_backup: fully_observed.then(|| latest_account_backup_event(stderr_text)).flatten(),
+        last_runtime_event: fully_observed
+            .then(|| last_runtime_event(stdout_text))
+            .flatten(),
+        last_account_backup: fully_observed
+            .then(|| latest_account_backup_event(stderr_text))
+            .flatten(),
         startup_markers: fully_observed.then(|| StartupMarkers::observe(stderr_text)),
-        fatal_error: fully_observed.then(|| fatal_error_summary(stderr_text)).flatten(),
+        fatal_error: fully_observed
+            .then(|| fatal_error_summary(stderr_text))
+            .flatten(),
     }
 }
 
@@ -3103,14 +3168,38 @@ mod tests {
             public_key: "base64-public".into(),
         };
         let autostart = json!({"installed":false,"policy_valid":false,"platform":"non-windows"});
-        let controller_update = json!({"state":"NONE"});
-        let capabilities = json!({"schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1});
+        let launcher = okx_host_launcher::status_snapshot();
+        let controller_update = serde_json::to_value(&launcher).unwrap();
+        let capabilities = json!({
+            "schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
+            "verified_self_update":true,
+            "bounded_control_results":true,
+            "bounded_workspace_status":true,
+            "self_update_acceptance_marker":"production-baseline-v1",
+            "scheduler_action_handoff":false,
+            "transient_activator_handoff":false,
+            "immutable_launcher_root":true,
+            "controller_self_overwrite":false,
+            "scheduler_mutation_during_update":false,
+            "abort_controller_update":true,
+            "acceptance_fail_next_controller_activation":true,
+            "background_process_windows":"CREATE_NO_WINDOW",
+            "launcher_console_subsystem":false,
+            "remote_launcher_root_upgrade":true,
+            "launcher":controller_update,
+            "cloudflare_direct_transport":{
+                "configured":true,"runtime_id":AGENT_CLOUDFLARE_RUNTIME_ID,
+                "ws_url":AGENT_CLOUDFLARE_WS_URL,"github_fallback_preserved":true
+            },
+            "engine":{"runtime_root":RUNTIME_ROOT,"mailbox_issue":10,
+                "cloudflare_attached":true,"single_owner":true}
+        });
         let transport = TransportStatusDetails {
             host: status,
             identity,
             autostart: autostart::AutostartStatus::unsupported(),
-            controller_update: controller_update.clone(),
-            controller_capabilities: capabilities.clone(),
+            controller_update: launcher.clone(),
+            controller_capabilities: ControllerCapabilities::new(launcher),
         };
         assert_eq!(
             serde_json::to_value(transport).unwrap(),
@@ -3798,7 +3887,7 @@ mod tests {
 
         for (line, class, code) in cases {
             let summary = fatal_error_summary(line).expect("summary");
-        let summary = serde_json::to_value(summary).unwrap();
+            let summary = serde_json::to_value(summary).unwrap();
             assert_eq!(summary["class"], class);
             assert_eq!(summary["code"].as_str(), code);
             assert!(!summary.to_string().contains("sensitive platform text"));

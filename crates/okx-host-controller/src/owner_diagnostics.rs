@@ -6,6 +6,7 @@
 
 use okx_host_protocol::{ResearchRuntimePhase, ResearchRuntimeStatus};
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
 
 use crate::provenance::InstalledAgentStatus;
@@ -79,9 +80,8 @@ fn exact_hex(value: Option<&str>, length: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Launcher is an independently owned component whose public observation
-/// is JSON. Decode its relevant fields once at that boundary, rather than
-/// repeatedly probing dynamic paths in CONTROL's release and owner logic.
+/// Borrow the already validated native Launcher observation. No JSON paths
+/// participate in release parity or owner diagnostics.
 pub(crate) struct LauncherEvidence<'a> {
     pub active_state: Option<&'a str>,
     pub pending_state: Option<&'a str>,
@@ -91,6 +91,18 @@ pub(crate) struct LauncherEvidence<'a> {
 }
 
 impl<'a> LauncherEvidence<'a> {
+    pub(crate) fn from_snapshot(value: &'a okx_host_launcher::LauncherStatus) -> Self {
+        let active = value.active_version();
+        Self {
+            active_state: Some(value.active_state()),
+            pending_state: Some(value.pending_state()),
+            controller_sha256: active.map(|version| version.controller_sha256.as_str()),
+            source_tree: active.map(|version| version.source_tree.as_str()),
+            entrypoint_is_launcher: value.entrypoint_is_launcher(),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn from_status(value: &'a Value) -> Self {
         Self {
             active_state: value.pointer("/active/state").and_then(Value::as_str),
