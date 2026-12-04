@@ -23,12 +23,15 @@ fn global_rank_rejects_first_last_and_interior_candle_gaps() {
 }
 #[test]
 fn sorted_global_rank_has_stable_ties_and_no_page_local_shortcut() {
-    let mut rows = vec![
-        json!({"instrument":"AA","metrics":{"returns":0.05},"quality":"complete"}),
-        json!({"instrument":"ZZ","metrics":{"returns":0.09},"quality":"complete"}),
-        json!({"instrument":"BB","metrics":{"returns":0.09},"quality":"complete"}),
-        json!({"instrument":"CC","metrics":{"returns":-0.02},"quality":"complete"}),
-    ];
+    let fixture = |instrument: &str, score: f64| {
+        serde_json::from_value::<MarketRow>(json!({
+            "instrument":instrument,"metrics":{"returns":score},
+            "units":{"returns":"ratio"},"parameters":{"ema_period":null,"atr_period":null,"rsi_period":null},
+            "source_start_ms":null,"source_end_ms":null,"unclosed_candles_excluded":null,
+            "candle_coverage":null,"quality":"complete","gaps":[]
+        })).unwrap()
+    };
+    let mut rows = vec![fixture("AA", 0.05), fixture("ZZ", 0.09), fixture("BB", 0.09), fixture("CC", -0.02)];
     let sort = MarketSort {
         field: "returns".into(),
         descending: true,
@@ -36,11 +39,11 @@ fn sorted_global_rank_has_stable_ties_and_no_page_local_shortcut() {
     sort_market_rows(&mut rows, Some(&sort), true).unwrap();
     assert_eq!(
         rows.iter()
-            .map(|r| r["instrument"].as_str().unwrap())
+            .map(|r| r.instrument.as_str())
             .collect::<Vec<_>>(),
         vec!["BB", "ZZ", "AA", "CC"]
     );
-    rows[3]["quality"] = json!("partial");
+    rows[3].quality = MarketQuality::Partial;
     assert_eq!(
         sort_market_rows(&mut rows, Some(&sort), true).unwrap_err(),
         "GLOBAL_RANK_SOURCE_INCOMPLETE"

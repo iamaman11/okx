@@ -1,0 +1,372 @@
+//! Research-owned Market rows and source proof DTOs. Wire null means unavailable;
+//! an omitted field means the corresponding source or computation was not requested.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum MarketMetric {
+    Number(f64),
+    Boolean(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MarketQuality {
+    Complete,
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MarketParameters {
+    pub(super) ema_period: Option<f64>,
+    pub(super) atr_period: Option<f64>,
+    pub(super) rsi_period: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CompositionStatus {
+    Unavailable,
+    RetrospectivePublicationUnverified,
+    AvailableAtClosedBar,
+}
+
+fn present_nullable<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+fn required_nullable<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum MarketIssue {
+    SourceGap {
+        source: String,
+        reason: String,
+        #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+        first_missing_ms: Option<Option<u64>>,
+        #[serde(deserialize_with = "required_nullable")]
+        origin_step: Option<String>,
+        #[serde(deserialize_with = "required_nullable")]
+        origin_event_ms: Option<u64>,
+        #[serde(deserialize_with = "required_nullable")]
+        causal_null_reason: Option<String>,
+    },
+    SourceUnavailable {
+        source: String,
+        reason: String,
+    },
+    NullOrigin {
+        reason: String,
+        origin_step: String,
+        origin_event_ms: Option<u64>,
+    },
+    Reason {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CompositionQuality {
+    pub(super) status: CompositionStatus,
+    pub(super) dependencies: BTreeSet<okx_analysis::query_plan::Source>,
+    pub(super) issues: Vec<MarketIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceAlignment {
+    pub(super) join_semantics: String,
+    pub(super) expected_observations: usize,
+    pub(super) observed_candle_observations: usize,
+    pub(super) observed_oi_observations: usize,
+    pub(super) aligned_observations: usize,
+    pub(super) paired_return_observations: usize,
+    pub(super) first_unaligned_ms: Option<u64>,
+    pub(super) oi_off_grid_events: Option<usize>,
+    pub(super) oi_first_off_grid_ms: Option<u64>,
+    pub(super) oi_publication_time_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FundingEventAlignment {
+    pub(super) join_semantics: String,
+    pub(super) rate_basis: String,
+    pub(super) observed_events: Option<usize>,
+    pub(super) aligned_events: usize,
+    pub(super) off_grid_events: usize,
+    pub(super) first_off_grid_ms: Option<u64>,
+    pub(super) first_empty_grid_ms: Option<u64>,
+    pub(super) expected_events: (),
+    pub(super) publication_time_verified: bool,
+    pub(super) last_bar_has_event: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FundingObservations {
+    pub(super) observed_events: usize,
+    pub(super) first_event_ms: Option<u64>,
+    pub(super) last_event_ms: Option<u64>,
+    pub(super) rate_basis: String,
+    pub(super) publication_time_verified: bool,
+    pub(super) expected_events: (),
+}
+
+impl FundingObservations {
+    pub(super) fn new(events: &[(u64, f64)]) -> Self {
+        Self {
+            observed_events: events.len(),
+            first_event_ms: events.first().map(|(time, _)| *time),
+            last_event_ms: events.last().map(|(time, _)| *time),
+            rate_basis: "realized_settlement_rate".into(),
+            publication_time_verified: false,
+            expected_events: (),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", deny_unknown_fields)]
+pub(super) enum SourceCapture {
+    #[serde(rename = "okx/closed_candles")]
+    Candles {
+        capture_hash: ArtifactId,
+        observed_points: usize,
+        availability: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        evidence_artifact: Option<ArtifactId>,
+    },
+    #[serde(rename = "okx/open_interest")]
+    OpenInterest {
+        capture_hash: ArtifactId,
+        requested_start_ms: u64,
+        requested_end_ms: u64,
+        timeframe_ms: u64,
+        observed_points: usize,
+        first_event_ms: Option<u64>,
+        last_event_ms: Option<u64>,
+        publication_time_verified: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        evidence_artifact: Option<ArtifactId>,
+    },
+    #[serde(rename = "okx/funding-rate-history")]
+    FundingRate {
+        capture_hash: ArtifactId,
+        requested_start_ms: u64,
+        requested_end_ms: u64,
+        timeframe_ms: u64,
+        observed_events: usize,
+        first_event_ms: Option<u64>,
+        last_event_ms: Option<u64>,
+        rate_basis: String,
+        publication_time_verified: bool,
+        expected_events: (),
+        #[serde(skip_serializing_if = "Option::is_none")]
+        evidence_artifact: Option<ArtifactId>,
+    },
+}
+
+impl SourceCapture {
+    pub(super) fn kind(&self) -> NormalizedSourceKind {
+        match self {
+            Self::Candles { .. } => NormalizedSourceKind::Candles,
+            Self::OpenInterest { .. } => NormalizedSourceKind::OpenInterest,
+            Self::FundingRate { .. } => NormalizedSourceKind::FundingRate,
+        }
+    }
+
+    pub(super) fn hash(&self) -> &ArtifactId {
+        match self {
+            Self::Candles { capture_hash, .. }
+            | Self::OpenInterest { capture_hash, .. }
+            | Self::FundingRate { capture_hash, .. } => capture_hash,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Self::Candles { observed_points, .. }
+            | Self::OpenInterest { observed_points, .. } => *observed_points,
+            Self::FundingRate { observed_events, .. } => *observed_events,
+        }
+    }
+
+    pub(super) fn artifact(&self) -> Option<&ArtifactId> {
+        match self {
+            Self::Candles { evidence_artifact, .. }
+            | Self::OpenInterest { evidence_artifact, .. }
+            | Self::FundingRate { evidence_artifact, .. } => evidence_artifact.as_ref(),
+        }
+    }
+
+    pub(super) fn set_artifact(&mut self, id: Option<ArtifactId>) {
+        match self {
+            Self::Candles { evidence_artifact, .. }
+            | Self::OpenInterest { evidence_artifact, .. }
+            | Self::FundingRate { evidence_artifact, .. } => *evidence_artifact = id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MetricTimeBasis {
+    FundingEventTimePublicationUnverified,
+    OiEventTimePublicationUnverified,
+    CurrentSnapshotUnaligned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SourceIntegrityQuality {
+    PartialSourceUnavailable,
+    PartialLegacySourceBindings,
+    VerifiedNormalizedSources,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StorageIo {
+    pub(super) scope: String,
+    pub(super) successful_artifact_file_reads: u64,
+    pub(super) artifact_bytes_read: u64,
+    pub(super) os_physical_disk_reads: (),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VerifiedSource {
+    pub(super) source: NormalizedSourceKind,
+    pub(super) quality: String,
+    pub(super) pages: usize,
+    pub(super) observed_points: usize,
+    pub(super) capture_hash: ArtifactId,
+    pub(super) source_port_bindings_verified: bool,
+    pub(super) publication_time_verified: bool,
+    pub(super) verified_storage_io: StorageIo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(super) enum ReexecutionReason {
+    LegacySourcePortBindingUnverified,
+    SourceUnavailable,
+    UnpersistedTickerSnapshot,
+    UnpersistedCorrelationPeer,
+    UnpersistedSourceInput,
+    ReexecutionObservationBudgetExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "quality", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum MetricReexecution {
+    NotVerified {
+        schema: String,
+        reason: ReexecutionReason,
+        max_observations: u64,
+    },
+    VerifiedReexecution {
+        schema: String,
+        semantic_row_hash: ArtifactId,
+        observations_rehydrated: u64,
+        max_observations: u64,
+        input: String,
+        excluded_unclosed_count: String,
+        historical_publication_time_verified: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceIntegrity {
+    pub(super) schema: String,
+    pub(super) quality: SourceIntegrityQuality,
+    pub(super) verified_sources: Vec<VerifiedSource>,
+    pub(super) unavailable_sources: Vec<NormalizedSourceKind>,
+    pub(super) source_port_bindings_verified: bool,
+    pub(super) replay_metric_reexecution_verified: bool,
+    pub(super) historical_publication_time_verified: bool,
+    pub(super) proof: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) metric_reexecution: Option<MetricReexecution>,
+}
+
+impl SourceIntegrity {
+    pub(super) fn with_reexecution(mut self, proof: MetricReexecution) -> Self {
+        self.replay_metric_reexecution_verified = matches!(&proof, MetricReexecution::VerifiedReexecution { .. });
+        self.metric_reexecution = Some(proof);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::analytics) struct MarketRow {
+    pub(super) instrument: String,
+    pub(super) metrics: BTreeMap<String, Option<MarketMetric>>,
+    pub(super) units: BTreeMap<String, String>,
+    pub(super) parameters: MarketParameters,
+    pub(super) source_start_ms: Option<u64>,
+    pub(super) source_end_ms: Option<u64>,
+    pub(super) unclosed_candles_excluded: Option<usize>,
+    pub(super) candle_coverage: Option<okx_analysis::time_series::BarCoverage>,
+    pub(super) quality: MarketQuality,
+    pub(super) gaps: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) composition_quality: Option<BTreeMap<String, CompositionQuality>>,
+    #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+    pub(super) oi_coverage: Option<Option<okx_analysis::time_series::BarCoverage>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_captures: Option<BTreeMap<NormalizedSourceKind, Option<SourceCapture>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_alignment: Option<SourceAlignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) funding_event_alignment: Option<FundingEventAlignment>,
+    #[serde(default, deserialize_with = "present_nullable", skip_serializing_if = "Option::is_none")]
+    pub(super) funding_observations: Option<Option<FundingObservations>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) metric_time_basis: BTreeMap<String, MetricTimeBasis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) source_integrity: Option<SourceIntegrity>,
+    #[serde(skip)]
+    pub(super) evidence_source_index: Option<usize>,
+}
+
+impl MarketRow {
+    pub(super) fn metric(&self, name: &str) -> Option<f64> {
+        match self.metrics.get(name).copied().flatten() {
+            Some(MarketMetric::Number(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn capture(&self, kind: NormalizedSourceKind) -> Option<&SourceCapture> {
+        self.source_captures.as_ref()?.get(&kind)?.as_ref()
+    }
+
+    pub(super) fn semantic_row(mut self) -> Self {
+        self.source_integrity = None;
+        self.evidence_source_index = None;
+        if let Some(captures) = &mut self.source_captures {
+            for capture in captures.values_mut().flatten() {
+                capture.set_artifact(None);
+            }
+        }
+        self
+    }
+}

@@ -3,7 +3,7 @@ use okx_analysis::operators::{Operator, registry, scalar};
 use replay::Bar;
 use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use sha2::Digest;
-use std::{cell::Cell, io::Write, marker::PhantomData};
+use std::{cell::Cell, collections::BTreeMap, io::Write, marker::PhantomData};
 use tracing::Instrument;
 #[derive(Clone)]
 struct Loaded {
@@ -15,6 +15,10 @@ struct Loaded {
     oi: Option<Result<Vec<(u64, f64)>, String>>,
     excluded: Option<usize>,
 }
+
+#[path = "market_contracts.rs"]
+mod contracts;
+use contracts::*;
 
 #[path = "market_replay_proof.rs"]
 mod replay_proof;
@@ -561,7 +565,7 @@ impl AnalyticsService {
         cancel: Arc<super::cpu_executor::Cancel>,
         global_rank: bool,
         plan: okx_analysis::query_plan::QueryPlan,
-    ) -> Result<(Vec<Value>, Option<Value>), String> {
+    ) -> Result<(Vec<MarketRow>, Option<Value>), String> {
         let need_candles = plan
             .sources
             .contains(&okx_analysis::query_plan::Source::Candles);
@@ -726,17 +730,17 @@ impl AnalyticsService {
                     if plan.composition.is_some() {
                         let source_index = source_inputs.len();
                         source_inputs.push(row.clone());
-                        let mut result = compute_row_planned(
+                        let mut result = compute_market_row(
                             row,
                             &request,
                             peer.as_deref(),
                             &plan,
                             need_candles,
                         )?;
-                        result["__evidence_source_index"] = json!(source_index);
+                        result.evidence_source_index = Some(source_index);
                         rows.push(result);
                     } else {
-                        rows.push(compute_row_planned(
+                        rows.push(compute_market_row(
                             row,
                             &request,
                             peer.as_deref(),
@@ -752,7 +756,7 @@ impl AnalyticsService {
                 }
                 for filter in &request.filters {
                     rows.retain(|row| {
-                        row["metrics"][&filter.field].as_f64().is_some_and(|v| {
+                        row.metric(&filter.field).is_some_and(|v| {
                             filter.min.is_none_or(|min| v >= min)
                                 && filter.max.is_none_or(|max| v <= max)
                         })
@@ -766,35 +770,20 @@ impl AnalyticsService {
                         if cancel.load(Ordering::Acquire) {
                             return Err("CANCELLED".into());
                         }
-                        let index = result
-                            .as_object_mut()
-                            .and_then(|r| r.remove("__evidence_source_index"))
-                            .and_then(|v| v.as_u64())
-                            .ok_or("COMPOSITION_SOURCE_INDEX_MISSING")?
-                            as usize;
+                        let index = result.evidence_source_index.take()
+                            .ok_or("COMPOSITION_SOURCE_INDEX_MISSING")?;
                         let inputs = source_inputs
                             .get(index)
                             .ok_or("COMPOSITION_SOURCE_INDEX_INVALID")?;
                         let evidence = publish_composition_source_evidence(
                             &store, inputs, &request, &plan, &cancel,
                         )?;
-                        let mut linked =
-                            attach_composition_source_evidence(std::mem::take(result), evidence)?;
-                        linked["source_integrity"] = verify_composition_source_pages(
-                            &store, &linked, &request, &plan, &cancel,
+                        attach_source_evidence(result, evidence)?;
+                        let integrity = verify_source_pages(&store, result, &request, &plan, &cancel)?;
+                        let proof = replay_proof::verify_metrics(
+                            &store, result, &integrity, &request, &plan, need_candles, &cancel,
                         )?;
-                        let proof = replay_proof::verify_persisted_market_metrics(
-                            &store,
-                            &linked,
-                            &request,
-                            &plan,
-                            need_candles,
-                            &cancel,
-                        )?;
-                        linked["source_integrity"]["replay_metric_reexecution_verified"] =
-                            json!(proof["quality"] == "verified_reexecution");
-                        linked["source_integrity"]["metric_reexecution"] = proof;
-                        *result = linked;
+                        result.source_integrity = Some(integrity.with_reexecution(proof));
                     }
                 }
                 Ok((rows, matrix))
@@ -820,9 +809,9 @@ enum NormalizedSourceSchema {
     V2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum NormalizedSourceKind {
+pub(super) enum NormalizedSourceKind {
     Candles,
     OpenInterest,
     FundingRate,
@@ -869,13 +858,6 @@ impl NormalizedSourceKind {
         }
     }
 
-    fn time_basis_name(self) -> &'static str {
-        match self {
-            Self::Candles => "closed_candle_time",
-            Self::OpenInterest => "observation_event_time_publication_unverified",
-            Self::FundingRate => "realized_settlement_event_time_publication_unverified",
-        }
-    }
 
     fn availability(self) -> NormalizedSourceAvailability {
         match self {
@@ -884,13 +866,6 @@ impl NormalizedSourceKind {
         }
     }
 
-    fn capture_source(self) -> &'static str {
-        match self {
-            Self::Candles => "okx/closed_candles",
-            Self::OpenInterest => "okx/open_interest",
-            Self::FundingRate => "okx/funding-rate-history",
-        }
-    }
 }
 
 fn present_ports<'de, D, P>(deserializer: D) -> Result<Option<P>, D::Error>
@@ -1068,16 +1043,15 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
     store: &ResearchArtifactStore,
     request: &MarketRequest,
     instrument: &str,
-    capture: &Value,
-    source_spec: (&str, &str, &str),
+    capture: &SourceCapture,
+    kind: NormalizedSourceKind,
     expected_ports: &[okx_analysis::query_plan::BoundSeriesSourcePort],
     cancel: &super::cpu_executor::Cancel,
-) -> Result<Value, String> {
-    let (source, hash_domain, time_basis) = source_spec;
+) -> Result<VerifiedSource, String> {
+    let hash_domain = kind.hash_domain();
     let invalid = || "COMPOSITION_SOURCE_EVIDENCE_MISMATCH".to_owned();
-    let manifest_id = capture["evidence_artifact"].as_str().ok_or_else(invalid)?;
-    let (manifest, manifest_bytes) = read_normalized_source(store, manifest_id)?;
-    let kind = NormalizedSourceKind::from_name(source)?;
+    let manifest_id = capture.artifact().ok_or_else(invalid)?;
+    let (manifest, manifest_bytes) = read_normalized_source(store, manifest_id.as_str())?;
     let typed_ports_verified = manifest.schema == NormalizedSourceSchema::V2;
     let ports_match = match &manifest.source_ports {
         Some(ports) => serde_json::to_value(expected_ports)
@@ -1093,9 +1067,8 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
         || manifest.requested_end_ms != request.end_ms
         || manifest.timeframe_ms != request.timeframe_ms
         || manifest.hash_domain != hash_domain
-        || time_basis != kind.time_basis_name()
-        || capture["capture_hash"].as_str() != Some(manifest.capture_hash.as_str())
-        || capture["source"] != kind.capture_source()
+        || capture.hash() != &manifest.capture_hash
+        || capture.kind() != kind
     {
         return Err(invalid());
     }
@@ -1134,27 +1107,100 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
         }
     })?;
     let reconstructed_hash = format!("sha256:{:x}", writer.0.finalize());
-    if capture["capture_hash"] != reconstructed_hash
-        || (source == "candles" && capture["observed_points"] != expected)
-        || (source == "open_interest" && capture["observed_points"] != expected)
-        || (source == "funding_rate" && capture["observed_events"] != expected)
-    {
+    if capture.hash().as_str() != reconstructed_hash || capture.count() != expected {
         return Err(invalid());
     }
-    Ok(
-        json!({"source":source,"quality":"verified_normalized_capture",
-        "pages":ids.len(),"observed_points":expected,"capture_hash":reconstructed_hash,
-        "source_port_bindings_verified":typed_ports_verified,
-        "publication_time_verified":false,
-        "verified_storage_io":{
-            "scope":"source_hash_reconstruction_only",
-            "successful_artifact_file_reads":file_reads.get(),
-            "artifact_bytes_read":bytes_read.get(),
-            "os_physical_disk_reads":null
-        }}),
-    )
+    Ok(VerifiedSource {
+        source: kind,
+        quality: "verified_normalized_capture".into(),
+        pages: ids.len(),
+        observed_points: expected,
+        capture_hash: manifest.capture_hash,
+        source_port_bindings_verified: typed_ports_verified,
+        publication_time_verified: false,
+        verified_storage_io: StorageIo {
+            scope: "source_hash_reconstruction_only".into(),
+            successful_artifact_file_reads: file_reads.get(),
+            artifact_bytes_read: bytes_read.get(),
+            os_physical_disk_reads: (),
+        },
+    })
 }
 
+fn verify_source_pages(
+    store: &ResearchArtifactStore,
+    row: &MarketRow,
+    request: &MarketRequest,
+    plan: &okx_analysis::query_plan::QueryPlan,
+    cancel: &super::cpu_executor::Cancel,
+) -> Result<SourceIntegrity, String> {
+    use okx_analysis::query_plan::Source;
+    plan.composition.as_ref().ok_or("COMPOSITION_EVIDENCE_WITHOUT_PLAN")?;
+    let mut verified = Vec::new();
+    let mut unavailable = Vec::new();
+    for (name, kind) in [
+        (NormalizedSourceKind::Candles, Source::Candles),
+        (NormalizedSourceKind::OpenInterest, Source::OpenInterest),
+        (NormalizedSourceKind::FundingRate, Source::Funding),
+    ] {
+        if !plan.sources.contains(&kind) {
+            continue;
+        }
+        let Some(capture) = row.capture(name) else {
+            unavailable.push(name);
+            continue;
+        };
+        let expected_ports = capture_source_ports(plan, &row.instrument, kind)?;
+        verified.push(match kind {
+            Source::Candles => verify_one_source_pages::<Bar>(
+                store, request, &row.instrument, capture, name, &expected_ports, cancel,
+            )?,
+            _ => verify_one_source_pages::<(u64, f64)>(
+                store, request, &row.instrument, capture, name, &expected_ports, cancel,
+            )?,
+        });
+    }
+    let typed_ports_verified = verified.iter().all(|source| source.source_port_bindings_verified);
+    Ok(SourceIntegrity {
+        schema: "okx.market.composition-source-integrity/v1".into(),
+        quality: if !unavailable.is_empty() {
+            SourceIntegrityQuality::PartialSourceUnavailable
+        } else if !typed_ports_verified {
+            SourceIntegrityQuality::PartialLegacySourceBindings
+        } else {
+            SourceIntegrityQuality::VerifiedNormalizedSources
+        },
+        verified_sources: verified,
+        unavailable_sources: unavailable,
+        source_port_bindings_verified: typed_ports_verified,
+        replay_metric_reexecution_verified: false,
+        historical_publication_time_verified: false,
+        proof: "bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash".into(),
+        metric_reexecution: None,
+    })
+}
+
+fn attach_source_evidence(
+    row: &mut MarketRow,
+    evidence: Vec<PublishedMarketSource>,
+) -> Result<(), String> {
+    for (source, capture_hash, artifact) in evidence {
+        let kind = NormalizedSourceKind::from_name(source)?;
+        let capture = row.source_captures.as_mut()
+            .and_then(|captures| captures.get_mut(&kind))
+            .and_then(Option::as_mut)
+            .ok_or("COMPOSITION_SOURCE_CAPTURE_MISSING")?;
+        if capture.hash().as_str() != capture_hash || capture.kind() != kind {
+            return Err("COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH".into());
+        }
+        capture.set_artifact(Some(ArtifactId::try_from(artifact.as_str()).map_err(|e| e.to_string())?));
+    }
+    Ok(())
+}
+
+// Wire-level adversarial tests deliberately construct malformed JSON; decode it
+// before invoking the same native verifier. No production JSON adapter.
+#[cfg(test)]
 fn verify_composition_source_pages(
     store: &ResearchArtifactStore,
     row: &Value,
@@ -1162,99 +1208,34 @@ fn verify_composition_source_pages(
     plan: &okx_analysis::query_plan::QueryPlan,
     cancel: &super::cpu_executor::Cancel,
 ) -> Result<Value, String> {
-    use okx_analysis::query_plan::Source;
-    plan.composition
-        .as_ref()
-        .ok_or("COMPOSITION_EVIDENCE_WITHOUT_PLAN")?;
-    // A composed market response can include legacy flat projections alongside
-    // graph outputs. Their normalized sources are also part of its evidence.
-    let required = &plan.sources;
-    let mut verified = Vec::new();
-    let mut unavailable = Vec::new();
-    let instrument = row["instrument"]
-        .as_str()
-        .ok_or("COMPOSITION_INSTRUMENT_MISSING")?;
-    let sources = [
-        (
-            "candles",
-            Source::Candles,
-            "okx.market.candle-source-capture/v1",
-            "closed_candle_time",
-        ),
-        (
-            "open_interest",
-            Source::OpenInterest,
-            "okx.market.oi-source-capture/v1",
-            "observation_event_time_publication_unverified",
-        ),
-        (
-            "funding_rate",
-            Source::Funding,
-            "okx.market.funding-realized-event-source-capture/v1",
-            "realized_settlement_event_time_publication_unverified",
-        ),
-    ];
-    for (name, kind, domain, time_basis) in sources {
-        if !required.contains(&kind) {
-            continue;
-        }
-        let capture = &row["source_captures"][name];
-        if capture.is_null() {
-            unavailable.push(name);
-            continue;
-        }
-        let expected_ports = capture_source_ports(plan, instrument, kind)?;
-        verified.push(match kind {
-            Source::Candles => verify_one_source_pages::<Bar>(
-                store,
-                request,
-                instrument,
-                capture,
-                (name, domain, time_basis),
-                &expected_ports,
-                cancel,
-            )?,
-            _ => verify_one_source_pages::<(u64, f64)>(
-                store,
-                request,
-                instrument,
-                capture,
-                (name, domain, time_basis),
-                &expected_ports,
-                cancel,
-            )?,
-        });
-    }
-    let typed_ports_verified = verified
-        .iter()
-        .all(|source: &Value| source["source_port_bindings_verified"] == true);
-    Ok(
-        json!({"schema":"okx.market.composition-source-integrity/v1",
-        "quality":if !unavailable.is_empty(){"partial_source_unavailable"}
-            else if !typed_ports_verified{"partial_legacy_source_bindings"}
-            else{"verified_normalized_sources"},
-        "verified_sources":verified,"unavailable_sources":unavailable,
-        "source_port_bindings_verified":typed_ports_verified,
-        "replay_metric_reexecution_verified":false,
-        "historical_publication_time_verified":false,
-        "proof":"bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash"}),
-    )
+    let row: MarketRow = serde_json::from_value(row.clone())
+        .map_err(|_| "COMPOSITION_SOURCE_EVIDENCE_MISMATCH")?;
+    serde_json::to_value(verify_source_pages(store, &row, request, plan, cancel)?)
+        .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
 fn attach_composition_source_evidence(
-    mut result: Value,
+    result: Value,
     evidence: Vec<PublishedMarketSource>,
 ) -> Result<Value, String> {
-    for (source, capture_hash, artifact) in evidence {
-        let capture = result["source_captures"][source]
-            .as_object_mut()
-            .ok_or("COMPOSITION_SOURCE_CAPTURE_MISSING")?;
-        if capture.get("capture_hash") != Some(&json!(capture_hash)) {
-            return Err("COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH".into());
-        }
-        capture.insert("evidence_artifact".into(), json!(artifact));
-    }
-    Ok(result)
+    let mut row: MarketRow = serde_json::from_value(result)
+        .map_err(|_| "COMPOSITION_SOURCE_CAPTURE_HASH_MISMATCH")?;
+    attach_source_evidence(&mut row, evidence)?;
+    serde_json::to_value(row).map_err(|e| e.to_string())
+}
+
+fn capture_hash<T: Serialize + ?Sized>(
+    kind: NormalizedSourceKind,
+    instrument: &str,
+    request: &MarketRequest,
+    observations: &T,
+) -> Result<ArtifactId, String> {
+    let hash = okx_research::canonical_sha256(&(
+        kind.hash_domain(), instrument, request.start_ms, request.end_ms,
+        request.timeframe_ms, observations,
+    )).map_err(|e| e.to_string())?;
+    ArtifactId::try_from(hash.as_str()).map_err(|e| e.to_string())
 }
 
 fn publish_normalized_source<T: Serialize>(
@@ -1376,35 +1357,26 @@ fn complete_rank_history(bars: &[Bar], start: u64, end: u64, step: u64) -> bool 
 }
 /// Rank is globally valid only when every candidate has complete evidence.
 fn sort_market_rows(
-    rows: &mut [Value],
+    rows: &mut [MarketRow],
     sort: Option<&MarketSort>,
     global_rank: bool,
 ) -> Result<(), String> {
     if global_rank
         && (sort.is_none()
             || rows.iter().any(|row| {
-                row["quality"] != "complete"
-                    || sort.is_some_and(|s| {
-                        row["metrics"][&s.field]
-                            .as_f64()
-                            .is_none_or(|n| !n.is_finite())
-                    })
+                row.quality != MarketQuality::Complete
+                    || sort.is_some_and(|s| row.metric(&s.field).is_none_or(|n| !n.is_finite()))
             }))
     {
         return Err("GLOBAL_RANK_SOURCE_INCOMPLETE".into());
     }
     if let Some(sort) = sort {
         rows.sort_by(|a, b| {
-            let order = a["metrics"][&sort.field]
-                .as_f64()
-                .partial_cmp(&b["metrics"][&sort.field].as_f64())
+            let order = a.metric(&sort.field)
+                .partial_cmp(&b.metric(&sort.field))
                 .unwrap_or(std::cmp::Ordering::Equal);
-            let primary = if sort.descending {
-                order.reverse()
-            } else {
-                order
-            };
-            primary.then_with(|| a["instrument"].as_str().cmp(&b["instrument"].as_str()))
+            let primary = if sort.descending { order.reverse() } else { order };
+            primary.then_with(|| a.instrument.cmp(&b.instrument))
         });
     }
     Ok(())
@@ -1444,6 +1416,7 @@ fn compute_row_checked(
     checked.composition = composition.cloned();
     compute_row_planned(row, request, peer, &checked, needs_candles)
 }
+#[cfg(test)]
 fn compute_row_planned(
     row: Loaded,
     request: &MarketRequest,
@@ -1451,6 +1424,17 @@ fn compute_row_planned(
     plan: &okx_analysis::query_plan::QueryPlan,
     needs_candles: bool,
 ) -> Result<Value, String> {
+    serde_json::to_value(compute_market_row(row, request, peer, plan, needs_candles)?)
+        .map_err(|error| error.to_string())
+}
+
+fn compute_market_row(
+    row: Loaded,
+    request: &MarketRequest,
+    peer: Option<&Vec<Bar>>,
+    plan: &okx_analysis::query_plan::QueryPlan,
+    needs_candles: bool,
+) -> Result<MarketRow, String> {
     if plan.operators.len() != request.fields.len()
         || plan.result_projection.len() != request.fields.len()
         || plan
@@ -1576,8 +1560,8 @@ fn compute_row_planned(
         // A current quote must never masquerade as historical interval data.
         gaps.push("SPREAD_CURRENT_SNAPSHOT_NOT_HISTORICAL".into());
     }
-    let mut metrics = serde_json::Map::new();
-    let mut units = serde_json::Map::new();
+    let mut metrics = BTreeMap::new();
+    let mut units = BTreeMap::new();
     for (field, descriptor) in request.fields.iter().zip(&plan.operators) {
         let op = descriptor.id;
         let param =
@@ -1679,10 +1663,10 @@ fn compute_row_planned(
         if value.is_none() {
             gaps.push(format!("MISSING_INPUT_OR_MINIMUM_SAMPLES:{field}"));
         }
-        metrics.insert(field.clone(), value.map_or(Value::Null, |v| json!(v)));
-        units.insert(field.clone(), json!(registry(op).unit));
+        metrics.insert(field.clone(), value.filter(|v| v.is_finite()).map(MarketMetric::Number));
+        units.insert(field.clone(), registry(op).unit.to_owned());
     }
-    let mut composition_quality = serde_json::Map::new();
+    let mut composition_quality = BTreeMap::new();
     let mut source_alignment = None;
     let mut funding_event_alignment = None;
     if let Some(composition) = composition {
@@ -1773,18 +1757,18 @@ fn compute_row_planned(
                 .unwrap_or(&[]);
             if composition_funding {
                 let grid = funding_grid.as_ref().expect("required funding grid");
-                funding_event_alignment = Some(json!({
-                    "join_semantics":"exact_event_timestamp_no_forward_fill",
-                    "rate_basis":"realized_settlement_rate",
-                    "observed_events":row.funding.as_ref().and_then(|v|v.as_ref().ok()).map(|v|v.len()),
-                    "aligned_events":grid.aligned_events,
-                    "off_grid_events":grid.off_grid_events,
-                    "first_off_grid_ms":grid.first_off_grid_ms,
-                    "first_empty_grid_ms":grid.first_empty_grid_ms,
-                    "expected_events":null,
-                    "publication_time_verified":false,
-                    "last_bar_has_event":funding_rate.last().is_some_and(Option::is_some)
-                }));
+                funding_event_alignment = Some(FundingEventAlignment {
+                    join_semantics: "exact_event_timestamp_no_forward_fill".into(),
+                    rate_basis: "realized_settlement_rate".into(),
+                    observed_events: row.funding.as_ref().and_then(|v| v.as_ref().ok()).map(Vec::len),
+                    aligned_events: grid.aligned_events,
+                    off_grid_events: grid.off_grid_events,
+                    first_off_grid_ms: grid.first_off_grid_ms,
+                    first_empty_grid_ms: grid.first_empty_grid_ms,
+                    expected_events: (),
+                    publication_time_verified: false,
+                    last_bar_has_event: funding_rate.last().is_some_and(Option::is_some),
+                });
             }
             if composition_oi {
                 let (mut candle_points, mut oi_points, mut aligned, mut paired_returns) =
@@ -1807,18 +1791,18 @@ fn compute_row_planned(
                     }
                     prior_return_pair = return_pair;
                 }
-                source_alignment = Some(json!({
-                    "join_semantics":"exact_closed_bar_timestamp_no_forward_fill",
-                    "expected_observations":count,
-                    "observed_candle_observations":candle_points,
-                    "observed_oi_observations":oi_points,
-                    "aligned_observations":aligned,
-                    "paired_return_observations":paired_returns,
-                    "first_unaligned_ms":first_unaligned_ms,
-                    "oi_off_grid_events":oi_grid.as_ref().map(|grid| grid.off_grid_events),
-                    "oi_first_off_grid_ms":oi_grid.as_ref().and_then(|grid| grid.first_off_grid_ms),
-                    "oi_publication_time_verified":false
-                }));
+                source_alignment = Some(SourceAlignment {
+                    join_semantics: "exact_closed_bar_timestamp_no_forward_fill".into(),
+                    expected_observations: count,
+                    observed_candle_observations: candle_points,
+                    observed_oi_observations: oi_points,
+                    aligned_observations: aligned,
+                    paired_return_observations: paired_returns,
+                    first_unaligned_ms,
+                    oi_off_grid_events: oi_grid.as_ref().map(|grid| grid.off_grid_events),
+                    oi_first_off_grid_ms: oi_grid.as_ref().and_then(|grid| grid.first_off_grid_ms),
+                    oi_publication_time_verified: false,
+                });
             }
             composition.evaluate_with_candle_sources_diagnostics(
                 &prices,
@@ -1881,42 +1865,48 @@ fn compute_row_planned(
             };
             let mut issues = Vec::new();
             if missing_candles {
-                issues.push(json!({
-                    "source":"candles","reason":"CANDLE_RANGE_INCOMPLETE_OR_GAPPED",
-                    "first_missing_ms":candle_coverage.as_ref().and_then(|c|c.first_missing_ms),
-                    "origin_step":null_causes.get(&id).map(|c|c.origin_step.as_str()),
-                    "origin_event_ms":origin_event_ms,
-                    "causal_null_reason":null_causes.get(&id).map(|c|c.reason)
-                }));
+                issues.push(MarketIssue::SourceGap {
+                    source: "candles".into(),
+                    reason: "CANDLE_RANGE_INCOMPLETE_OR_GAPPED".into(),
+                    first_missing_ms: Some(candle_coverage.as_ref().and_then(|c| c.first_missing_ms)),
+                    origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
+                    origin_event_ms,
+                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                });
             }
             if missing_oi {
-                issues.push(json!({
-                    "source":"open_interest","reason":"OI_RANGE_INCOMPLETE_OR_GAPPED",
-                    "first_missing_ms":oi_coverage.as_ref().and_then(|c|c.first_missing_ms),
-                    "origin_step":null_causes.get(&id).map(|c|c.origin_step.as_str()),
-                    "origin_event_ms":origin_event_ms,
-                    "causal_null_reason":null_causes.get(&id).map(|c|c.reason)
-                }));
+                issues.push(MarketIssue::SourceGap {
+                    source: "open_interest".into(),
+                    reason: "OI_RANGE_INCOMPLETE_OR_GAPPED".into(),
+                    first_missing_ms: Some(oi_coverage.as_ref().and_then(|c| c.first_missing_ms)),
+                    origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
+                    origin_event_ms,
+                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                });
             }
             if missing_funding {
-                issues.push(json!({
-                    "source":"funding_rate","reason":"FUNDING_SOURCE_UNAVAILABLE",
-                    "origin_step":null_causes.get(&id).map(|c|c.origin_step.as_str()),
-                    "origin_event_ms":origin_event_ms,
-                    "causal_null_reason":null_causes.get(&id).map(|c|c.reason)
-                }));
+                issues.push(MarketIssue::SourceGap {
+                    source: "funding_rate".into(),
+                    reason: "FUNDING_SOURCE_UNAVAILABLE".into(),
+                    first_missing_ms: None,
+                    origin_step: null_causes.get(&id).map(|c| c.origin_step.clone()),
+                    origin_event_ms,
+                    causal_null_reason: null_causes.get(&id).map(|c| c.reason.to_owned()),
+                });
             }
             if unavailable_causal_oi {
                 gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
-                issues.push(json!({
-                    "source":"open_interest","reason":"CAUSAL_PUBLICATION_TIME_UNVERIFIED"
-                }));
+                issues.push(MarketIssue::SourceUnavailable {
+                    source: "open_interest".into(),
+                    reason: "CAUSAL_PUBLICATION_TIME_UNVERIFIED".into(),
+                });
             }
             if unavailable_causal_funding {
                 gaps.push(format!("CAUSAL_AVAILABILITY_UNVERIFIED:{id}"));
-                issues.push(json!({
-                    "source":"funding_rate","reason":"CAUSAL_PUBLICATION_TIME_UNVERIFIED"
-                }));
+                issues.push(MarketIssue::SourceUnavailable {
+                    source: "funding_rate".into(),
+                    reason: "CAUSAL_PUBLICATION_TIME_UNVERIFIED".into(),
+                });
             }
             if value.is_none() {
                 gaps.push(if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
@@ -1926,38 +1916,36 @@ fn compute_row_planned(
                 });
                 if issues.is_empty() {
                     if let Some(cause) = null_causes.get(&id) {
-                        issues.push(json!({
-                            "reason":cause.reason,
-                            "origin_step":cause.origin_step,
-                            "origin_event_ms":origin_event_ms
-                        }));
+                        issues.push(MarketIssue::NullOrigin {
+                            reason: cause.reason.into(),
+                            origin_step: cause.origin_step.clone(),
+                            origin_event_ms,
+                        });
                     } else {
-                        issues.push(json!({
-                            "reason":if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
+                        issues.push(MarketIssue::Reason {
+                            reason: if unit == okx_analysis::query_plan::Unit::OutcomeRatio {
                                 "OUTCOME_UNCONFIRMED"
-                            } else {"MISSING_INPUT_OR_WARMUP"}
-                        }));
+                            } else {"MISSING_INPUT_OR_WARMUP"}.into(),
+                        });
                     }
                 }
             }
             let status = if value.is_none() {
-                "unavailable"
+                CompositionStatus::Unavailable
             } else if depends_on_oi || depends_on_funding {
-                "retrospective_publication_unverified"
+                CompositionStatus::RetrospectivePublicationUnverified
             } else {
-                "available_at_closed_bar"
+                CompositionStatus::AvailableAtClosedBar
             };
             composition_quality.insert(
                 id.clone(),
-                json!({
-                    "status":status,"dependencies":dependencies,"issues":issues
-                }),
+                CompositionQuality { status, dependencies: dependencies.clone(), issues },
             );
             let metric = match unit {
                 okx_analysis::query_plan::Unit::Boolean | okx_analysis::query_plan::Unit::Event => {
-                    value.map_or(Value::Null, |v| json!(v == 1.0))
+                    value.map(|v| MarketMetric::Boolean(v == 1.0))
                 }
-                _ => value.map_or(Value::Null, |v| json!(v)),
+                _ => value.map(MarketMetric::Number),
             };
             metrics.insert(id.clone(), metric);
             let unit_name = match unit {
@@ -1971,154 +1959,108 @@ fn compute_row_planned(
                 okx_analysis::query_plan::Unit::OutcomeRatio => "outcome_ratio",
                 _ => return Err("composition:UNEXPECTED_UNIT".into()),
             };
-            units.insert(id, json!(unit_name));
+            units.insert(id, unit_name.to_owned());
         }
     }
     let source_captures = if composition.is_some() {
-        let mut captures = serde_json::Map::new();
+        let mut captures = BTreeMap::new();
         if capture_oi {
-            let oi_capture = row
-                .oi
-                .as_ref()
-                .and_then(|source| source.as_ref().ok())
-                .map(|points| -> Result<Value, String> {
-                    let hash = okx_research::canonical_sha256(&(
-                        "okx.market.oi-source-capture/v1",
-                        &row.instrument,
-                        request.start_ms,
-                        request.end_ms,
-                        request.timeframe_ms,
-                        points,
-                    ))
-                    .map_err(|error| error.to_string())?;
-                    Ok(json!({
-                        "source":"okx/open_interest",
-                        "capture_hash":hash,
-                        "requested_start_ms":request.start_ms,
-                        "requested_end_ms":request.end_ms,
-                        "timeframe_ms":request.timeframe_ms,
-                        "observed_points":points.len(),
-                        "first_event_ms":points.first().map(|(time, _)| time),
-                        "last_event_ms":points.last().map(|(time, _)| time),
-                        "publication_time_verified":false,
-                    }))
-                })
-                .transpose()?;
-            captures.insert("open_interest".into(), oi_capture.unwrap_or(Value::Null));
+            let capture = row.oi.as_ref().and_then(|source| source.as_ref().ok())
+                .map(|points| -> Result<SourceCapture, String> {
+                    let hash = capture_hash(NormalizedSourceKind::OpenInterest, &row.instrument, request, points)?;
+                    Ok(SourceCapture::OpenInterest {
+                        capture_hash: hash,
+                        requested_start_ms: request.start_ms,
+                        requested_end_ms: request.end_ms,
+                        timeframe_ms: request.timeframe_ms,
+                        observed_points: points.len(),
+                        first_event_ms: points.first().map(|(time, _)| *time),
+                        last_event_ms: points.last().map(|(time, _)| *time),
+                        publication_time_verified: false,
+                        evidence_artifact: None,
+                    })
+                }).transpose()?;
+            captures.insert(NormalizedSourceKind::OpenInterest, capture);
         }
         if capture_funding {
-            let funding_capture = row
-                .funding
-                .as_ref()
-                .and_then(|source| source.as_ref().ok())
-                .map(|events| -> Result<Value, String> {
-                    let hash = okx_research::canonical_sha256(&(
-                        "okx.market.funding-realized-event-source-capture/v1",
-                        &row.instrument,
-                        request.start_ms,
-                        request.end_ms,
-                        request.timeframe_ms,
-                        events,
-                    ))
-                    .map_err(|error| error.to_string())?;
-                    Ok(json!({
-                        "source":"okx/funding-rate-history",
-                        "capture_hash":hash,
-                        "requested_start_ms":request.start_ms,
-                        "requested_end_ms":request.end_ms,
-                        "timeframe_ms":request.timeframe_ms,
-                        "observed_events":events.len(),
-                        "first_event_ms":events.first().map(|(time, _)| time),
-                        "last_event_ms":events.last().map(|(time, _)| time),
-                        "rate_basis":"realized_settlement_rate",
-                        "publication_time_verified":false,
-                        "expected_events":null
-                    }))
-                })
-                .transpose()?;
-            captures.insert(
-                "funding_rate".into(),
-                funding_capture.unwrap_or(Value::Null),
-            );
+            let capture = row.funding.as_ref().and_then(|source| source.as_ref().ok())
+                .map(|events| -> Result<SourceCapture, String> {
+                    let hash = capture_hash(NormalizedSourceKind::FundingRate, &row.instrument, request, events)?;
+                    Ok(SourceCapture::FundingRate {
+                        capture_hash: hash,
+                        requested_start_ms: request.start_ms,
+                        requested_end_ms: request.end_ms,
+                        timeframe_ms: request.timeframe_ms,
+                        observed_events: events.len(),
+                        first_event_ms: events.first().map(|(time, _)| *time),
+                        last_event_ms: events.last().map(|(time, _)| *time),
+                        rate_basis: "realized_settlement_rate".into(),
+                        publication_time_verified: false,
+                        expected_events: (),
+                        evidence_artifact: None,
+                    })
+                }).transpose()?;
+            captures.insert(NormalizedSourceKind::FundingRate, capture);
         }
         let candle_capture = (needs_candles && candles_available)
-            .then(|| -> Result<Value, String> {
-                let hash = okx_research::canonical_sha256(&(
-                    "okx.market.candle-source-capture/v1",
-                    &row.instrument,
-                    request.start_ms,
-                    request.end_ms,
-                    request.timeframe_ms,
-                    bars.as_ref(),
-                ))
-                .map_err(|error| error.to_string())?;
-                Ok(json!({
-                    "source":"okx/closed_candles",
-                    "capture_hash":hash,
-                    "observed_points":bars.len(),
-                    "availability":"after_close",
-                }))
-            })
-            .transpose()?;
-        captures.insert("candles".into(), candle_capture.unwrap_or(Value::Null));
-        Some(Value::Object(captures))
+            .then(|| -> Result<SourceCapture, String> {
+                let hash = capture_hash(NormalizedSourceKind::Candles, &row.instrument, request, bars.as_ref())?;
+                Ok(SourceCapture::Candles {
+                    capture_hash: hash,
+                    observed_points: bars.len(),
+                    availability: "after_close".into(),
+                    evidence_artifact: None,
+                })
+            }).transpose()?;
+        captures.insert(NormalizedSourceKind::Candles, candle_capture);
+        Some(captures)
     } else {
         None
     };
-    let mut result = json!({"instrument":row.instrument,"metrics":metrics,"units":units,"parameters":{"ema_period":plan.parameters.get("ema_period"),"atr_period":plan.parameters.get("atr_period"),"rsi_period":plan.parameters.get("rsi_period")},"source_start_ms":bars.first().map(|b|b.time),"source_end_ms":bars.last().map(|b|b.time),"unclosed_candles_excluded":row.excluded,"candle_coverage":candle_coverage,"quality":if gaps.is_empty(){"complete"}else{"partial"},"gaps":gaps});
-    if composition.is_some() {
-        result["composition_quality"] = Value::Object(composition_quality);
-    }
-    if request.fields.iter().any(|field| field == "oi_change") || composition_oi {
-        result["oi_coverage"] = json!(oi_coverage);
-    }
-    if let Some(source_captures) = source_captures {
-        result["source_captures"] = source_captures;
-    }
-    if let Some(source_alignment) = source_alignment {
-        result["source_alignment"] = source_alignment;
-    }
-    if let Some(funding_event_alignment) = funding_event_alignment {
-        result["funding_event_alignment"] = funding_event_alignment;
-    }
-    let mut metric_time_basis = serde_json::Map::new();
+    let mut metric_time_basis = BTreeMap::new();
     if let Some(composition) = composition {
         for (id, sources) in composition.result_sources() {
             if sources.contains(&okx_analysis::query_plan::Source::Funding) {
-                metric_time_basis.insert(id, json!("funding_event_time_publication_unverified"));
+                metric_time_basis.insert(id, MetricTimeBasis::FundingEventTimePublicationUnverified);
             } else if sources.contains(&okx_analysis::query_plan::Source::OpenInterest) {
-                metric_time_basis.insert(id, json!("oi_event_time_publication_unverified"));
+                metric_time_basis.insert(id, MetricTimeBasis::OiEventTimePublicationUnverified);
             }
         }
     }
     if spread_requested {
-        metric_time_basis.insert("spread_bps".into(), json!("current_snapshot_unaligned"));
+        metric_time_basis.insert("spread_bps".into(), MetricTimeBasis::CurrentSnapshotUnaligned);
     }
-    if funding_requested {
-        metric_time_basis.insert(
-            "funding_sum".into(),
-            json!("funding_event_time_publication_unverified"),
-        );
-        result["funding_observations"] = row
-            .funding
-            .as_ref()
-            .and_then(|source| source.as_ref().ok())
-            .map(|events| {
-                json!({
-                    "observed_events": events.len(),
-                    "first_event_ms": events.first().map(|(time, _)| time),
-                    "last_event_ms": events.last().map(|(time, _)| time),
-                    "rate_basis": "realized_settlement_rate",
-                    "publication_time_verified": false,
-                    "expected_events": null
-                })
-            })
-            .unwrap_or(Value::Null);
-    }
-    if !metric_time_basis.is_empty() {
-        result["metric_time_basis"] = Value::Object(metric_time_basis);
-    }
-    Ok(result)
+    let funding_observations = funding_requested.then(|| {
+        metric_time_basis.insert("funding_sum".into(), MetricTimeBasis::FundingEventTimePublicationUnverified);
+        row.funding.as_ref().and_then(|source| source.as_ref().ok())
+            .map(|events| FundingObservations::new(events))
+    });
+    Ok(MarketRow {
+        instrument: row.instrument,
+        metrics,
+        units,
+        parameters: MarketParameters {
+            ema_period: plan.parameters.get("ema_period").copied(),
+            atr_period: plan.parameters.get("atr_period").copied(),
+            rsi_period: plan.parameters.get("rsi_period").copied(),
+        },
+        source_start_ms: bars.first().map(|b| b.time),
+        source_end_ms: bars.last().map(|b| b.time),
+        unclosed_candles_excluded: row.excluded,
+        candle_coverage,
+        quality: if gaps.is_empty() { MarketQuality::Complete } else { MarketQuality::Partial },
+        gaps,
+        composition_quality: composition.is_some().then_some(composition_quality),
+        oi_coverage: (request.fields.iter().any(|field| field == "oi_change") || composition_oi).then_some(oi_coverage),
+        source_captures,
+        source_alignment,
+        funding_event_alignment,
+        funding_observations,
+        metric_time_basis,
+        source_integrity: None,
+        evidence_source_index: None,
+    })
+
 }
 
 /// Closed-bar log returns indexed by the *later* candle. Missing, duplicate,
