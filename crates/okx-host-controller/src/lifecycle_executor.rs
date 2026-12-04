@@ -105,17 +105,34 @@ pub(crate) struct AgentIdentityDetails {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct ReleaseParity {
+struct FinanceReleaseParity {
     schema: &'static str,
-    state: &'static str,
+    state: FinanceParityState,
     source_tree: Option<String>,
-    blockers: Vec<&'static str>,
+    blockers: Vec<FinanceParityBlocker>,
     process_recovery_permitted: bool,
 }
 
-impl ReleaseParity {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum FinanceParityState {
+    Matched,
+    Blocked,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum FinanceParityBlocker {
+    AgentBinaryOrProvenanceUnverified,
+    ActiveControllerUnverified,
+    ControllerActivationIncomplete,
+    ControllerAgentSourceTreeMismatch,
+    RunningControllerBinaryMismatch,
+}
+
+impl FinanceReleaseParity {
     fn matched(&self) -> bool {
-        self.state == "MATCHED"
+        self.state == FinanceParityState::Matched
     }
 }
 
@@ -137,7 +154,7 @@ struct StatusWorkspace {
 pub(crate) struct ControlStatusDetails {
     workspace: StatusWorkspace,
     installed_agent: crate::provenance::InstalledAgentStatus,
-    release_parity: ReleaseParity,
+    release_parity: FinanceReleaseParity,
     research_runtime: Option<ResearchRuntimeStatus>,
     owner_diagnostics: RuntimeObservation,
     account_catalog: AccountCatalogObservation,
@@ -1132,7 +1149,7 @@ impl HostExecutor {
         let current_controller_sha256 = std::env::current_exe()
             .ok()
             .and_then(|path| okx_host_launcher::sha256_file(&path).ok());
-        let release_parity = controller_agent_release_parity(
+        let release_parity = finance_release_parity(
             &engine_evidence,
             &launcher_evidence,
             current_controller_sha256.as_deref(),
@@ -1140,15 +1157,19 @@ impl HostExecutor {
         // One existing Status/TransportStatus request now yields the complete
         // LOCAL owner chain. Research status is a bounded, read-only process
         // observation; failure stays explicit instead of hiding Engine status.
-        let research_runtime = self.research.status_snapshot().ok();
+        let (research_runtime, research_identity) = self
+            .research
+            .status_with_release_identity()
+            .map(|(status, identity)| (Some(status), identity))
+            .unwrap_or_default();
         let owner_diagnostics = crate::owner_diagnostics::summarize_snapshot(
             &launcher_evidence,
             current_controller_sha256.as_deref(),
             &engine_evidence,
             running,
             self.desired_agent == AgentDesired::Running,
-            release_parity.matched(),
             research_runtime.as_ref(),
+            research_identity.as_ref(),
         );
         let owned_launch = if running {
             self.agent_launch.as_ref()
@@ -2665,40 +2686,49 @@ fn command_available(command: &str) -> bool {
 /// Until the current agent can attest a fresh quiescent account+ledger state,
 /// a raw CONTROL operation cannot change the bound exchange environment.
 /// This is intentionally narrower than live trading admission.
-fn controller_agent_release_parity(
-    agent: &EngineEvidence<'_>,
-    launcher: &LauncherEvidence<'_>,
+fn finance_release_parity(
+    agent: &EngineEvidence,
+    launcher: &LauncherEvidence,
     running_controller_sha256: Option<&str>,
-) -> ReleaseParity {
-    let mut blockers = Vec::<&str>::new();
-    let agent_tree = agent.source_tree;
-    let controller_tree = launcher.source_tree;
-    let expected_controller_sha256 = launcher.controller_sha256;
+) -> FinanceReleaseParity {
+    let mut blockers = Vec::new();
+    let agent_tree = agent
+        .identity
+        .as_ref()
+        .map(|identity| identity.source_tree());
+    let controller_tree = launcher
+        .identity
+        .as_ref()
+        .map(|identity| identity.source_tree());
+    let expected_controller_sha256 = launcher
+        .identity
+        .as_ref()
+        .map(|identity| identity.image_sha256());
 
-    if !agent.verified {
-        blockers.push("AGENT_BINARY_OR_PROVENANCE_UNVERIFIED");
+    if agent.identity.is_none() {
+        blockers.push(FinanceParityBlocker::AgentBinaryOrProvenanceUnverified);
     }
     if launcher.active_state != LauncherSlotState::Ready || !launcher.entrypoint_is_launcher {
-        blockers.push("ACTIVE_CONTROLLER_UNVERIFIED");
+        blockers.push(FinanceParityBlocker::ActiveControllerUnverified);
     }
     if launcher.pending_state != LauncherSlotState::None {
-        blockers.push("CONTROLLER_ACTIVATION_INCOMPLETE");
+        blockers.push(FinanceParityBlocker::ControllerActivationIncomplete);
     }
     if controller_tree.is_none() || agent_tree.is_none() || controller_tree != agent_tree {
-        blockers.push("CONTROLLER_AGENT_SOURCE_TREE_MISMATCH");
+        blockers.push(FinanceParityBlocker::ControllerAgentSourceTreeMismatch);
     }
     if expected_controller_sha256.is_none()
         || expected_controller_sha256 != running_controller_sha256
     {
-        blockers.push("RUNNING_CONTROLLER_BINARY_MISMATCH");
+        blockers.push(FinanceParityBlocker::RunningControllerBinaryMismatch);
     }
 
-    ReleaseParity {
+    FinanceReleaseParity {
         schema: "okx.host-control.release-parity/v1",
         state: if blockers.is_empty() {
-            "MATCHED"
+            FinanceParityState::Matched
         } else {
-            "BLOCKED"
+            FinanceParityState::Blocked
         },
         source_tree: if blockers.is_empty() {
             agent_tree.map(str::to_owned)
@@ -3119,16 +3149,27 @@ mod tests {
         let mut proof = LauncherEvidence {
             active_state: LauncherSlotState::Ready,
             pending_state: LauncherSlotState::None,
-            source_tree: Some(&tree),
-            controller_sha256: Some(&controller_hash),
+            identity: crate::provenance::OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID,
+                1,
+                2,
+                &"a".repeat(40),
+                &tree,
+                &controller_hash,
+            ),
             entrypoint_is_launcher: true,
         };
         let engine = EngineEvidence {
-            verified: true,
-            binary_sha256: Some("c"),
-            source_tree: Some(&tree),
+            identity: crate::provenance::OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID,
+                3,
+                4,
+                &"d".repeat(40),
+                &tree,
+                &"c".repeat(64),
+            ),
         };
-        let matched = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
+        let matched = finance_release_parity(&engine, &proof, Some(&controller_hash));
         assert!(matched.matched());
         assert_eq!(
             serde_json::to_value(matched).unwrap(),
@@ -3141,9 +3182,26 @@ mod tests {
             })
         );
 
+        // Different independently verified trees cannot authorize native
+        // finance operations that require an exact ReleaseSet.
+        let independent = EngineEvidence {
+            identity: crate::provenance::OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID,
+                3,
+                4,
+                &"d".repeat(40),
+                &"e".repeat(40),
+                &"c".repeat(64),
+            ),
+        };
+        let distinct = finance_release_parity(&independent, &proof, Some(&controller_hash));
+        assert!(!distinct.matched());
+        assert_eq!(
+            serde_json::to_value(distinct).unwrap()["blockers"],
+            json!(["CONTROLLER_AGENT_SOURCE_TREE_MISMATCH"])
+        );
         proof.pending_state = LauncherSlotState::Invalid;
-        proof.controller_sha256 = None;
-        let blocked = controller_agent_release_parity(&engine, &proof, Some(&controller_hash));
+        let blocked = finance_release_parity(&engine, &proof, None);
         assert!(!blocked.matched());
         assert_eq!(
             serde_json::to_value(blocked).unwrap(),
@@ -3172,8 +3230,7 @@ mod tests {
         let launcher_evidence = LauncherEvidence {
             active_state: LauncherSlotState::None,
             pending_state: LauncherSlotState::None,
-            controller_sha256: None,
-            source_tree: None,
+            identity: None,
             entrypoint_is_launcher: false,
         };
         let engine_evidence = EngineEvidence::from_status(&installed_agent);
@@ -3183,7 +3240,7 @@ mod tests {
             &engine_evidence,
             false,
             false,
-            false,
+            None,
             None,
         );
         let owner_wire = serde_json::to_value(&owner_diagnostics).unwrap();
@@ -3201,11 +3258,11 @@ mod tests {
                 cargo_available: false,
             },
             installed_agent,
-            release_parity: ReleaseParity {
+            release_parity: FinanceReleaseParity {
                 schema: "okx.host-control.release-parity/v1",
-                state: "BLOCKED",
+                state: FinanceParityState::Blocked,
                 source_tree: None,
-                blockers: vec!["AGENT_BINARY_OR_PROVENANCE_UNVERIFIED"],
+                blockers: vec![FinanceParityBlocker::AgentBinaryOrProvenanceUnverified],
                 process_recovery_permitted: true,
             },
             research_runtime: None,

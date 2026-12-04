@@ -10,9 +10,9 @@ use serde::Serialize;
 #[cfg(test)]
 use serde_json::Value;
 
-use crate::provenance::InstalledAgentStatus;
+use crate::provenance::{InstalledAgentStatus, OwnerReleaseIdentity};
 
-pub const SCHEMA: &str = "okx.host-control.owner-diagnostics/v1";
+pub const SCHEMA: &str = "okx.host-control.owner-diagnostics/v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,21 +44,53 @@ enum NextAction {
     InspectEdgeRuntime,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum OwnerReason {
+    ControlImageObserved,
+    ControlImageUnverified,
+    EngineProcessObservedInstalledImageVerified,
+    EngineImageUnverified,
+    EngineProcessNotObserved,
+    EngineStoppedAsRequested,
+    ResearchProcessAndImageObservedEdgeUnverified,
+    ResearchImageInvalid,
+    ResearchStoppedAsRequested,
+    ResearchStatusUnverified,
+    EdgeSessionNotEvaluatedByControl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum UnprovenStage {
+    ControlImage,
+    EngineImage,
+    EngineProcess,
+    ResearchProcessOrImage,
+    EdgeAuthenticatedSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ImageBasis {
+    CurrentControllerExecutable,
+    InstalledEngineExecutable,
+    VerifiedInstalledResearchImage,
+    None,
+}
+
 #[derive(Serialize)]
 struct OwnerObservation {
     owner: Owner,
     reference: &'static str,
     contract_schema: &'static str,
     state: Evidence,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    image_sha256: Option<String>,
-    /// Provenance of the hash, not a claim that a running process was rehashed.
-    image_basis: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_tree: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    release: Option<OwnerReleaseIdentity>,
+    image_basis: ImageBasis,
     #[serde(skip_serializing_if = "Option::is_none")]
     process_generation: Option<u64>,
-    reason_code: &'static str,
+    reason_code: OwnerReason,
     next_action: NextAction,
 }
 
@@ -70,7 +102,7 @@ pub(crate) struct RuntimeObservation {
     quality: &'static str,
     as_of_ms: i64,
     first_unproven_owner: Owner,
-    first_unproven_stage: &'static str,
+    first_unproven_stage: UnprovenStage,
     next_action: NextAction,
     owners: [OwnerObservation; 4],
 }
@@ -81,42 +113,54 @@ fn exact_hex(value: Option<&str>, length: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Borrow the already validated native Launcher observation. No JSON paths
-/// participate in release parity or owner diagnostics.
-pub(crate) struct LauncherEvidence<'a> {
+/// Native Launcher evidence; no common Engine source tree is required.
+pub(crate) struct LauncherEvidence {
     pub active_state: LauncherSlotState,
     pub pending_state: LauncherSlotState,
-    pub controller_sha256: Option<&'a str>,
-    pub source_tree: Option<&'a str>,
+    pub identity: Option<OwnerReleaseIdentity>,
     pub entrypoint_is_launcher: bool,
 }
 
-impl<'a> LauncherEvidence<'a> {
-    pub(crate) fn from_snapshot(value: &'a okx_host_launcher::LauncherStatus) -> Self {
-        let active = value.active_version();
+impl LauncherEvidence {
+    pub(crate) fn from_snapshot(value: &okx_host_launcher::LauncherStatus) -> Self {
         Self {
             active_state: value.active_state(),
             pending_state: value.pending_state(),
-            controller_sha256: active.map(|version| version.controller_sha256.as_str()),
-            source_tree: active.map(|version| version.source_tree.as_str()),
+            identity: value.active_version().and_then(|version| {
+                OwnerReleaseIdentity::checked(
+                    version.repository_id,
+                    version.run_id,
+                    version.artifact_id,
+                    &version.source_head_sha,
+                    &version.source_tree,
+                    &version.controller_sha256,
+                )
+            }),
             entrypoint_is_launcher: value.entrypoint_is_launcher(),
         }
     }
+
+    pub(crate) fn verified_identity(
+        &self,
+        running_sha256: Option<&str>,
+    ) -> Option<&OwnerReleaseIdentity> {
+        let identity = self.identity.as_ref()?;
+        (self.active_state == LauncherSlotState::Ready
+            && self.entrypoint_is_launcher
+            && self.pending_state == LauncherSlotState::None
+            && running_sha256 == Some(identity.image_sha256()))
+        .then_some(identity)
+    }
 }
 
-/// Borrow only the fields already verified by the provenance owner.
-pub(crate) struct EngineEvidence<'a> {
-    pub verified: bool,
-    pub binary_sha256: Option<&'a str>,
-    pub source_tree: Option<&'a str>,
+pub(crate) struct EngineEvidence {
+    pub identity: Option<OwnerReleaseIdentity>,
 }
 
-impl<'a> EngineEvidence<'a> {
-    pub(crate) fn from_status(value: &'a InstalledAgentStatus) -> Self {
+impl EngineEvidence {
+    pub(crate) fn from_status(value: &InstalledAgentStatus) -> Self {
         Self {
-            verified: value.verified(),
-            binary_sha256: value.binary_sha256.as_deref(),
-            source_tree: value.source_tree(),
+            identity: value.release_identity(),
         }
     }
 }
@@ -124,21 +168,16 @@ impl<'a> EngineEvidence<'a> {
 /// The caller already owns the typed Research status and the independently
 /// hashed CONTROL/Engine provenance. All other inputs are immutable snapshots.
 pub(crate) fn summarize_snapshot(
-    launcher: &LauncherEvidence<'_>,
+    launcher: &LauncherEvidence,
     controller_sha256: Option<&str>,
-    installed_agent: &EngineEvidence<'_>,
+    installed_agent: &EngineEvidence,
     engine_running: bool,
     engine_desired_running: bool,
-    release_parity_matched: bool,
     research: Option<&ResearchRuntimeStatus>,
+    research_identity: Option<&OwnerReleaseIdentity>,
 ) -> RuntimeObservation {
-    let control_image = exact_hex(controller_sha256, 64);
-    let expected_control_image = exact_hex(launcher.controller_sha256, 64);
-    let control_verified = control_image.is_some()
-        && control_image == expected_control_image
-        && launcher.active_state == LauncherSlotState::Ready
-        && launcher.entrypoint_is_launcher
-        && launcher.pending_state == LauncherSlotState::None;
+    let control_identity = launcher.verified_identity(controller_sha256);
+    let control_verified = control_identity.is_some();
     let control = OwnerObservation {
         owner: Owner::Control,
         reference: "active_controller",
@@ -148,14 +187,13 @@ pub(crate) fn summarize_snapshot(
         } else {
             Evidence::Unverified
         },
-        image_sha256: control_image,
-        image_basis: "current_controller_executable",
-        source_tree: exact_hex(launcher.source_tree, 40),
+        release: control_identity.cloned(),
+        image_basis: ImageBasis::CurrentControllerExecutable,
         process_generation: None,
         reason_code: if control_verified {
-            "CONTROL_IMAGE_OBSERVED"
+            OwnerReason::ControlImageObserved
         } else {
-            "CONTROL_IMAGE_UNVERIFIED"
+            OwnerReason::ControlImageUnverified
         },
         next_action: if control_verified {
             NextAction::None
@@ -164,40 +202,33 @@ pub(crate) fn summarize_snapshot(
         },
     };
 
-    let engine_provenance = installed_agent.verified;
-    let engine_image = if engine_provenance {
-        exact_hex(installed_agent.binary_sha256, 64)
-    } else {
-        None
-    };
-    let engine_proved = engine_image.is_some();
+    let engine_proved = installed_agent.identity.is_some();
     let engine = OwnerObservation {
         owner: Owner::Engine,
         reference: "engine_process_and_installed_image",
         contract_schema: "okx.host-control.installed-agent/v1",
         state: if engine_running && engine_proved {
             Evidence::Observed
-        } else if engine_running {
+        } else if !engine_proved {
             Evidence::Blocked
         } else if engine_desired_running {
             Evidence::Unverified
         } else {
             Evidence::NotObserved
         },
-        image_sha256: engine_image,
-        image_basis: "installed_engine_executable",
-        source_tree: exact_hex(installed_agent.source_tree, 40),
+        release: installed_agent.identity.clone(),
+        image_basis: ImageBasis::InstalledEngineExecutable,
         process_generation: None,
         reason_code: if engine_running && engine_proved {
-            "ENGINE_PROCESS_OBSERVED_INSTALLED_IMAGE_VERIFIED"
-        } else if engine_running {
-            "ENGINE_IMAGE_UNVERIFIED"
+            OwnerReason::EngineProcessObservedInstalledImageVerified
+        } else if !engine_proved {
+            OwnerReason::EngineImageUnverified
         } else if engine_desired_running {
-            "ENGINE_PROCESS_NOT_OBSERVED"
+            OwnerReason::EngineProcessNotObserved
         } else {
-            "ENGINE_STOPPED_AS_REQUESTED"
+            OwnerReason::EngineStoppedAsRequested
         },
-        next_action: if engine_running && !engine_proved {
+        next_action: if !engine_proved {
             NextAction::InspectEngineProvenance
         } else if engine_desired_running && !engine_running {
             NextAction::InspectEngineLifecycle
@@ -206,14 +237,20 @@ pub(crate) fn summarize_snapshot(
         },
     };
 
-    let research_proved = research.is_some_and(|r| {
-        r.phase == ResearchRuntimePhase::RunningUnverified
-            && r.desired_running
-            && r.process_generation > 0
-            && r.pid.is_some_and(|pid| pid > 0)
-            && exact_hex(r.active_worker_sha256.as_deref(), 64).is_some()
-            && r.active_worker_sha256 == r.installed_worker_sha256
+    let research_release = research_identity.filter(|identity| {
+        research.is_some_and(|status| {
+            status.installed_worker_sha256.as_deref() == Some(identity.image_sha256())
+        })
     });
+    let research_proved = research_release.is_some()
+        && research.is_some_and(|r| {
+            r.phase == ResearchRuntimePhase::RunningUnverified
+                && r.desired_running
+                && r.process_generation > 0
+                && r.pid.is_some_and(|pid| pid > 0)
+                && exact_hex(r.active_worker_sha256.as_deref(), 64).is_some()
+                && r.active_worker_sha256 == r.installed_worker_sha256
+        });
     let research_expected_stopped =
         research.is_some_and(|r| r.phase == ResearchRuntimePhase::Stopped && !r.desired_running);
     let research_invalid =
@@ -231,18 +268,17 @@ pub(crate) fn summarize_snapshot(
         } else {
             Evidence::Unverified
         },
-        image_sha256: research.and_then(|r| exact_hex(r.active_worker_sha256.as_deref(), 64)),
-        image_basis: "research_supervisor_active_worker",
-        source_tree: None,
+        release: research_release.cloned(),
+        image_basis: ImageBasis::VerifiedInstalledResearchImage,
         process_generation: research.map(|r| r.process_generation),
         reason_code: if research_proved {
-            "RESEARCH_PROCESS_AND_IMAGE_OBSERVED_EDGE_UNVERIFIED"
+            OwnerReason::ResearchProcessAndImageObservedEdgeUnverified
         } else if research_invalid {
-            "RESEARCH_IMAGE_INVALID"
+            OwnerReason::ResearchImageInvalid
         } else if research_expected_stopped {
-            "RESEARCH_STOPPED_AS_REQUESTED"
+            OwnerReason::ResearchStoppedAsRequested
         } else {
-            "RESEARCH_STATUS_UNVERIFIED"
+            OwnerReason::ResearchStatusUnverified
         },
         next_action: if research_proved || research_expected_stopped {
             NextAction::None
@@ -256,11 +292,10 @@ pub(crate) fn summarize_snapshot(
         reference: "authenticated_edge_session",
         contract_schema: "okx.direct-transport.status/v1",
         state: Evidence::NotEvaluated,
-        image_sha256: None,
-        image_basis: "none",
-        source_tree: None,
+        release: None,
+        image_basis: ImageBasis::None,
         process_generation: None,
-        reason_code: "EDGE_SESSION_NOT_EVALUATED_BY_CONTROL",
+        reason_code: OwnerReason::EdgeSessionNotEvaluatedByControl,
         next_action: NextAction::InspectEdgeRuntime,
     };
 
@@ -269,37 +304,31 @@ pub(crate) fn summarize_snapshot(
     let (first_owner, first_stage, next) = if !control_verified {
         (
             Owner::Control,
-            "CONTROL_IMAGE",
+            UnprovenStage::ControlImage,
             NextAction::InspectControllerUpdate,
         )
-    } else if !release_parity_matched {
-        (
-            Owner::Control,
-            "RELEASE_PARITY",
-            NextAction::InspectEngineProvenance,
-        )
-    } else if engine_running && !engine_proved {
+    } else if !engine_proved {
         (
             Owner::Engine,
-            "ENGINE_IMAGE",
+            UnprovenStage::EngineImage,
             NextAction::InspectEngineProvenance,
         )
     } else if engine_desired_running && !engine_running {
         (
             Owner::Engine,
-            "ENGINE_PROCESS",
+            UnprovenStage::EngineProcess,
             NextAction::InspectEngineLifecycle,
         )
     } else if !research_proved && !research_expected_stopped {
         (
             Owner::Research,
-            "RESEARCH_PROCESS_OR_IMAGE",
+            UnprovenStage::ResearchProcessOrImage,
             NextAction::InspectResearchStatus,
         )
     } else {
         (
             Owner::Edge,
-            "EDGE_AUTHENTICATED_SESSION",
+            UnprovenStage::EdgeAuthenticatedSession,
             NextAction::InspectEdgeRuntime,
         )
     };
@@ -322,23 +351,29 @@ mod tests {
     use super::*;
     use okx_host_protocol::{HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1, ResearchCatalogMode};
 
-    fn launcher() -> LauncherEvidence<'static> {
+    fn fixture_identity(hash: char, tree: char) -> Option<OwnerReleaseIdentity> {
+        OwnerReleaseIdentity::checked(
+            okx_github::REPOSITORY_ID,
+            1,
+            2,
+            &"f".repeat(40),
+            &tree.to_string().repeat(40),
+            &hash.to_string().repeat(64),
+        )
+    }
+
+    fn launcher() -> LauncherEvidence {
         LauncherEvidence {
             active_state: LauncherSlotState::Ready,
             pending_state: LauncherSlotState::None,
-            controller_sha256: Some(
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            ),
-            source_tree: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            identity: fixture_identity('a', 'b'),
             entrypoint_is_launcher: true,
         }
     }
 
-    fn agent() -> EngineEvidence<'static> {
+    fn agent() -> EngineEvidence {
         EngineEvidence {
-            verified: true,
-            binary_sha256: Some("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"),
-            source_tree: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            identity: fixture_identity('c', 'e'),
         }
     }
     fn research() -> ResearchRuntimeStatus {
@@ -356,16 +391,16 @@ mod tests {
         }
     }
     fn observe(
-        launcher: &LauncherEvidence<'_>,
-        agent: &EngineEvidence<'_>,
+        launcher: &LauncherEvidence,
+        agent: &EngineEvidence,
         research: Option<&ResearchRuntimeStatus>,
     ) -> Value {
         observe_with_running(launcher, agent, research, true, true)
     }
 
     fn observe_with_running(
-        launcher: &LauncherEvidence<'_>,
-        agent: &EngineEvidence<'_>,
+        launcher: &LauncherEvidence,
+        agent: &EngineEvidence,
         research: Option<&ResearchRuntimeStatus>,
         running: bool,
         desired_running: bool,
@@ -376,8 +411,8 @@ mod tests {
             agent,
             running,
             desired_running,
-            true,
             research,
+            fixture_identity('d', 'f').as_ref(),
         ))
         .unwrap()
     }
@@ -397,6 +432,15 @@ mod tests {
             result["owners"][1]["image_basis"],
             "installed_engine_executable"
         );
+        assert_eq!(result["owners"][0]["source_tree"], "b".repeat(40));
+        assert_eq!(result["owners"][1]["source_tree"], "e".repeat(40));
+        assert_eq!(result["owners"][2]["source_tree"], "f".repeat(40));
+        for owner in &result["owners"].as_array().unwrap()[..3] {
+            assert_eq!(owner["repository_id"], okx_github::REPOSITORY_ID);
+            assert_eq!(owner["run_id"], 1);
+            assert_eq!(owner["artifact_id"], 2);
+            assert_eq!(owner["source_head_sha"], "f".repeat(40));
+        }
         assert_eq!(result["owners"][2]["process_generation"], 7);
         assert_eq!(result["owners"][2]["state"], "OBSERVED");
         assert_eq!(result["owners"][3]["state"], "NOT_EVALUATED");
@@ -405,17 +449,35 @@ mod tests {
     }
 
     #[test]
+    fn research_status_cannot_certify_unbound_release_identity() {
+        let status = research();
+        for identity in [None, fixture_identity('e', 'f')] {
+            let result = serde_json::to_value(summarize_snapshot(
+                &launcher(),
+                Some(&"a".repeat(64)),
+                &agent(),
+                true,
+                true,
+                Some(&status),
+                identity.as_ref(),
+            ))
+            .unwrap();
+            assert_eq!(result["owners"][2]["state"], "UNVERIFIED");
+            assert!(result["owners"][2].get("image_sha256").is_none());
+            assert_eq!(result["first_unproven_stage"], "RESEARCH_PROCESS_OR_IMAGE");
+        }
+    }
+
+    #[test]
     fn first_missing_fact_is_stable_and_failed_owners_are_not_hidden() {
         let mut control = launcher();
-        control.controller_sha256 =
-            Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+        control.identity = fixture_identity('f', 'b');
         let result = observe(&control, &agent(), Some(&research()));
         assert_eq!(result["first_unproven_stage"], "CONTROL_IMAGE");
         assert_eq!(result["owners"][0]["state"], "UNVERIFIED");
 
         let mut untrusted_agent = agent();
-        untrusted_agent.verified = false;
-        untrusted_agent.binary_sha256 = Some("SECRET_BEARER_SHOULD_NOT_ESCAPE");
+        untrusted_agent.identity = None;
         let result = observe(&launcher(), &untrusted_agent, Some(&research()));
         assert_eq!(result["first_unproven_stage"], "ENGINE_IMAGE");
         assert_eq!(result["owners"][1]["state"], "BLOCKED");
@@ -457,8 +519,14 @@ mod tests {
         let bad = LauncherEvidence {
             active_state: LauncherSlotState::Invalid,
             pending_state: LauncherSlotState::None,
-            controller_sha256: Some("SECRET"),
-            source_tree: None,
+            identity: OwnerReleaseIdentity::checked(
+                okx_github::REPOSITORY_ID,
+                1,
+                2,
+                &"a".repeat(40),
+                &"b".repeat(40),
+                "SECRET",
+            ),
             entrypoint_is_launcher: false,
         };
         let result = observe(&bad, &agent(), Some(&research()));
