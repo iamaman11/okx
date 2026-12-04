@@ -459,6 +459,8 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
   status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
  ['native success missing result',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
   status:'completed',quality:'FRESH',warnings:[]})],
+ ['native completed without product',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:null})],
  // A native failure code is an ASCII, upper-case, bounded identifier, never
  // a raw exception, secret, path, terminal control sequence or Unicode text.
  ...[
@@ -702,11 +704,45 @@ const stillUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',...
 if(stillUnknown.status!=='unknown'||stillUnknown.reason_code!=='EXCHANGE_POST_OUTCOME_UNKNOWN'||
  stillUnknown.retryable!==false||stillUnknown.data.intent_id!=='intent_398')
  throw Error('UNKNOWN outcome erased by completed response projection');
+const unresolvedReceipt=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_unresolved_receipt',status:'completed',quality:'DEGRADED',
+ result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',
+ scope:'intent',next_action:'trade.status',retryable:false,
+ unsent_resolution:{state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED'}}});
+if(unresolvedReceipt.status!=='unknown'||unresolvedReceipt.scope!=='intent'||
+ unresolvedReceipt.next_action!=='trade.status'||unresolvedReceipt.retryable!==false||
+ !isExactNegativeReceipt(unresolvedReceipt.data))
+ throw Error('native negative resolution receipt lost its recovery semantics');
+function isExactNegativeReceipt(value:any):boolean{
+ return value?.unsent_resolution?.state==='NOT_PROVEN'&&
+ value.unsent_resolution.reason_code==='UNSENT_RESOLUTION_NOT_PROVEN'&&
+ value.unsent_resolution.send_permission==='NOT_GRANTED';
+}
+for(const unsent_resolution of [
+ {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'GRANTED'},
+ {state:'NOT_PROVEN',reason_code:'private secret_engine_token',send_permission:'NOT_GRANTED'},
+ {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED',extra:'secret_engine_token'},
+]){
+ const result=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:'req_bad_resolution',status:'completed',quality:'DEGRADED',
+  result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',unsent_resolution}});
+ if(result.status!=='unknown'||result.retryable!==false||
+    (result.data as any)?.unsent_resolution!==undefined||JSON.stringify(result).includes('secret_engine_token'))
+  throw Error('unproved resolution minted authority or leaked fields');
+}
 console.log('native_completed_business_envelope_once PASS');
+console.log('native_unknown_receipt_preserves_negative_resolution_only PASS');
 
 const queuedJob:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_native_job',status:'completed',quality:'FRESH',warnings:[],result:{id:'job_398',state:'queued',progress:0}});
 if(queuedJob.status!=='accepted'||queuedJob.job_id!=='job_398'||queuedJob.data.state!=='queued')throw Error('queued job must remain accepted with an id');
 console.log("mcp_queued_job_remains_accepted PASS");
+const unrelatedState=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_non_job',status:'completed',result:{state:'running',owner:'diagnostics'}});
+if(unrelatedState.status!=='completed'||unrelatedState.job_id!==undefined)
+ throw Error('non-job state became a Research job acceptance');
+const conflictingJob=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_conflicting_job',status:'completed',result:{id:'job_one',job_id:'job_two',state:'queued'}});
+if(conflictingJob.status==='accepted')throw Error('contradictory job identity became acceptance');
 
 // Candidate counters are native job facts. MCP preserves them without
 // upgrading running/interrupted jobs or recalculating their progress.

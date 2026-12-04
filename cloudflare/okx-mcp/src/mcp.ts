@@ -78,23 +78,52 @@ function publicFailureAction(value:unknown,status:string):string{
 // An uncertain native business result is not an arbitrary passthrough. Keep
 // only the finite receipt fields needed for read-only reconciliation; neither
 // nested exception text nor unknown private attributes can enter MCP data.
-function publicUnknownBusinessData(value:unknown):Json{
- const row=isObject(value)?value:{};
- const safe:Record<string,Json>={status:'unknown',retryable:false,
+type UnknownTradeReceipt={
+ status:'unknown';retryable:false;reason_code:string;intent_id?:string;
+ scope?:string;next_action?:string;as_of_ms?:number;
+ unsent_resolution?:{state:'NOT_PROVEN';reason_code:string;send_permission:'NOT_GRANTED'};
+};
+function publicUnknownBusinessData(row:Record<string,unknown>):UnknownTradeReceipt{
+ const receipt:UnknownTradeReceipt={status:'unknown',retryable:false,
    reason_code:publicReason(row.reason_code??row.reason)??'REQUEST_FAILED'};
- for(const field of ['intent_id']){
-   const id=row[field];
-   if(typeof id==='string'&&/^[A-Za-z0-9_:-]{1,128}$/.test(id))safe[field]=id;
- }
- if(typeof row.scope==='string'&&/^[a-z][a-z_]{0,63}$/.test(row.scope))safe.scope=row.scope;
- if(typeof row.next_action==='string')safe.next_action=publicFailureAction(row.next_action,'unknown');
+ if(typeof row.intent_id==='string'&&/^[A-Za-z0-9_:-]{1,128}$/.test(row.intent_id))
+   receipt.intent_id=row.intent_id;
+ if(typeof row.scope==='string'&&/^[a-z][a-z_]{0,63}$/.test(row.scope))
+   receipt.scope=publicFailureScope(row.scope);
+ if(typeof row.next_action==='string')receipt.next_action=publicFailureAction(row.next_action,'unknown');
  if(typeof row.as_of_ms==='number'&&Number.isSafeInteger(row.as_of_ms)&&row.as_of_ms>=0)
-   safe.as_of_ms=row.as_of_ms;
- return safe;
+   receipt.as_of_ms=row.as_of_ms;
+ // The Engine can attest that an unsent resolution remains unproved.
+ // Preserve only that negative receipt, never an inferred send permission.
+ const resolution=row.unsent_resolution;
+ if(isObject(resolution)&&exactKeys(resolution,['state','reason_code','send_permission'])&&
+    resolution.state==='NOT_PROVEN'&&resolution.send_permission==='NOT_GRANTED'){
+   const reason=publicReason(resolution.reason_code);
+   if(reason)receipt.unsent_resolution={state:'NOT_PROVEN',reason_code:reason,send_permission:'NOT_GRANTED'};
+ }
+ return receipt;
 }
-function jobState(value:Record<string,unknown>):string|undefined {
- const state=stringField(value,'state')?.toLowerCase();
- return state&&['queued','running','completed','failed','cancelled','partial','interrupted','expired'].includes(state)?state:undefined;
+// Catalog State is a closed Rust enum. Partial/expired are result-view
+// classifications, not additional persisted job states.
+type JobState='queued'|'running'|'completed'|'failed'|'cancelled'|'interrupted';
+type ResearchResultState=JobState|'partial'|'expired';
+function jobState(value:Record<string,unknown>):ResearchResultState|undefined{
+ switch(value.state){
+   case 'queued':case 'running':case 'completed':case 'failed':
+   case 'cancelled':case 'interrupted':case 'partial':case 'expired':return value.state;
+   default:return undefined;
+ }
+}
+type JobObservation={id:string;state:ResearchResultState};
+function jobObservation(value:Record<string,unknown>|undefined):JobObservation|undefined{
+ if(!value)return undefined;
+ const state=jobState(value);
+ const id=publicRequestId(value.job_id??value.id);
+ // A diagnostic's unrelated "state" is not a job receipt. Do not invent
+ // an identity or choose one of two contradictory owner identifiers.
+ if(!state||!id||(value.job_id!==undefined&&value.id!==undefined&&value.job_id!==value.id))
+   return undefined;
+ return {id,state};
 }
 function partialQuality(value:unknown):boolean {
  if(typeof value==='string')return ['partial','missing','stale','degraded','not_ready','unavailable'].includes(value.toLowerCase());
@@ -275,7 +304,7 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
  }
  // RuntimeSession returns the native response directly, or its own
  // transport failure. A wrapper is not a third result protocol.
- if(!(validNativeResult(raw)||
+ if(!((validNativeResult(raw)&&(raw.status!=='completed'||raw.result!==null))||
     validDirectFailure(raw)))
    return invalidRuntimeResult(request,'INVALID_RUNTIME_RESULT');
  // A pre-delivery typed transport error has no native request_id and is safe
@@ -283,7 +312,8 @@ async function dispatchCorrelated(env:Env,request:Record<string,unknown>):Promis
  return {...raw,request_id:expected} as Json;
 }
 type ProjectedStatus='completed'|'accepted'|'partial'|'failed'|'rejected'|'unknown';
-function normalizedStatus(frame:Record<string,unknown>,result:Record<string,unknown>|undefined):ProjectedStatus{
+function normalizedStatus(frame:Record<string,unknown>,result:Record<string,unknown>|undefined,
+ job:JobObservation|undefined):ProjectedStatus{
  const frameStatus=stringField(frame,'status')?.toLowerCase();
  const resultStatus=stringField(result??{},'status')?.toLowerCase();
  const reason=stringField(frame,'reason')??stringField(frame,'reason_code')??'';
@@ -293,10 +323,9 @@ function normalizedStatus(frame:Record<string,unknown>,result:Record<string,unkn
     reason==='MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT')return 'unknown';
  if(frameStatus==='failed'||frameStatus==='rejected')return frameStatus;
  if(resultStatus==='failed'||resultStatus==='rejected')return resultStatus;
- const job=jobState(result??{});
- if(job==='queued'||job==='running')return 'accepted';
- if(['failed','cancelled','interrupted','expired'].includes(job??''))return 'failed';
- if(job==='partial'||partialQuality(frame.quality)||partialQuality(result))return 'partial';
+ if(job?.state==='queued'||job?.state==='running')return 'accepted';
+ if(job?.state==='failed'||job?.state==='cancelled'||job?.state==='interrupted'||job?.state==='expired')return 'failed';
+ if(job?.state==='partial'||partialQuality(frame.quality)||partialQuality(result))return 'partial';
  if(resultStatus==='accepted'||frameStatus==='accepted')return 'accepted';
  if(['completed','configured','connected','observed','updated'].includes(frameStatus??''))return 'completed';
  // A missing or unrecognized owner status is not evidence of success.
@@ -336,7 +365,8 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  const rawResult=completedInner?completedInner.data:supplied;
  const result=isObject(rawResult)?rawResult:undefined;
  const failure=isObject(frame.failure)?frame.failure:undefined;
- const status=normalizedStatus(frame,result);
+ const job=jobObservation(result);
+ const status=normalizedStatus(frame,result,job);
  // Only this versioned native preflight failure carries a bounded, typed
  // operator identity. Never copy an arbitrary native failure message to MCP.
  const graphRejection=native&&frame.status==='failed'&&status==='failed'&&
@@ -351,7 +381,6 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    frame.result===null&&failure?.retryable===false&&
    failure.code==='BATCH_INSTRUMENT_SELECTION_REQUIRED'&&
    failure.message==='Research request unavailable';
- const job=jobState(result??{});
  const rawReason=stringField(failure??{},'code')??stringField(result??{},'reason_code')??
    stringField(result??{},'reason')??stringField(frame,'reason_code')??stringField(frame,'reason');
  const terminal=['failed','rejected','unknown'].includes(status);
@@ -369,13 +398,14 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    ?isGovernanceReason(rawReason)||edgeGovernanceFailure.includes(String(rawReason))
      ?rawReason as string:undefined
    :publicReason(rawReason);
- const reason=recognizedReason??(job==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
+ const reason=recognizedReason??(job?.state==='cancelled'?'JOB_CANCELLED':'REQUEST_FAILED');
  const businessStatus=stringField(result??{},'status')?.toLowerCase();
  // Rejects carry null product data, never an entire AgentResponse nested inside
  // data. Completed research results preserve their bounded typed product fields.
+ const unknownReceipt=native&&!failure&&businessStatus==='unknown'&&result
+   ?publicUnknownBusinessData(result):undefined;
  const data=nonNativeFailure?null:native?(failure?null:
-   businessStatus==='unknown'?publicUnknownBusinessData(rawResult):
-   businessStatus==='failed'||businessStatus==='rejected'?null:rawResult??null):rawResult;
+   unknownReceipt??(businessStatus==='failed'||businessStatus==='rejected'?null:rawResult??null)):rawResult;
  const quality=(terminal?{state:'not_evaluated'}:
    status==='partial'?'partial':result?.quality??completedInner?.quality??frame.quality??{state:'not_evaluated'}) as Json;
  const projected:Record<string,Json>={
@@ -388,10 +418,10 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  };
  if(terminal){
    projected.reason_code=reason;
-   projected.scope=publicFailureScope(frame.scope);
+   projected.scope=unknownReceipt?.scope??publicFailureScope(frame.scope);
    projected.retryable=untrustedOwnerFailure||status==='unknown'?false:
      (native?failure?.retryable:frame.retryable)===true;
-   projected.next_action=publicFailureAction(frame.next_action,status);
+   projected.next_action=unknownReceipt?.next_action??publicFailureAction(frame.next_action,status);
    if(graphRejection){
      projected.diagnostic={stage:'graph_preflight',step_id:graphRejection[1],operator:graphRejection[2]};
      projected.next_action='choose_supported_graph_operator';
@@ -403,7 +433,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    }
  }
  if(!terminal){
-   const jobId=stringField(result??{},'job_id')??(job?stringField(result??{},'id'):undefined)??stringField(frame,'job_id');
+   const jobId=job?.id??publicRequestId(result?.job_id)??publicRequestId(frame.job_id);
    if(jobId)projected.job_id=jobId;
    const cursor=stringField(result??{},'cursor')??stringField(frame,'cursor');if(cursor)projected.cursor=cursor;
    const artifact=stringField(result??{},'artifact_id')??stringField(result??{},'artifact')??stringField(frame,'artifact_id');
@@ -411,8 +441,7 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
  }else if(native&&!failure&&job){
    // A terminal Research job state may still be inspected by its immutable
    // owner ID. Never promote arbitrary business tokens into MCP metadata.
-   const jobId=stringField(result??{},'job_id')??stringField(result??{},'id');
-   if(jobId&&/^[0-9a-f]{64}$/.test(jobId))projected.job_id=jobId;
+   if(/^[0-9a-f]{64}$/.test(job.id))projected.job_id=job.id;
  }
  return projected;
 }
