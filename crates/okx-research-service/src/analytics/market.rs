@@ -46,13 +46,13 @@ fn market_job_schema(fields: &[String]) -> &'static str {
     let funding = fields.iter().any(|field| field == "funding_sum");
     let correlation = fields.iter().any(|field| field == "pearson_correlation");
     if funding && correlation {
-        "market/733.typed-result-funding-correlation-v1"
+        "market/733.typed-result-funding-correlation-v2"
     } else if correlation {
-        "market/733.typed-result-correlation-v1"
+        "market/733.typed-result-correlation-v2"
     } else if funding {
-        "market/733.typed-result-funding-v1"
+        "market/733.typed-result-funding-v2"
     } else {
-        "market/733.typed-result-flat-v1"
+        "market/733.typed-result-flat-v2"
     }
 }
 
@@ -65,7 +65,7 @@ fn market_request_schema(
     funding_composition: bool,
 ) -> &'static str {
     if has_composition || oi_composition || funding_composition {
-        "market/733.typed-result-composition-v2"
+        "market/733.typed-result-composition-v3"
     } else {
         market_job_schema(fields)
     }
@@ -159,6 +159,9 @@ pub(super) fn continue_market_page(
         root.page_limit as u16,
         true,
     )?;
+    for row in &rows {
+        row.validate()?;
+    }
     while rows.len() > 1 && serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len() > 6500 {
         rows.pop();
     }
@@ -892,6 +895,7 @@ impl AnalyticsService {
                             &cancel,
                         )?;
                         result.source_integrity = Some(integrity.with_reexecution(proof));
+                        result.validate()?;
                     }
                 }
                 Ok((rows, matrix))
@@ -1811,7 +1815,7 @@ fn compute_market_row(
             field.clone(),
             value.filter(|v| v.is_finite()).map(MarketMetric::Number),
         );
-        units.insert(field.clone(), registry(op).unit.to_owned());
+        units.insert(field.clone(), MarketUnit::from(registry(op).output_unit));
     }
     let mut composition_quality = BTreeMap::new();
     let mut source_alignment = None;
@@ -2107,18 +2111,18 @@ fn compute_market_row(
                 _ => value.map(MarketMetric::Number),
             };
             metrics.insert(id.clone(), metric);
-            let unit_name = match unit {
-                okx_analysis::query_plan::Unit::Price => "price",
-                okx_analysis::query_plan::Unit::Contracts => "contracts",
-                okx_analysis::query_plan::Unit::NativeVolume => "native_volume",
-                okx_analysis::query_plan::Unit::Ratio => "ratio",
-                okx_analysis::query_plan::Unit::Coefficient => "coefficient",
-                okx_analysis::query_plan::Unit::Boolean => "boolean",
-                okx_analysis::query_plan::Unit::Event => "event",
-                okx_analysis::query_plan::Unit::OutcomeRatio => "outcome_ratio",
+            match unit {
+                okx_analysis::query_plan::Unit::Price
+                | okx_analysis::query_plan::Unit::Contracts
+                | okx_analysis::query_plan::Unit::NativeVolume
+                | okx_analysis::query_plan::Unit::Ratio
+                | okx_analysis::query_plan::Unit::Coefficient
+                | okx_analysis::query_plan::Unit::Boolean
+                | okx_analysis::query_plan::Unit::Event
+                | okx_analysis::query_plan::Unit::OutcomeRatio => {}
                 _ => return Err("composition:UNEXPECTED_UNIT".into()),
-            };
-            units.insert(id, unit_name.to_owned());
+            }
+            units.insert(id, MarketUnit::Shared(unit));
         }
     }
     let source_captures = if composition.is_some() {

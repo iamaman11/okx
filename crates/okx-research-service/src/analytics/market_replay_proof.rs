@@ -7,11 +7,17 @@ use okx_analysis::query_plan::Source;
 // Re-execution is optional evidence, never an unbudgeted second research job.
 // The public 1M-bar limit remains unchanged; larger results retain verified
 // source pages but explicitly do not claim independent metric re-execution.
-const MAX_REEXECUTION_OBSERVATIONS: u64 = 65_536;
+pub(super) const MAX_REEXECUTION_OBSERVATIONS: u64 = 65_536;
+
+pub(super) fn semantic_row_hash(row: &MarketRow) -> Result<ArtifactId, String> {
+    let hash = okx_research::canonical_sha256(&("okx.market.composition-semantic-row/v2", row))
+        .map_err(|error| error.to_string())?;
+    ArtifactId::try_from(hash.as_str()).map_err(|error| error.to_string())
+}
 
 fn not_verified(reason: ReexecutionReason) -> MetricReexecution {
     MetricReexecution::NotVerified {
-        schema: "okx.market.composition-metric-reexecution/v1".into(),
+        schema: MetricProofSchema::V2,
         reason,
         max_observations: MAX_REEXECUTION_OBSERVATIONS,
     }
@@ -175,12 +181,10 @@ pub(super) fn verify_metrics(
         return Err("COMPOSITION_SOURCE_REEXECUTION_MISMATCH".into());
     }
     // V2 commits to the typed row encoding, not the retired dynamic JSON map.
-    let hash =
-        okx_research::canonical_sha256(&("okx.market.composition-semantic-row/v2", &replayed))
-            .map_err(|error| error.to_string())?;
+    let hash = semantic_row_hash(&replayed)?;
     Ok(MetricReexecution::VerifiedReexecution {
-        schema: "okx.market.composition-metric-reexecution/v1".into(),
-        semantic_row_hash: ArtifactId::try_from(hash.as_str()).map_err(|e| e.to_string())?,
+        schema: MetricProofSchema::V2,
+        semantic_row_hash: hash,
         observations_rehydrated: total,
         max_observations: MAX_REEXECUTION_OBSERVATIONS,
         input: "independently_reloaded_verified_pages".into(),

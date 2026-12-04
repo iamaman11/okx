@@ -107,6 +107,32 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
     assert_eq!(proof["quality"], "verified_reexecution");
     assert_eq!(proof["observations_rehydrated"], 2 * count + 3);
     assert!(proof["semantic_row_hash"].is_string());
+    assert_eq!(
+        proof["schema"],
+        "okx.market.composition-metric-reexecution/v2"
+    );
+    let mut sealed = linked.clone();
+    sealed["source_integrity"]["metric_reexecution"] = proof.clone();
+    sealed["source_integrity"]["replay_metric_reexecution_verified"] = json!(true);
+    let valid: MarketRow = serde_json::from_value(sealed.clone()).unwrap();
+    valid.validate().unwrap();
+    for (field, replacement) in [
+        ("source_port_bindings_verified", json!(false)),
+        ("historical_publication_time_verified", json!(true)),
+        ("replay_metric_reexecution_verified", json!(false)),
+    ] {
+        let mut forged = sealed.clone();
+        forged["source_integrity"][field] = replacement;
+        let row: MarketRow = serde_json::from_value(forged).unwrap();
+        assert!(row.validate().is_err());
+    }
+    let mut forged = sealed.clone();
+    forged["metrics"]["combined"] = json!(42.0);
+    let row: MarketRow = serde_json::from_value(forged).unwrap();
+    assert!(row.validate().is_err());
+    let mut forged = sealed;
+    forged["units"]["combined"] = json!("unknown_unit");
+    assert!(serde_json::from_value::<MarketRow>(forged).is_err());
     let mut altered_metric = linked.clone();
     altered_metric["metrics"]["combined"] = json!(42.0);
     assert_eq!(

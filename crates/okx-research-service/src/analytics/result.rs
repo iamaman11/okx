@@ -1710,6 +1710,17 @@ fn replay_page_proof<T: DeserializeOwned>(
     capacity: usize,
     reexecution_verified: bool,
 ) -> Result<PageProof, String> {
+    replay_page_proof_checked::<T>(store, refs, expected, capacity, reexecution_verified, |_| Ok(()))
+}
+
+fn replay_page_proof_checked<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    refs: &[ArtifactId],
+    expected: usize,
+    capacity: usize,
+    reexecution_verified: bool,
+    validate: impl Fn(&T) -> Result<(), String>,
+) -> Result<PageProof, String> {
     if refs.len() != expected.div_ceil(capacity) {
         return Err("EXPORT_ROW_COUNT_MISMATCH".into());
     }
@@ -1720,6 +1731,9 @@ fn replay_page_proof<T: DeserializeOwned>(
             let remaining = expected.saturating_sub(count);
             if rows.len() != remaining.min(capacity) || rows.is_empty() {
                 return Err("EXPORT_PAGE_SIZE_INVALID".into());
+            }
+            for row in &rows {
+                validate(row)?;
             }
             count += rows.len();
         }
@@ -2933,12 +2947,13 @@ impl AnalyticsService {
                     result_reexecution::ReexecutionProof::missing_inputs(),
                     false,
                     None,
-                    Some(replay_page_proof::<MarketRow>(
+                    Some(replay_page_proof_checked::<MarketRow>(
                         &self.artifacts,
                         &root.row_pages,
                         root.total_rows,
                         50,
                         false,
+                        MarketRow::validate,
                     )?),
                     None,
                 )?,
@@ -2990,6 +3005,9 @@ impl AnalyticsService {
             limit,
             cursor.is_some(),
         )?;
+        for row in &page {
+            row.validate()?;
+        }
         trim_result_rows(&mut page)?;
         let next = if offset + page.len() < total {
             Some(

@@ -10,6 +10,43 @@ pub(super) enum MarketMetric {
     Boolean(bool),
 }
 
+/// Market projects both scalar and composition dimensions. Shared dimensions
+/// retain the compiler-owned Unit; base_quantity is a distinct scalar wire unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum MarketUnit {
+    Shared(okx_analysis::query_plan::Unit),
+    ScalarBaseQuantity(BaseQuantityUnit),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BaseQuantityUnit {
+    BaseQuantity,
+}
+
+impl From<okx_analysis::operators::ScalarOutputUnit> for MarketUnit {
+    fn from(unit: okx_analysis::operators::ScalarOutputUnit) -> Self {
+        use okx_analysis::{operators::ScalarOutputUnit as Scalar, query_plan::Unit};
+        Self::Shared(match unit {
+            Scalar::Ratio => Unit::Ratio,
+            Scalar::AnnualizedRatio => Unit::AnnualizedRatio,
+            Scalar::Coefficient => Unit::Coefficient,
+            Scalar::Price => Unit::Price,
+            Scalar::Index => Unit::Index,
+            Scalar::Bps => Unit::Bps,
+            Scalar::QuoteCurrency => Unit::QuoteCurrency,
+            Scalar::BaseQuantity => return Self::ScalarBaseQuantity(BaseQuantityUnit::BaseQuantity),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum MetricProofSchema {
+    #[serde(rename = "okx.market.composition-metric-reexecution/v2")]
+    V2,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum MarketQuality {
@@ -298,12 +335,12 @@ pub(super) enum ReexecutionReason {
 #[serde(tag = "quality", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum MetricReexecution {
     NotVerified {
-        schema: String,
+        schema: MetricProofSchema,
         reason: ReexecutionReason,
         max_observations: u64,
     },
     VerifiedReexecution {
-        schema: String,
+        schema: MetricProofSchema,
         semantic_row_hash: ArtifactId,
         observations_rehydrated: u64,
         max_observations: u64,
@@ -342,7 +379,7 @@ impl SourceIntegrity {
 pub(in crate::analytics) struct MarketRow {
     pub(super) instrument: String,
     pub(super) metrics: BTreeMap<String, Option<MarketMetric>>,
-    pub(super) units: BTreeMap<String, String>,
+    pub(super) units: BTreeMap<String, MarketUnit>,
     pub(super) parameters: MarketParameters,
     pub(super) source_start_ms: Option<u64>,
     pub(super) source_end_ms: Option<u64>,
@@ -379,6 +416,114 @@ pub(in crate::analytics) struct MarketRow {
 }
 
 impl MarketRow {
+    pub(in crate::analytics) fn validate(&self) -> Result<(), String> {
+        use okx_analysis::query_plan::Unit;
+        let invalid = || "MARKET_ARTIFACT_INVALID".to_owned();
+        if self.metrics.len() != self.units.len()
+            || self.metrics.iter().any(|(name, metric)| {
+                let Some(unit) = self.units.get(name) else {
+                    return true;
+                };
+                let boolean = matches!(unit, MarketUnit::Shared(Unit::Boolean | Unit::Event));
+                match metric {
+                    Some(MarketMetric::Number(value)) => boolean || !value.is_finite(),
+                    Some(MarketMetric::Boolean(_)) => !boolean,
+                    None => false,
+                }
+            })
+        {
+            return Err(invalid());
+        }
+        let Some(integrity) = &self.source_integrity else {
+            return Ok(());
+        };
+        let mut sources = BTreeSet::new();
+        let mut observations = 0u64;
+        for source in &integrity.verified_sources {
+            let capture = self.capture(source.source).ok_or_else(invalid)?;
+            if !sources.insert(source.source)
+                || capture.kind() != source.source
+                || capture.artifact().is_none()
+                || capture.hash() != &source.capture_hash
+                || capture.count() != source.observed_points
+                || source.quality != "verified_normalized_capture"
+                || source.publication_time_verified
+                || source.verified_storage_io.scope != "source_hash_reconstruction_only"
+                || source.verified_storage_io.successful_artifact_file_reads
+                    != (source.pages as u64).saturating_add(1)
+                || source.verified_storage_io.artifact_bytes_read == 0
+            {
+                return Err(invalid());
+            }
+            observations = observations
+                .checked_add(source.observed_points as u64)
+                .ok_or_else(invalid)?;
+        }
+        for kind in &integrity.unavailable_sources {
+            if !sources.insert(*kind) || self.capture(*kind).is_some() {
+                return Err(invalid());
+            }
+        }
+        if self.source_captures.as_ref().is_some_and(|captures| {
+            captures.keys().any(|kind| !sources.contains(kind))
+        }) {
+            return Err(invalid());
+        }
+        let ports_verified = integrity
+            .verified_sources
+            .iter()
+            .all(|source| source.source_port_bindings_verified);
+        let quality = if !integrity.unavailable_sources.is_empty() {
+            SourceIntegrityQuality::PartialSourceUnavailable
+        } else if !ports_verified {
+            SourceIntegrityQuality::PartialLegacySourceBindings
+        } else {
+            SourceIntegrityQuality::VerifiedNormalizedSources
+        };
+        if integrity.schema != "okx.market.composition-source-integrity/v1"
+            || integrity.proof != "bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash"
+            || integrity.quality != quality
+            || integrity.source_port_bindings_verified != ports_verified
+            || integrity.historical_publication_time_verified
+        {
+            return Err(invalid());
+        }
+        match &integrity.metric_reexecution {
+            Some(MetricReexecution::VerifiedReexecution {
+                semantic_row_hash,
+                observations_rehydrated,
+                max_observations,
+                input,
+                excluded_unclosed_count,
+                historical_publication_time_verified,
+                ..
+            }) => {
+                if !integrity.replay_metric_reexecution_verified
+                    || quality != SourceIntegrityQuality::VerifiedNormalizedSources
+                    || *historical_publication_time_verified
+                    || *observations_rehydrated != observations
+                    || *max_observations != replay_proof::MAX_REEXECUTION_OBSERVATIONS
+                    || observations > *max_observations
+                    || input != "independently_reloaded_verified_pages"
+                    || excluded_unclosed_count != "recorded_source_adapter_metadata"
+                    || semantic_row_hash != &replay_proof::semantic_row_hash(&self.clone().semantic_row())?
+                {
+                    return Err(invalid());
+                }
+            }
+            Some(MetricReexecution::NotVerified { max_observations, .. }) => {
+                if integrity.replay_metric_reexecution_verified
+                    || *max_observations != replay_proof::MAX_REEXECUTION_OBSERVATIONS
+                {
+                    return Err(invalid());
+                }
+            }
+            None if integrity.replay_metric_reexecution_verified => return Err(invalid()),
+            None => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn metric(&self, name: &str) -> Option<f64> {
         match self.metrics.get(name).copied().flatten() {
             Some(MarketMetric::Number(value)) => Some(value),
@@ -603,6 +748,9 @@ pub(in crate::analytics) struct MarketCompleted {
 
 impl MarketCompleted {
     pub(super) fn validate(&self) -> Result<(), String> {
+        for row in &self.rows {
+            row.validate()?;
+        }
         if self.job_id.len() != 64
             || !self.job_id.bytes().all(|b| b.is_ascii_hexdigit())
             || self.total_rows > 512
