@@ -51,7 +51,7 @@ use finance_release::{FinanceParityBlocker, FinanceParityState, FinanceReleasePa
 pub(crate) use status_readback::ControlStatusDetails;
 use status_readback::{
     AccountCatalogObservation, AgentLaunchEvidence, StatusFacts, StatusWorkspace,
-    command_available, project_status,
+    project_status,
 };
 #[cfg(test)]
 use status_readback::{RuntimeDiagnostics, empty_runtime_log_fixture};
@@ -2152,6 +2152,15 @@ fn bounded_utf8(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+fn command_available(command: &str) -> bool {
+    hidden_command(command)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 pub fn install_current_executable(

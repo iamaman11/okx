@@ -49,6 +49,9 @@ _EDGE_WIRE_SHARED_HOST_SOURCE = "crates/okx-host-controller/src/attestor.rs"
 _ISOLATED_HOST_CONTROL_SOURCE = {
     _EDGE_WIRE_SHARED_HOST_SOURCE,
 }
+# Readback remains statically Full. Only edits of this existing immutable
+# owner input may request the protected Windows Cargo closure proof.
+_HOST_READBACK_SOURCE = "crates/okx-host-controller/src/lifecycle_executor/status_readback.rs"
 _ISOLATED_HOST_LAUNCHER_SOURCE = {
     "crates/okx-host-launcher/src/logging.rs",
     "crates/okx-host-launcher/src/stdio_capture.rs",
@@ -351,6 +354,15 @@ def dependency_candidate(pages):
         return "none"
     if _edge_tool_candidate(files):
         return "edge-tools"
+    if (
+        any(entry["filename"] == _HOST_READBACK_SOURCE for entry in files)
+        and all(
+            (entry["filename"] == _HOST_READBACK_SOURCE and entry["status"] == "modified")
+            or category(entry["filename"]) == "docs"
+            for entry in files
+        )
+    ):
+        return "host-controller"
     manifests = [entry["filename"] for entry in files
                  if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS]
     protected_sources = [entry["filename"] for entry in files
@@ -623,6 +635,29 @@ def _self_test() -> None:
     assert not edge_changed(files("crates/okx-host-controller/tests/research_supervisor.rs", "README.md"))
     assert not edge_changed(files("crates/okx-host-launcher/src/logging.rs", "README.md"))
     assert not edge_changed(files("crates/okx-trading-engine/src/query.rs", "README.md"))
+    # A status-only edit can request, but cannot itself authorize, a
+    # narrower Host build. Deletion, introduction, mixed finance/lifecycle,
+    # altered manifests and unreviewed sources cannot use this candidate.
+    readback = files(_HOST_READBACK_SOURCE, "docs/windows-installation.md")
+    assert classify(readback) == "full"
+    assert dependency_candidate(readback) == "host-controller"
+    assert github_plan(readback, allow_dependency_candidate=False)["manifest_candidate"] == "none"
+    assert github_plan(readback, allow_dependency_candidate=True)["manifest_candidate"] == "host-controller"
+    for status in ("added", "removed", "renamed"):
+        assert dependency_candidate([[{"filename": _HOST_READBACK_SOURCE, "status": status}]]) == "none"
+    for path in (
+        "crates/okx-host-controller/src/lifecycle_executor.rs",
+        "crates/okx-host-controller/src/lifecycle_executor/finance_release.rs",
+        "crates/okx-host-controller/src/owner_diagnostics.rs",
+        "crates/okx-host-controller/src/research_supervisor.rs",
+        "crates/okx-host-controller/Cargo.toml",
+        "Cargo.lock",
+        "crates/okx-trading-engine/src/query.rs",
+        "scripts/check_ci_native_scope.py",
+    ):
+        mixed = files(_HOST_READBACK_SOURCE, path)
+        assert classify(mixed) == "full"
+        assert dependency_candidate(mixed) == "none"
     # No broad `src/*.rs` Host skip: a CONTROL or Launcher implementation
     # can deploy/restart Engine or affect its desired/installed state without
     # depending on the trading-engine Cargo crate. The classifier must fail

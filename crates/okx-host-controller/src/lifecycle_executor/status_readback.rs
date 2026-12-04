@@ -1,9 +1,9 @@
 //! Operation-owned, read-only CONTROL status and bounded log observation.
+#![forbid(unsafe_code)]
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Stdio,
 };
 
 use okx_host_protocol::ResearchRuntimeStatus;
@@ -11,7 +11,6 @@ use okx_host_protocol::ResearchRuntimeStatus;
 use super::finance_release::FinanceReleaseParity;
 use crate::{
     account_catalog::AccountCatalogSummary,
-    background_process::hidden_command,
     desired::AgentDesired,
     owner_diagnostics::{EngineEvidence, LauncherEvidence, RuntimeObservation},
     provenance::{InstalledAgentStatus, OwnerReleaseIdentity},
@@ -577,15 +576,6 @@ fn runtime_log_summary_from_root(root: PathBuf) -> RuntimeLogSummary {
         fatal_error: fatal_error_summary(stderr_text),
         current_process: None,
     }
-}
-
-pub(super) fn command_available(command: &str) -> bool {
-    hidden_command(command)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 #[cfg(test)]

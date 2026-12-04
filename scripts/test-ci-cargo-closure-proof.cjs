@@ -93,6 +93,29 @@ assert.equal(verify(before, head, files('crates/okx-research-service/Cargo.toml'
   'crates/okx-research-service/src/edge_runtime.rs',
   'crates/okx-research-service/tests/edge_wss.rs'), 'research').protected_closures_identical, true);
 assert.equal(verify(before, head, host, 'host-controller').target, 'x86_64-pc-windows-msvc');
+const readbackPath = 'crates/okx-host-controller/src/lifecycle_executor/status_readback.rs';
+const readback = files(readbackPath, 'docs/windows-installation.md');
+assert.equal(verify(before, head, readback, 'host-controller').protected_closures_identical, true);
+for (const status of ['added', 'removed'])
+  assert.throws(() => verify(before, head, [[{filename: readbackPath, status}]],
+    'host-controller'), /CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT/);
+for (const file of [
+  'crates/okx-host-controller/src/lifecycle_executor.rs',
+  'crates/okx-host-controller/src/lifecycle_executor/finance_release.rs',
+  'crates/okx-host-controller/src/owner_diagnostics.rs',
+  'crates/okx-host-controller/Cargo.toml',
+  'Cargo.lock',
+  'crates/okx-trading-engine/src/query.rs',
+]) assert.throws(() => verify(before, head, files(readbackPath, file), 'host-controller'),
+  /MIXED_OR_UNSAFE_CARGO_DIFF/);
+const engineConsumesHost = structuredClone(head);
+engineConsumesHost.resolve.nodes.find(node => node.id === 'okx-trading-engine')
+  .deps.push(edge('okx-host-controller', 'dev'));
+assert.throws(() => verify(before, engineConsumesHost, readback, 'host-controller'));
+const alreadyConsumesHost = structuredClone(before);
+alreadyConsumesHost.resolve.nodes.find(node => node.id === 'okx-trading-engine')
+  .deps.push(edge('okx-host-controller', 'dev'));
+assert.throws(() => verify(alreadyConsumesHost, engineConsumesHost, readback, 'host-controller'));
 assert.equal(verify(before, head, files('crates/okx-host-controller/Cargo.toml', 'Cargo.lock',
   'cloudflare/okx-mcp/src/mcp.ts'), 'host-controller').protected_closures_identical, true);
 assert.equal(verify(before, head, files('crates/okx-host-controller/Cargo.toml',

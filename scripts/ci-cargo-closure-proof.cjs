@@ -9,6 +9,9 @@ const path = require('node:path');
 const {changedFiles} = require('./ci-component-impact.cjs');
 
 const TARGET = 'x86_64-pc-windows-msvc';
+// Same exact-file candidate as the protected Python selector. The source
+// stays statically Full; a protected closure proof is mandatory.
+const HOST_READBACK = 'crates/okx-host-controller/src/lifecycle_executor/status_readback.rs';
 const RESEARCH = new Set([
   'crates/okx-research/Cargo.toml',
   'crates/okx-analysis/Cargo.toml',
@@ -68,6 +71,13 @@ function candidateFiles(input, scope) {
       !files.every(safePath)) throw Error('CARGO_DIFF_NOT_VERIFIED');
   const manifests = scope === 'research' ? RESEARCH : scope === 'edge-tools' ? EDGE_TOOLS : HOST;
   const statuses = new Map(input.flat().map(entry => [entry.filename, entry.status]));
+  if (scope === 'host-controller' && files.includes(HOST_READBACK)) {
+    if (statuses.get(HOST_READBACK) !== 'modified')
+      throw Error('CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT');
+    if (!files.every(file => file === HOST_READBACK || docs(file)))
+      throw Error('MIXED_OR_UNSAFE_CARGO_DIFF');
+    return files;
+  }
   if (files.some(file => (file === 'Cargo.lock' || manifests.has(file) ||
       (scope === 'edge-tools' && edgeToolSource(file)) ||
       (scope === 'research' && protectedResearchSource(file))) &&

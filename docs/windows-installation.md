@@ -116,6 +116,24 @@ The Research handoff verifier requires current owner diagnostics and a
 matching authenticated Research result producer, not an Engine-owned
 Research handshake or equal CONTROL/Engine source trees.
 
+### Read-only CONTROL CI scope
+
+The read-only status projector and bounded log observation live in
+`lifecycle_executor/status_readback.rs`. They consume immutable typed facts,
+not the Engine lifecycle owner. Exact financial ReleaseSet admission is
+separate in `finance_release.rs`; it never reads the diagnostic projection,
+Research state or retained logs. The caller still enforces the stopped
+Engine / empty Job constraints for financial storage operations.
+
+The new readback module is statically Full. Only an existing modified
+readback source (optionally with documentation changes) may request the
+existing protected Windows Cargo closure proof for Host-only CI. A changed
+protected closure, added/removed source, mixed lifecycle/finance source or
+unverified diff cannot narrow the scope. Host-only CI builds Launcher and
+CONTROL and runs their contracts; its artifact remains non-installable
+until the independent deployment contract is accepted. Do not equate
+successful owner build with permission to deploy a partial ReleaseSet.
+
 ## Migration from the legacy three-root installation
 
 Run PowerShell 7 from the reviewed source of this change:
