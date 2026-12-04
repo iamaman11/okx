@@ -110,6 +110,11 @@ impl Bridge {
     }
 
     pub async fn execute_tool(&self, name: &str, arguments: Value) -> Result<Value, BridgeError> {
+        if !arguments.is_object() {
+            return Err(BridgeError::InvalidToolArguments(
+                "tool arguments must be an object".into(),
+            ));
+        }
         match name {
             "find_instruments" => {
                 let params: FindInstrumentsParams = serde_json::from_value(arguments)
@@ -188,6 +193,11 @@ impl Bridge {
     }
 
     async fn data_request(&self, operation: AgentOperation) -> Result<AgentResponse, BridgeError> {
+        // The native operation owns its input validation. Reject invalid
+        // asset/instrument identifiers before opening any GitHub transport.
+        operation
+            .validate()
+            .map_err(|error| BridgeError::InvalidToolArguments(error.to_string()))?;
         let github = self.github()?;
         self.verify(&github).await?;
         let (agent_key_id, agent_public_key) = self.discover_agent_identity(&github).await?;
@@ -707,6 +717,17 @@ mod tests {
             }
         }
         assert!(validate_empty_arguments("control_status", &json!({})).is_ok());
+        for (name, arguments) in [
+            ("market_overview", json!(["BTC-USDT-SWAP"])),
+            ("find_instruments", json!(["BTC", null, null])),
+            ("market_overview", json!({"instrument":""})),
+            ("find_instruments", json!({"asset":""})),
+        ] {
+            assert!(matches!(
+                bridge.execute_tool(name, arguments).await,
+                Err(BridgeError::InvalidToolArguments(_))
+            ));
+        }
         assert!(matches!(
             bridge
                 .execute_tool(
