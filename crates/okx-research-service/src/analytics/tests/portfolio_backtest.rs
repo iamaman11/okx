@@ -1057,10 +1057,28 @@ async fn export_rejects_oversized_verified_root_or_wrapper_leaf_before_replay() 
 #[tokio::test]
 async fn export_memory_upgrade_revalidates_job_after_retention_while_waiting() {
     let (root, service) = artifact_job_fixtures::service();
-    let (leaf, _) = service
-        .artifacts
-        .publish_evidence(&json!({"kind":"portfolio_validation","fixture":"upgrade-wait"}))
-        .unwrap();
+    let (primary, _) = publish(&service, "BTC-USDT", &bars(&[100.0; 320]));
+    let (secondary, _) = publish(&service, "ETH-USDT", &bars(&[50.0; 320]));
+    let mut validation_request = request("upgrade-source", &primary, &secondary);
+    let ResearchRequest::PortfolioBacktest { validation, .. } = &mut validation_request else {
+        unreachable!();
+    };
+    *validation = Some(PortfolioValidationSpec::ExpandingWalkForward {
+        train_fraction_bps: 7000,
+        folds: 2,
+        candidates: vec![PortfolioWeightCandidate {
+            id: "cash".into(),
+            primary_weights: PortfolioSignalWeights {
+                on_true_bps: 0,
+                on_false_bps: 0,
+            },
+            secondary_weights: PortfolioSignalWeights {
+                on_true_bps: 0,
+                on_false_bps: 0,
+            },
+        }],
+    });
+    let (_, leaf) = completed(&service, validation_request).await;
     let (artifact, _) = service
         .artifacts
         .publish_evidence(&json!({"kind":"research_wrapper","result_artifact":leaf}))

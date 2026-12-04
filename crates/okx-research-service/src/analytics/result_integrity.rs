@@ -2,7 +2,6 @@
 use super::{pair_sources::PinnedPortEvidence, pinned_dataset};
 use okx_research::{ArtifactId, ResearchArtifactStore};
 use serde::Serialize;
-use serde_json::Value;
 
 #[derive(Serialize)]
 pub(super) struct PortIntegrity {
@@ -39,15 +38,4 @@ pub(super) fn checked_typed_port(
         checksum_verified: true,
         publication_time_verified: false,
     })
-}
-
-/// Remaining specialized root readers still use JSON. Decode their port
-/// using the same source contract; no second source DTO or proof path.
-pub(super) fn checked_port(
-    store: &ResearchArtifactStore,
-    port: &Value,
-) -> Result<PortIntegrity, String> {
-    let port: PinnedPortEvidence =
-        serde_json::from_value(port.clone()).map_err(|_| "JOINT_RESULT_MANIFEST_INVALID")?;
-    checked_typed_port(store, &port)
 }
