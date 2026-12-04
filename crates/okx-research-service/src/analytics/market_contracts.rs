@@ -219,11 +219,13 @@ pub(super) enum CorrelationAvailability {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub(super) enum JoinSemantics {
-    ExactEventTimestampNoForwardFill,
-    ExactClosedBarTimestampNoForwardFill,
-    ExactEventTimeNoForwardFill,
+    #[serde(rename = "exact_event_timestamp_no_forward_fill")]
+    EventTimestamp,
+    #[serde(rename = "exact_closed_bar_timestamp_no_forward_fill")]
+    ClosedBarTimestamp,
+    #[serde(rename = "exact_event_time_no_forward_fill")]
+    EventTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -685,13 +687,13 @@ impl MarketRow {
             return Err(invalid());
         }
         if self.source_alignment.as_ref().is_some_and(|alignment| {
-            alignment.join_semantics != JoinSemantics::ExactClosedBarTimestampNoForwardFill
+            alignment.join_semantics != JoinSemantics::ClosedBarTimestamp
                 || alignment.oi_publication_time_verified
         }) || self
             .funding_event_alignment
             .as_ref()
             .is_some_and(|alignment| {
-                alignment.join_semantics != JoinSemantics::ExactEventTimestampNoForwardFill
+                alignment.join_semantics != JoinSemantics::EventTimestamp
                     || alignment.publication_time_verified
             })
             || self
@@ -943,7 +945,7 @@ impl CorrelationMatrix {
     fn valid(&self) -> bool {
         let n = self.instruments.len();
         (1..=8).contains(&n)
-            && self.join_semantics == JoinSemantics::ExactEventTimeNoForwardFill
+            && self.join_semantics == JoinSemantics::EventTime
             && self.values.len() == n
             && self.sample_counts.len() == n
             && self.usable_samples.len() == n

@@ -1899,7 +1899,7 @@ fn compute_market_row(
                 if composition_funding {
                     let grid = funding_grid.as_ref().expect("required funding grid");
                     funding_event_alignment = Some(FundingEventAlignment {
-                        join_semantics: JoinSemantics::ExactEventTimestampNoForwardFill,
+                        join_semantics: JoinSemantics::EventTimestamp,
                         rate_basis: FundingRateBasis::RealizedSettlementRate,
                         observed_events: row
                             .funding
@@ -1937,7 +1937,7 @@ fn compute_market_row(
                         prior_return_pair = return_pair;
                     }
                     source_alignment = Some(SourceAlignment {
-                        join_semantics: JoinSemantics::ExactClosedBarTimestampNoForwardFill,
+                        join_semantics: JoinSemantics::ClosedBarTimestamp,
                         expected_observations: count,
                         observed_candle_observations: candle_points,
                         observed_oi_observations: oi_points,
@@ -2438,7 +2438,7 @@ fn compute_correlation_matrix(
         usable_samples,
         source_coverage,
         pair_diagnostics,
-        join_semantics: JoinSemantics::ExactEventTimeNoForwardFill,
+        join_semantics: JoinSemantics::EventTime,
         availability_rule: CorrelationAvailability::CandleCloseBoundary,
         decision_cutoff_ms: end_ms,
         quality: if complete {
