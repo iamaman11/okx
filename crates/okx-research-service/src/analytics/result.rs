@@ -2279,8 +2279,10 @@ impl AnalyticsService {
         cursor: Option<&str>,
     ) -> Result<PreparedResult, String> {
         let job = self.jobs.get(job_id)?;
-        if job.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION")
-            || job.expires_at_ms.is_some_and(|expiry| {
+        if let Some(reason) = jobs::ResultRetirement::public_reason(job.error.as_deref()) {
+            return Err(reason.into());
+        }
+        if job.expires_at_ms.is_some_and(|expiry| {
                 expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
             })
         {
@@ -2343,8 +2345,10 @@ impl AnalyticsService {
     /// Immutable SHA payloads are not reread or rewritten.
     pub(super) fn validate_prepared_job(&self, prepared: &PreparedResult) -> Result<(), String> {
         let current = self.jobs.get(&prepared.job.id)?;
-        if current.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION")
-            || current.expires_at_ms.is_some_and(|expiry| {
+        if let Some(reason) = jobs::ResultRetirement::public_reason(current.error.as_deref()) {
+            return Err(reason.into());
+        }
+        if current.expires_at_ms.is_some_and(|expiry| {
                 expiry <= jiff::Timestamp::now().as_millisecond().max(0) as u64
             })
         {
@@ -2408,8 +2412,8 @@ impl AnalyticsService {
             }
             None => (self.jobs.get(&job_id)?, None),
         };
-        if j.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION") {
-            return Err("RESULT_EXPIRED".into());
+        if let Some(reason) = jobs::ResultRetirement::public_reason(j.error.as_deref()) {
+            return Err(reason.into());
         }
         let artifact = j.artifact.clone().ok_or("RESULT_NOT_READY")?;
         // A batch where every instrument failed retains its immutable

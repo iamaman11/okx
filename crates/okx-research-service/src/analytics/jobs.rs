@@ -143,6 +143,30 @@ pub struct Job {
     pub expires_at_ms: Option<u64>,
 }
 
+/// Terminal reference retirement has one owner and a finite cause.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultRetirement {
+    Age,
+    ObsoleteMarketContract,
+}
+
+impl ResultRetirement {
+    fn stored_reason(self) -> &'static str {
+        match self {
+            Self::Age => "RESULT_EXPIRED_BY_7_DAY_RETENTION",
+            Self::ObsoleteMarketContract => "RESULT_OBSOLETE_MARKET_CONTRACT",
+        }
+    }
+
+    pub(super) fn public_reason(error: Option<&str>) -> Option<&'static str> {
+        match error {
+            Some("RESULT_EXPIRED_BY_7_DAY_RETENTION") => Some("RESULT_EXPIRED"),
+            Some("RESULT_OBSOLETE_MARKET_CONTRACT") => Some("RESULT_OBSOLETE_MARKET_CONTRACT"),
+            _ => None,
+        }
+    }
+}
+
 /// The SQLite connection is the sole metadata owner. The in-memory map contains
 /// only cancellers for currently running requests. The diagnostic projection
 /// retains bounded, non-authoritative observations, never the complete catalog.
@@ -745,9 +769,10 @@ impl Jobs {
     }
     pub(super) fn require_decision_result(job: &Job) -> Result<(), String> {
         let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
-        if job.error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION")
-            || job.expires_at_ms.is_some_and(|expiry| expiry <= now)
-        {
+        if let Some(reason) = ResultRetirement::public_reason(job.error.as_deref()) {
+            return Err(reason.into());
+        }
+        if job.expires_at_ms.is_some_and(|expiry| expiry <= now) {
             return Err("RESULT_EXPIRED".into());
         }
         if job.state != State::Completed || job.artifact.is_none() {
@@ -821,8 +846,11 @@ impl Jobs {
             let decision_id: Option<String> = row.get(4)?;
             let pinned = row.get::<_, i64>(5)? != 0;
             let error: Option<String> = row.get(6)?;
-            let expired = result_id.is_none()
-                && error.as_deref() == Some("RESULT_EXPIRED_BY_7_DAY_RETENTION");
+            let retirement_reason = if result_id.is_none() {
+                ResultRetirement::public_reason(error.as_deref())
+            } else {
+                None
+            };
             let expires_at_ms = if result_id.is_some()
                 && !pinned
                 && !matches!(state, State::Queued | State::Running)
@@ -841,7 +869,7 @@ impl Jobs {
                 decision_id,
                 pinned,
                 expires_at_ms,
-                reason_code: expired.then_some("RESULT_EXPIRED"),
+                reason_code: retirement_reason,
             })
         }
         let size = i64::from(limit) + 1;
@@ -1157,17 +1185,58 @@ impl Jobs {
             .map(|id| Self::read(&db, id)?.ok_or("JOB_NOT_FOUND".into()))
             .collect()
     }
+    /// Bounded catalog inventory for the current Market contract transition.
+    /// The caller holds the same retention lease used by ordinary expiry.
+    pub(super) fn market_retention_candidates(&self) -> Result<Vec<Job>, String> {
+        let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id FROM research_jobs
+                 WHERE idempotency_key LIKE 'market-%' AND artifact IS NOT NULL
+                 AND state='completed'
+                 ORDER BY id LIMIT 8193",
+            )
+            .map_err(|e| e.to_string())?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        if ids.len() > 8192 {
+            return Err("RESEARCH_RETENTION_ROOT_SCAN_LIMIT".into());
+        }
+        ids.iter()
+            .map(|id| Self::read(&db, id)?.ok_or("JOB_NOT_FOUND".into()))
+            .collect()
+    }
+
     /// Atomically retire a terminal reference. Unlike update(), this permits
     /// a CANCELLED job's partial artifact to be tombstoned without reviving it.
     /// A failed compare-and-swap aborts garbage collection before file deletion.
     pub fn expire_terminal_artifact(&self, id: &str, artifact: &str) -> Result<(), String> {
+        self.retire_terminal_artifact(id, artifact, ResultRetirement::Age)
+    }
+
+    pub(super) fn retire_terminal_artifact(
+        &self,
+        id: &str,
+        artifact: &str,
+        cause: ResultRetirement,
+    ) -> Result<(), String> {
         let db = self.db.lock().map_err(|_| "CATALOG_LOCK_POISONED")?;
         let changed = db
             .execute(
-                "UPDATE research_jobs SET artifact=NULL,decision_artifact=NULL,error='RESULT_EXPIRED_BY_7_DAY_RETENTION'
+                "UPDATE research_jobs SET artifact=NULL,decision_artifact=NULL,error=?3
              WHERE id=?1 AND artifact=?2 AND pinned=0
-             AND state NOT IN ('queued','running')",
-                params![id, artifact],
+             AND state NOT IN ('queued','running')
+             AND (?4 = 0 OR (state='completed' AND decision_artifact IS NULL
+                             AND idempotency_key LIKE 'market-%'))",
+                params![
+                    id,
+                    artifact,
+                    cause.stored_reason(),
+                    cause == ResultRetirement::ObsoleteMarketContract
+                ],
             )
             .map_err(|e| e.to_string())?;
         if changed != 1 {

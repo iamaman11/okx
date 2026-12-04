@@ -284,6 +284,16 @@ impl AnalyticsService {
                 reason_code: "RESEARCH_ORPHAN_NOT_RUN",
             },
         };
+        // A contract cutover retires only verified, unprotected obsolete Market
+        // roots, through the same catalog/evidence collector as age expiry.
+        let retired = service.retire_obsolete_market()?;
+        if retired.collected_jobs != 0 {
+            tracing::info!(
+                retired_jobs = retired.collected_jobs,
+                removed_artifacts = retired.removed_artifacts,
+                "obsolete Market contracts retired"
+            );
+        }
         service.apply_retention(jiff::Timestamp::now().as_millisecond().max(0) as u64)?;
         // A crashed worker can leave sealed SHA files after its catalog
         // reference has been retired (or before its result was committed).
@@ -857,14 +867,77 @@ impl AnalyticsService {
         // Keep shared evidence safe when a root is pinned or still referenced.
         let cutoff = now_ms.saturating_sub(7 * 86400000);
         let expired = self.jobs.retention_candidates(cutoff, limit)?;
+        let counts = self.collect_retention_candidates(&expired, dry_run, jobs::ResultRetirement::Age)?;
+        Ok(RetentionCollectionReceipt::new(
+            dry_run,
+            limit,
+            counts,
+            self.jobs.retention_stats()?,
+            self.retention_storage_stats(),
+        ))
+    }
+
+    /// No legacy result reader is involved in retirement. Only the immutable
+    /// result header and exact catalog identity authorize the existing collector.
+    fn retire_obsolete_market(&self) -> Result<RetentionCollectionCounts, String> {
+        #[derive(serde::Deserialize)]
+        struct MarketIdentity {
+            kind: String,
+            schema: Option<String>,
+            job_id: String,
+        }
+
+        let _lease = self.jobs.begin_retention()?;
+        let mut selected = Vec::new();
+        let mut bytes_read = 0u64;
+        for job in self.jobs.market_retention_candidates()? {
+            let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
+            let address = ArtifactId::try_from(artifact)
+                .map_err(|_| "RESEARCH_RETENTION_INVALID_ID")?;
+            let bytes = self.artifacts
+                .read_evidence_bounded(&address, 8 * 1024 * 1024)
+                .map_err(|_| "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID")?;
+            bytes_read = bytes_read
+                .checked_add(bytes.len() as u64)
+                .filter(|value| *value <= 64 * 1024 * 1024)
+                .ok_or("RESEARCH_RETENTION_READ_BUDGET")?;
+            let identity: MarketIdentity = serde_json::from_slice(&bytes)
+                .map_err(|_| "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID")?;
+            if identity.kind != "market" || identity.job_id != job.id {
+                return Err("RESEARCH_RETENTION_MARKET_IDENTITY_MISMATCH".into());
+            }
+            match identity.schema.as_deref() {
+                Some(market::MARKET_RESULT_SCHEMA) => continue,
+                // The retired Market contract had no root schema. An unknown
+                // explicit schema is not authority to delete a future result.
+                None => {}
+                Some(_) => return Err("MARKET_RESULT_SCHEMA_UNSUPPORTED".into()),
+            }
+            if job.pinned || job.decision_artifact.is_some() {
+                return Err("RESEARCH_RETENTION_OBSOLETE_MARKET_PROTECTED".into());
+            }
+            selected.push(job);
+            if selected.len() > 128 {
+                return Err("RESEARCH_RETENTION_OBSOLETE_MARKET_LIMIT".into());
+            }
+        }
+        self.collect_retention_candidates(
+            &selected,
+            false,
+            jobs::ResultRetirement::ObsoleteMarketContract,
+        )
+    }
+
+    /// One dependency-safe collector for age expiry and obsolete contracts.
+    /// The caller holds the exclusive catalog retention lease.
+    fn collect_retention_candidates(
+        &self,
+        expired: &[jobs::Job],
+        dry_run: bool,
+        cause: jobs::ResultRetirement,
+    ) -> Result<RetentionCollectionCounts, String> {
         if expired.is_empty() {
-            return Ok(RetentionCollectionReceipt::new(
-                dry_run,
-                limit,
-                RetentionCollectionCounts::default(),
-                self.jobs.retention_stats()?,
-                self.retention_storage_stats(),
-            ));
+            return Ok(RetentionCollectionCounts::default());
         }
         let expired_roots = expired
             .iter()
@@ -922,9 +995,9 @@ impl AnalyticsService {
             // Mark jobs expired FIRST. Crashing before file deletion can leak
             // collectable files, but never leave an accepted job referring to
             // a deleted immutable result.
-            for job in &expired {
+            for job in expired {
                 let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
-                self.jobs.expire_terminal_artifact(&job.id, artifact)?;
+                self.jobs.retire_terminal_artifact(&job.id, artifact, cause)?;
             }
             for id in &garbage {
                 self.artifacts
@@ -932,19 +1005,13 @@ impl AnalyticsService {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok(RetentionCollectionReceipt::new(
-            dry_run,
-            limit,
-            RetentionCollectionCounts {
-                expired_jobs: expired.len(),
-                collected_jobs: if dry_run { 0 } else { expired.len() },
-                planned_artifacts: garbage.len(),
-                removed_artifacts: if dry_run { 0 } else { garbage.len() },
-                examined_catalog_roots: scanned_roots,
-            },
-            self.jobs.retention_stats()?,
-            self.retention_storage_stats(),
-        ))
+        Ok(RetentionCollectionCounts {
+            expired_jobs: expired.len(),
+            collected_jobs: if dry_run { 0 } else { expired.len() },
+            planned_artifacts: garbage.len(),
+            removed_artifacts: if dry_run { 0 } else { garbage.len() },
+            examined_catalog_roots: scanned_roots,
+        })
     }
     fn artifact_graph(
         &self,
