@@ -735,7 +735,9 @@ impl TradeService {
                 .reason
                 .unwrap_or("CENTRAL_BUDGET_UNAVAILABLE".into()));
         }
-        response.budget.ok_or_else(|| "CENTRAL_BUDGET_MISSING".into())
+        response
+            .budget
+            .ok_or_else(|| "CENTRAL_BUDGET_MISSING".into())
     }
     async fn resources(&self, account: &str) -> Result<Arc<AccountResources>, String> {
         self.accounts
