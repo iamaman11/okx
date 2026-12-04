@@ -8,6 +8,7 @@ use okx_ipc_contracts::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -278,12 +279,12 @@ impl PortfolioResult {
     }
 }
 
+#[cfg(test)]
 fn to_wire_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|e| e.to_string())
 }
 fn wire_size<T: Serialize + ?Sized>(row: &T) -> Result<usize, String> {
-    let value = to_wire_value(row)?;
-    serde_json::to_vec(&value)
+    serde_json::to_vec(row)
         .map(|encoded| encoded.len())
         .map_err(|e| e.to_string())
 }
@@ -309,15 +310,13 @@ fn summary_snapshot(
     readiness: &[ReadinessRow],
     central_budget_available: bool,
 ) -> Result<String, String> {
-    // Historic cursors hashed serde_json::Value objects whose map keys are
-    // lexicographically sorted. Preserve those exact bytes while keeping all
-    // sorting, quality and diagnostic decisions on typed projections.
-    let rows_wire = to_wire_value(rows)?;
+    // A summary cursor is ephemeral, not a financial journal identity.
+    // Domain-separate the typed preimage so old cursors fail closed.
     let sources = readiness
         .iter()
         .map(ReadinessRow::snapshot_source)
         .collect::<Vec<_>>();
-    hash(&(query, rows_wire, sources, central_budget_available))
+    hash(&("portfolio-summary/v2", query, rows, sources, central_budget_available))
 }
 
 fn require_cursor_snapshot(cursor: Option<&Cursor>, snapshot: &str) -> Result<(), String> {
@@ -1156,6 +1155,29 @@ mod tests {
             stores[0].finance_totals_filtered(12, 13, &[], &[]).unwrap()
                 [&("USD".into(), "REALIZED_PNL".into())],
             Decimal::from(10)
+        );
+    }
+
+    #[test]
+    fn typed_row_size_matches_public_json_and_rejects_legacy_summary_cursor() {
+        let rows = vec![component("real", "13")];
+        let readiness = vec![ready("okx:real:a")];
+        let wire = to_wire_value(&rows[0]).unwrap();
+        assert_eq!(wire_size(&rows[0]).unwrap(), serde_json::to_vec(&wire).unwrap().len());
+        let sources = readiness.iter().map(ReadinessRow::snapshot_source).collect::<Vec<_>>();
+        let legacy = hash(&("request", to_wire_value(&rows).unwrap(), sources, true)).unwrap();
+        let current = summary_snapshot("request", &rows, &readiness, true).unwrap();
+        assert_ne!(legacy, current);
+        let cursor = Cursor {
+            query: "request".into(),
+            time: 1,
+            account: "summary".into(),
+            id: "component|real|USD|REALIZED_PNL".into(),
+            snapshot: Some(legacy),
+        };
+        assert_eq!(
+            require_cursor_snapshot(Some(&cursor), &current),
+            Err("CURSOR_SNAPSHOT_CHANGED".into())
         );
     }
 

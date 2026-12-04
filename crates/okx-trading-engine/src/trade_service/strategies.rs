@@ -56,6 +56,11 @@ impl StrategyResult {
             StrategyResultBody::Status(report) => {
                 report.data.owner.positions_partial
                     || !report.data.owner.risk.nav_complete
+                    || report.data.owner.nav.iter().any(|window| {
+                        window.coverage != "COMPLETE"
+                            && !(window.scope_id == "strategy:manual"
+                                && window.coverage == "NOT_APPLICABLE")
+                    })
                     || matches!(
                         &report.data.runtime_observation,
                         StrategyRuntimeObservation::Missing(_)

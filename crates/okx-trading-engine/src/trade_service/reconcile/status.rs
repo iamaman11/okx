@@ -278,8 +278,20 @@ impl StatusOutcome {
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
             Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
-            Self::NoSend(_) => false,
-            Self::Reconciled(report) => report.status != "completed",
+            Self::NoSend(report) => !report.data.central_release.is_settled(),
+            Self::Reconciled(report) => {
+                report.status != "completed"
+                    || (report.data.intent.state.terminal()
+                        && !report.data.central_release.is_settled())
+                    || report.data.compensation.as_ref().is_some_and(|action| {
+                        match action {
+                            ProtectionBeforeFinance::Blocked { .. } => true,
+                            ProtectionBeforeFinance::Attempted { action, .. } => {
+                                action.outcome.is_partial()
+                            }
+                        }
+                    })
+            }
         }
     }
 }
@@ -1383,6 +1395,54 @@ impl TradeService {
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+
+    #[test]
+    fn no_send_receipt_does_not_hide_unsettled_central_release() {
+        let intent = StoredIntent {
+            intent_id: "intent-a".into(),
+            client_order_id: "client-a".into(),
+            instrument_id: "BTC-USDT-SWAP".into(),
+            plan_hash: "a".repeat(64),
+            idempotency_key: "key-a".into(),
+            request_hash: "b".repeat(64),
+            state: IntentState::Rejected,
+            revision: 2,
+            deadline: 20,
+            policy_revision: 1,
+            risk_increase: true,
+            exchange_order_id: None,
+            incident: None,
+            plan: IntentPlan::default(),
+        };
+        let report = |central_release| {
+            StatusOutcome::NoSend(Box::new(completed_readback(NoSendStatus {
+                intent: intent.clone(),
+                send_state: "NOT_STARTED",
+                entry_costs: None,
+                rejection_origin: "LOCAL",
+                primary_reason: None,
+                finance_state: Some("NOT_APPLICABLE"),
+                central_release,
+            })))
+        };
+        let pending = report(CentralRelease::Pending {
+            reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
+            scope: "intent",
+            next_action: "trade.status",
+            failure: None,
+            diagnostic_reference: None,
+            diagnostic: None,
+        });
+        assert!(pending.is_partial());
+        let wire = serde_json::to_value(pending).unwrap();
+        assert_eq!(wire["status"], "completed");
+        assert_eq!(wire["data"]["central_release"]["state"], "pending");
+        let verified = report(CentralRelease::Verified {
+            proof: Some("SQL_NO_SEND"),
+            diagnostic_reference: None,
+        });
+        assert!(!verified.is_partial());
+    }
 
     #[test]
     fn source_bound_close_keeps_native_unknown_outcome() {

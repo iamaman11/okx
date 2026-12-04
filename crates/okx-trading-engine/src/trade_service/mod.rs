@@ -306,6 +306,14 @@ impl std::fmt::Debug for TradeOutcome {
 }
 
 impl TradeOutcome {
+    fn is_partial(&self) -> bool {
+        match self {
+            Self::Unknown(_) => true,
+            Self::Execute(outcome) => outcome.is_partial(),
+            Self::Status(outcome) => outcome.is_partial(),
+        }
+    }
+
     #[cfg(test)]
     fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(err)
@@ -628,11 +636,7 @@ impl TradeResult {
                     || matches!(&value.governance, DiagnosticAccess::Busy { .. })
             }
             TradeResultBody::Preflight(_) | TradeResultBody::Preview(_) => true,
-            TradeResultBody::Outcome(value) => match value.as_ref() {
-                TradeOutcome::Unknown(_) => true,
-                TradeOutcome::Execute(_) => false,
-                TradeOutcome::Status(status) => status.is_partial(),
-            },
+            TradeResultBody::Outcome(value) => value.is_partial(),
         };
         if partial {
             DataQuality::Degraded

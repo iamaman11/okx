@@ -87,6 +87,14 @@ pub(super) enum ExecuteOutcome {
     ExchangeRejected(Box<CompletedTradeReadback<ExecuteBoundExchangeRejection>>),
 }
 
+impl ExecuteOutcome {
+    pub(super) fn is_partial(&self) -> bool {
+        // A bound rejection proves venue refusal, not central release or
+        // financial reconciliation. A local no-send receipt has its proof.
+        matches!(self, Self::ExchangeRejected(_))
+    }
+}
+
 use okx_api::{
     ApiOrderSide, ApiOrderType, ApiPositionSide, ApiTradeMode, ApiTriggerPriceType,
     AttachedAlgoOrderRequest, PlaceOrderRequest,
@@ -2194,9 +2202,9 @@ mod tests {
     #[test]
     fn execute_typed_exchange_rejection_preserves_null_and_bound_receipt() {
         let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None)
-            .unwrap()
-            .into_wire()
             .unwrap();
+        assert!(no_central.is_partial());
+        let no_central = no_central.into_wire().unwrap();
         assert_eq!(
             no_central["data"],
             json!({
