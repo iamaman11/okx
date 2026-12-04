@@ -1,7 +1,7 @@
 //! Authenticated product transport. Remote financial grants are retired.
 use crate::{
     AgentError, AgentResult,
-    query::{DispatchContext, dispatch_with_governance, response},
+    query::{DispatchContext, dispatch_with_governance, rejected_response},
 };
 use futures_util::{
     FutureExt, Sink, SinkExt, Stream, StreamExt, future::BoxFuture, stream::FuturesUnordered,
@@ -330,14 +330,14 @@ where
         let id=request.request_id.clone();send(&mut sink,F::DeliveryAck{schema:SCHEMA.into(),session_id:session_id.clone(),connection_generation,request_id:id.clone()}).await?;
         if active.contains(&id){continue;}
         let finance_view = matches!(&request.operation, AgentOperation::Diagnostics{request:diagnostic} if diagnostic.view.is_some());
-        if !flight_admitted(flights.len(), finance_view) {send(&mut sink,F::Response{schema:SCHEMA.into(),session_id:session_id.clone(),connection_generation,response:response(&id,Err("NATIVE_QUEUE_FULL".into()))}).await?;continue;}
+        if !flight_admitted(flights.len(), finance_view) {send(&mut sink,F::Response{schema:SCHEMA.into(),session_id:session_id.clone(),connection_generation,response:rejected_response(&id,"NATIVE_QUEUE_FULL")}).await?;continue;}
         let governance=operator_governance.filter(|g|g.valid()&&g.session_generation==connection_generation&&g.state.installation_id==installation_id&&g.delivery_challenge.as_ref().and_then(|key|challenges.remove(key)).is_some_and(|t|t.elapsed()<Duration::from_secs(15)));
         let context=ctx.clone();let reads=read_capacity.clone();let fast_reads=finance_capacity.clone();active.insert(id.clone());
         flights.push(async move{
             let _permit=if finance_view {
                 match fast_reads.try_acquire_owned() {
                     Ok(permit)=>Some(permit),
-                    Err(_)=>return (id,response(&request.request_id,Err("NATIVE_DIAGNOSTICS_BUSY".into()))),
+                    Err(_)=>return (id,rejected_response(&request.request_id,"NATIVE_DIAGNOSTICS_BUSY")),
                 }
             } else if request.operation.direct_transport_read_only() {
                 reads.acquire_owned().await.ok()

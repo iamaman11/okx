@@ -274,6 +274,16 @@ pub(in crate::trade_service) enum StatusOutcome {
     Reconciled(Box<StatusReadback<ReconciledStatus>>),
 }
 
+impl StatusOutcome {
+    pub(in crate::trade_service) fn is_partial(&self) -> bool {
+        match self {
+            Self::Prepared(_) | Self::ProtectionBlocked(_) => true,
+            Self::NoSend(_) => false,
+            Self::Reconciled(report) => report.status != "completed",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(in crate::trade_service) struct SourceBoundCloseReadback {
     pub(super) kind: &'static str,

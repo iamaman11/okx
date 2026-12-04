@@ -10,9 +10,8 @@ pub(crate) use protection_trace::{
 use crate::query::DispatchContext;
 use aggregate::{default_report, diagnostics_inner, finance_diagnostics, storage_diagnostics};
 use okx_ipc_contracts::trading::{DiagnosticsRequest, DiagnosticsView};
-use serde_json::Value;
 #[cfg(test)]
-use serde_json::json;
+use serde_json::{Value, json};
 
 // Operation diagnostics carry the original observation until the IPC boundary.
 #[derive(serde::Serialize)]
@@ -118,6 +117,7 @@ impl DiagnosticResult {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn into_wire(self) -> Result<Value, String> {
         serde_json::to_value(self).map_err(|_| "SERIALIZATION_FAILED".into())
     }
