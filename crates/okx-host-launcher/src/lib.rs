@@ -264,12 +264,21 @@ struct ActivationResult {
     reason: String,
 }
 
+#[derive(Serialize)]
+pub struct InstallRootReceipt {
+    installed: bool,
+    launcher_path: &'static str,
+    launcher_sha256: String,
+    active_controller_sha256: String,
+    scheduler_action_required: &'static str,
+}
+
 pub fn install_root(
     launcher_bytes: &[u8],
     launcher_sha256: &str,
     active: ControllerVersion,
     controller_bytes: &[u8],
-) -> LauncherResult<Value> {
+) -> LauncherResult<InstallRootReceipt> {
     active.validate()?;
     if !lower_hex(launcher_sha256, 64) || sha256_bytes(launcher_bytes) != launcher_sha256 {
         return Err(LauncherError::HashMismatch);
@@ -333,13 +342,13 @@ pub fn install_root(
         )?;
     }
 
-    Ok(json!({
-        "installed": true,
-        "launcher_path": LAUNCHER_PATH,
-        "launcher_sha256": launcher_sha256,
-        "active_controller_sha256": active.controller_sha256,
-        "scheduler_action_required": "okx-host-control.exe run (immutable launcher entrypoint after root migration)"
-    }))
+    Ok(InstallRootReceipt {
+        installed: true,
+        launcher_path: LAUNCHER_PATH,
+        launcher_sha256: launcher_sha256.to_owned(),
+        active_controller_sha256: active.controller_sha256,
+        scheduler_action_required: "okx-host-control.exe run (immutable launcher entrypoint after root migration)",
+    })
 }
 
 pub fn active_controller_binary_path() -> LauncherResult<PathBuf> {
@@ -396,11 +405,28 @@ pub fn install_launcher_entrypoint(
     }))
 }
 
+#[derive(Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UpgradeRootReceipt {
+    Existing {
+        upgraded: bool,
+        launcher_sha256: String,
+        scheduler_definition_changed: bool,
+    },
+    Replaced {
+        upgraded: bool,
+        launcher_sha256: String,
+        previous_launcher_sha256: String,
+        scheduler_definition_changed: bool,
+        entrypoint_path: &'static str,
+    },
+}
+
 pub fn upgrade_launcher_root(
     candidate_bytes: &[u8],
     candidate_sha256: &str,
     expected_current_sha256: &str,
-) -> LauncherResult<Value> {
+) -> LauncherResult<UpgradeRootReceipt> {
     if !lower_hex(candidate_sha256, 64)
         || !lower_hex(expected_current_sha256, 64)
         || sha256_bytes(candidate_bytes) != candidate_sha256
@@ -421,12 +447,11 @@ pub fn upgrade_launcher_root(
     let source_hash = sha256_file(source)?;
     let entrypoint_hash = sha256_file(entrypoint)?;
     if source_hash == candidate_sha256 && entrypoint_hash == candidate_sha256 {
-        return Ok(json!({
-            "upgraded": true,
-            "disposition": "EXISTING",
-            "launcher_sha256": candidate_sha256,
-            "scheduler_definition_changed": false
-        }));
+        return Ok(UpgradeRootReceipt::Existing {
+            upgraded: true,
+            launcher_sha256: candidate_sha256.to_owned(),
+            scheduler_definition_changed: false,
+        });
     }
 
     let recoverable = (source_hash == candidate_sha256 || source_hash == expected_current_sha256)
@@ -449,17 +474,33 @@ pub fn upgrade_launcher_root(
         return Err(LauncherError::HashMismatch);
     }
 
-    Ok(json!({
-        "upgraded": true,
-        "disposition": "REPLACED",
-        "launcher_sha256": candidate_sha256,
-        "previous_launcher_sha256": expected_current_sha256,
-        "scheduler_definition_changed": false,
-        "entrypoint_path": ENTRYPOINT_PATH
-    }))
+    Ok(UpgradeRootReceipt::Replaced {
+        upgraded: true,
+        launcher_sha256: candidate_sha256.to_owned(),
+        previous_launcher_sha256: expected_current_sha256.to_owned(),
+        scheduler_definition_changed: false,
+        entrypoint_path: ENTRYPOINT_PATH,
+    })
 }
 
-pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResult<Value> {
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ReceiptDisposition {
+    Existing,
+    Created,
+}
+
+#[derive(Serialize)]
+pub struct StageUpdateReceipt {
+    staged: bool,
+    disposition: ReceiptDisposition,
+    candidate: ControllerVersion,
+}
+
+pub fn stage_update(
+    candidate: ControllerVersion,
+    bytes: &[u8],
+) -> LauncherResult<StageUpdateReceipt> {
     candidate.validate()?;
     let active = load_active()?.ok_or(LauncherError::RootNotInstalled)?;
     if candidate.controller_sha256 == active.active.controller_sha256 {
@@ -475,11 +516,11 @@ pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResul
     if let Some(existing) = load_staged()? {
         if existing.candidate == candidate {
             verify_version(&candidate)?;
-            return Ok(json!({
-                "staged": true,
-                "disposition": "EXISTING",
-                "candidate": candidate
-            }));
+            return Ok(StageUpdateReceipt {
+                staged: true,
+                disposition: ReceiptDisposition::Existing,
+                candidate,
+            });
         }
         return Err(LauncherError::ActivationConflict);
     }
@@ -489,14 +530,21 @@ pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResul
         Path::new(STAGED_PATH),
         &StagedController::new(candidate.clone()),
     )?;
-    Ok(json!({
-        "staged": true,
-        "disposition": "CREATED",
-        "candidate": candidate
-    }))
+    Ok(StageUpdateReceipt {
+        staged: true,
+        disposition: ReceiptDisposition::Created,
+        candidate,
+    })
 }
 
-pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct HandoffReceipt {
+    handoff_prepared: bool,
+    disposition: ReceiptDisposition,
+    activation: ActivationRecord,
+}
+
+pub fn prepare_activation(request_id: &str) -> LauncherResult<HandoffReceipt> {
     if !valid_request_id(request_id) {
         return Err(LauncherError::InvalidState);
     }
@@ -504,11 +552,11 @@ pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
 
     if let Some(existing) = load_pending()? {
         if existing.request_id == request_id && existing.old_controller == old_controller {
-            return Ok(json!({
-                "handoff_prepared": true,
-                "disposition": "EXISTING",
-                "activation": existing
-            }));
+            return Ok(HandoffReceipt {
+                handoff_prepared: true,
+                disposition: ReceiptDisposition::Existing,
+                activation: existing,
+            });
         }
         return Err(LauncherError::ActivationConflict);
     }
@@ -536,11 +584,11 @@ pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
     }
     save_json(Path::new(PENDING_PATH), &pending)?;
 
-    Ok(json!({
-        "handoff_prepared": true,
-        "disposition": "CREATED",
-        "activation": pending
-    }))
+    Ok(HandoffReceipt {
+        handoff_prepared: true,
+        disposition: ReceiptDisposition::Created,
+        activation: pending,
+    })
 }
 
 pub fn mark_terminal_ack(request_id: &str) -> LauncherResult<Value> {
@@ -1735,5 +1783,24 @@ mod tests {
                 "forbidden launcher surface: {forbidden}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod privileged_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn launcher_upgrade_existing_receipt_omits_replaced_fields() {
+        let receipt = UpgradeRootReceipt::Existing {
+            upgraded: true,
+            launcher_sha256: "a".repeat(64),
+            scheduler_definition_changed: false,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"upgraded":true,"disposition":"EXISTING",
+                "launcher_sha256":"a".repeat(64),"scheduler_definition_changed":false})
+        );
     }
 }

@@ -680,13 +680,49 @@ fn verify_research_ready_archive(
     Ok((record, worker))
 }
 
+#[derive(Debug, Serialize)]
+struct ResearchDeployTiming {
+    fetch_accepted_archive: u128,
+    verify_research_component: u128,
+    stage_and_publish_pointer: u128,
+    control_total: u128,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeployResearchReceipt {
+    installed: bool,
+    provenance: InstalledResearch,
+    agent_lifecycle_changed: bool,
+    engine_installation: &'static str,
+    activation: &'static str,
+    research_process: okx_host_protocol::ResearchRuntimeStatus,
+    timing_ms: ResearchDeployTiming,
+}
+
+#[derive(Debug, Serialize)]
+struct ResearchRollbackTiming {
+    verify_current_and_rollback: u128,
+    publish_pointer_and_supervise: u128,
+    control_total: u128,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ResearchRollbackReceipt {
+    rolled_back: bool,
+    provenance: InstalledResearch,
+    agent_lifecycle_changed: bool,
+    activation: &'static str,
+    research_process: okx_host_protocol::ResearchRuntimeStatus,
+    timing_ms: ResearchRollbackTiming,
+}
+
 pub async fn deploy_research(
     github: &GitHubClient,
     supervisor: &mut ResearchSupervisor,
     run_id: u64,
     artifact_id: u64,
     expected_source_tree: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<DeployResearchReceipt> {
     let started = Instant::now();
     let run = github.workflow_run(run_id).await?;
     let artifact = github.workflow_artifact(run_id, artifact_id).await?;
@@ -727,20 +763,20 @@ pub async fn deploy_research(
     verify_active_control_identity()?;
     let verified = Instant::now();
     let (status, staged) = activate_verified_research_image(supervisor, &record, &worker)?;
-    Ok(json!({
-        "installed": true,
-        "provenance": record,
-        "agent_lifecycle_changed": false,
-        "engine_installation": "not_observed",
-        "activation": "requires_research_edge_attestation",
-        "research_process": status,
-        "timing_ms": {
-            "fetch_accepted_archive": (archive_ready - started).as_millis(),
-            "verify_research_component": (verified - archive_ready).as_millis(),
-            "stage_and_publish_pointer": (staged - verified).as_millis(),
-            "control_total": (staged - started).as_millis()
-        }
-    }))
+    Ok(DeployResearchReceipt {
+        installed: true,
+        provenance: record,
+        agent_lifecycle_changed: false,
+        engine_installation: "not_observed",
+        activation: "requires_research_edge_attestation",
+        research_process: status,
+        timing_ms: ResearchDeployTiming {
+            fetch_accepted_archive: (archive_ready - started).as_millis(),
+            verify_research_component: (verified - archive_ready).as_millis(),
+            stage_and_publish_pointer: (staged - verified).as_millis(),
+            control_total: (staged - started).as_millis(),
+        },
+    })
 }
 
 /// Important: the Win32 mutex is thread-affine. Keep this complete critical
@@ -751,7 +787,7 @@ fn activate_verified_research_image(
     supervisor: &mut ResearchSupervisor,
     record: &InstalledResearch,
     worker: &[u8],
-) -> HostControlResult<(Value, Instant)> {
+) -> HostControlResult<(okx_host_protocol::ResearchRuntimeStatus, Instant)> {
     let root = Path::new(okx_host_launcher::RUNTIME_ROOT);
     let _pointer_guard = ResearchPointerGuard::acquire(root)?;
     let staged = prepare_research_transition(root, record, worker)?;
@@ -773,7 +809,7 @@ pub fn rollback_research(
     supervisor: &mut ResearchSupervisor,
     expected_current_worker_sha256: &str,
     expected_rollback_worker_sha256: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<ResearchRollbackReceipt> {
     rollback_research_with_supervisor(
         Path::new(okx_host_launcher::RUNTIME_ROOT),
         supervisor,
@@ -787,7 +823,7 @@ fn rollback_research_with_supervisor(
     supervisor: &mut ResearchSupervisor,
     expected_current_worker_sha256: &str,
     expected_rollback_worker_sha256: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<ResearchRollbackReceipt> {
     let started = Instant::now();
     let _pointer_guard = ResearchPointerGuard::acquire(root)?;
     validate_existing_ancestors(root)?;
@@ -821,18 +857,18 @@ fn rollback_research_with_supervisor(
         || restore_rollback_pointer_if_expected(root, &previous, &current),
     )?;
     let restored = Instant::now();
-    Ok(json!({
-        "rolled_back": true,
-        "provenance": previous,
-        "agent_lifecycle_changed": false,
-        "activation": "requires_research_edge_attestation",
-        "research_process": status,
-        "timing_ms": {
-            "verify_current_and_rollback": (verified - started).as_millis(),
-            "publish_pointer_and_supervise": (restored - verified).as_millis(),
-            "control_total": (restored - started).as_millis()
-        }
-    }))
+    Ok(ResearchRollbackReceipt {
+        rolled_back: true,
+        provenance: previous,
+        agent_lifecycle_changed: false,
+        activation: "requires_research_edge_attestation",
+        research_process: status,
+        timing_ms: ResearchRollbackTiming {
+            verify_current_and_rollback: (verified - started).as_millis(),
+            publish_pointer_and_supervise: (restored - verified).as_millis(),
+            control_total: (restored - started).as_millis(),
+        },
+    })
 }
 
 /// A failed process activation may only undo its *own* pointer publication.
@@ -2071,6 +2107,7 @@ mod tests {
             &first.worker_sha256,
         )
         .unwrap();
+        let receipt = serde_json::to_value(receipt).unwrap();
         assert_eq!(receipt["rolled_back"], true);
         assert_eq!(receipt["provenance"]["worker_sha256"], first.worker_sha256);
         assert!(!runtime.join("okx-agent.exe").exists());
@@ -2232,7 +2269,7 @@ mod tests {
                 || restore_research_transition(&runtime, &prepared),
             )
             .unwrap();
-        assert_eq!(status["phase"], "STOPPED");
+        assert_eq!(status.phase, okx_host_protocol::ResearchRuntimePhase::Stopped);
         assert_eq!(
             read_research_pointer(&runtime, CURRENT_RESEARCH_POINTER).unwrap(),
             Some(new)
@@ -2318,6 +2355,7 @@ mod tests {
             &old.worker_sha256,
         )
         .unwrap();
+        let receipt = serde_json::to_value(receipt).unwrap();
         assert_eq!(receipt["rolled_back"], true);
         assert_eq!(receipt["research_process"]["phase"], "STOPPED");
         assert_eq!(receipt["activation"], "requires_research_edge_attestation");

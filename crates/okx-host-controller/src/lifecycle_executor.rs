@@ -67,7 +67,7 @@ const FINANCE_INSTALLATION_SCHEMA_VERSION: u32 = 8;
 /// remain in the existing CONTROL owner; JSON is produced only at the public
 /// `HostControlResult.details` boundary.
 #[derive(Debug, serde::Serialize)]
-struct WorkspaceStatusDetails {
+pub(crate) struct WorkspaceStatusDetails {
     repo_root: &'static str,
     branch: String,
     head: String,
@@ -90,13 +90,13 @@ enum IdentityDisposition {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct IdentityInitializationDetails {
+pub(crate) struct IdentityInitializationDetails {
     disposition: IdentityDisposition,
     identity: NativeAgentIdentity,
 }
 
 #[derive(Debug, serde::Serialize)]
-struct AgentIdentityDetails {
+pub(crate) struct AgentIdentityDetails {
     identity: NativeAgentIdentity,
 }
 
@@ -130,7 +130,7 @@ struct StatusWorkspace {
 /// Operation-specific CONTROL readback. Internal attestation and admission
 /// inspect typed evidence; only the actual wire reply becomes a JSON Value.
 #[derive(serde::Serialize)]
-struct ControlStatusDetails {
+pub(crate) struct ControlStatusDetails {
     workspace: StatusWorkspace,
     installed_agent: crate::provenance::InstalledAgentStatus,
     release_parity: ReleaseParity,
@@ -179,7 +179,7 @@ struct RuntimeDiagnostics {
 }
 
 #[derive(serde::Serialize)]
-struct TransportStatusDetails {
+pub(crate) struct TransportStatusDetails {
     host: ControlStatusDetails,
     identity: NativeAgentIdentity,
     autostart: autostart::AutostartStatus,
@@ -187,10 +187,10 @@ struct TransportStatusDetails {
     controller_capabilities: ControllerCapabilities,
 }
 
-/// Closed native ordinary CONTROL operation results.
+/// Closed native CONTROL operation results, including privileged receipts.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
-enum LifecycleResult {
+pub(crate) enum LifecycleResult {
     Status(Box<ControlStatusDetails>),
     Research(Box<ResearchRuntimeStatus>),
     Catalog(crate::account_catalog::AccountCatalogStatus),
@@ -210,6 +210,35 @@ enum LifecycleResult {
     AcceptanceKill(AcceptanceKillDetails),
     ActivationFailureArm(okx_host_launcher::ActivationFailureArmReceipt),
     Transport(Box<TransportStatusDetails>),
+    DeployAgent(artifact::DeployAgentReceipt),
+    DeployResearch(Box<artifact::DeployResearchReceipt>),
+    ResearchRollback(Box<artifact::ResearchRollbackReceipt>),
+    InstallLauncher(artifact::InstallLauncherRootReceipt),
+    UpgradeLauncher(artifact::UpgradeLauncherRootReceipt),
+    StageController(okx_host_launcher::StageUpdateReceipt),
+    Handoff(Box<okx_host_launcher::HandoffReceipt>),
+    AutostartRun(autostart::AutostartRunReceipt),
+    AcceptanceCrash(AcceptanceCrashReceipt),
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct AcceptanceCrashReceipt {
+    pub(crate) autostart_policy_valid: bool,
+    pub(crate) crash_after_terminal_ack: bool,
+}
+
+impl LifecycleResult {
+    pub(crate) fn into_details(self) -> HostControlResult<Value> {
+        // A storage command may already have taken effect.
+        let irreversible = matches!(&self, Self::Initialization(_) | Self::Storage(_));
+        serde_json::to_value(self).map_err(|error| {
+            if irreversible {
+                HostControlError::NativeStorageOutcomeUnknown
+            } else {
+                error.into()
+            }
+        })
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -307,7 +336,7 @@ struct NativeFinanceInitializationReceipt {
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct NativeInstallationInitializationReceipt {
+pub(crate) struct NativeInstallationInitializationReceipt {
     status: NativeInitializationStatus,
     installation_id: String,
     operation_id: String,
@@ -317,7 +346,7 @@ struct NativeInstallationInitializationReceipt {
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct NativeAccountInitializationReceipt {
+pub(crate) struct NativeAccountInitializationReceipt {
     status: NativeInitializationStatus,
     installation_id: String,
     operation_id: String,
@@ -327,14 +356,14 @@ struct NativeAccountInitializationReceipt {
 
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
-enum InitializationReceipt {
+pub(crate) enum InitializationReceipt {
     Account(NativeAccountInitializationReceipt),
     Installation(NativeInstallationInitializationReceipt),
 }
 
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
-enum StorageReceipt {
+pub(crate) enum StorageReceipt {
     Backup(AccountBackupReceipt),
     Restore(AccountRestoreReceipt),
 }
@@ -822,23 +851,7 @@ impl HostExecutor {
         })
     }
 
-    pub fn execute(&mut self, operation: HostControlOperation) -> HostControlResult<Value> {
-        let result = self.execute_native(operation)?;
-        // A storage command may already have taken effect.
-        let irreversible = matches!(
-            &result,
-            LifecycleResult::Initialization(_) | LifecycleResult::Storage(_)
-        );
-        serde_json::to_value(result).map_err(|error| {
-            if irreversible {
-                HostControlError::NativeStorageOutcomeUnknown
-            } else {
-                error.into()
-            }
-        })
-    }
-
-    fn execute_native(
+    pub(crate) fn execute(
         &mut self,
         operation: HostControlOperation,
     ) -> HostControlResult<LifecycleResult> {
@@ -986,7 +999,7 @@ impl HostExecutor {
         run_id: u64,
         artifact_id: u64,
         expected_source_tree: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<artifact::DeployResearchReceipt> {
         artifact::deploy_research(
             github,
             &mut self.research,
@@ -1001,7 +1014,7 @@ impl HostExecutor {
         &mut self,
         expected_current_worker_sha256: &str,
         expected_rollback_worker_sha256: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<artifact::ResearchRollbackReceipt> {
         artifact::rollback_research(
             &mut self.research,
             expected_current_worker_sha256,
@@ -3749,7 +3762,8 @@ mod tests {
         let mut executor = HostExecutor::canonical().expect("executor");
         let error = executor
             .execute(HostControlOperation::BuildAgent)
-            .expect_err("remote local build must fail closed");
+            .err()
+            .expect("remote local build must fail closed");
         assert!(matches!(error, HostControlError::InvalidExecutionPath));
     }
     #[test]

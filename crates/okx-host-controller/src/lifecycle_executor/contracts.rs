@@ -22,7 +22,7 @@ pub(super) enum ReconcileDetails {
 
 #[derive(serde::Serialize)]
 #[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
-pub(super) enum AgentLifecycleDetails {
+pub(crate) enum AgentLifecycleDetails {
     AlreadyRunning,
     Started {
         pid: u32,
@@ -37,26 +37,26 @@ pub(super) enum AgentLifecycleDetails {
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct SyncDetails {
+pub(crate) struct SyncDetails {
     pub(super) head: String,
     pub(super) branch: String,
     pub(super) clean: bool,
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct WorkspaceTestDetails {
+pub(crate) struct WorkspaceTestDetails {
     pub(super) head: String,
     pub(super) workspace_tests: &'static str,
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct CredentialReceipt {
+pub(crate) struct CredentialReceipt {
     pub(super) stored: bool,
     pub(super) destination: &'static str,
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct RuntimeCredentialReceipt {
+pub(crate) struct RuntimeCredentialReceipt {
     pub(super) stored: bool,
     pub(super) destination: &'static str,
     pub(super) runtime_id: &'static str,
@@ -65,7 +65,7 @@ pub(super) struct RuntimeCredentialReceipt {
 
 #[derive(serde::Serialize)]
 #[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
-pub(super) enum AcceptanceKillDetails {
+pub(crate) enum AcceptanceKillDetails {
     NoOwnedAgent {
         desired: AgentDesired,
     },

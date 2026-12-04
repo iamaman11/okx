@@ -773,7 +773,7 @@ impl ResearchSupervisor {
         target_sha256: &str,
         commit_pointer: C,
         restore_pointer: R,
-    ) -> HostControlResult<Value>
+    ) -> HostControlResult<ResearchRuntimeStatus>
     where
         C: FnOnce() -> HostControlResult<()>,
         R: FnOnce() -> HostControlResult<()>,
@@ -802,14 +802,14 @@ impl ResearchSupervisor {
         let original = self.desired.clone();
         if expected_current_sha256 == Some(target_sha256) {
             commit_pointer()?;
-            return self.status();
+            return self.status_snapshot();
         }
         if was_running || self.job.is_some() {
             self.terminate_owned()?;
         }
         // No await/reconcile happens between stopping the old Job, changing
         // the pointer and persisting the new expected image.
-        let activation = (|| -> HostControlResult<Value> {
+        let activation = (|| -> HostControlResult<ResearchRuntimeStatus> {
             commit_pointer()?;
             let mut next = original.clone();
             if next.expected_worker_sha256.is_some() {
@@ -822,7 +822,7 @@ impl ResearchSupervisor {
                     return Err(HostControlError::ResearchIdentityMismatch);
                 }
             }
-            self.status()
+            self.status_snapshot()
         })();
         match activation {
             Ok(status) => Ok(status),

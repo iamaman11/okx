@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 
 #[cfg(windows)]
 use jiff::{Span, ZonedDateTime};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::json;
 
 use crate::{HostControlError, HostControlResult, background_process::hidden_command};
 
@@ -61,7 +62,14 @@ fn install_action(
     }
 }
 
-pub fn run_now() -> HostControlResult<Value> {
+#[derive(serde::Serialize)]
+pub struct AutostartRunReceipt {
+    task_name: &'static str,
+    run_requested: bool,
+    entrypoint_path: &'static str,
+}
+
+pub fn run_now() -> HostControlResult<AutostartRunReceipt> {
     #[cfg(not(windows))]
     {
         return Err(HostControlError::UnsupportedPlatform);
@@ -78,15 +86,15 @@ pub fn run_now() -> HostControlResult<Value> {
             return Err(HostControlError::CommandFailed("schtasks run"));
         }
 
-        Ok(json!({
-            "task_name": TASK_NAME,
-            "run_requested": true,
-            "entrypoint_path": ENTRYPOINT_PATH
-        }))
+        Ok(AutostartRunReceipt {
+            task_name: TASK_NAME,
+            run_requested: true,
+            entrypoint_path: ENTRYPOINT_PATH,
+        })
     }
 }
 
-pub fn run_legacy_now() -> HostControlResult<Value> {
+pub fn run_legacy_now() -> HostControlResult<AutostartRunReceipt> {
     run_now()
 }
 

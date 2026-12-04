@@ -55,11 +55,28 @@ impl RootMigration {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RootMigrationReceipt {
+    Existing {
+        prepared: bool,
+        request_id: String,
+        terminal_ack: bool,
+    },
+    Created {
+        prepared: bool,
+        request_id: String,
+        parent_pid: u32,
+        parent_creation_time_100ns: u64,
+        terminal_ack: bool,
+    },
+}
+
 pub fn prepare(
     request_id: &str,
     controller_sha256: &str,
     launcher_sha256: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<RootMigrationReceipt> {
     if !valid_request_id(request_id)
         || !lower_hex(controller_sha256, 64)
         || !lower_hex(launcher_sha256, 64)
@@ -82,25 +99,23 @@ pub fn prepare(
             && existing.controller_sha256 == next.controller_sha256
             && existing.launcher_sha256 == next.launcher_sha256
         {
-            return Ok(json!({
-                "prepared": true,
-                "disposition": "EXISTING",
-                "request_id": existing.request_id,
-                "terminal_ack": existing.terminal_ack
-            }));
+            return Ok(RootMigrationReceipt::Existing {
+                prepared: true,
+                request_id: existing.request_id,
+                terminal_ack: existing.terminal_ack,
+            });
         }
         return Err(HostControlError::ControllerUpdateConflict);
     }
 
     save(&next)?;
-    Ok(json!({
-        "prepared": true,
-        "disposition": "CREATED",
-        "request_id": next.request_id,
-        "parent_pid": next.parent.pid,
-        "parent_creation_time_100ns": next.parent.creation_time_100ns,
-        "terminal_ack": false
-    }))
+    Ok(RootMigrationReceipt::Created {
+        prepared: true,
+        request_id: next.request_id,
+        parent_pid: next.parent.pid,
+        parent_creation_time_100ns: next.parent.creation_time_100ns,
+        terminal_ack: false,
+    })
 }
 
 pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<Value> {
@@ -488,5 +503,24 @@ mod tests {
             request_id,
             AckOperation::InstallLauncherRoot
         ));
+    }
+}
+
+#[cfg(test)]
+mod migration_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn existing_migration_receipt_does_not_invent_parent_identity() {
+        let receipt = RootMigrationReceipt::Existing {
+            prepared: true,
+            request_id: "ctl_fixture".into(),
+            terminal_ack: false,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"prepared":true,"disposition":"EXISTING",
+                "request_id":"ctl_fixture","terminal_ack":false})
+        );
     }
 }
