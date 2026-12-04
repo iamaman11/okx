@@ -50,8 +50,7 @@ use finance_release::finance_release_parity;
 use finance_release::{FinanceParityBlocker, FinanceParityState, FinanceReleaseParity};
 pub(crate) use status_readback::ControlStatusDetails;
 use status_readback::{
-    AccountCatalogObservation, AgentLaunchEvidence, StatusFacts, StatusWorkspace,
-    project_status,
+    AccountCatalogObservation, AgentLaunchEvidence, StatusFacts, StatusWorkspace, project_status,
 };
 #[cfg(test)]
 use status_readback::{RuntimeDiagnostics, empty_runtime_log_fixture};
