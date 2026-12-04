@@ -607,6 +607,8 @@ impl TransferRoot {
     }
 }
 
+const MAX_PORTFOLIO_LEAF_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Multi-ledger leaves contain five or six complete replay windows. Keep
 /// their verified byte budget separate from the 8-MiB root manifest limit.
 pub(super) fn read_portfolio_leaf<T: serde::de::DeserializeOwned>(
@@ -614,7 +616,7 @@ pub(super) fn read_portfolio_leaf<T: serde::de::DeserializeOwned>(
     id: &ArtifactId,
 ) -> Result<T, String> {
     let bytes = store
-        .read_evidence_bounded(id, 64 * 1024 * 1024)
+        .read_evidence_bounded(id, MAX_PORTFOLIO_LEAF_BYTES)
         .map_err(|error| match error {
             okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
             _ => "ARTIFACT_CORRUPT".to_owned(),
@@ -773,4 +775,104 @@ fn fold_valid(
             && winner.train_hash == fold.selected_train_hash
             && winner.train_summary == fold.selected_train_summary
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use okx_research::{
+        ResearchArtifactStore,
+        portfolio_replay::{
+            MAX_PORTFOLIO_BARS, PORTFOLIO_REPLAY_VERSION, PortfolioReplayEquity,
+            PortfolioReplayTrade, PortfolioTradeSide,
+        },
+    };
+
+    #[test]
+    fn maximum_portfolio_transfer_leaf_fits_bounded_native_read() {
+        // Deliberately adversarial serialized-size envelope, not a financial
+        // oracle. Every window has the maximum native grid, two fills per
+        // scored bar and long exact monetary strings. A real admitted
+        // validation fold has fewer total rows than these five full windows.
+        let count = MAX_PORTFOLIO_BARS - 1;
+        let exact = "0.1234567890123456789012345678".to_owned();
+        let hash = format!("sha256:{}", "a".repeat(64));
+        let summary = PortfolioReplaySummary {
+            initial_nav_exact: "10000".into(),
+            final_cash_exact: exact.clone(),
+            final_primary_base_exact: exact.clone(),
+            final_secondary_base_exact: exact.clone(),
+            final_nav_exact: "10000".into(),
+            net_pnl_exact: "0".into(),
+            fees_exact: exact.clone(),
+            turnover_exact: exact.clone(),
+            return_fraction: 0.0,
+            max_drawdown_fraction: 0.5,
+            trades: count * 2,
+            rebalances: count,
+            unknown_decisions: 0,
+            no_trade_decisions: 0,
+            below_min_notional: 0,
+            cash_limited_buys: 0,
+        };
+        let equity = PortfolioReplayEquity {
+            time_ms: 9_000_000_000_000_000_000,
+            cash_exact: exact.clone(),
+            primary_base_exact: exact.clone(),
+            secondary_base_exact: exact.clone(),
+            nav_exact: exact.clone(),
+            drawdown_fraction: 0.12345678901234567,
+        };
+        let trade = PortfolioReplayTrade {
+            time_ms: equity.time_ms,
+            asset_index: 0,
+            side: PortfolioTradeSide::Buy,
+            quantity_exact: exact.clone(),
+            execution_price_exact: exact.clone(),
+            notional_exact: exact.clone(),
+            fee_exact: exact,
+            reason: "changed_target_next_open".into(),
+        };
+        let replay = PortfolioReplayResult {
+            code_version: PORTFOLIO_REPLAY_VERSION.into(),
+            score_start: 1,
+            score_end: MAX_PORTFOLIO_BARS,
+            summary,
+            equity: vec![equity; count],
+            trades: vec![trade; count * 2],
+            hash,
+        };
+        let leaf = TransferPeriodEvidence {
+            index: 0,
+            selected_id: "base".into(),
+            selected: replay.clone(),
+            buy_hold: replay.clone(),
+            stress: STRESS_IDS
+                .iter()
+                .map(|id| StressEvidence {
+                    id: (*id).into(),
+                    result: replay.clone(),
+                })
+                .collect(),
+        };
+        let encoded = serde_json::to_vec(&leaf).unwrap();
+        let bytes = encoded.len() as u64;
+        assert!(bytes > 8 * 1024 * 1024);
+        assert!(bytes <= MAX_PORTFOLIO_LEAF_BYTES);
+        drop(encoded);
+        let temp = tempfile::tempdir().unwrap();
+        let store = ResearchArtifactStore::at(temp.path());
+        let id = ArtifactId::try_from(store.publish_evidence(&leaf).unwrap().0).unwrap();
+        drop(leaf);
+        drop(replay);
+        let decoded: TransferPeriodEvidence = read_portfolio_leaf(&store, &id).unwrap();
+        assert_eq!(decoded.selected.equity.len(), count);
+        assert_eq!(decoded.selected.trades.len(), count * 2);
+        assert_eq!(decoded.stress.len(), 3);
+        assert!(decoded.stress.iter().all(|scenario| {
+            scenario.result.equity.len() == count
+                && scenario.result.trades.len() == count * 2
+        }));
+        println!("portfolio maximum-size envelope: {bytes} verified artifact bytes");
+    }
 }
