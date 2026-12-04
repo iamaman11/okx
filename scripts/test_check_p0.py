@@ -261,6 +261,20 @@ class FeedbackTests(unittest.TestCase):
             "okx-host-protocol", "okx-host-launcher", "okx-host-controller", "okx-bridge-mcp",
         ])
 
+    def test_edge_tools_draft_does_not_run_engine_or_research(self):
+        names = ["crates/okx-bridge-mcp/src/lib.rs", "crates/okx-cli/Cargo.toml",
+                 "Cargo.lock", "cloudflare/okx-mcp/src/runtime_session.ts"]
+        pages = [[{"filename": name, "status": "modified"} for name in names]]
+        plan = github_plan(pages, allow_dependency_candidate=False)
+        self.assertEqual(plan["scope"], "full")
+        self.assertEqual(plan["draft_checks"], "edge-tools,mcp")
+        with (patch("check_p0.tests", return_value="") as run_tests,
+              patch("check_p0.subprocess.run") as run_commands):
+            execute(set(plan["draft_checks"].split(",")))
+        self.assertEqual([call.args[0] for call in run_tests.call_args_list],
+                         ["okx-cli", "okx-bridge-mcp"])
+        self.assertFalse(any("--workspace" in call.args[0] for call in run_commands.call_args_list))
+
     def test_expand_uncertain_impact(self):
         for path in ("Cargo.lock", "crates/okx-research-domain/Cargo.toml", "rust-toolchain.toml",
                      "crates/okx-research-service/build.rs", ".github/workflows/ci.yml", "unknown"):

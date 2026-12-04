@@ -574,6 +574,9 @@ function validate(yaml, fileNames) {
     /select\(\.name == "host-contracts-windows" and \.conclusion == "success"\)\] \| length\) == 1/,
     'RESEARCH_MAIN_REUSE_HOST_WITNESS_MUST_BE_UNIQUE_AND_SUCCESSFUL');
   assert.match(classify, /python3 -B scripts\/check_ci_native_scope\.py --github-plan/);
+  assert.ok(classify.includes('CARGO_PROOF=ALL_TARGET_CLOSURE_CHANGED_OR_UNVERIFIED; scope=full'));
+  assert.ok(classify.includes('ACCEPTED_MAIN_COMPONENT_SCOPE=edge-tools; exact first-attempt owner witness'));
+  assert.ok(classify.includes('EDGE_TOOLS_PROTECTED_CLOSURES_IDENTICAL'));
   assert.match(classify, /plan_args\+=\(--allow-dependency-candidate\)/);
   assert.match(classify,
     /elif \[\[ "\$FORCED_PUSH" != true \]\]; then\s+base="\$BEFORE_SHA"[\s\S]*?if \[\[ "\$\{\{ github\.ref \}\}" == 'refs\/heads\/main' \]\]; then\s+plan_args\+=\(--allow-dependency-candidate\)/,
@@ -1007,6 +1010,12 @@ function validate(yaml, fileNames) {
   const edge = job('cloudflare_mcp_contracts');
   const architecture = job('architecture_contracts');
   assert.match(linux, /cargo fmt --all -- --check/);
+  assert.ok(linux.includes("needs.component_impact.outputs.component_scope == 'edge-tools'"));
+  assert.ok(linux.includes('cargo clippy --locked -p okx-bridge-mcp -p okx-cli --all-targets -- -D warnings'));
+  assert.ok(linux.includes('cargo test --locked -p okx-bridge-mcp -p okx-cli'));
+  for (const step of ['Clippy portable crates', 'Test portable crates', 'Research worker and standalone process contracts']) {
+    assert.ok(linux.includes("      - name: " + step + "\n        if: needs.component_impact.outputs.component_scope != 'edge-tools'"));
+  }
   assert.match(linux, /cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings/);
   assert.match(linux, /cargo test --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service/);
   assert.doesNotMatch(linux, /sqlite_million_history_bounded_rss|two_account_100_parallel_sql_readonly_isolation/,
@@ -1380,6 +1389,8 @@ function validate(yaml, fileNames) {
     "test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_HOST_OWNER_CHECKS",
     "test '${{ needs.component_impact.outputs.native_proof }}' = HOST_WINDOWS_OWNER_AND_CONSUMER",
     "test '${{ needs.component_impact.outputs.native_proof }}' = ENGINE_OWNER_ONLY",
+    "test '${{ needs.component_impact.outputs.native_proof }}' = EDGE_TOOLS_PROTECTED_CLOSURES_IDENTICAL",
+    "check_result '${{ needs.rust_tests_linux.result }}' success edge-tools",
   ]) assert.ok(requiredCi.includes(marker), 'CI_MUST_KEEP_EXACT_RESULT_OR_PROOF:' + marker);
   // One occurrence per scoped branch matters: removing only one branch's
   // guard must not be masked by an identical guard in another branch.

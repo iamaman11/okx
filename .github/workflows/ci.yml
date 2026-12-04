@@ -249,6 +249,17 @@ jobs:
           fi
           if node scripts/ci-cargo-closure-proof.cjs "$temp/base.json" "$temp/head.json" \
               "$RUNNER_TEMP/ci-files.json" "$CANDIDATE" > "$RUNNER_TEMP/ci-windows-closure-proof.json"; then
+            if [[ "$CANDIDATE" == edge-tools ]]; then
+              # Also prove all target-specific edges before skipping the
+              # portable workspace matrix. Reuse the same closure verifier.
+              if ! cargo metadata --locked --format-version 1 > "$temp/head-all.json" ||
+                 ! (cd "$base" && cargo metadata --locked --format-version 1) > "$temp/base-all.json" ||
+                 ! node scripts/ci-cargo-closure-proof.cjs "$temp/base-all.json" "$temp/head-all.json" \
+                   "$RUNNER_TEMP/ci-files.json" "$CANDIDATE" >/dev/null; then
+                echo 'CARGO_PROOF=ALL_TARGET_CLOSURE_CHANGED_OR_UNVERIFIED; scope=full'
+                exit 0
+              fi
+            fi
             echo "scope=$CANDIDATE" >> "$GITHUB_OUTPUT"
             echo "CARGO_PROOF=IDENTICAL_PROTECTED_WINDOWS_CLOSURE; scope=$CANDIDATE"
           else
@@ -264,7 +275,7 @@ jobs:
             test "$scope" = full
             scope='${{ steps.cargo_closure.outputs.scope }}'
           fi
-          case "$scope" in docs|cloudflare|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1;; esac
+          case "$scope" in docs|cloudflare|edge-tools|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1;; esac
           case '${{ steps.file_scope.outputs.research_policy_sensitive }}' in true|false) ;; *)
             echo '::error title=CI owner gate::Unverified Research supervisor policy impact' >&2
             exit 1
@@ -409,6 +420,20 @@ jobs:
                         echo "ACCEPTED_MAIN_COMPONENT_SCOPE=research; exact first-attempt PR component witness"
                       fi
                     fi
+                    # A tools-only PR produces no Native archive. Inherit
+                    # that route only from exact first-attempt Ready evidence.
+                    if [[ "$scope" == full && '${{ steps.file_scope.outputs.manifest_candidate }}' == edge-tools ]] &&
+                       jq -e --argjson run "$run" --arg head "$head_sha" '
+                         [.[].jobs[]] as $jobs |
+                         all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
+                         all(["architecture-contracts", "dependency-audit", "cloudflare-mcp", "rust-tests-linux"][];
+                           . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1) and
+                         all(["engine-windows", "engine-isolation-windows", "trading-engine-build-windows"][];
+                           . as $name | ([$jobs[] | select(.name == $name and .conclusion == "skipped")] | length) == 1)
+                       ' <<<"$jobs" >/dev/null; then
+                      echo "component_scope=edge-tools" >> "$GITHUB_OUTPUT"
+                      echo "ACCEPTED_MAIN_COMPONENT_SCOPE=edge-tools; exact first-attempt owner witness"
+                    fi
                     echo "build_required=false" >> "$GITHUB_OUTPUT"
                     echo "native_required=false" >> "$GITHUB_OUTPUT"
                     echo "reason=merged tree exactly matches successful PR head tree" >> "$GITHUB_OUTPUT"
@@ -428,6 +453,11 @@ jobs:
               echo "native_required=true" >> "$GITHUB_OUTPUT"
               echo "native_proof=ENGINE_OWNER_ONLY" >> "$GITHUB_OUTPUT"
               echo "reason=Engine/Execution source; all financial witnesses required, only Engine executable needs fresh build" >> "$GITHUB_OUTPUT"
+              ;;
+            edge-tools)
+              echo "native_required=false" >> "$GITHUB_OUTPUT"
+              echo "native_proof=EDGE_TOOLS_PROTECTED_CLOSURES_IDENTICAL" >> "$GITHUB_OUTPUT"
+              echo "reason=Edge/Bridge/CLI owner inputs; protected Windows and all-target Cargo closures identical" >> "$GITHUB_OUTPUT"
               ;;
             research)
               echo "research_only=true" >> "$GITHUB_OUTPUT"
@@ -591,7 +621,7 @@ jobs:
   rust_tests_linux:
     name: rust-tests-linux
     needs: component_impact
-    if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required == 'true' && needs.component_impact.outputs.research_only != 'true'
+    if: needs.component_impact.outputs.build_required == 'true' && ((needs.component_impact.outputs.native_required == 'true' && needs.component_impact.outputs.research_only != 'true') || needs.component_impact.outputs.component_scope == 'edge-tools')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -610,14 +640,22 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
+      - name: Check and test Bridge and CLI only
+        if: needs.component_impact.outputs.component_scope == 'edge-tools'
+        run: |
+          cargo clippy --locked -p okx-bridge-mcp -p okx-cli --all-targets -- -D warnings
+          cargo test --locked -p okx-bridge-mcp -p okx-cli
       - name: Clippy portable crates
+        if: needs.component_impact.outputs.component_scope != 'edge-tools'
         run: cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings
 
       - name: Test portable crates
+        if: needs.component_impact.outputs.component_scope != 'edge-tools'
         # Research has its own complete run below, including real IPC children.
         run: cargo test --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service
 
       - name: Research worker and standalone process contracts
+        if: needs.component_impact.outputs.component_scope != 'edge-tools'
         shell: bash
         run: |
           set -euo pipefail
@@ -2252,7 +2290,7 @@ jobs:
           scope='${{ needs.component_impact.outputs.component_scope }}'
           build='${{ needs.component_impact.outputs.build_required }}'
           research_policy_sensitive='${{ needs.component_impact.outputs.research_policy_sensitive }}'
-          case "$scope" in docs|cloudflare|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1 ;; esac
+          case "$scope" in docs|cloudflare|edge-tools|engine|research|research-host|host-controller|host-launcher|full) ;; *) exit 1 ;; esac
           case "$build" in true|false) ;; *) exit 1 ;; esac
           case "$research_policy_sensitive" in true|false) ;; *) exit 1 ;; esac
           check_result() {
@@ -2301,9 +2339,15 @@ jobs:
             check_result '${{ needs.cloudflare_mcp_contracts.result }}' skipped cloudflare-mcp
           fi
           case "$scope" in
-            docs|cloudflare)
-              test '${{ needs.component_impact.outputs.native_proof }}' = COMPONENT_SCOPED_UNCHANGED_NATIVE
-              check_result '${{ needs.rust_tests_linux.result }}' skipped portable-rust
+            docs|cloudflare|edge-tools)
+              if [[ "$scope" == edge-tools ]]; then
+                test '${{ needs.component_impact.outputs.native_proof }}' = EDGE_TOOLS_PROTECTED_CLOSURES_IDENTICAL
+                test '${{ needs.component_impact.outputs.edge_required }}' = true
+                check_result '${{ needs.rust_tests_linux.result }}' success edge-tools
+              else
+                test '${{ needs.component_impact.outputs.native_proof }}' = COMPONENT_SCOPED_UNCHANGED_NATIVE
+                check_result '${{ needs.rust_tests_linux.result }}' skipped portable-rust
+              fi
               check_result '${{ needs.host_component_release_windows.result }}' skipped host-windows
               check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
               check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows

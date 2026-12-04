@@ -61,13 +61,45 @@ _RESEARCH_MANIFESTS = {
     "crates/okx-research-protocol/Cargo.toml",
     "crates/okx-research-domain/Cargo.toml",
 }
+_EDGE_TOOL_MANIFESTS = {
+    "crates/okx-bridge-mcp/Cargo.toml",
+    "crates/okx-cli/Cargo.toml",
+}
+_EDGE_TOOL_DIRS = ("crates/okx-bridge-mcp/", "crates/okx-cli/")
+
+
+def _edge_tool_source(path):
+    return path.endswith(".rs") and any(
+        path.startswith(root + owner) for root in _EDGE_TOOL_DIRS
+        for owner in ("src/", "tests/")
+    )
+
+
+def _edge_tool_candidate(files):
+    # A complete immutable diff of existing tool inputs only. The Cargo
+    # proof, not this allowlist, authorizes omission of Native acceptance.
+    return (
+        any(entry["filename"] in _EDGE_TOOL_MANIFESTS or _edge_tool_source(entry["filename"])
+            for entry in files)
+        and all(
+            (entry["status"] == "modified" and (
+                entry["filename"] == "Cargo.lock"
+                or entry["filename"] in _EDGE_TOOL_MANIFESTS
+                or _edge_tool_source(entry["filename"])
+            ))
+            or category(entry["filename"]) in {"docs", "cloudflare"}
+            for entry in files
+        )
+    )
+
+
 _HOST_MANIFESTS = {
     "crates/okx-host-controller/Cargo.toml",
     "crates/okx-host-launcher/Cargo.toml",
 }
 DRAFT_CHECKS = frozenset({
     "kernel", "strategy", "analysis", "research", "worker", "worker-ipc",
-    "wire", "ipc", "mcp", "host", "expanded",
+    "wire", "ipc", "mcp", "host", "edge-tools", "expanded",
 })
 # These two Research-owned entrypoints can affect shared Windows resource
 # policy. Their scoped PRs MUST additionally run existing Host process/Job
@@ -279,7 +311,9 @@ def github_plan(pages, *, allow_dependency_candidate):
         for entry, kind in owners:
             checks.update(draft_checks(entry["filename"], kind)
                           if entry["status"] != "removed" else {"expanded"})
-        if "expanded" in checks:
+        if _edge_tool_candidate(files):
+            checks = {"edge-tools", "mcp"}
+        elif "expanded" in checks:
             checks = {"expanded"}
     return {
         "scope": scope,
@@ -315,6 +349,8 @@ def dependency_candidate(pages):
     if any(entry["filename"] in _RESEARCH_RUNTIME_POLICY and entry["status"] == "removed"
            for entry in files):
         return "none"
+    if _edge_tool_candidate(files):
+        return "edge-tools"
     manifests = [entry["filename"] for entry in files
                  if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS]
     protected_sources = [entry["filename"] for entry in files
@@ -398,7 +434,7 @@ def _self_test() -> None:
     # The Actions shell guard must accept exactly the names produced by this
     # classifier. A stale host-control spelling once rejected host-controller
     # source changes before their dedicated short Windows job could start.
-    expected_scopes = {"docs", "cloudflare", "engine", "research", "research-host", "host-controller", "host-launcher", "full"}
+    expected_scopes = {"docs", "cloudflare", "edge-tools", "engine", "research", "research-host", "host-controller", "host-launcher", "full"}
     selector = workflow.split("\n  component_impact:\n", 1)[1].split("\n  draft-component-tests:\n", 1)[0]
     scope_guards = re.findall(r'case "\$scope" in ([a-z|-]+)\)', selector)
     assert len(scope_guards) == 1, "CI_SCOPE_GUARD_MISSING_OR_AMBIGUOUS"
@@ -659,6 +695,17 @@ def _self_test() -> None:
         [[{"filename": [], "status": "modified"}]],
     ]
     assert all(classify(pages) == "full" for pages in unsafe)
+    tools = files("crates/okx-bridge-mcp/src/lib.rs", "crates/okx-cli/Cargo.toml",
+                  "Cargo.lock", "cloudflare/okx-mcp/src/runtime_session.ts")
+    assert classify(tools) == "full"
+    assert github_plan(tools, allow_dependency_candidate=True)["manifest_candidate"] == "edge-tools"
+    assert github_plan(tools, allow_dependency_candidate=False)["draft_checks"] == "edge-tools,mcp"
+    for extra in ("crates/okx-trading-engine/src/main.rs", "crates/okx-ipc-contracts/src/lib.rs",
+                  "crates/okx-host-controller/src/runtime.rs", "crates/okx-cli/build.rs",
+                  ".github/workflows/ci.yml", "scripts/check_ci_native_scope.py"):
+        mixed = [tools[0] + files(extra)[0]]
+        assert github_plan(mixed, allow_dependency_candidate=True)["manifest_candidate"] == "none"
+        assert github_plan(mixed, allow_dependency_candidate=False)["draft_checks"] == "expanded"
     for wanted, selection in (
         ("research", files("crates/okx-research-service/Cargo.toml", "Cargo.lock")),
         ("research", files("crates/okx-research-domain/Cargo.toml", "Cargo.lock")),

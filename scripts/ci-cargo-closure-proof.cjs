@@ -21,7 +21,13 @@ const HOST = new Set([
   'crates/okx-host-controller/Cargo.toml',
   'crates/okx-host-launcher/Cargo.toml',
 ]);
+const EDGE_TOOLS = new Set([
+  'crates/okx-bridge-mcp/Cargo.toml',
+  'crates/okx-cli/Cargo.toml',
+]);
 const PROTECTED = Object.freeze({
+  'edge-tools': ['okx-trading-engine', 'okx-research-service', 'okx-host-controller',
+    'okx-host-launcher', 'okx-native-finance-check'],
   // Bridge is a live MCP consumer of shared IPC contracts. A future dev-only
   // Research protocol edge in Bridge must block a scoped wire/domain edit just
   // as an Engine test dependency does, even though Bridge ships separately.
@@ -45,6 +51,8 @@ const reviewedResearchSourceAdditions = new Set([
   'crates/okx-research-protocol/src/named_graph.rs',
   'crates/okx-research-protocol/src/named_historical.rs',
 ]);
+const edgeToolSource = p => ['crates/okx-bridge-mcp/', 'crates/okx-cli/']
+  .some(prefix => (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
 const host = p => ['crates/okx-host-controller/src/', 'crates/okx-host-launcher/src/',
   'crates/okx-host-protocol/src/', 'crates/okx-host-controller/tests/',
   'crates/okx-host-launcher/tests/', 'crates/okx-host-protocol/tests/']
@@ -58,9 +66,10 @@ function candidateFiles(input, scope) {
   const files = changedFiles(input).files;
   if (!files || !files.length || files.length > 500 || new Set(files).size !== files.length ||
       !files.every(safePath)) throw Error('CARGO_DIFF_NOT_VERIFIED');
-  const manifests = scope === 'research' ? RESEARCH : HOST;
+  const manifests = scope === 'research' ? RESEARCH : scope === 'edge-tools' ? EDGE_TOOLS : HOST;
   const statuses = new Map(input.flat().map(entry => [entry.filename, entry.status]));
   if (files.some(file => (file === 'Cargo.lock' || manifests.has(file) ||
+      (scope === 'edge-tools' && edgeToolSource(file)) ||
       (scope === 'research' && protectedResearchSource(file))) &&
       statuses.get(file) !== 'modified' &&
       !(scope === 'research' && reviewedResearchSourceAdditions.has(file) && statuses.get(file) === 'added')))
@@ -69,11 +78,15 @@ function candidateFiles(input, scope) {
   // dev/test edges, even if the current Engine build is decoupled. Their
   // source changes need the same *resolved* protected-closure proof as a
   // manifest change. Ordinary owner source files retain their fast route.
-  if (!files.some(file => manifests.has(file) || (scope === 'research' && protectedResearchSource(file))))
+  if (!files.some(file => manifests.has(file) ||
+      (scope === 'edge-tools' && edgeToolSource(file)) ||
+      (scope === 'research' && protectedResearchSource(file))))
     throw Error('CARGO_PROOF_CANDIDATE_MISSING');
   if (!files.every(file => {
     if (file === 'Cargo.lock' || docs(file)) return true;
     if (scope === 'research') return research(file) || file.startsWith('cloudflare/okx-mcp/');
+    if (scope === 'edge-tools') return EDGE_TOOLS.has(file) || edgeToolSource(file) ||
+      file.startsWith('cloudflare/okx-mcp/');
     return host(file) || HOST.has(file) || file.startsWith('cloudflare/okx-mcp/');
   })) throw Error('MIXED_OR_UNSAFE_CARGO_DIFF');
   // A second owner's Cargo.toml can change the Rust feature graph even when
@@ -224,7 +237,7 @@ function verifyUnchangedOwnerInputs(baseMetadata, headMetadata, files, roots) {
 
 if (require.main === module) {
   try {
-    if (process.argv.length !== 6) throw Error('USAGE: ci-cargo-closure-proof <base-meta> <head-meta> <diff-json> <research|host-controller|host-launcher>');
+    if (process.argv.length !== 6) throw Error('USAGE: ci-cargo-closure-proof <base-meta> <head-meta> <diff-json> <research|host-controller|host-launcher|edge-tools>');
     const args = process.argv.slice(2, 5).map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
     process.stdout.write(JSON.stringify(verify(...args, process.argv[5])) + '\n');
   } catch (error) {
