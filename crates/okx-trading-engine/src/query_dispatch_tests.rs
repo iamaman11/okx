@@ -290,15 +290,18 @@ fn public_agent_failures_only_use_exact_stable_codes() {
 
 #[test]
 fn rate_deferral_never_marks_a_financial_mutation_retryable() {
-    let deferred = Err("OKX rate/backpressure defer: owner detail never forwarded".to_string());
+    let deferred = "OKX rate/backpressure defer: owner detail never forwarded";
     let account_connection = AgentOperation::ConnectAccount {
         credential_ref: "secret-ref".into(),
         alias: "operator".into(),
         operation_id: "test-operation-123".into(),
         request_digest: "a".repeat(64),
     };
-    let mutating =
-        response_for_operation("mutation-no-retry", deferred.clone(), &account_connection);
+    let mutating = response_for_operation(
+        "mutation-no-retry",
+        Err(deferred.to_owned()),
+        &account_connection,
+    );
     let failure = mutating.failure.unwrap();
     assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
     assert!(
@@ -306,8 +309,11 @@ fn rate_deferral_never_marks_a_financial_mutation_retryable() {
         "a write cannot be resubmitted from a deferral"
     );
 
-    let readonly =
-        response_for_operation("read-deferral", deferred, &AgentOperation::MailboxTelemetry);
+    let readonly = response_for_operation(
+        "read-deferral",
+        Err(deferred.to_owned()),
+        &AgentOperation::MailboxTelemetry,
+    );
     let failure = readonly.failure.unwrap();
     assert_eq!(failure.code, "MARKET_SOURCE_RETRYABLE");
     assert!(failure.retryable);

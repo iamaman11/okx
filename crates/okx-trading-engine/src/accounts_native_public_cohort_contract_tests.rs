@@ -273,6 +273,7 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
     .with_subscriber(subscriber)
     .await
     .unwrap();
+    let denied = serde_json::to_value(denied).unwrap();
     assert!(
         denied.to_string().contains("CAMPAIGN_ENTRY_BUDGET"),
         "{denied}"
