@@ -37,6 +37,7 @@ use crate::{
 };
 
 mod contracts;
+pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 use contracts::*;
 
 const CANONICAL_ROOT: &str = okx_host_launcher::WORKSPACE_ROOT;
@@ -801,18 +802,8 @@ impl HostExecutor {
 
     /// Independent read-only observation. Keep the supervisor private: callers
     /// cannot use this witness channel to start, stop or reconcile Research.
-    pub(crate) fn observe_research_read_only_typed(
-        &mut self,
-    ) -> HostControlResult<okx_host_protocol::ResearchRuntimeStatus> {
+    pub fn observe_research_read_only(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
         self.research.status_snapshot()
-    }
-
-    // Keep the established public Rust API for external observer callers;
-    // CONTROL's attestor consumes the typed observation directly.
-    pub fn observe_research_read_only(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(
-            self.observe_research_read_only_typed()?,
-        )?)
     }
 
     pub fn canonical() -> HostControlResult<Self> {
@@ -1053,25 +1044,25 @@ impl HostExecutor {
         let _ = self.terminate_agent_owned();
     }
 
-    pub fn reconcile_desired(&mut self) -> HostControlResult<Value> {
+    pub(crate) fn reconcile_desired(&mut self) -> HostControlResult<ReconcileDetails> {
         let engine_result = self.reconcile_engine_desired();
         // Each owner reports and retries its own reconciliation errors.
         let _ = self.research.reconcile();
         engine_result
     }
 
-    fn reconcile_engine_desired(&mut self) -> HostControlResult<Value> {
+    fn reconcile_engine_desired(&mut self) -> HostControlResult<ReconcileDetails> {
         let running = self.agent_is_running()?;
 
         if let Some(error) = self.desired_error.clone() {
             // Corrupt desired state cannot certify a safe exit. Leave any
             // already owned live process supervising its venue protection.
             self.last_reconcile = "DEGRADED_DESIRED_STATE".to_owned();
-            return Ok(serde_json::to_value(ReconcileDetails::Degraded {
+            return Ok(ReconcileDetails::Degraded {
                 disposition: self.last_reconcile.clone(),
                 desired: AgentDesired::Stopped,
                 error,
-            })?);
+            });
         }
 
         match self.desired_agent {
@@ -1109,13 +1100,13 @@ impl HostExecutor {
             }
         }
 
-        Ok(serde_json::to_value(ReconcileDetails::Observed {
+        Ok(ReconcileDetails::Observed {
             disposition: self.last_reconcile.clone(),
             desired: self.desired_agent,
             running: self.agent_is_running()?,
             restart_attempt: self.restart_attempt,
             retry_in_ms: self.retry_in_ms(),
-        })?)
+        })
     }
 
     fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
@@ -2684,7 +2675,9 @@ fn controller_agent_release_parity(
     }
 }
 
-pub fn install_current_executable(destination: &Path) -> HostControlResult<Value> {
+pub fn install_current_executable(
+    destination: &Path,
+) -> HostControlResult<BootstrapInstallReceipt<'_>> {
     let source = std::env::current_exe()?;
     if !source.is_file() {
         return Err(HostControlError::InvalidInstallSource);
@@ -2705,12 +2698,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
                     "bootstrap destination conflicts with the selected release",
                 ));
             }
-            return Ok(serde_json::to_value(BootstrapInstallReceipt {
+            return Ok(BootstrapInstallReceipt {
                 installed: true,
                 disposition: BootstrapInstallDisposition::Existing,
                 destination,
                 sha256: expected_hash,
-            })?);
+            });
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -2736,12 +2729,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
         ));
     }
 
-    Ok(serde_json::to_value(BootstrapInstallReceipt {
+    Ok(BootstrapInstallReceipt {
         installed: true,
         disposition: BootstrapInstallDisposition::Created,
         destination,
         sha256: expected_hash,
-    })?)
+    })
 }
 
 fn write_verified_recovery_copy(
@@ -2810,10 +2803,10 @@ fn replace_recovery_entrypoint(staged: &Path, installed: &Path) -> HostControlRe
 /// Recover an existing stopped, launcher-less CONTROL with the existing
 /// native installer. The caller must attest the source against accepted main.
 /// The exact old SHA is mandatory; previous bytes are kept for rollback.
-pub fn recover_existing_controller(
-    destination: &Path,
-    expected_old_sha256: &str,
-) -> HostControlResult<Value> {
+pub fn recover_existing_controller<'a>(
+    destination: &'a Path,
+    expected_old_sha256: &'a str,
+) -> HostControlResult<ControllerRecoveryReceipt<'a>> {
     if expected_old_sha256.len() != 64
         || !expected_old_sha256
             .bytes()
@@ -2863,14 +2856,12 @@ pub fn recover_existing_controller(
         if !previous.is_file() {
             return Err(HostControlError::ControllerUpdateStateInvalid);
         }
-        return Ok(serde_json::to_value(
-            ControllerRecoveryReceipt::ExistingRecovered {
-                installed: true,
-                destination,
-                sha256: new_sha,
-                previous_sha256: expected_old_sha256,
-            },
-        )?);
+        return Ok(ControllerRecoveryReceipt::ExistingRecovered {
+            installed: true,
+            destination,
+            sha256: new_sha,
+            previous_sha256: expected_old_sha256,
+        });
     }
     if installed_sha != expected_old_sha256 {
         return Err(HostControlError::ControllerUpdateHashMismatch);
@@ -2889,16 +2880,14 @@ pub fn recover_existing_controller(
     if okx_host_launcher::sha256_file(destination)? != new_sha {
         return Err(HostControlError::ControllerUpdateHashMismatch);
     }
-    Ok(serde_json::to_value(
-        ControllerRecoveryReceipt::RecoveredLegacyController {
-            installed: true,
-            destination,
-            sha256: new_sha,
-            previous_sha256: expected_old_sha256,
-            scheduler_changed: false,
-            agent_started: false,
-        },
-    )?)
+    Ok(ControllerRecoveryReceipt::RecoveredLegacyController {
+        installed: true,
+        destination,
+        sha256: new_sha,
+        previous_sha256: expected_old_sha256,
+        scheduler_changed: false,
+        agent_started: false,
+    })
 }
 
 /// Git is a verification tool, not a separate transport authority. Its origin/main
@@ -3544,10 +3533,13 @@ mod tests {
             Err(HostControlError::IndependentEngineRequired)
         ));
         assert!(conflict.agent_child.is_none());
-        let research = conflict.research.status().unwrap();
-        assert!(research["pid"].is_null());
-        assert_eq!(research["phase"], "INVALID_PROVENANCE");
-        assert!(research["retry_in_ms"].is_number());
+        let research = conflict.research.status_snapshot().unwrap();
+        assert!(research.pid.is_none());
+        assert_eq!(
+            research.phase,
+            okx_host_protocol::ResearchRuntimePhase::InvalidProvenance
+        );
+        assert!(research.retry_in_ms.is_some());
         drop(conflict);
 
         engine.save(AgentDesiredState::stopped()).unwrap();

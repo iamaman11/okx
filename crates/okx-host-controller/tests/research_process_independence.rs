@@ -4,7 +4,7 @@
 #![cfg(windows)]
 
 use okx_host_controller::{job::AgentJob, research_supervisor::ResearchSupervisor};
-use okx_host_protocol::{ResearchCatalogMode, ResearchRuntimePhase, ResearchRuntimeStatus};
+use okx_host_protocol::{ResearchCatalogMode, ResearchRuntimePhase};
 use std::{
     fs,
     io::{Read, Write},
@@ -226,8 +226,7 @@ fn research_control_root_is_independent_and_start_requires_verified_installation
     let mut supervisor =
         ResearchSupervisor::at(roots.control.clone(), roots.runtime.clone()).unwrap();
     let desired_path = roots.control.join("research-state.json");
-    let status: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let status = supervisor.status_snapshot().unwrap();
     assert_eq!(status.phase, ResearchRuntimePhase::Stopped);
     assert_eq!(status.catalog_mode, ResearchCatalogMode::HostIndependent);
     assert!(
@@ -256,8 +255,7 @@ fn corrupted_and_hash_mismatched_research_image_never_launch() {
 
     fs::write(roots.runtime.join("installed-research.json"), b"not json").unwrap();
     assert!(supervisor.start(&expected, None).is_err());
-    let corrupt: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let corrupt = supervisor.status_snapshot().unwrap();
     assert_eq!(corrupt.phase, ResearchRuntimePhase::InvalidProvenance);
     assert_eq!(
         corrupt.last_error.as_deref(),
@@ -274,8 +272,7 @@ fn corrupted_and_hash_mismatched_research_image_never_launch() {
         supervisor.start(&expected, None).unwrap_err().code(),
         "ARTIFACT_HASH_MISMATCH"
     );
-    let mismatch: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let mismatch = supervisor.status_snapshot().unwrap();
     assert_eq!(mismatch.phase, ResearchRuntimePhase::InvalidProvenance);
     assert_eq!(
         mismatch.last_error.as_deref(),
@@ -292,8 +289,7 @@ fn standalone_research_status_is_typed_and_does_not_claim_edge_online() {
     let roots = IsolatedRoots::new();
     let mut supervisor =
         ResearchSupervisor::at(roots.control.clone(), roots.runtime.clone()).unwrap();
-    let status: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let status = supervisor.status_snapshot().unwrap();
     assert_eq!(status.phase, ResearchRuntimePhase::Stopped);
     assert_eq!(status.catalog_mode, ResearchCatalogMode::HostIndependent);
     assert!(!status.desired_running);
@@ -314,8 +310,7 @@ fn standalone_research_status_is_typed_and_does_not_claim_edge_online() {
         supervisor.start(&"a".repeat(64), None).unwrap_err().code(),
         "ARTIFACT_VERIFICATION_FAILED"
     );
-    let stopped: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let stopped = supervisor.status_snapshot().unwrap();
     assert!(!stopped.desired_running);
     assert!(stopped.pid.is_none());
     assert!(!roots.runtime.join("research/edge-catalog").exists());
@@ -332,8 +327,7 @@ fn standalone_research_lifecycle_requires_exact_image_and_process_generation() {
 
     fs::write(&pointer, b"{\"schema\":\"invalid\"}").unwrap();
     assert!(supervisor.start(&expected, None).is_err());
-    let corrupted: ResearchRuntimeStatus =
-        serde_json::from_value(supervisor.status().unwrap()).unwrap();
+    let corrupted = supervisor.status_snapshot().unwrap();
     assert_eq!(corrupted.phase, ResearchRuntimePhase::InvalidProvenance);
     assert_eq!(
         corrupted.last_error.as_deref(),
@@ -353,7 +347,7 @@ fn standalone_research_lifecycle_requires_exact_image_and_process_generation() {
         supervisor.start(&"a".repeat(64), None).unwrap_err().code(),
         "ARTIFACT_HASH_MISMATCH"
     );
-    assert!(supervisor.status().unwrap()["pid"].is_null());
+    assert!(supervisor.status_snapshot().unwrap().pid.is_none());
     assert!(!roots.runtime.join("research/edge-catalog").exists());
 
     // A process-generation stale Stop must never affect a newer lifetime.
@@ -376,5 +370,5 @@ fn standalone_research_lifecycle_requires_exact_image_and_process_generation() {
         restarted.stop(&"a".repeat(64), 6).unwrap_err().code(),
         "RESEARCH_IDENTITY_MISMATCH"
     );
-    assert!(restarted.status().unwrap()["pid"].is_null());
+    assert!(restarted.status_snapshot().unwrap().pid.is_none());
 }

@@ -93,13 +93,14 @@ async fn run(cli: Cli) -> HostControlResult<()> {
                 }
             }
             let destination = PathBuf::from(INSTALL_PATH);
-            let result = if let Some(previous) = recover_existing_sha256.as_deref() {
+            if let Some(previous) = recover_existing_sha256.as_deref() {
                 let _guard = SingleInstanceGuard::acquire()?;
-                recover_existing_controller(&destination, previous)?
+                let result = recover_existing_controller(&destination, previous)?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
             } else {
-                install_current_executable(&destination)?
-            };
-            println!("{}", serde_json::to_string_pretty(&result)?);
+                let result = install_current_executable(&destination)?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            }
         }
         Command::SetGithubToken => {
             let mut token = read_stdin()?;

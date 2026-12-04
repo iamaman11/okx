@@ -5,7 +5,7 @@ use std::path::Path;
 // Lifecycle receipts represent only effects already performed by CONTROL.
 #[derive(serde::Serialize)]
 #[serde(untagged)]
-pub(super) enum ReconcileDetails {
+pub(crate) enum ReconcileDetails {
     Degraded {
         disposition: String,
         desired: AgentDesired,
@@ -77,13 +77,13 @@ pub(crate) enum AcceptanceKillDetails {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(super) enum BootstrapInstallDisposition {
+pub enum BootstrapInstallDisposition {
     Existing,
     Created,
 }
 
 #[derive(serde::Serialize)]
-pub(super) struct BootstrapInstallReceipt<'a> {
+pub struct BootstrapInstallReceipt<'a> {
     pub(super) installed: bool,
     pub(super) disposition: BootstrapInstallDisposition,
     pub(super) destination: &'a Path,
@@ -92,7 +92,7 @@ pub(super) struct BootstrapInstallReceipt<'a> {
 
 #[derive(serde::Serialize)]
 #[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
-pub(super) enum ControllerRecoveryReceipt<'a> {
+pub enum ControllerRecoveryReceipt<'a> {
     ExistingRecovered {
         installed: bool,
         destination: &'a Path,

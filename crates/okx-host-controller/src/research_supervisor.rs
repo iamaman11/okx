@@ -18,7 +18,6 @@ use okx_host_protocol::{
     ResearchRuntimeStatus,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{
     HostControlError, HostControlResult, artifact::resolve_verified_installed_research,
@@ -685,7 +684,7 @@ impl ResearchSupervisor {
 
     /// The single typed Research status observation shared by CONTROL and its
     /// attestor. It does not launch a child or change desired process state.
-    pub(crate) fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
+    pub fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
         // A readback must not spawn a child or write its desired state.
         let running = self.running()?;
         let (installed, image_issue) = match resolve_verified_installed_research(&self.runtime_root)
@@ -745,11 +744,6 @@ impl ResearchSupervisor {
         };
         status.validate()?;
         Ok(status)
-    }
-
-    /// Preserve the published CONTROL JSON reply at its serialization edge.
-    pub fn status(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(self.status_snapshot()?)?)
     }
 
     pub fn verified_installed_image(&self) -> HostControlResult<PathBuf> {
@@ -879,8 +873,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let mut owner = ResearchSupervisor::at(root.clone(), root.join("runtime")).unwrap();
         let typed = owner.status_snapshot().unwrap();
-        let wire = owner.status().unwrap();
-        assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+        let wire = serde_json::to_value(&typed).unwrap();
         assert_eq!(wire["schema"], HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1);
         assert_eq!(wire["phase"], "STOPPED");
         for optional in [
@@ -1039,9 +1032,9 @@ mod tests {
                 .unwrap(),
             binding
         );
-        let status = reopened.status().unwrap();
-        assert_eq!(status["catalog_mode"], "EXISTING_SCOPED");
-        assert!(!status.to_string().contains(&scope));
+        let status = reopened.status_snapshot().unwrap();
+        assert_eq!(status.catalog_mode, ResearchCatalogMode::ExistingScoped);
+        assert!(!serde_json::to_string(&status).unwrap().contains(&scope));
         let independent = catalog::independent_root(&reopened.runtime_root);
         assert!(!independent.exists());
         fs::create_dir_all(&independent).unwrap();
@@ -1270,8 +1263,7 @@ mod tests {
         assert!(!owner.desired.desired_running);
         assert!(owner.child.is_some());
         assert!(owner.job.is_some());
-        let status: ResearchRuntimeStatus =
-            serde_json::from_value(owner.status().unwrap()).unwrap();
+        let status = owner.status_snapshot().unwrap();
         assert_eq!(status.phase, ResearchRuntimePhase::RunningUnverified);
         assert!(status.pid.is_some());
         assert_eq!(
