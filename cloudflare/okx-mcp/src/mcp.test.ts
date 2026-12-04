@@ -1,8 +1,10 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
 import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
-import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES} from './shared.js';
+import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES,isObject,type Json} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
+const nativeMetadata={generated_at:'2026-10-23T00:00:00.123456789Z',
+ result_schema:'okx.product/v1',quality:'FRESH',warnings:[] as string[],failure:null};
 const originJob='a'.repeat(64);
 const researchTrace=operationTrace('research','request:req_original_01',{
  request_id:'req_diagnostic_02',status:'partial',data:{schema:'okx.research-job-diagnostics/v1',
@@ -395,7 +397,7 @@ for(const [tool,args,scope,next] of [
  let sentId='';
  const mismatchEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   sentId=JSON.parse(String(init.body)).request_id;
-  return Response.json({schema:'okx.agent.response/v1',request_id:'req_different_native',
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_different_native',
    status:'completed',quality:'FRESH',warnings:[],result:{state:'completed'}});
  }})}};
  const actual:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',
@@ -420,15 +422,49 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
  ['fake typed success',()=>({schema:'okx.direct-transport.result/v1',status:'COMPLETED',
   reason:'SUCCESS',data:{ok:true}})],
  ['direct failure with nested native success',id=>({schema:'okx.direct-transport.result/v1',
-  status:'FAILED',reason:'TRANSPORT_FAILURE',data:{schema:'okx.agent.response/v1',
+  status:'FAILED',reason:'TRANSPORT_FAILURE',data:{schema:'okx.agent.response/v1',...nativeMetadata,
    request_id:id,status:'completed',result:{ok:true}}})],
  ['schemaless failure with nested native success',id=>({status:'FAILED',reason:'TRANSPORT_FAILURE',
-  data:{schema:'okx.agent.response/v1',request_id:id,
+  data:{schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
    status:'completed',quality:'FRESH',warnings:[],result:{ok:true}}})],
- ['native completed plus failure',id=>({schema:'okx.agent.response/v1',request_id:id,
+ ['schemaless success wrapping native data',id=>({status:'completed',
+  data:{schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,status:'completed',result:{ok:true}}})],
+ ['schemaless success wrapping native result',id=>({status:'completed',
+  result:{schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,status:'completed',result:{ok:true}}})],
+ ['native failure with result',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
+  status:'rejected',result:{status:'completed',ok:true},
+  failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:true}})],
+ ['native failure missing retry flag',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
+  status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential'}})],
+ ['native failure extra field',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
+  status:'failed',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:false,private_token:'secret_engine_token'}})],
+ ['native failure root retry override',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
+  status:'failed',result:null,retryable:true,failure:{code:'ACCOUNT_UNAVAILABLE',message:'private credential',retryable:false}})],
+ ['direct array status',()=>({schema:'okx.direct-transport.result/v1',status:['FAILED'],
+  reason:'RUNTIME_OFFLINE',retryable:true})],
+ ...[
+  ['missing native owner clock',{generated_at:undefined}],
+  ['impossible native owner clock',{generated_at:'2026-02-31T00:00:00Z'}],
+  ['missing native product schema',{result_schema:undefined}],
+  ['foreign native product schema',{result_schema:'okx.product/v999'}],
+  ['unknown native quality',{quality:'complete'}],
+  ['structured native quality',{quality:{debug_path:'secret_engine_token'}}],
+  ['missing native warnings',{warnings:undefined}],
+  ['invalid native warning',{warnings:[{private_token:'secret_engine_token'}]}],
+  ['missing explicit failure field',{failure:undefined}],
+ ].map(([label,change])=>[label,(id:string)=>({schema:'okx.agent.response/v1',
+   ...nativeMetadata,request_id:id,status:'completed',result:{ok:true},...change as object})] as
+   [string,(id:string)=>unknown]),
+ ['native completed plus failure',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
   status:'completed',result:{ok:true},failure:{code:'FAILED',message:'private',retryable:false}})],
- ['native success missing result',id=>({schema:'okx.agent.response/v1',request_id:id,
+ ['native success missing result',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
   status:'completed',quality:'FRESH',warnings:[]})],
+ ['native completed without product',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:null})],
+ ['native contradictory job identity',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:{id:'job_one',job_id:'job_two',state:'queued'}})],
+ ['native invalid job identity',id=>({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:id,status:'completed',result:{id:'job\nsecret_engine_token',state:'running'}})],
  // A native failure code is an ASCII, upper-case, bounded identifier, never
  // a raw exception, secret, path, terminal control sequence or Unicode text.
  ...[
@@ -439,11 +475,11 @@ const invalidDoReplies:[string,(requestId:string)=>unknown][]=[
   ['terminal escape','ORDER_FAILED\u001b[31msecret'],
   ['Unicode code','РУССКИЙ_ОТКАЗ'],
   ['embedded newline','ACCOUNT_UNAVAILABLE\nprivate'],
- ].map(([label,code])=>[label,(id:string)=>({schema:'okx.agent.response/v1',request_id:id,
+ ].map(([label,code])=>[label,(id:string)=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
     status:'rejected',result:null,quality:'NOT_READY',warnings:[],
     failure:{code,message:'private diagnostic secret_engine_token',retryable:true}})] as
     [string,(id:string)=>unknown]),
- ['non-boolean native retry',id=>({schema:'okx.agent.response/v1',request_id:id,
+ ['non-boolean native retry',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
   status:'rejected',result:null,failure:{code:'ACCOUNT_UNAVAILABLE',retryable:'false'}})],
  ['private direct reason',()=>({schema:'okx.direct-transport.result/v1',status:'FAILED',
   reason:'Bearer private credential not for public logs',retryable:false})],
@@ -469,7 +505,7 @@ for(const [label,makeReply] of invalidDoReplies){
    throw Error(`malformed /dispatch response became trusted: ${label} ${tool}: ${JSON.stringify(projected)}`);
  }
 }
-const directUnsafeNative=projectNativeResponse({schema:'okx.agent.response/v1',
+const directUnsafeNative=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:'req_unsafe_native',status:'rejected',result:null,
  failure:{code:'Error: /srv/private/secret_engine_token',
   message:'private diagnostic secret_engine_token',retryable:true}});
@@ -478,7 +514,7 @@ if(directUnsafeNative.status!=='failed'||directUnsafeNative.reason_code!=='INVAL
  JSON.stringify(directUnsafeNative).includes('secret_engine_token'))
  throw Error('direct native projection exposed an untyped secret-bearing failure code');
 for(const [label,makeReply,expectedStatus,expectedReason] of [
- ['matched native',id=>({schema:'okx.agent.response/v1',request_id:id,
+ ['matched native',id=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
   status:'completed',quality:'FRESH',warnings:[],result:{marker:'native_ok'}}),'completed',undefined],
  ['matched direct',id=>({schema:'okx.direct-transport.result/v1',request_id:id,
   status:'FAILED',reason:'RUNTIME_OFFLINE',retryable:false}),'failed','RUNTIME_OFFLINE'],
@@ -498,7 +534,13 @@ for(const [label,makeReply,expectedStatus,expectedReason] of [
     (expectedStatus==='completed'&&projected.data?.marker!=='native_ok'))
   throw Error(`typed dispatch ${label} did not preserve identity/outcome`);
 }
-console.log('mcp_dispatch_protocol_fail_closed PASS 10 invalid replies × 2 routes, native/direct matched and mismatched');
+const nativeClock=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_native_clock',status:'completed',result:{marker:'owner_clock'}});
+if(nativeClock.as_of_ms!==Date.parse(nativeMetadata.generated_at)||
+ nativeClock.status!=='completed'||nativeClock.quality!=='FRESH')
+ throw Error('native observation clock replaced by Edge clock');
+console.log('mcp_native_metadata_exact_owner_clock PASS');
+console.log('mcp_dispatch_protocol_fail_closed PASS '+invalidDoReplies.length+' invalid replies × 2 routes, native/direct matched and mismatched');
 for(const [tool,args,expectedStatus,expectedReason] of [
  ['trade',fixture.positive,'unknown','MUTATION_OUTCOME_UNKNOWN_RECONCILE_EXACT_INTENT'],
  ['research',{action:'benchmark',idempotency_key:'research_benchmark_01'},'unknown',
@@ -566,7 +608,7 @@ for(const [type,extras,mutation] of [
 console.log('mcp_retention_transport_outcome_and_safe_logging PASS');
 console.log('mcp_interrupted_dispatch_tracks_original_request PASS');
 
-const nestedUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_unknown',status:'completed',quality:'FRESH',warnings:['native_warning'],result:{status:'UNKNOWN',reason_code:'POSTING_UNKNOWN',intent_id:'intent_398'}});
+const nestedUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_native_unknown',status:'completed',quality:'FRESH',warnings:['native_warning'],result:{status:'UNKNOWN',reason_code:'POSTING_UNKNOWN',intent_id:'intent_398'}});
 if(nestedUnknown.status!=='unknown'||nestedUnknown.reason_code!=='POSTING_UNKNOWN'||
  nestedUnknown.retryable!==false||nestedUnknown.data.intent_id!=='intent_398'||
  nestedUnknown.warnings.length!==0)
@@ -581,9 +623,9 @@ for(const rawReason of [
  'ACCOUNT_UNAVAILABLE\nAuthorization: Bearer secret_nested_token',
  'X'.repeat(4096)+'secret_nested_token',
 ]){
- const result=projectNativeResponse({schema:'okx.agent.response/v1',
+ const result=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
   request_id:'req_nested_unknown_private',status:'completed',
-  quality:{debug_path:'/vault/private/secret_nested_token'},
+  quality:'DEGRADED',
   warnings:['Authorization: Bearer secret_nested_token'],
   result:{status:'unknown',reason_code:rawReason,intent_id:'intent_398',
    next_action:'trade.status',retryable:true,
@@ -632,7 +674,7 @@ if(boundedOwnerFailure.status!=='failed'||
  throw Error('deterministic governance failure lost its safe reason or leaked data');
 console.log('native_nested_and_nonnative_failure_details_bounded PASS');
 
-const failedEnvelope:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_failed',status:'failed',quality:'NOT_READY',warnings:[],failure:{code:'RESPONSE_TOO_LARGE',message:'native result bounded',retryable:false}});
+const failedEnvelope:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_native_failed',status:'failed',quality:'NOT_READY',warnings:[],result:null,failure:{code:'RESPONSE_TOO_LARGE',message:'native result bounded',retryable:false}});
 if(failedEnvelope.status!=='failed'||failedEnvelope.reason_code!=='RESPONSE_TOO_LARGE'||failedEnvelope.data!==null)throw Error('native envelope failure must keep exact failure code');
 
 // Rust TradeService and Strategies currently return a second, strictly bounded
@@ -641,43 +683,84 @@ if(failedEnvelope.status!=='failed'||failedEnvelope.reason_code!=='RESPONSE_TOO_
 const completedBusiness={status:'completed',as_of_ms:1780000000000,
  data:{admission:'preview_only',plan:{risk_usd:'1'},quality:'complete'},
  quality:{state:'not_evaluated'},warnings:['service_warning']};
-const once:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_preview_once',
+const once:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_preview_once',
  status:'completed',quality:'FRESH',warnings:['native_warning'],result:completedBusiness});
 if(once.status!=='completed'||once.request_id!=='req_preview_once'||
  once.as_of_ms!==completedBusiness.as_of_ms||once.data.admission!=='preview_only'||
  'status' in once.data||'data' in once.data||once.quality!=='complete'||
  once.warnings.join(',')!=='native_warning,service_warning')
  throw Error('strict completed business result not projected once');
-const strategies:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_strategies_once',
+const strategies:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_strategies_once',
  status:'completed',quality:'FRESH',warnings:[],
  result:{status:'completed',as_of_ms:1780000000001,
          data:{instances:[]},quality:{state:'not_evaluated'},warnings:[]}});
 if(strategies.status!=='completed'||!Array.isArray(strategies.data.instances)||
  'status' in strategies.data)throw Error('nested strategy list response');
-const fakeExtra:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_extra',
+const fakeExtra:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_extra',
  status:'completed',quality:'FRESH',warnings:[],
  result:{...completedBusiness,extra_untyped:'not_a_completed_shell'}});
 if(fakeExtra.data.extra_untyped!=='not_a_completed_shell'||
  fakeExtra.data.data.admission!=='preview_only')
  throw Error('untyped business result was unwrapped by shape');
-const stillUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_trade_unknown',
+const stillUnknown:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_trade_unknown',
  status:'completed',quality:'FRESH',warnings:[],
  result:{status:'unknown',reason_code:'EXCHANGE_POST_OUTCOME_UNKNOWN',intent_id:'intent_398'}});
 if(stillUnknown.status!=='unknown'||stillUnknown.reason_code!=='EXCHANGE_POST_OUTCOME_UNKNOWN'||
  stillUnknown.retryable!==false||stillUnknown.data.intent_id!=='intent_398')
  throw Error('UNKNOWN outcome erased by completed response projection');
+const unresolvedReceipt=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_unresolved_receipt',status:'completed',quality:'DEGRADED',
+ result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',
+ scope:'intent',next_action:'trade.status',retryable:false,as_of_ms:1792713600123,
+ unsent_resolution:{state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED'}}});
+if(unresolvedReceipt.status!=='unknown'||unresolvedReceipt.scope!=='intent'||
+ unresolvedReceipt.as_of_ms!==1792713600123||
+ unresolvedReceipt.next_action!=='trade.status'||unresolvedReceipt.retryable!==false||
+ !isExactNegativeReceipt(unresolvedReceipt.data))
+ throw Error('native negative resolution receipt lost its recovery semantics');
+function isExactNegativeReceipt(value:unknown):boolean{
+ if(!isObject(value)||!isObject(value.unsent_resolution))return false;
+ const resolution=value.unsent_resolution;
+ return resolution.state==='NOT_PROVEN'&&
+ resolution.reason_code==='UNSENT_RESOLUTION_NOT_PROVEN'&&
+ resolution.send_permission==='NOT_GRANTED';
+}
+const invalidResolutions:Json[]=[
+ {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'GRANTED'},
+ {state:'NOT_PROVEN',reason_code:'private secret_engine_token',send_permission:'NOT_GRANTED'},
+ {state:'NOT_PROVEN',reason_code:'UNSENT_RESOLUTION_NOT_PROVEN',send_permission:'NOT_GRANTED',extra:'secret_engine_token'},
+];
+for(const unsent_resolution of invalidResolutions){
+ const result=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+  request_id:'req_bad_resolution',status:'completed',quality:'DEGRADED',
+  result:{status:'unknown',intent_id:'intent_398',reason_code:'POSTING_UNKNOWN',unsent_resolution}});
+ if(result.status!=='unknown'||result.retryable!==false||
+    (isObject(result.data)&&result.data.unsent_resolution!==undefined)||JSON.stringify(result).includes('secret_engine_token'))
+  throw Error('unproved resolution minted authority or leaked fields');
+}
 console.log('native_completed_business_envelope_once PASS');
+console.log('native_unknown_receipt_preserves_negative_resolution_only PASS');
 
-const queuedJob:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_job',status:'completed',quality:'FRESH',warnings:[],result:{id:'job_398',state:'queued',progress:0}});
+const queuedJob:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_native_job',status:'completed',quality:'FRESH',warnings:[],result:{id:'job_398',state:'queued',progress:0}});
 if(queuedJob.status!=='accepted'||queuedJob.job_id!=='job_398'||queuedJob.data.state!=='queued')throw Error('queued job must remain accepted with an id');
 console.log("mcp_queued_job_remains_accepted PASS");
+const unrelatedState=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_non_job',status:'completed',result:{state:'running',owner:'diagnostics'}});
+if(unrelatedState.status!=='completed'||unrelatedState.job_id!==undefined)
+ throw Error('non-job state became a Research job acceptance');
+const conflictingJob=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
+ request_id:'req_conflicting_job',status:'completed',result:{id:'job_one',job_id:'job_two',state:'queued'}});
+if(conflictingJob.status!=='failed'||conflictingJob.data!==null||
+ conflictingJob.job_id!==undefined||conflictingJob.retryable!==false||
+ conflictingJob.reason_code!=='INVALID_NATIVE_JOB_IDENTITY')
+ throw Error('contradictory job identity became successful evidence');
 
 // Candidate counters are native job facts. MCP preserves them without
 // upgrading running/interrupted jobs or recalculating their progress.
 const candidateProgress={phase:'evaluating_candidates',completed_candidates:1,
  total_candidates:64,completed_work_units:66,total_work_units:193};
 for(const [state,status,progress] of [['running','accepted',33],['interrupted','failed',33],['completed','completed',100]] as const){
- const projected:any=projectNativeResponse({schema:'okx.agent.response/v1',
+ const projected:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
   request_id:'req_candidate_progress',status:'completed',quality:'FRESH',warnings:[],
   result:{id:'a'.repeat(64),state,progress,candidate_progress:candidateProgress}});
  if(projected.status!==status||projected.job_id!=='a'.repeat(64)||
@@ -686,7 +769,7 @@ for(const [state,status,progress] of [['running','accepted',33],['interrupted','
 }
 console.log('mcp_native_candidate_progress_preserved PASS');
 
-const partial:any=projectNativeResponse({schema:'okx.agent.response/v1',request_id:'req_native_partial',status:'completed',quality:'DEGRADED',warnings:[],result:{rows:[],quality:'partial'}});
+const partial:any=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_native_partial',status:'completed',quality:'DEGRADED',warnings:[],result:{rows:[],quality:'partial'}});
 if(partial.status!=='partial'||partial.quality!=='partial')throw Error('partial native quality must remain partial');
 
 // P0.2: manual is an account-capital attribution label, not a second
@@ -702,7 +785,7 @@ const accountRow={kind:'nav',capital_scope:'account',additive_with_account_nav:f
  opening_equity:'100',current_equity:'100',flows:'0',pnl:'0',
  opening_as_of:1,current_as_of:2}};
 const portfolioEnvelope=(rows:any[],quality='complete')=>projectNativeResponse({
- schema:'okx.agent.response/v1',request_id:'req_finance_p02',status:'completed',
+ schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_finance_p02',status:'completed',
  quality:'FRESH',warnings:[],result:{rows,quality,diagnostics:[]}});
 const manualSummary:any=portfolioEnvelope([accountRow,manualRow]);
 if(manualSummary.status!=='completed'||manualSummary.quality!=='complete'||
@@ -732,7 +815,7 @@ if(markedPartial.status!=='partial')throw Error('P0.2 authoritative partial qual
 console.log('mcp_finance_manual_is_account_capital_without_false_partial PASS');
 
 const oversized='x'.repeat(13_000);
-const budgetEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>Response.json({schema:'okx.agent.response/v1',request_id:JSON.parse(String(init.body)).request_id,status:'completed',quality:'FRESH',warnings:[],result:{rows:[oversized]}})})}};
+const budgetEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:JSON.parse(String(init.body)).request_id,status:'completed',quality:'FRESH',warnings:[],result:{rows:[oversized]}})})}};
 const budget:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'market',arguments:payloadFixtures.find(x=>x.tool==='market')!.positive}})}),budgetEnv,ctx)).json();
 const budgetResult=budget.result.structuredContent;
 if(budgetResult.status!=='failed'||budgetResult.reason_code!=='RESPONSE_TOO_LARGE'||budgetResult.data.response_budget_bytes!==12_288||budgetResult.data.response_bytes<=12_288)throw Error('oversized native result must terminalize as bounded MCP failure');
@@ -754,7 +837,7 @@ const maxTransferSummary={view:'summary',metadata:{job_id:'a'.repeat(64),
   stress:['fee_plus_5','slip_plus_5','joint_plus_10'].map(id=>({id,summary:transferEconomics}))})),
  next_cursor:null,trading_authority:false,side_effects:'none'};
 const compactTransferBytes=new TextEncoder().encode(JSON.stringify(maxTransferSummary)).length;
-const projectedTransfer=projectNativeResponse({schema:'okx.agent.response/v1',
+const projectedTransfer=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:'req_portfolio_transfer',status:'completed',quality:'FRESH',warnings:[],
  result:maxTransferSummary});
 const projectedTransferBytes=new TextEncoder().encode(JSON.stringify(projectedTransfer)).length;
@@ -766,7 +849,7 @@ if(compactTransferBytes>11_000||projectedTransferBytes>12_288||
 // preserving the ordinary 12 KiB limit established above.
 const catalogCall=async(padding:number):Promise<any>=>{
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>Response.json({
-  schema:'okx.agent.response/v1',request_id:JSON.parse(String(init.body)).request_id,status:'completed',quality:'FRESH',warnings:[],
+  schema:'okx.agent.response/v1',...nativeMetadata,request_id:JSON.parse(String(init.body)).request_id,status:'completed',quality:'FRESH',warnings:[],
   result:{schema:'okx.market.capabilities/v1',operators:[{name:'returns',version:1,unit:'ratio'}],
    composition:{operations:[{op:'rolling_range',version:1,input_unit:'price'}]},details:'x'.repeat(padding)}
  })})}};
@@ -796,11 +879,9 @@ const nativeResponse=(response:unknown):any=>({RUNTIME:{idFromName:()=>0,get:()=
  // /dispatch does not depend on accepting schemaless success from the DO.
  if(fixed&&!fixed.schema&&['completed','partial'].includes(fixed.status)&&
     'data' in fixed&&!isNative(fixed.data))
-  return Response.json({schema:'okx.agent.response/v1',request_id:id,
-   status:'completed',quality:fixed.status==='partial'?'partial':'FRESH',
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:id,
+   status:'completed',quality:fixed.status==='partial'?'DEGRADED':'FRESH',
    warnings:[],result:fixed.data});
- if(fixed?.data&&isNative(fixed.data))fixed.data=align(fixed.data);
- if(fixed?.result&&isNative(fixed.result))fixed.result=align(fixed.result);
  return Response.json(fixed);
 }})}});
 const mcpResponse=async(tool:string,args:unknown,response:unknown,releaseTree?:string):Promise<any>=>{
@@ -815,7 +896,7 @@ const mcpResponse=async(tool:string,args:unknown,response:unknown,releaseTree?:s
 // job. The Edge exposes only the exact allowlisted step/operator identity, not
 // a potentially sensitive or unbounded native failure message.
 const graphPreflightFixture=payloadFixtures.find(f=>f.tool==='research'&&f.action==='graph_backtest_causal')!.positive;
-const graphPreflightFailure=(code:string,message:string)=>({schema:'okx.agent.response/v1',
+const graphPreflightFailure=(code:string,message:string)=>({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:'req_graph_preflight',status:'failed',quality:'FRESH',warnings:[],result:null,
  failure:{code,message,retryable:false}});
 const supportedGraphRejection=await mcpResponse('research',graphPreflightFixture,
@@ -863,7 +944,7 @@ console.log('mcp_research_graph_preflight_safe_diagnostic PASS');
 // exact cursor returned by summary. Native exposes no instrument-specific data
 // on this failure, and Edge supplies only a fixed, bounded navigation hint.
 const batchSelectionFixture={action:'result',job_id:'a'.repeat(64),limit:50,view:'variants'};
-const batchSelectionFailure={schema:'okx.agent.response/v1',request_id:'req_batch_selection',
+const batchSelectionFailure={schema:'okx.agent.response/v1',...nativeMetadata,request_id:'req_batch_selection',
  status:'failed',quality:'NOT_READY',warnings:[],result:null,
  failure:{code:'BATCH_INSTRUMENT_SELECTION_REQUIRED',message:'Research request unavailable',retryable:false}};
 const selectedBatchRejection=await mcpResponse('research',batchSelectionFixture,batchSelectionFailure);
@@ -1003,7 +1084,7 @@ for(const configured of [false,true]){
  const routeEnv:any={...(configured?{RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64)}:{}),
   RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
    seen.push(JSON.parse(String(init.body)));
-   return Response.json({schema:'okx.agent.response/v1',request_id:seen.at(-1).request_id,
+   return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:seen.at(-1).request_id,
     status:'completed',quality:'FRESH',warnings:[],result:{ok:true}});
   }})}};
  for(const [name,args,operation,researchOwned] of researchRoutes){
@@ -1038,7 +1119,7 @@ for(const gate of ['and','or'] as const){
  const researchEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
   RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
    const native=JSON.parse(String(init.body));nativeCalls.push(native);
-   return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+   return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
     status:'completed',quality:'FRESH',warnings:[],result:{job_id:'fake_joint_graph_job'}});
   }})}};
  const invoke=async(argumentsValue:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
@@ -1070,7 +1151,7 @@ const pairNativeCalls:any[]=[];
 const pairEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   const native=JSON.parse(String(init.body));pairNativeCalls.push(native);
-  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],result:{job_id:'fake_pair_return_residual'}});
  }})}};
 const invokePair=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
@@ -1109,7 +1190,7 @@ const transferCalls:any[]=[];
 const transferEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   const native=JSON.parse(String(init.body));transferCalls.push(native);
-  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],
    result:{id:'portfolio_transfer_queued',state:'queued',progress:0}});
  }})}};
@@ -1147,7 +1228,7 @@ const gateNativeCalls:any[]=[];
 const gateEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   const native=JSON.parse(String(init.body));gateNativeCalls.push(native);
-  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],
    result:{id:'joint_gate_portfolio_queued',state:'queued',progress:0}});
  }})}};
@@ -1203,7 +1284,7 @@ const pinNativeCalls:any[]=[];
 const pinEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   const native=JSON.parse(String(init.body));pinNativeCalls.push(native);
-  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],
    result:{id:'pin_dataset_queued',state:'queued',progress:0}});
  }})}};
@@ -1239,7 +1320,7 @@ const retentionCall:any[]=[];
 const retentionEnv:any={RESEARCH_RUNTIME_TOKEN_SHA256:'f'.repeat(64),
  RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
   const native=JSON.parse(String(init.body));retentionCall.push(native);
-  return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+  return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
    status:'completed',quality:'FRESH',warnings:[],
    result:{schema:native.operation.request.operation.type==='collect'
       ?'okx.research.retention-collection/v1':'okx.research.retention/v1',
@@ -1307,7 +1388,7 @@ const graphCalls:any[]=[];
 const graphEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  const native=JSON.parse(String(init.body));graphCalls.push(native);
  const fields=native.operation.request.composition?.result_steps??[];
- return Response.json({schema:'okx.agent.response/v1',request_id:native.request_id,
+ return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:native.request_id,
   status:'completed',quality:'FRESH',warnings:[],result:{kind:'market',
    job_id:'job-'+(fields.join('-')||'flat'),market_request_fingerprint:'hash-'+(fields.join('-')||'flat'),
    result_artifact:'artifact-'+(fields.join('-')||'flat'),query_plan:{composition:native.operation.request.composition??null},
@@ -1345,7 +1426,7 @@ let signalNativeProduct:any={kind:'unknown',data:{reason:'insufficient_warmup'}}
 let signalNativeQuality='FRESH';
 const signalEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  const sent=JSON.parse(String(init.body));signalDispatches.push(sent);
- return Response.json({schema:'okx.agent.response/v1',request_id:sent.request_id,
+ return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:sent.request_id,
    status:'completed',quality:signalNativeQuality,warnings:[],result:signalNativeProduct});
 }})}};
 const evalSignal=async(args:any)=>await(await mcpApi.fetch(new Request('https://fixture/mcp',{
@@ -1436,7 +1517,7 @@ let captureNativePatch:Record<string,unknown>={};
 const captureDispatches:any[]=[];
 const captureEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  const sent=JSON.parse(String(init.body));captureDispatches.push(sent);
- return Response.json({schema:'okx.agent.response/v1',request_id:sent.request_id,
+ return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:sent.request_id,
    status:'completed',generated_at:captureGeneratedAt,quality:'FRESH',warnings:[],
    result_schema:'okx.product/v1',failure:null,result:captureReply,...captureNativePatch});
 }})}};
@@ -1500,9 +1581,13 @@ for(const shell of [
 ]){
  captureNativePatch=shell;
  const rejected=(await callCapture(capturedArgs)).result?.structuredContent;
+ // Wire metadata is checked once at dispatch. A valid quality enum
+ // that contradicts a known graph proposal remains a product-level failure.
+ const reason='quality' in shell
+   ?'RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID':'INVALID_RUNTIME_RESULT';
  if(rejected?.status!=='failed'||rejected.data!==null||
-    rejected.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID')
-  throw Error('Malformed captured graph owner envelope must fail closed');
+    rejected.reason_code!==reason||rejected.retryable!==false)
+  throw Error('Malformed captured graph owner envelope must fail closed: '+JSON.stringify(shell));
 }
 captureNativePatch={request_id:'different-native-request'};
 const mismatchedCapture=(await callCapture(capturedArgs)).result?.structuredContent;
@@ -1582,7 +1667,7 @@ let inFlightRead=0,maxInFlightRead=0,nativeReadCount=0;
 const readOnlyEnv:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  nativeReadCount++;inFlightRead++;maxInFlightRead=Math.max(maxInFlightRead,inFlightRead);
  await Promise.resolve();inFlightRead--;
- return Response.json({schema:'okx.agent.response/v1',request_id:JSON.parse(String(init.body)).request_id,
+ return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:JSON.parse(String(init.body)).request_id,
    status:'completed',quality:'FRESH',warnings:[],
    result:{schema:'okx.research.capabilities/v1',strategy_ids:['ema_cross_v1']}});
 }})}};
@@ -1683,7 +1768,7 @@ for(const [section,result] of [
    observedOwner=request.target_owner;
    observedOperation=request.operation?.type;
    observedSection=request.operation?.request?.section;
-   return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+   return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:request.request_id,
      status:'completed',quality:'FRESH',warnings:[],result});
  }})}};
  const response=await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({
@@ -1775,7 +1860,7 @@ for(const [tool,action] of fakeMutationActions){
     :{status:'FAILED',reason:'STALE_ACCESS_REVISION',retryable:false});
    if(path==='/dispatch'&&request?.operation?.type==='connect_account'){
     const op=request.operation;
-    return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+    return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:request.request_id,
      status:'completed',quality:'FRESH',warnings:[],result:{alias:op.alias,
       credential_ref:op.credential_ref,connect_operation_id:op.operation_id,
       configuration_digest:op.request_digest,
@@ -1784,7 +1869,7 @@ for(const [tool,action] of fakeMutationActions){
    if(path==='/account-governance')return Response.json({...fakeGovernanceBase,
     status:'CONFIGURED',access:[],readiness:{state:'not_evaluated',reason:null},
     last_admission:null,complete_all_account_census:'not_evaluated',available_for_new_risk_usdt:null});
-   if(path==='/dispatch')return Response.json({schema:'okx.agent.response/v1',
+   if(path==='/dispatch')return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,
     request_id:request.request_id,status:'completed',quality:'FRESH',warnings:[],
     result:{schema:'okx.fake-venue.fixture/v1',venue:'fake',exchange_post_count:0}});
    const uid='a'.repeat(64),accountKey='okx:demo:'+uid;
@@ -1897,7 +1982,7 @@ console.log('mcp_nonnative_governance_failure_scrub PASS');
 const connectFixture=payloadFixtures.find(x=>x.tool==='accounts'&&x.action==='connect')!;
 type NativeConnectRequest={request_id:string;operation:{alias:string;credential_ref:string;
  operation_id:string;request_digest:string}};
-const nativeConnectProof=(sent:NativeConnectRequest)=>({schema:'okx.agent.response/v1',
+const nativeConnectProof=(sent:NativeConnectRequest)=>({schema:'okx.agent.response/v1',...nativeMetadata,
  request_id:sent.request_id,status:'completed',quality:'FRESH',warnings:[],
  result:{alias:sent.operation.alias,credential_ref:sent.operation.credential_ref,
   connect_operation_id:sent.operation.operation_id,
@@ -1906,7 +1991,7 @@ const nativeConnectProof=(sent:NativeConnectRequest)=>({schema:'okx.agent.respon
 for(const [label,makeReply,expectedReason] of [
  ['empty',()=>({}),'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
  ['schemaless completed',()=>({status:'completed',result:{verified:true}}),'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
- ['contradictory native',sent=>({schema:'okx.agent.response/v1',request_id:sent.request_id,
+ ['contradictory native',sent=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:sent.request_id,
   status:'completed',result:{verified:true},failure:{code:'REJECTED',retryable:false}}),
   'INVALID_RUNTIME_RESULT_OUTCOME_UNKNOWN'],
  ['native wrong alias',sent=>{const proof=nativeConnectProof(sent);return {...proof,
@@ -2077,7 +2162,7 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
   visits.push({path,request});
   if(path==='/dispatch'){
    const op=request.operation;
-   return Response.json({schema:'okx.agent.response/v1',request_id:request.request_id,
+   return Response.json({schema:'okx.agent.response/v1',...nativeMetadata,request_id:request.request_id,
     status:'completed',quality:'FRESH',warnings:[],result:{alias:op.alias,
      credential_ref:op.credential_ref,connect_operation_id:op.operation_id,
      configuration_digest:op.request_digest,
@@ -2129,20 +2214,20 @@ for(const variation of ['requires_pause','already_disabled','wrong_identity','un
 console.log('existing_verified_account_reattach_fail_closed PASS one account no venue POST');
 
 
-const rawFailure=(code:string)=>({schema:'okx.agent.response/v1',request_id:'native_fail_398',
+const rawFailure=(code:string)=>({schema:'okx.agent.response/v1',...nativeMetadata,request_id:'native_fail_398',
  status:'rejected',generated_at:'2026-10-23T00:00:00Z',quality:'NOT_READY',result_schema:'okx.product/v1',
  result:null,failure:{code,message:code,retryable:false},warnings:[]});
 const nativeNotFound=await mcpResponse('research',{action:'status',job_id:'missing_job_398'},
- {status:'completed',data:rawFailure('JOB_NOT_FOUND')});
+ rawFailure('JOB_NOT_FOUND'));
 if(nativeNotFound.status!=='rejected'||nativeNotFound.reason_code!=='JOB_NOT_FOUND'||
  nativeNotFound.data!==null||nativeNotFound.retryable!==false||
- !nativeNotFound.request_id.startsWith('req_mcp_'))throw Error('DO wrapped JOB_NOT_FOUND code lost');
+ !nativeNotFound.request_id.startsWith('req_mcp_'))throw Error('native JOB_NOT_FOUND code lost');
 console.log('native_failure_code_passthrough PASS');
 
 // Research publishes exactly this colon-bearing rank limit by contract. Do
 // not broaden the exception to arbitrary free-form error strings.
 const nativeGlobalRankLimit=await mcpResponse('research',{action:'status',job_id:'missing_job_398'},
- {status:'completed',data:rawFailure('GLOBAL_RANK_UNIVERSE_LIMIT:512')});
+ rawFailure('GLOBAL_RANK_UNIVERSE_LIMIT:512'));
 if(nativeGlobalRankLimit.status!=='rejected'||
  nativeGlobalRankLimit.reason_code!=='GLOBAL_RANK_UNIVERSE_LIMIT:512'||
  nativeGlobalRankLimit.data!==null||nativeGlobalRankLimit.retryable!==false)
@@ -2150,13 +2235,13 @@ if(nativeGlobalRankLimit.status!=='rejected'||
 
 const previewFixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='preview')!;
 const nativeNotional=await mcpResponse('trade',previewFixture.positive,
- {status:'completed',result:rawFailure('ORDER_NOTIONAL_LIMIT')});
+ rawFailure('ORDER_NOTIONAL_LIMIT'));
 if(nativeNotional.status!=='rejected'||nativeNotional.reason_code!=='ORDER_NOTIONAL_LIMIT'||
- nativeNotional.data!==null)throw Error('DO wrapped ORDER_NOTIONAL_LIMIT code lost');
+ nativeNotional.data!==null)throw Error('native ORDER_NOTIONAL_LIMIT code lost');
 
 const gridFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='grid')!;
 const nativeQueued=await mcpResponse('research',gridFixture.positive,
- {schema:'okx.agent.response/v1',request_id:'queued_native_398',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_native_398',status:'completed',quality:'FRESH',
   result:{id:'queued_job_398',state:'queued',progress:0},failure:null,warnings:[]});
 if(nativeQueued.status!=='accepted'||nativeQueued.job_id!=='queued_job_398'||
  nativeQueued.data.state!=='queued')throw Error('DO wrapped queued job projected complete');
@@ -2164,7 +2249,7 @@ console.log('do_wrapped_queued_job_is_accepted PASS');
 
 const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
 const nativeStressQueued=await mcpResponse('research',costStressFixture.positive,
- {schema:'okx.agent.response/v1',request_id:'queued_cost_stress_398',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_cost_stress_398',status:'completed',quality:'FRESH',
   result:{id:'queued_cost_stress_job_398',state:'queued',progress:0},failure:null,warnings:[]});
 if(nativeStressQueued.status!=='accepted'||nativeStressQueued.job_id!=='queued_cost_stress_job_398'||
  nativeStressQueued.data.state!=='queued')throw Error('Research cost-stress must project as a queued async job');
@@ -2172,7 +2257,7 @@ console.log('graph_grid_cost_stress_queued_projection PASS');
 
 const oosStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_cost_stress')!;
 const nativeOosQueued=await mcpResponse('research',oosStressFixture.positive,
- {schema:'okx.agent.response/v1',request_id:'queued_oos_cost_stress_398',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_oos_cost_stress_398',status:'completed',quality:'FRESH',
   result:{id:'queued_oos_cost_stress_job_398',state:'queued',progress:0},failure:null,warnings:[]});
 if(nativeOosQueued.status!=='accepted'||nativeOosQueued.job_id!=='queued_oos_cost_stress_job_398'||
  nativeOosQueued.data.state!=='queued')throw Error('Derived OOS cost-stress must project as a queued async job');
@@ -2180,7 +2265,7 @@ console.log('graph_grid_oos_cost_stress_queued_projection PASS');
 
 const oosTemporalFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_temporal_attribution')!;
 const nativeOosTemporalQueued=await mcpResponse('research',oosTemporalFixture.positive,
- {schema:'okx.agent.response/v1',request_id:'queued_oos_temporal_403',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_oos_temporal_403',status:'completed',quality:'FRESH',
   result:{id:'queued_oos_temporal_job_403',state:'queued',progress:0},failure:null,warnings:[]});
 if(nativeOosTemporalQueued.status!=='accepted'||nativeOosTemporalQueued.job_id!=='queued_oos_temporal_job_403'||
  nativeOosTemporalQueued.data.state!=='queued')throw Error('Derived OOS temporal attribution must project as an asynchronous queued Research job');
@@ -2188,14 +2273,14 @@ console.log('graph_grid_oos_temporal_attribution_queued_projection PASS');
 
 const multiOosFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_oos_multi_period_robustness')!;
 const nativeMultiOosQueued=await mcpResponse('research',multiOosFixture.positive,
- {schema:'okx.agent.response/v1',request_id:'queued_oos_multi_404',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_oos_multi_404',status:'completed',quality:'FRESH',
   result:{id:'queued_oos_multi_job_404',state:'queued',progress:0},failure:null,warnings:[]});
 if(nativeMultiOosQueued.status!=='accepted'||nativeMultiOosQueued.job_id!=='queued_oos_multi_job_404'||
  nativeMultiOosQueued.data.state!=='queued')throw Error('OOS multi-period robustness must project as an asynchronous queued Research job');
 console.log('graph_grid_oos_multi_period_robustness_queued_projection PASS');
 
 const nativePartial=await mcpResponse('market',payloadFixtures.find(x=>x.tool==='market')!.positive,
- {schema:'okx.agent.response/v1',request_id:'partial_398',status:'completed',quality:'FRESH',
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'partial_398',status:'completed',quality:'FRESH',
   result:{rows:[{instrument:'BTC-USDT-SWAP',quality:'partial',metrics:{returns:null}}]},failure:null,warnings:[]});
 if(nativePartial.status!=='partial'||nativePartial.data.rows[0].quality!=='partial')
  throw Error('partial input row promoted to completed');
@@ -2232,7 +2317,7 @@ if(deterministicUnknown.status!=='failed'||deterministicUnknown.reason_code!=='U
  throw Error('deterministic unknown reason incorrectly became uncertain POST');
 console.log('transport_unknown_without_resubmit PASS');
 
-const invalidNative=projectNativeResponse({schema:'okx.agent.response/v1',status:'completed',result:{id:'bad'}});
+const invalidNative=projectNativeResponse({schema:'okx.agent.response/v1',...nativeMetadata,status:'completed',result:{id:'bad'}});
 if(invalidNative.status!=='failed'||invalidNative.reason_code!=='INVALID_NATIVE_ENVELOPE')
  throw Error('malformed native response must fail closed');
 
