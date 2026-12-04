@@ -36,11 +36,14 @@ impl From<okx_analysis::operators::ScalarOutputUnit> for MarketUnit {
             Scalar::Index => Unit::Index,
             Scalar::Bps => Unit::Bps,
             Scalar::QuoteCurrency => Unit::QuoteCurrency,
-            Scalar::BaseQuantity => return Self::ScalarBaseQuantity(BaseQuantityUnit::BaseQuantity),
+            Scalar::BaseQuantity => {
+                return Self::ScalarBaseQuantity(BaseQuantityUnit::BaseQuantity);
+            }
         })
     }
 }
 
+/// V1 committed to the old dynamic JSON row; it must not attest the V2 row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum MetricProofSchema {
     #[serde(rename = "okx.market.composition-metric-reexecution/v2")]
@@ -161,10 +164,78 @@ pub(super) struct CompositionQuality {
     pub(super) issues: Vec<MarketIssue>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum SourceIntegritySchema {
+    #[serde(rename = "okx.market.composition-source-integrity/v1")]
+    V1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum SourceProofKind {
+    #[serde(rename = "bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash")]
+    BoundedChunkReadIdentityAndReconstructedCanonicalCaptureHash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum VerifiedCaptureQuality {
+    #[serde(rename = "verified_normalized_capture")]
+    VerifiedNormalizedCapture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum StorageIoScope {
+    #[serde(rename = "source_hash_reconstruction_only")]
+    SourceHashReconstructionOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ReplayInputKind {
+    #[serde(rename = "independently_reloaded_verified_pages")]
+    IndependentlyReloadedVerifiedPages,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ExcludedBarBasis {
+    #[serde(rename = "recorded_source_adapter_metadata")]
+    RecordedSourceAdapterMetadata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum FundingRateBasis {
+    #[serde(rename = "realized_settlement_rate")]
+    RealizedSettlementRate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum ClosedBarAvailability {
+    #[serde(rename = "after_close")]
+    AfterClose,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum CorrelationBasis {
+    #[serde(rename = "aligned_closed_bar_log_returns")]
+    AlignedClosedBarLogReturns,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum CorrelationAvailability {
+    #[serde(rename = "candle_close_boundary")]
+    CandleCloseBoundary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum JoinSemantics {
+    ExactEventTimestampNoForwardFill,
+    ExactClosedBarTimestampNoForwardFill,
+    ExactEventTimeNoForwardFill,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceAlignment {
-    pub(super) join_semantics: String,
+    pub(super) join_semantics: JoinSemantics,
     pub(super) expected_observations: usize,
     pub(super) observed_candle_observations: usize,
     pub(super) observed_oi_observations: usize,
@@ -179,8 +250,8 @@ pub(super) struct SourceAlignment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FundingEventAlignment {
-    pub(super) join_semantics: String,
-    pub(super) rate_basis: String,
+    pub(super) join_semantics: JoinSemantics,
+    pub(super) rate_basis: FundingRateBasis,
     pub(super) observed_events: Option<usize>,
     pub(super) aligned_events: usize,
     pub(super) off_grid_events: usize,
@@ -197,7 +268,7 @@ pub(super) struct FundingObservations {
     pub(super) observed_events: usize,
     pub(super) first_event_ms: Option<u64>,
     pub(super) last_event_ms: Option<u64>,
-    pub(super) rate_basis: String,
+    pub(super) rate_basis: FundingRateBasis,
     pub(super) publication_time_verified: bool,
     pub(super) expected_events: (),
 }
@@ -208,7 +279,7 @@ impl FundingObservations {
             observed_events: events.len(),
             first_event_ms: events.first().map(|(time, _)| *time),
             last_event_ms: events.last().map(|(time, _)| *time),
-            rate_basis: "realized_settlement_rate".into(),
+            rate_basis: FundingRateBasis::RealizedSettlementRate,
             publication_time_verified: false,
             expected_events: (),
         }
@@ -222,7 +293,7 @@ pub(super) enum SourceCapture {
     Candles {
         capture_hash: ArtifactId,
         observed_points: usize,
-        availability: String,
+        availability: ClosedBarAvailability,
         #[serde(skip_serializing_if = "Option::is_none")]
         evidence_artifact: Option<ArtifactId>,
     },
@@ -248,7 +319,7 @@ pub(super) enum SourceCapture {
         observed_events: usize,
         first_event_ms: Option<u64>,
         last_event_ms: Option<u64>,
-        rate_basis: String,
+        rate_basis: FundingRateBasis,
         publication_time_verified: bool,
         expected_events: (),
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -335,7 +406,7 @@ pub(super) enum SourceIntegrityQuality {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StorageIo {
-    pub(super) scope: String,
+    pub(super) scope: StorageIoScope,
     pub(super) successful_artifact_file_reads: u64,
     pub(super) artifact_bytes_read: u64,
     pub(super) os_physical_disk_reads: (),
@@ -345,7 +416,7 @@ pub(super) struct StorageIo {
 #[serde(deny_unknown_fields)]
 pub(super) struct VerifiedSource {
     pub(super) source: NormalizedSourceKind,
-    pub(super) quality: String,
+    pub(super) quality: VerifiedCaptureQuality,
     pub(super) pages: usize,
     pub(super) observed_points: usize,
     pub(super) capture_hash: ArtifactId,
@@ -378,8 +449,8 @@ pub(super) enum MetricReexecution {
         semantic_row_hash: ArtifactId,
         observations_rehydrated: u64,
         max_observations: u64,
-        input: String,
-        excluded_unclosed_count: String,
+        input: ReplayInputKind,
+        excluded_unclosed_count: ExcludedBarBasis,
         historical_publication_time_verified: bool,
     },
 }
@@ -387,14 +458,14 @@ pub(super) enum MetricReexecution {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceIntegrity {
-    pub(super) schema: String,
+    pub(super) schema: SourceIntegritySchema,
     pub(super) quality: SourceIntegrityQuality,
     pub(super) verified_sources: Vec<VerifiedSource>,
     pub(super) unavailable_sources: Vec<NormalizedSourceKind>,
     pub(super) source_port_bindings_verified: bool,
     pub(super) replay_metric_reexecution_verified: bool,
     pub(super) historical_publication_time_verified: bool,
-    pub(super) proof: String,
+    pub(super) proof: SourceProofKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) metric_reexecution: Option<MetricReexecution>,
 }
@@ -468,7 +539,28 @@ impl MarketRow {
         {
             return Err(invalid());
         }
+        if self.source_alignment.as_ref().is_some_and(|alignment| {
+            alignment.join_semantics != JoinSemantics::ExactClosedBarTimestampNoForwardFill
+                || alignment.oi_publication_time_verified
+        }) || self
+            .funding_event_alignment
+            .as_ref()
+            .is_some_and(|alignment| {
+                alignment.join_semantics != JoinSemantics::ExactEventTimestampNoForwardFill
+                    || alignment.publication_time_verified
+            })
+            || self.funding_observations.as_ref().is_some_and(|observations| {
+                observations
+                    .as_ref()
+                    .is_some_and(|value| value.publication_time_verified)
+            })
+        {
+            return Err(invalid());
+        }
         let Some(integrity) = &self.source_integrity else {
+            if self.composition_quality.is_some() || self.source_captures.is_some() {
+                return Err(invalid());
+            }
             return Ok(());
         };
         let mut sources = BTreeSet::new();
@@ -480,9 +572,8 @@ impl MarketRow {
                 || capture.artifact().is_none()
                 || capture.hash() != &source.capture_hash
                 || capture.count() != source.observed_points
-                || source.quality != "verified_normalized_capture"
                 || source.publication_time_verified
-                || source.verified_storage_io.scope != "source_hash_reconstruction_only"
+                || source.pages != source.observed_points.div_ceil(MARKET_SOURCE_EVIDENCE_CHUNK)
                 || source.verified_storage_io.successful_artifact_file_reads
                     != (source.pages as u64).saturating_add(1)
                 || source.verified_storage_io.artifact_bytes_read == 0
@@ -498,8 +589,11 @@ impl MarketRow {
                 return Err(invalid());
             }
         }
+        // A null placeholder for an unrequested source is not evidence.
         if self.source_captures.as_ref().is_some_and(|captures| {
-            captures.keys().any(|kind| !sources.contains(kind))
+            captures
+                .iter()
+                .any(|(kind, capture)| capture.is_some() && !sources.contains(kind))
         }) {
             return Err(invalid());
         }
@@ -514,9 +608,7 @@ impl MarketRow {
         } else {
             SourceIntegrityQuality::VerifiedNormalizedSources
         };
-        if integrity.schema != "okx.market.composition-source-integrity/v1"
-            || integrity.proof != "bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash"
-            || integrity.quality != quality
+        if integrity.quality != quality
             || integrity.source_port_bindings_verified != ports_verified
             || integrity.historical_publication_time_verified
         {
@@ -527,8 +619,6 @@ impl MarketRow {
                 semantic_row_hash,
                 observations_rehydrated,
                 max_observations,
-                input,
-                excluded_unclosed_count,
                 historical_publication_time_verified,
                 ..
             }) => {
@@ -538,22 +628,54 @@ impl MarketRow {
                     || *observations_rehydrated != observations
                     || *max_observations != replay_proof::MAX_REEXECUTION_OBSERVATIONS
                     || observations > *max_observations
-                    || input != "independently_reloaded_verified_pages"
-                    || excluded_unclosed_count != "recorded_source_adapter_metadata"
-                    || semantic_row_hash != &replay_proof::semantic_row_hash(&self.clone().semantic_row())?
+                    || semantic_row_hash
+                        != &replay_proof::semantic_row_hash(&self.clone().semantic_row())?
                 {
                     return Err(invalid());
                 }
             }
-            Some(MetricReexecution::NotVerified { max_observations, .. }) => {
+            Some(MetricReexecution::NotVerified {
+                max_observations, ..
+            }) => {
                 if integrity.replay_metric_reexecution_verified
                     || *max_observations != replay_proof::MAX_REEXECUTION_OBSERVATIONS
                 {
                     return Err(invalid());
                 }
             }
-            None if integrity.replay_metric_reexecution_verified => return Err(invalid()),
-            None => {}
+            None => return Err(invalid()),
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_for_sources(
+        &self,
+        sources: &[okx_analysis::query_plan::Source],
+    ) -> Result<(), String> {
+        use okx_analysis::query_plan::Source;
+        self.validate()?;
+        let Some(integrity) = &self.source_integrity else {
+            return Ok(());
+        };
+        let expected = sources
+            .iter()
+            .filter_map(|source| match source {
+                Source::Candles => Some(NormalizedSourceKind::Candles),
+                Source::OpenInterest => Some(NormalizedSourceKind::OpenInterest),
+                Source::Funding => Some(NormalizedSourceKind::FundingRate),
+                Source::Ticker | Source::Request => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let recorded = integrity
+            .verified_sources
+            .iter()
+            .map(|source| source.source)
+            .chain(integrity.unavailable_sources.iter().copied())
+            .collect::<BTreeSet<_>>();
+        if expected != recorded
+            || (sources.contains(&Source::Ticker) && integrity.replay_metric_reexecution_verified)
+        {
+            return Err("MARKET_ARTIFACT_INVALID".into());
         }
         Ok(())
     }
@@ -658,15 +780,15 @@ impl PairDiagnostic {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::analytics) struct CorrelationMatrix {
-    pub(super) basis: String,
+    pub(super) basis: CorrelationBasis,
     pub(super) instruments: Vec<String>,
     pub(super) values: Vec<Vec<Option<f64>>>,
     pub(super) sample_counts: Vec<Vec<usize>>,
     pub(super) usable_samples: Vec<Option<usize>>,
     pub(super) source_coverage: Vec<CorrelationSourceCoverage>,
     pub(super) pair_diagnostics: Vec<PairDiagnostic>,
-    pub(super) join_semantics: String,
-    pub(super) availability_rule: String,
+    pub(super) join_semantics: JoinSemantics,
+    pub(super) availability_rule: CorrelationAvailability,
     pub(super) decision_cutoff_ms: u64,
     pub(super) quality: MarketQuality,
 }
@@ -675,9 +797,7 @@ impl CorrelationMatrix {
     fn valid(&self) -> bool {
         let n = self.instruments.len();
         (1..=8).contains(&n)
-            && self.basis == "aligned_closed_bar_log_returns"
-            && self.join_semantics == "exact_event_time_no_forward_fill"
-            && self.availability_rule == "candle_close_boundary"
+            && self.join_semantics == JoinSemantics::ExactEventTimeNoForwardFill
             && self.values.len() == n
             && self.sample_counts.len() == n
             && self.usable_samples.len() == n
@@ -725,6 +845,10 @@ pub(in crate::analytics) struct MarketPages {
 }
 
 impl MarketPages {
+    pub(in crate::analytics) fn validate_row(&self, row: &MarketRow) -> Result<(), String> {
+        row.validate_for_sources(&self.sources)
+    }
+
     pub(in crate::analytics) fn validate(&self) -> Result<(), String> {
         if self.total_rows > 512
             || self.row_pages.len() != self.total_rows.div_ceil(50)
@@ -783,7 +907,7 @@ pub(in crate::analytics) struct MarketCompleted {
 impl MarketCompleted {
     pub(super) fn validate(&self) -> Result<(), String> {
         for row in &self.rows {
-            row.validate()?;
+            row.validate_for_sources(&self.sources)?;
         }
         if self.job_id.len() != 64
             || !self.job_id.bytes().all(|b| b.is_ascii_hexdigit())

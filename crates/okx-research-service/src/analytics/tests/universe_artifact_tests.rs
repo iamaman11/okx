@@ -340,8 +340,7 @@ fn market_universe_metadata_persisted_with_final_artifact_and_queue() {
         persisted["universe_page"]["next_after_instrument"],
         "BTC-USDT-SWAP"
     );
-    let typed: crate::public_catalog::UniversePage =
-        serde_json::from_value(page.clone()).unwrap();
+    let typed: crate::public_catalog::UniversePage = serde_json::from_value(page.clone()).unwrap();
     assert_eq!(
         with_universe_page(json!({"state":"queued"}), Some(&typed)).unwrap()["universe_page"],
         page

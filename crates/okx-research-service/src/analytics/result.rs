@@ -1710,7 +1710,14 @@ fn replay_page_proof<T: DeserializeOwned>(
     capacity: usize,
     reexecution_verified: bool,
 ) -> Result<PageProof, String> {
-    replay_page_proof_checked::<T>(store, refs, expected, capacity, reexecution_verified, |_| Ok(()))
+    replay_page_proof_checked::<T>(
+        store,
+        refs,
+        expected,
+        capacity,
+        reexecution_verified,
+        |_| Ok(()),
+    )
 }
 
 fn replay_page_proof_checked<T: DeserializeOwned>(
@@ -2953,7 +2960,7 @@ impl AnalyticsService {
                         root.total_rows,
                         50,
                         false,
-                        MarketRow::validate,
+                        |row| root.validate_row(row),
                     )?),
                     None,
                 )?,
@@ -3006,7 +3013,7 @@ impl AnalyticsService {
             cursor.is_some(),
         )?;
         for row in &page {
-            row.validate()?;
+            root.validate_row(row)?;
         }
         trim_result_rows(&mut page)?;
         let next = if offset + page.len() < total {

@@ -1379,7 +1379,10 @@ fn with_universe_page(
         result
             .as_object_mut()
             .ok_or("INVALID_MARKET_RESULT")?
-            .insert("universe_page".into(), serde_json::to_value(page).map_err(|e| e.to_string())?);
+            .insert(
+                "universe_page".into(),
+                serde_json::to_value(page).map_err(|e| e.to_string())?,
+            );
     }
     Ok(result)
 }

@@ -187,8 +187,8 @@ pub(super) fn verify_metrics(
         semantic_row_hash: hash,
         observations_rehydrated: total,
         max_observations: MAX_REEXECUTION_OBSERVATIONS,
-        input: "independently_reloaded_verified_pages".into(),
-        excluded_unclosed_count: "recorded_source_adapter_metadata".into(),
+        input: ReplayInputKind::IndependentlyReloadedVerifiedPages,
+        excluded_unclosed_count: ExcludedBarBasis::RecordedSourceAdapterMetadata,
         historical_publication_time_verified: false,
     })
 }

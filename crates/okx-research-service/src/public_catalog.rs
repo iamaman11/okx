@@ -253,16 +253,21 @@ pub(crate) struct UniversePage {
 impl UniversePage {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.reference_generation.is_empty()
-            || self.reference_received_at.as_ref().is_none_or(String::is_empty)
+            || self
+                .reference_received_at
+                .as_ref()
+                .is_none_or(String::is_empty)
             || self.universe_size == 0
             || self.page_count > self.universe_size
             || self.global_ranking != (self.scope == UniverseScope::CompleteVenueUniverse)
             || (self.global_ranking
                 && (self.universe_size > 512 || self.next_after_instrument.is_some()))
             || (!self.global_ranking
-                && (self.page_count == 0
-                    || self.has_more != self.next_after_instrument.is_some()))
-            || self.next_after_instrument.as_ref().is_some_and(String::is_empty)
+                && (self.page_count == 0 || self.has_more != self.next_after_instrument.is_some()))
+            || self
+                .next_after_instrument
+                .as_ref()
+                .is_some_and(String::is_empty)
         {
             return Err("INVALID_MARKET_UNIVERSE_PAGE".into());
         }

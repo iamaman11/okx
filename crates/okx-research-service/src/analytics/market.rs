@@ -156,7 +156,7 @@ pub(super) fn continue_market_page(
         true,
     )?;
     for row in &rows {
-        row.validate()?;
+        manifest.validate_row(row)?;
     }
     while rows.len() > 1 && serde_json::to_vec(&rows).map_err(|e| e.to_string())?.len() > 6500 {
         rows.pop();
@@ -630,6 +630,7 @@ impl AnalyticsService {
                     "source_ports":"verified_against_request_bound_rust_contracts",
                     "integrity_location":"source_integrity",
                     "integrity_schema":"okx.market.composition-source-integrity/v1",
+                    "metric_reexecution_schema":"okx.market.composition-metric-reexecution/v2",
                     "verification":"bounded_streaming_reconstructed_canonical_capture_hash",
                     "metric_reexecution":"verified_source_rehydration_and_semantic_row_or_explicit_not_verified",
                     "max_metric_reexecution_observations":65536,
@@ -900,7 +901,7 @@ impl AnalyticsService {
                             &cancel,
                         )?;
                         result.source_integrity = Some(integrity.with_reexecution(proof));
-                        result.validate()?;
+                        result.validate_for_sources(&plan.sources)?;
                     }
                 }
                 Ok((rows, matrix))
@@ -1235,14 +1236,14 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
     }
     Ok(VerifiedSource {
         source: kind,
-        quality: "verified_normalized_capture".into(),
+        quality: VerifiedCaptureQuality::VerifiedNormalizedCapture,
         pages: ids.len(),
         observed_points: expected,
         capture_hash: manifest.capture_hash,
         source_port_bindings_verified: typed_ports_verified,
         publication_time_verified: false,
         verified_storage_io: StorageIo {
-            scope: "source_hash_reconstruction_only".into(),
+            scope: StorageIoScope::SourceHashReconstructionOnly,
             successful_artifact_file_reads: file_reads.get(),
             artifact_bytes_read: bytes_read.get(),
             os_physical_disk_reads: (),
@@ -1301,7 +1302,7 @@ fn verify_source_pages(
         .iter()
         .all(|source| source.source_port_bindings_verified);
     Ok(SourceIntegrity {
-        schema: "okx.market.composition-source-integrity/v1".into(),
+        schema: SourceIntegritySchema::V1,
         quality: if !unavailable.is_empty() {
             SourceIntegrityQuality::PartialSourceUnavailable
         } else if !typed_ports_verified {
@@ -1314,7 +1315,7 @@ fn verify_source_pages(
         source_port_bindings_verified: typed_ports_verified,
         replay_metric_reexecution_verified: false,
         historical_publication_time_verified: false,
-        proof: "bounded_chunk_read_identity_and_reconstructed_canonical_capture_hash".into(),
+        proof: SourceProofKind::BoundedChunkReadIdentityAndReconstructedCanonicalCaptureHash,
         metric_reexecution: None,
     })
 }
@@ -1911,8 +1912,8 @@ fn compute_market_row(
                 if composition_funding {
                     let grid = funding_grid.as_ref().expect("required funding grid");
                     funding_event_alignment = Some(FundingEventAlignment {
-                        join_semantics: "exact_event_timestamp_no_forward_fill".into(),
-                        rate_basis: "realized_settlement_rate".into(),
+                        join_semantics: JoinSemantics::ExactEventTimestampNoForwardFill,
+                        rate_basis: FundingRateBasis::RealizedSettlementRate,
                         observed_events: row
                             .funding
                             .as_ref()
@@ -1949,7 +1950,7 @@ fn compute_market_row(
                         prior_return_pair = return_pair;
                     }
                     source_alignment = Some(SourceAlignment {
-                        join_semantics: "exact_closed_bar_timestamp_no_forward_fill".into(),
+                        join_semantics: JoinSemantics::ExactClosedBarTimestampNoForwardFill,
                         expected_observations: count,
                         observed_candle_observations: candle_points,
                         observed_oi_observations: oi_points,
@@ -2187,7 +2188,7 @@ fn compute_market_row(
                         observed_events: events.len(),
                         first_event_ms: events.first().map(|(time, _)| *time),
                         last_event_ms: events.last().map(|(time, _)| *time),
-                        rate_basis: "realized_settlement_rate".into(),
+                        rate_basis: FundingRateBasis::RealizedSettlementRate,
                         publication_time_verified: false,
                         expected_events: (),
                         evidence_artifact: None,
@@ -2207,7 +2208,7 @@ fn compute_market_row(
                 Ok(SourceCapture::Candles {
                     capture_hash: hash,
                     observed_points: bars.len(),
-                    availability: "after_close".into(),
+                    availability: ClosedBarAvailability::AfterClose,
                     evidence_artifact: None,
                 })
             })
@@ -2443,15 +2444,15 @@ fn compute_correlation_matrix(
         })
         .collect();
     CorrelationMatrix {
-        basis: "aligned_closed_bar_log_returns".into(),
+        basis: CorrelationBasis::AlignedClosedBarLogReturns,
         instruments: loaded.iter().map(|r| r.instrument.clone()).collect(),
         values,
         sample_counts: counts,
         usable_samples,
         source_coverage,
         pair_diagnostics,
-        join_semantics: "exact_event_time_no_forward_fill".into(),
-        availability_rule: "candle_close_boundary".into(),
+        join_semantics: JoinSemantics::ExactEventTimeNoForwardFill,
+        availability_rule: CorrelationAvailability::CandleCloseBoundary,
         decision_cutoff_ms: end_ms,
         quality: if complete {
             MarketQuality::Complete
