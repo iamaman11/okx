@@ -602,9 +602,7 @@ pub(super) fn empty_runtime_log_fixture() -> RuntimeLogSummary {
         stdout_bytes: None,
         stderr_present: false,
         stderr_bytes: None,
-        runtime_event: RuntimeEventObservation::without_event(
-            RuntimeEventState::NotObserved,
-        ),
+        runtime_event: RuntimeEventObservation::without_event(RuntimeEventState::NotObserved),
         startup_markers: StartupMarkers::observe(""),
         fatal_error: None,
         current_process: None,

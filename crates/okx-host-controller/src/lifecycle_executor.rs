@@ -44,14 +44,17 @@ mod contracts;
 mod finance_release;
 mod status_readback;
 use contracts::*;
+pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 use finance_release::finance_release_parity;
 #[cfg(test)]
 use finance_release::{FinanceParityBlocker, FinanceParityState, FinanceReleaseParity};
-use status_readback::{AccountCatalogObservation, AgentLaunchEvidence, StatusFacts, StatusWorkspace, command_available, project_status};
 pub(crate) use status_readback::ControlStatusDetails;
+use status_readback::{
+    AccountCatalogObservation, AgentLaunchEvidence, StatusFacts, StatusWorkspace,
+    command_available, project_status,
+};
 #[cfg(test)]
 use status_readback::{RuntimeDiagnostics, empty_runtime_log_fixture};
-pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 
 const CANONICAL_ROOT: &str = okx_host_launcher::WORKSPACE_ROOT;
 const RUNTIME_ROOT: &str = okx_host_launcher::RUNTIME_ROOT;
@@ -1461,11 +1464,13 @@ impl HostExecutor {
         }
         Ok(())
     }
-    fn require_release(&mut self, release: &str) -> HostControlResult<()> {
+    fn require_release(&self, release: &str) -> HostControlResult<()> {
         self.require_agent_binary()?;
         // Exact financial admission is independent of diagnostic projection,
         // Research status, retained log files and optional workspace state.
-        let installed = self.agent_provenance().status_snapshot(&self.agent_binary());
+        let installed = self
+            .agent_provenance()
+            .status_snapshot(&self.agent_binary());
         let launcher = okx_host_launcher::status_snapshot();
         let running_sha = std::env::current_exe()
             .ok()
@@ -4126,4 +4131,3 @@ mod tests {
         );
     }
 }
-
