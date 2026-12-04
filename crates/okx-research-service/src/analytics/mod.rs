@@ -284,6 +284,16 @@ impl AnalyticsService {
                 reason_code: "RESEARCH_ORPHAN_NOT_RUN",
             },
         };
+        // A contract cutover retires only verified, unprotected obsolete Market
+        // roots, through the same catalog/evidence collector as age expiry.
+        let retired = service.retire_obsolete_market()?;
+        if retired.collected_jobs != 0 {
+            tracing::info!(
+                retired_jobs = retired.collected_jobs,
+                removed_artifacts = retired.removed_artifacts,
+                "obsolete Market contracts retired"
+            );
+        }
         service.apply_retention(jiff::Timestamp::now().as_millisecond().max(0) as u64)?;
         // A crashed worker can leave sealed SHA files after its catalog
         // reference has been retired (or before its result was committed).
@@ -857,14 +867,79 @@ impl AnalyticsService {
         // Keep shared evidence safe when a root is pinned or still referenced.
         let cutoff = now_ms.saturating_sub(7 * 86400000);
         let expired = self.jobs.retention_candidates(cutoff, limit)?;
+        let counts =
+            self.collect_retention_candidates(&expired, dry_run, jobs::ResultRetirement::Age)?;
+        Ok(RetentionCollectionReceipt::new(
+            dry_run,
+            limit,
+            counts,
+            self.jobs.retention_stats()?,
+            self.retention_storage_stats(),
+        ))
+    }
+
+    /// No legacy result reader is involved in retirement. Only the immutable
+    /// result header and exact catalog identity authorize the existing collector.
+    fn retire_obsolete_market(&self) -> Result<RetentionCollectionCounts, String> {
+        #[derive(serde::Deserialize)]
+        struct MarketIdentity {
+            kind: String,
+            schema: Option<String>,
+            job_id: String,
+        }
+
+        let _lease = self.jobs.begin_retention()?;
+        let mut selected = Vec::new();
+        let mut bytes_read = 0u64;
+        for job in self.jobs.market_retention_candidates()? {
+            let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
+            let address =
+                ArtifactId::try_from(artifact).map_err(|_| "RESEARCH_RETENTION_INVALID_ID")?;
+            let bytes = self
+                .artifacts
+                .read_evidence_bounded(&address, 8 * 1024 * 1024)
+                .map_err(|_| "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID")?;
+            bytes_read = bytes_read
+                .checked_add(bytes.len() as u64)
+                .filter(|value| *value <= 64 * 1024 * 1024)
+                .ok_or("RESEARCH_RETENTION_READ_BUDGET")?;
+            let identity: MarketIdentity = serde_json::from_slice(&bytes)
+                .map_err(|_| "RESEARCH_RETENTION_RETAINED_EVIDENCE_INVALID")?;
+            if identity.kind != "market" || identity.job_id != job.id {
+                return Err("RESEARCH_RETENTION_MARKET_IDENTITY_MISMATCH".into());
+            }
+            match identity.schema.as_deref() {
+                Some(market::MARKET_RESULT_SCHEMA) => continue,
+                // The retired Market contract had no root schema. An unknown
+                // explicit schema is not authority to delete a future result.
+                None => {}
+                Some(_) => return Err("MARKET_RESULT_SCHEMA_UNSUPPORTED".into()),
+            }
+            if job.pinned || job.decision_artifact.is_some() {
+                return Err("RESEARCH_RETENTION_OBSOLETE_MARKET_PROTECTED".into());
+            }
+            selected.push(job);
+            if selected.len() > 128 {
+                return Err("RESEARCH_RETENTION_OBSOLETE_MARKET_LIMIT".into());
+            }
+        }
+        self.collect_retention_candidates(
+            &selected,
+            false,
+            jobs::ResultRetirement::ObsoleteMarketContract,
+        )
+    }
+
+    /// One dependency-safe collector for age expiry and obsolete contracts.
+    /// The caller holds the exclusive catalog retention lease.
+    fn collect_retention_candidates(
+        &self,
+        expired: &[jobs::Job],
+        dry_run: bool,
+        cause: jobs::ResultRetirement,
+    ) -> Result<RetentionCollectionCounts, String> {
         if expired.is_empty() {
-            return Ok(RetentionCollectionReceipt::new(
-                dry_run,
-                limit,
-                RetentionCollectionCounts::default(),
-                self.jobs.retention_stats()?,
-                self.retention_storage_stats(),
-            ));
+            return Ok(RetentionCollectionCounts::default());
         }
         let expired_roots = expired
             .iter()
@@ -922,9 +997,10 @@ impl AnalyticsService {
             // Mark jobs expired FIRST. Crashing before file deletion can leak
             // collectable files, but never leave an accepted job referring to
             // a deleted immutable result.
-            for job in &expired {
+            for job in expired {
                 let artifact = job.artifact.as_deref().ok_or("RESEARCH_ARTIFACT_MISSING")?;
-                self.jobs.expire_terminal_artifact(&job.id, artifact)?;
+                self.jobs
+                    .retire_terminal_artifact(&job.id, artifact, cause)?;
             }
             for id in &garbage {
                 self.artifacts
@@ -932,19 +1008,13 @@ impl AnalyticsService {
                     .map_err(|e| e.to_string())?;
             }
         }
-        Ok(RetentionCollectionReceipt::new(
-            dry_run,
-            limit,
-            RetentionCollectionCounts {
-                expired_jobs: expired.len(),
-                collected_jobs: if dry_run { 0 } else { expired.len() },
-                planned_artifacts: garbage.len(),
-                removed_artifacts: if dry_run { 0 } else { garbage.len() },
-                examined_catalog_roots: scanned_roots,
-            },
-            self.jobs.retention_stats()?,
-            self.retention_storage_stats(),
-        ))
+        Ok(RetentionCollectionCounts {
+            expired_jobs: expired.len(),
+            collected_jobs: if dry_run { 0 } else { expired.len() },
+            planned_artifacts: garbage.len(),
+            removed_artifacts: if dry_run { 0 } else { garbage.len() },
+            examined_catalog_roots: scanned_roots,
+        })
     }
     fn artifact_graph(
         &self,
@@ -1371,107 +1441,20 @@ mod pair_walk_forward_tests;
 #[path = "tests/pair_p1a3c3.rs"]
 mod pair_p1a3c3_tests;
 
-fn with_universe_page(mut result: Value, page: Option<&Value>) -> Result<Value, String> {
+fn with_universe_page(
+    mut result: Value,
+    page: Option<&crate::public_catalog::UniversePage>,
+) -> Result<Value, String> {
     if let Some(page) = page {
         result
             .as_object_mut()
             .ok_or("INVALID_MARKET_RESULT")?
-            .insert("universe_page".into(), page.clone());
+            .insert(
+                "universe_page".into(),
+                serde_json::to_value(page).map_err(|e| e.to_string())?,
+            );
     }
     Ok(result)
-}
-
-/** Resolve rank-ordered pages from one immutable source generation and result. */
-fn global_rank_page(
-    store: &ResearchArtifactStore,
-    mut root: Value,
-    cursor: &str,
-    job_id: &str,
-) -> Result<Value, String> {
-    let offset = cursor.parse::<usize>().map_err(|_| "INVALID_CURSOR")?;
-    let total = root["total_rows"].as_u64().ok_or("INVALID_MARKET_RESULT")? as usize;
-    if offset == 0 || offset >= total {
-        return Err(if root["universe_page"]["global_ranking"] == true {
-            "GLOBAL_RANK_CURSOR_OUT_OF_RANGE"
-        } else {
-            "MARKET_CURSOR_OUT_OF_RANGE"
-        }
-        .into());
-    }
-    let root_id = root["result_artifact"]
-        .as_str()
-        .ok_or("MARKET_ARTIFACT_MISSING")?;
-    let manifest: Value = store
-        .read_evidence_json(root_id)
-        .map_err(|e| e.to_string())?;
-    let chunks = manifest["row_pages"]
-        .as_array()
-        .ok_or("MARKET_ARTIFACT_INVALID")?;
-    let limit = root["page_limit"]
-        .as_u64()
-        .ok_or("MARKET_ARTIFACT_INVALID")? as usize;
-    if !(1..=50).contains(&limit) {
-        return Err("MARKET_ARTIFACT_INVALID".into());
-    }
-    let mut rows = Vec::new();
-    for (idx, chunk) in chunks.iter().enumerate().skip(offset / 50) {
-        let artifact = chunk.as_str().ok_or("MARKET_ARTIFACT_INVALID")?;
-        let values: Vec<Value> = store
-            .read_evidence_json(artifact)
-            .map_err(|e| e.to_string())?;
-        for (index, row) in values.into_iter().enumerate() {
-            if idx * 50 + index >= offset && rows.len() < limit {
-                rows.push(row);
-            }
-        }
-        if rows.len() >= limit {
-            break;
-        }
-    }
-    while rows.len() > 1
-        && serde_json::to_vec(&rows)
-            .map_err(|_| "SERIALIZATION_FAILED")?
-            .len()
-            > 6500
-    {
-        rows.pop();
-    }
-    let count = rows.len();
-    if count == 0 {
-        return Err("MARKET_ARTIFACT_INVALID".into());
-    }
-    let next = (offset + count < total).then(|| format!("{job_id}:{}", offset + count));
-    root["rows"] = json!(rows);
-    root["returned_rows"] = json!(count);
-    root["next_cursor"] = json!(next);
-    if root["universe_page"].is_object() {
-        root["universe_page"]["has_more"] = json!(next.is_some());
-        root["universe_page"]["page_count"] = json!(count);
-    }
-    Ok(root)
-}
-fn market_result_with_context(
-    mut result: Value,
-    job_id: &str,
-    universe_page: Option<&Value>,
-) -> Result<Value, String> {
-    result
-        .as_object_mut()
-        .ok_or("INVALID_MARKET_RESULT")?
-        .insert("job_id".into(), json!(job_id));
-    // All market cursors refer to persisted job ID + next row offset.
-    let count = result["returned_rows"].as_u64().unwrap_or(0);
-    result["page_limit"] = json!(count);
-    if let Some(offset) = result["next_cursor"].as_str() {
-        result["next_cursor"] = json!(format!("{job_id}:{offset}"));
-    }
-    if universe_page.is_some_and(|v| v["global_ranking"] == true) {
-        let mut page = universe_page.cloned().ok_or("UNIVERSE_PAGE_MISSING")?;
-        page["has_more"] = json!(result["next_cursor"].is_string());
-        page["page_count"] = json!(count);
-        return with_universe_page(result, Some(&page));
-    }
-    with_universe_page(result, universe_page)
 }
 
 #[cfg(test)]

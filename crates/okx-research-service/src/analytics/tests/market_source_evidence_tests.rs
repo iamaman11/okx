@@ -107,6 +107,40 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
     assert_eq!(proof["quality"], "verified_reexecution");
     assert_eq!(proof["observations_rehydrated"], 2 * count + 3);
     assert!(proof["semantic_row_hash"].is_string());
+    assert_eq!(
+        proof["schema"],
+        "okx.market.composition-metric-reexecution/v2"
+    );
+    let mut sealed = linked.clone();
+    sealed["source_integrity"]["metric_reexecution"] = proof.clone();
+    sealed["source_integrity"]["replay_metric_reexecution_verified"] = json!(true);
+    let valid: MarketRow = serde_json::from_value(sealed.clone()).unwrap();
+    valid.validate_for_sources(&plan.sources).unwrap();
+    assert!(valid.validate_for_sources(&[]).is_err());
+    let mut missing_proof = sealed.clone();
+    missing_proof
+        .as_object_mut()
+        .unwrap()
+        .remove("source_integrity");
+    let missing_proof: MarketRow = serde_json::from_value(missing_proof).unwrap();
+    assert!(missing_proof.validate().is_err());
+    for (field, replacement) in [
+        ("source_port_bindings_verified", json!(false)),
+        ("historical_publication_time_verified", json!(true)),
+        ("replay_metric_reexecution_verified", json!(false)),
+    ] {
+        let mut forged = sealed.clone();
+        forged["source_integrity"][field] = replacement;
+        let row: MarketRow = serde_json::from_value(forged).unwrap();
+        assert!(row.validate().is_err());
+    }
+    let mut forged = sealed.clone();
+    forged["metrics"]["combined"] = json!(42.0);
+    let row: MarketRow = serde_json::from_value(forged).unwrap();
+    assert!(row.validate().is_err());
+    let mut forged = sealed;
+    forged["units"]["combined"] = json!("unknown_unit");
+    assert!(serde_json::from_value::<MarketRow>(forged).is_err());
     let mut altered_metric = linked.clone();
     altered_metric["metrics"]["combined"] = json!(42.0);
     assert_eq!(
@@ -161,7 +195,8 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
         };
         assert_eq!(
             manifest["source_ports"],
-            capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap()
+            serde_json::to_value(capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap())
+                .unwrap()
         );
         let expected_port_count = if *source == "candles" { 5 } else { 1 };
         assert_eq!(
@@ -314,7 +349,7 @@ fn t06_t13_capture_ports_are_bound_independently_per_instrument_and_quote_curren
 }
 
 #[test]
-fn t13_legacy_source_pages_remain_readable_but_cannot_claim_typed_port_replay() {
+fn t13_legacy_source_pages_are_rejected() {
     let (root, service) = super::super::artifact_job_fixtures::service();
     let query = composed_request(8);
     let plan = planner::AnalysisPlan::compile_market(&query).unwrap();
@@ -333,24 +368,11 @@ fn t13_legacy_source_pages_remain_readable_but_cannot_claim_typed_port_replay() 
     legacy.as_object_mut().unwrap().remove("source_ports");
     let legacy_id = service.artifacts.publish_evidence(&legacy).unwrap().0;
     linked["source_captures"]["candles"]["evidence_artifact"] = json!(legacy_id);
-    let integrity =
+    assert_eq!(
         verify_composition_source_pages(&service.artifacts, &linked, &query, &plan, &cancellation)
-            .unwrap();
-    assert_eq!(integrity["quality"], "partial_legacy_source_bindings");
-    assert_eq!(integrity["source_port_bindings_verified"], false);
-    assert_eq!(integrity["verified_sources"].as_array().unwrap().len(), 3);
-    linked["source_integrity"] = integrity;
-    let proof = replay_proof::verify_persisted_market_metrics(
-        &service.artifacts,
-        &linked,
-        &query,
-        &plan,
-        true,
-        &cancellation,
-    )
-    .unwrap();
-    assert_eq!(proof["quality"], "not_verified");
-    assert_eq!(proof["reason"], "LEGACY_SOURCE_PORT_BINDING_UNVERIFIED");
+            .unwrap_err(),
+        "COMPOSITION_SOURCE_EVIDENCE_MISMATCH"
+    );
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -372,7 +394,24 @@ fn t13_market_source_integrity_rejects_rehashed_forged_metadata_or_reordered_pag
         .as_str()
         .unwrap();
     let original: Value = service.artifacts.read_evidence_json(candle_id).unwrap();
+    let (typed, _) = read_normalized_source(&service.artifacts, candle_id).unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), original);
     let changes = [
+        ("foreign_field", {
+            let mut m = original.clone();
+            m["unexpected"] = json!(true);
+            m
+        }),
+        ("null_port_binding", {
+            let mut m = original.clone();
+            m["source_ports"] = Value::Null;
+            m
+        }),
+        ("false_publication_claim", {
+            let mut m = original.clone();
+            m["publication_time_verified"] = json!(true);
+            m
+        }),
         ("forged_count", {
             let mut m = original.clone();
             m["observed_points"] = json!(count - 1);

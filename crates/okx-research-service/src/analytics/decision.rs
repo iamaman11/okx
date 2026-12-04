@@ -19,9 +19,19 @@ use serde_json::Value;
 use serde_json::json;
 
 const MAX_REVISIONS: u64 = 256;
-const DECISION_V1: &str = "okx.research.decision/v1";
-const DECISION_V2: &str = "okx.research.decision/v2";
-const DECISION_V3: &str = "okx.research.decision/v3";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum DecisionSchema {
+    #[serde(rename = "okx.research.decision/v1")]
+    Replay,
+    #[serde(rename = "okx.research.decision/v2")]
+    ManualGraph,
+    #[serde(rename = "okx.research.decision/v3")]
+    TrainSelectedGraph,
+}
+
+fn decision_address(id: &str) -> Result<ArtifactId, String> {
+    ArtifactId::try_from(id).map_err(|_| "DECISION_PROVENANCE_MISMATCH".into())
+}
 
 /// The selected candidate is a leaf of the immutable GraphGrid job root.
 /// Manual annotations remain distinct from an explicit immutable train-only
@@ -37,23 +47,23 @@ enum GraphVariantSelectionBasis {
 #[serde(deny_unknown_fields)]
 struct GraphVariantDecision {
     variant_id: String,
-    graph_hash: String,
-    leaf_result: String,
+    graph_hash: ArtifactId,
+    leaf_result: ArtifactId,
     selection_basis: GraphVariantSelectionBasis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    selection_artifact: Option<String>,
+    selection_artifact: Option<ArtifactId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decision {
-    schema: String,
+    schema: DecisionSchema,
     job_id: String,
-    result_artifact: String,
+    result_artifact: ArtifactId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph_variant: Option<GraphVariantDecision>,
-    experiment_artifact: String,
-    previous_decision_artifact: Option<String>,
+    experiment_artifact: ArtifactId,
+    previous_decision_artifact: Option<ArtifactId>,
     revision: u64,
     created_ms: u64,
     name: String,
@@ -152,14 +162,17 @@ impl AnalyticsService {
                     }
                     Some(GraphVariantDecision {
                         variant_id: lineage.variant_id,
-                        graph_hash: lineage.graph_hash,
-                        leaf_result: lineage.leaf_id,
+                        graph_hash: decision_address(&lineage.graph_hash)?,
+                        leaf_result: decision_address(&lineage.leaf_id)?,
                         selection_basis: if selection_artifact.is_some() {
                             GraphVariantSelectionBasis::TrainOnlyDeterministicSelection
                         } else {
                             GraphVariantSelectionBasis::ManualPostOosAnnotation
                         },
-                        selection_artifact: selection_artifact.clone(),
+                        selection_artifact: selection_artifact
+                            .as_deref()
+                            .map(decision_address)
+                            .transpose()?,
                     })
                 } else {
                     if root_id != result_id || selection_artifact.is_some() {
@@ -191,17 +204,22 @@ impl AnalyticsService {
                         return Err("DECISION_REVISION_LIMIT:256".into());
                     }
                     let record = Decision {
-                        schema: (match selected.as_ref() {
-                            Some(value) if value.selection_artifact.is_some() => DECISION_V3,
-                            Some(_) => DECISION_V2,
-                            None => DECISION_V1,
-                        })
-                        .into(),
+                        schema: match selected.as_ref() {
+                            Some(value) if value.selection_artifact.is_some() => {
+                                DecisionSchema::TrainSelectedGraph
+                            }
+                            Some(_) => DecisionSchema::ManualGraph,
+                            None => DecisionSchema::Replay,
+                        },
                         job_id: job_id.clone(),
-                        result_artifact: root_id.to_owned(),
+                        result_artifact: decision_address(root_id)?,
                         graph_variant: selected.clone(),
-                        experiment_artifact: evidence.experiment.as_str().to_owned(),
-                        previous_decision_artifact: job.decision_artifact.clone(),
+                        experiment_artifact: evidence.experiment.clone(),
+                        previous_decision_artifact: job
+                            .decision_artifact
+                            .as_deref()
+                            .map(decision_address)
+                            .transpose()?,
                         revision,
                         created_ms: jiff::Timestamp::now().as_millisecond().max(0) as u64,
                         name: name.clone(),
@@ -304,7 +322,9 @@ impl AnalyticsService {
                 .bounded_json();
             }
             expected_revision = record.revision.checked_sub(1);
-            next = record.previous_decision_artifact;
+            next = record
+                .previous_decision_artifact
+                .map(|id| id.as_str().to_owned());
         }
         Err("DECISION_NOT_FOUND".into())
     }
@@ -389,9 +409,36 @@ impl AnalyticsService {
     ) -> Result<Decision, String> {
         let address = ArtifactId::try_from(id).map_err(|_| "ARTIFACT_CORRUPT")?;
         let record: Decision = read_bounded_evidence(&self.artifacts, &address)?;
-        if record.job_id != job.id
-            || Some(&record.result_artifact) != job.artifact.as_ref()
-            || record.experiment_artifact != evidence.experiment.as_str()
+        // Reuse the public annotation limits on immutable readback, not a
+        // second set of validation constants in the artifact reader.
+        let annotation = ResearchRequest::RecordDecision {
+            job_id: record.job_id.clone(),
+            result_id: record
+                .graph_variant
+                .as_ref()
+                .map_or_else(
+                    || record.result_artifact.as_str(),
+                    |v| v.leaf_result.as_str(),
+                )
+                .to_owned(),
+            expected_decision_id: record
+                .previous_decision_artifact
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            selection_artifact: record
+                .graph_variant
+                .as_ref()
+                .and_then(|v| v.selection_artifact.as_ref())
+                .map(|id| id.as_str().to_owned()),
+            name: record.name.clone(),
+            hypothesis: record.hypothesis.clone(),
+            status: record.status,
+            reason: record.reason.clone(),
+        };
+        if !annotation.valid()
+            || record.job_id != job.id
+            || Some(record.result_artifact.as_str()) != job.artifact.as_deref()
+            || record.experiment_artifact != evidence.experiment
             || record.revision == 0
             || record.revision > MAX_REVISIONS
             || (record.revision == 1) != record.previous_decision_artifact.is_none()
@@ -404,9 +451,9 @@ impl AnalyticsService {
                 .as_ref()
                 .filter(|selected| {
                     if selected.selection_artifact.is_some() {
-                        record.schema == DECISION_V3
+                        record.schema == DecisionSchema::TrainSelectedGraph
                     } else {
-                        record.schema == DECISION_V2
+                        record.schema == DecisionSchema::ManualGraph
                     }
                 })
                 .ok_or("DECISION_GRAPH_VARIANT_MISMATCH")?;
@@ -418,7 +465,7 @@ impl AnalyticsService {
             let lineage = verify_graph_grid_variant_lineage(&self.artifacts, root, index)?;
             let selection_valid = match (
                 &selected.selection_basis,
-                selected.selection_artifact.as_deref(),
+                selected.selection_artifact.as_ref().map(ArtifactId::as_str),
             ) {
                 (GraphVariantSelectionBasis::ManualPostOosAnnotation, None) => true,
                 (GraphVariantSelectionBasis::TrainOnlyDeterministicSelection, Some(proof_id)) => {
@@ -427,22 +474,22 @@ impl AnalyticsService {
                     } else {
                         let proof = verify_grid_train_selection(&self.artifacts, root)?;
                         proof.selected.as_ref().is_some_and(|winner| {
-                            winner.leaf_result.as_str() == selected.leaf_result
+                            winner.leaf_result == selected.leaf_result
                                 && winner.variant_id == selected.variant_id
-                                && winner.graph_hash.as_str() == selected.graph_hash
+                                && winner.graph_hash == selected.graph_hash
                         })
                     }
                 }
                 _ => false,
             };
             if selected.variant_id != lineage.variant_id
-                || selected.graph_hash != lineage.graph_hash
-                || selected.leaf_result != lineage.leaf_id
+                || selected.graph_hash.as_str() != lineage.graph_hash
+                || selected.leaf_result.as_str() != lineage.leaf_id
                 || !selection_valid
             {
                 return Err("DECISION_GRAPH_VARIANT_MISMATCH".into());
             }
-        } else if record.schema != DECISION_V1 || record.graph_variant.is_some() {
+        } else if record.schema != DecisionSchema::Replay || record.graph_variant.is_some() {
             return Err("DECISION_PROVENANCE_MISMATCH".into());
         }
         Ok(record)

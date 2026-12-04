@@ -49,6 +49,8 @@ impl Evidence {
 pub(in crate::analytics) fn safe_reason(error: &str) -> &'static str {
     match error {
         "RESULT_EXPIRED_BY_7_DAY_RETENTION" => "RESULT_EXPIRED_BY_7_DAY_RETENTION",
+        "RESULT_OBSOLETE_MARKET_CONTRACT" => "RESULT_OBSOLETE_MARKET_CONTRACT",
+        "MARKET_RESULT_SCHEMA_UNSUPPORTED" => "MARKET_RESULT_SCHEMA_UNSUPPORTED",
         "JOB_CANCELLED" => "JOB_CANCELLED",
         "CANCELLED" => "CANCELLED",
         "SOURCE_INVALID" => "SOURCE_INVALID",
@@ -587,6 +589,7 @@ fn failure_class(code: &str) -> FailureClass {
             FailureClass::Batch
         }
         "RESULT_EXPIRED_BY_7_DAY_RETENTION"
+        | "RESULT_OBSOLETE_MARKET_CONTRACT"
         | "JOB_CANCELLED"
         | "CANCELLED"
         | "RESEARCH_INTERRUPTED"

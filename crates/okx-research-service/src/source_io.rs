@@ -4,7 +4,8 @@ use okx_research_protocol::research_ipc::{
     PublicSourceHttpDelivery, PublicSourceReply, PublicSourceRequest,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -80,6 +81,36 @@ impl JobSourceObservation {
     }
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MarketSourceObservation {
+    schema: String,
+    scope: String,
+    boundary: String,
+    source_calls: BTreeMap<String, SourceCounts>,
+    candle_cache_hits: u64,
+    venue_http_requests: (),
+    network_bytes_transferred: (),
+    os_physical_disk_reads: (),
+    notes: String,
+}
+
+impl MarketSourceObservation {
+    pub(crate) fn valid(&self) -> bool {
+        self.schema == "okx.research.source-io/v1"
+            && self.scope == "initial_market_job_execution"
+            && self.boundary == "worker_public_source_ipc"
+            && !self.notes.is_empty()
+            && JobSourceObservation {
+                scope: "research_job_execution".into(),
+                source_calls: self.source_calls.clone(),
+                candle_cache_hits: self.candle_cache_hits,
+                venue_http_requests: None,
+            }
+            .valid()
+    }
+}
+
 #[derive(Default)]
 struct State {
     by_source: BTreeMap<&'static str, SourceCounts>,
@@ -106,19 +137,24 @@ impl SourceIoMeter {
         })
     }
 
-    pub(crate) fn snapshot(&self) -> Value {
-        let state = self.0.lock().unwrap();
-        json!({
-            "schema": "okx.research.source-io/v1",
-            "scope": "initial_market_job_execution",
-            "boundary": "worker_public_source_ipc",
-            "source_calls": state.by_source,
-            "candle_cache_hits": state.candle_cache_hits,
-            "venue_http_requests": null,
-            "network_bytes_transferred": null,
-            "os_physical_disk_reads": null,
-            "notes": "Host receipts count explicit HttpTransport::send invocations on successful captured public replies only; not reqwest redirects, failed/ambiguous sends, venue on-wire HTTP, TCP bytes or OS disk I/O. Missing receipts from an older Agent and dropped source futures remain unmeasured, never zero. proxy_requests_aborted means dropped before Result, not that no send occurred. Ticker and OI replies have no raw body or transport receipt in IPC."
+    pub(crate) fn market_snapshot(&self) -> Result<MarketSourceObservation, String> {
+        let state = self.0.lock().map_err(|_| "SOURCE_IO_UNAVAILABLE")?;
+        Ok(MarketSourceObservation {
+            schema: "okx.research.source-io/v1".into(),
+            scope: "initial_market_job_execution".into(),
+            boundary: "worker_public_source_ipc".into(),
+            source_calls: state.by_source.iter().map(|(key, value)| ((*key).to_owned(), value.clone())).collect(),
+            candle_cache_hits: state.candle_cache_hits,
+            venue_http_requests: (),
+            network_bytes_transferred: (),
+            os_physical_disk_reads: (),
+            notes: "Host receipts count explicit HttpTransport::send invocations on successful captured public replies only; not reqwest redirects, failed/ambiguous sends, venue on-wire HTTP, TCP bytes or OS disk I/O. Missing receipts from an older Agent and dropped source futures remain unmeasured, never zero. proxy_requests_aborted means dropped before Result, not that no send occurred. Ticker and OI replies have no raw body or transport receipt in IPC.".into(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> Value {
+        serde_json::to_value(self.market_snapshot().unwrap()).unwrap()
     }
 }
 

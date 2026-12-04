@@ -11,93 +11,153 @@ use okx_research::{
 };
 use std::sync::atomic::Ordering;
 
-pub(super) const PIN_RESULT_SCHEMA: &str = "okx.research.pinned-dataset-result/v1";
+#[derive(serde::Serialize, serde::Deserialize)]
+enum PinSchema {
+    #[serde(rename = "okx.research.pinned-dataset-result/v1")]
+    V1,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum PinKind {
+    #[serde(rename = "pinned_dataset")]
+    PinnedDataset,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum PinQuality {
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+enum PinEffects {
+    #[serde(rename = "immutable_research_evidence_only")]
+    ImmutableResearchEvidenceOnly,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PinResult {
+    schema: PinSchema,
+    kind: PinKind,
+    artifact_id: ArtifactId,
+    dataset_artifact: ArtifactId,
+    dataset_hash: ArtifactId,
+    bar_count: usize,
+    instrument: String,
+    timeframe_ms: u64,
+    start_ms: u64,
+    end_ms: u64,
+    source: pinned_dataset::DatasetSource,
+    producer: Option<crate::producer::Producer>,
+    historical_publication_verified: bool,
+    quality: PinQuality,
+    trading_authority: bool,
+    side_effects: PinEffects,
+}
+
+impl PinResult {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.trading_authority
+            || self.historical_publication_verified
+            || self.artifact_id != self.dataset_artifact
+            || self.instrument.is_empty()
+            || self.timeframe_ms == 0
+            || self.start_ms >= self.end_ms
+            || !(1..=1_000_000).contains(&self.bar_count)
+            || self.source != pinned_dataset::DatasetSource::candles(false)
+        {
+            return Err("PIN_DATASET_RESULT_INVALID".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct PinSummary<'a> {
+    #[serde(flatten)]
+    root: &'a PinResult,
+    view: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct PinExport<'a> {
+    schema: &'static str,
+    kind: PinKind,
+    view: &'static str,
+    artifact_id: &'a ArtifactId,
+    dataset_artifact: &'a ArtifactId,
+    dataset_hash: &'a ArtifactId,
+    bar_count: usize,
+    instrument: &'a str,
+    timeframe_ms: u64,
+    start_ms: u64,
+    end_ms: u64,
+    source: &'a pinned_dataset::DatasetSource,
+    dataset_source_sha_verified: bool,
+    source_pages_rehashed: bool,
+    semantic_reexecution: &'static str,
+    historical_publication_verified: bool,
+    quality: PinQuality,
+    trading_authority: bool,
+    side_effects: PinEffects,
+}
 
 pub(super) fn result_page(
     store: &okx_research::ResearchArtifactStore,
-    root: &Value,
+    root: &PinResult,
     cursor: Option<&str>,
     view: ResearchResultView,
 ) -> Result<Value, String> {
     if cursor.is_some() {
         return Err("INVALID_CURSOR".into());
     }
-    if root["schema"] != PIN_RESULT_SCHEMA
-        || root["kind"] != "pinned_dataset"
-        || root["trading_authority"] != false
-        || root["historical_publication_verified"] != false
-        || root["quality"] != "partial"
-    {
-        return Err("PIN_DATASET_RESULT_INVALID".into());
-    }
-    let artifact_id = root["dataset_artifact"]
-        .as_str()
-        .ok_or("PIN_DATASET_RESULT_INVALID")?;
-    if root["artifact_id"] != artifact_id {
-        return Err("PIN_DATASET_RESULT_INVALID".into());
-    }
-    let instrument = root["instrument"]
-        .as_str()
-        .ok_or("PIN_DATASET_RESULT_INVALID")?;
-    let timeframe_ms = root["timeframe_ms"]
-        .as_u64()
-        .ok_or("PIN_DATASET_RESULT_INVALID")?;
-    let start_ms = root["start_ms"]
-        .as_u64()
-        .ok_or("PIN_DATASET_RESULT_INVALID")?;
-    let end_ms = root["end_ms"]
-        .as_u64()
-        .ok_or("PIN_DATASET_RESULT_INVALID")?;
+    root.validate()?;
     let verified = pinned_dataset::verify_pinned_dataset(
         store,
-        artifact_id,
+        root.dataset_artifact.as_str(),
         &pinned_dataset::PinnedExpected {
-            instrument,
-            timeframe_ms,
-            start_ms,
-            end_ms,
+            instrument: &root.instrument,
+            timeframe_ms: root.timeframe_ms,
+            start_ms: root.start_ms,
+            end_ms: root.end_ms,
         },
     )?;
-    if root["dataset_hash"] != verified.dataset_hash
-        || root["bar_count"].as_u64() != Some(verified.bar_count as u64)
+    if root.dataset_hash.as_str() != verified.dataset_hash
+        || root.bar_count != verified.bar_count
+        || root.source != verified.source
     {
-        return Err("PIN_DATASET_RESULT_INVALID".into());
-    }
-    let source_manifest: Value = store
-        .read_evidence_json(artifact_id)
-        .map_err(|_| "PIN_DATASET_RESULT_INVALID")?;
-    if source_manifest["source"] != root["source"] {
         return Err("PIN_DATASET_RESULT_INVALID".into());
     }
     match view {
-        ResearchResultView::Summary => {
-            let mut summary = root.clone();
-            summary["view"] = json!("summary");
-            Ok(summary)
-        }
-        ResearchResultView::Export => Ok(json!({
-            "schema":"okx.research.pinned-dataset-export/v1",
-            "kind":"pinned_dataset",
-            "view":"export",
-            "artifact_id":artifact_id,
-            "dataset_artifact":artifact_id,
-            "dataset_hash":verified.dataset_hash,
-            "bar_count":verified.bar_count,
-            "instrument":instrument,
-            "timeframe_ms":timeframe_ms,
-            "start_ms":start_ms,
-            "end_ms":end_ms,
-            "source":root["source"],
-            "dataset_source_sha_verified":true,
-            "source_pages_rehashed":true,
-            "semantic_reexecution":"not_applicable_source_publication_only",
-            "historical_publication_verified":false,
-            "quality":"partial",
-            "trading_authority":false,
-            "side_effects":"immutable_research_evidence_only",
-        })),
-        _ => Err("PIN_DATASET_RESULT_VIEW_UNSUPPORTED".into()),
+        ResearchResultView::Summary => serde_json::to_value(PinSummary {
+            root,
+            view: "summary",
+        }),
+        ResearchResultView::Export => serde_json::to_value(PinExport {
+            schema: "okx.research.pinned-dataset-export/v1",
+            kind: root.kind,
+            view: "export",
+            artifact_id: &root.artifact_id,
+            dataset_artifact: &root.dataset_artifact,
+            dataset_hash: &root.dataset_hash,
+            bar_count: root.bar_count,
+            instrument: &root.instrument,
+            timeframe_ms: root.timeframe_ms,
+            start_ms: root.start_ms,
+            end_ms: root.end_ms,
+            source: &verified.source,
+            dataset_source_sha_verified: true,
+            source_pages_rehashed: true,
+            semantic_reexecution: "not_applicable_source_publication_only",
+            historical_publication_verified: false,
+            quality: root.quality,
+            trading_authority: false,
+            side_effects: root.side_effects,
+        }),
+        _ => return Err("PIN_DATASET_RESULT_VIEW_UNSUPPORTED".into()),
     }
+    .map_err(|_| "PIN_DATASET_RESULT_INVALID".into())
 }
 
 fn exact_closed_grid(
@@ -235,25 +295,30 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
+                let dataset_artifact =
+                    ArtifactId::try_from(dataset_artifact.as_str()).map_err(|e| e.to_string())?;
+                let root = PinResult {
+                    schema: PinSchema::V1,
+                    kind: PinKind::PinnedDataset,
+                    artifact_id: dataset_artifact.clone(),
+                    dataset_artifact,
+                    dataset_hash: ArtifactId::try_from(dataset_hash.as_str())
+                        .map_err(|e| e.to_string())?,
+                    bar_count: bars.len(),
+                    instrument,
+                    timeframe_ms,
+                    start_ms,
+                    end_ms,
+                    source: verified.source,
+                    producer,
+                    historical_publication_verified: false,
+                    quality: PinQuality::Partial,
+                    trading_authority: false,
+                    side_effects: PinEffects::ImmutableResearchEvidenceOnly,
+                };
+                root.validate()?;
                 store
-                    .publish_evidence(&json!({
-                        "schema":PIN_RESULT_SCHEMA,
-                        "kind":"pinned_dataset",
-                        "artifact_id":dataset_artifact,
-                        "dataset_artifact":dataset_artifact,
-                        "dataset_hash":dataset_hash,
-                        "bar_count":bars.len(),
-                        "instrument":instrument,
-                        "timeframe_ms":timeframe_ms,
-                        "start_ms":start_ms,
-                        "end_ms":end_ms,
-                        "source":pinned_dataset::DatasetSource::candles(false),
-                        "producer":producer,
-                        "historical_publication_verified":false,
-                        "quality":"partial",
-                        "trading_authority":false,
-                        "side_effects":"immutable_research_evidence_only",
-                    }))
+                    .publish_evidence(&root)
                     .map_err(|error| error.to_string())
                     .map(|(id, _)| id)
             })

@@ -18,7 +18,7 @@ async fn t14_market_retry_and_cursor_never_publish_cancelled_or_interrupted_part
     assert!(cancelled_request.valid());
     let cancelled_id = make_id(&cancelled_request);
     let fingerprint = okx_research::canonical_sha256(&(
-        "market/448.cursor-v1",
+        "market/733.cursor-v2",
         &cancelled_request,
         &Option::<Value>::None,
     ))
@@ -211,42 +211,40 @@ async fn t02_composed_market_binds_legacy_source_ports_before_job_admission() {
 }
 
 #[test]
-fn t13_composition_evidence_uses_a_new_namespace_without_invalidating_legacy_results() {
+fn t13_typed_composition_uses_a_distinct_job_namespace() {
     let fields = vec!["returns".to_owned()];
     let oi_fields = vec!["pearson_correlation".to_owned()];
     assert_eq!(
         market_request_schema(&fields, false, false, false),
-        "market/518.11.source-io-flat-v1"
+        "market/733.typed-result-flat-v3"
     );
     let composed = market_request_schema(&fields, true, false, false);
     let oi_composed = market_request_schema(&fields, true, true, false);
     let oi_correlated = market_request_schema(&oi_fields, true, true, false);
     let funding_composed = market_request_schema(&fields, true, false, true);
-    assert_eq!(composed, "market/518.12.typed-source-ports-composition-v1");
+    assert_eq!(composed, "market/733.typed-result-composition-v4");
     assert_eq!(oi_composed, composed);
     assert_ne!(composed, "market/518.2.composition-quality-v1");
+    assert_ne!(composed, "market/518.12.typed-source-ports-composition-v1");
     assert_ne!(oi_composed, "market/518.2.oi-composition-quality-v1");
     assert_ne!(
         composed,
         market_request_schema(&fields, false, false, false)
     );
     assert_eq!(oi_correlated, oi_composed);
-    assert_eq!(
-        funding_composed,
-        "market/518.12.typed-source-ports-composition-v1"
-    );
+    assert_eq!(funding_composed, "market/733.typed-result-composition-v4");
     assert_eq!(
         funding_composed,
         market_request_schema(&fields, true, true, true)
     );
     assert_eq!(
         market_request_schema(&oi_fields, false, false, false),
-        "market/518.11.source-io-correlation-v1"
+        "market/733.typed-result-correlation-v3"
     );
 }
 
 #[test]
-fn t06_funding_result_schema_invalidates_only_funding_jobs() {
+fn t06_typed_market_job_namespaces_do_not_reuse_prior_results() {
     let funding = request(vec!["funding_sum"]);
     let mixed = request(vec!["returns", "funding_sum", "spread_bps"]);
     let returns = request(vec!["returns"]);
@@ -258,11 +256,11 @@ fn t06_funding_result_schema_invalidates_only_funding_jobs() {
     );
     assert_eq!(
         market_job_schema(&returns.fields),
-        "market/518.11.source-io-flat-v1"
+        "market/733.typed-result-flat-v3"
     );
     assert_eq!(
         market_job_schema(&correlation.fields),
-        "market/518.11.source-io-correlation-v1"
+        "market/733.typed-result-correlation-v3"
     );
     assert_ne!(
         market_job_schema(&combined.fields),
@@ -312,6 +310,25 @@ fn t06_funding_result_schema_invalidates_only_funding_jobs() {
     ))
     .unwrap();
     assert_ne!(legacy_returns, current_returns);
+    // Every Market result now has a typed owner contract, including flat
+    // queries. New jobs must not reuse artifacts from the immediately prior
+    // namespace; archived data itself is not rewritten or deleted.
+    let previous_returns = okx_research::canonical_sha256(&(
+        "market/518.11.source-io-flat-v1",
+        &returns,
+        &Option::<Value>::None,
+        0_i64,
+    ))
+    .unwrap();
+    assert_ne!(previous_returns, current_returns);
+    let previous_funding = okx_research::canonical_sha256(&(
+        "market/518.11.source-io-funding-v1",
+        &funding,
+        &Option::<Value>::None,
+        0_i64,
+    ))
+    .unwrap();
+    assert_ne!(previous_funding, new);
 }
 
 #[test]
@@ -1273,4 +1290,44 @@ fn missing_requested_source_is_partial_not_zero() {
     let r = compute_row(row(), &request(vec!["spread_bps"]), None).unwrap();
     assert_eq!(r["quality"], "partial");
     assert!(r["metrics"]["spread_bps"].is_null());
+}
+
+#[test]
+fn market_gap_codes_are_bounded_and_bind_to_projected_fields() {
+    for code in [
+        "CANDLE_INTERIOR_GAP",
+        "FUNDING_REALIZED_RATE_INVALID",
+        "OUTCOME_UNCONFIRMED:label",
+    ] {
+        let gap: MarketGap = serde_json::from_value(json!(code)).unwrap();
+        assert_eq!(serde_json::to_value(gap).unwrap(), json!(code));
+    }
+    for code in [
+        "UNKNOWN_REASON",
+        "OUTCOME_UNCONFIRMED:",
+        "OUTCOME_UNCONFIRMED:label:extra",
+    ] {
+        assert!(serde_json::from_value::<MarketGap>(json!(code)).is_err());
+    }
+    assert_eq!(
+        MarketGap::source_failure("private/path: secret source diagnostic"),
+        MarketGap::UnclassifiedResearchError
+    );
+    let mut row = json!({
+        "instrument":"BTC-USDT-SWAP","metrics":{"returns":null},
+        "units":{"returns":"ratio"},
+        "parameters":{"ema_period":null,"atr_period":null,"rsi_period":null},
+        "source_start_ms":null,"source_end_ms":null,"unclosed_candles_excluded":null,
+        "candle_coverage":null,"quality":"partial",
+        "gaps":["MISSING_INPUT_OR_MINIMUM_SAMPLES:returns"]
+    });
+    let typed: MarketRow = serde_json::from_value(row.clone()).unwrap();
+    typed.validate().unwrap();
+    row["gaps"] = json!(["MISSING_INPUT_OR_MINIMUM_SAMPLES:unrequested"]);
+    let typed: MarketRow = serde_json::from_value(row.clone()).unwrap();
+    assert!(typed.validate().is_err());
+    row["gaps"] = json!(["CANDLE_INTERIOR_GAP"]);
+    row["quality"] = json!("complete");
+    let typed: MarketRow = serde_json::from_value(row).unwrap();
+    assert!(typed.validate().is_err());
 }
