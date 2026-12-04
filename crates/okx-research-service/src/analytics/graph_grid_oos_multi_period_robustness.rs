@@ -71,33 +71,51 @@ impl MultiPeriodRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         const BAD: &str = "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID";
         let report = &self.report;
-        if !self.disjoint_dataset_ranges_verified || self.global_frozen_selection_verified
-            || self.statistical_independence_verified || self.source_set_preregistration_verified
-            || self.statistical_significance_verified || self.oos_ranking_performed
-            || self.selection_uses_holdout || self.trading_authority
+        if !self.disjoint_dataset_ranges_verified
+            || self.global_frozen_selection_verified
+            || self.statistical_independence_verified
+            || self.source_set_preregistration_verified
+            || self.statistical_significance_verified
+            || self.oos_ranking_performed
+            || self.selection_uses_holdout
+            || self.trading_authority
             || report.schema != ROOT_SCHEMA
-            || report.evidence_scope != "descriptive_equal_horizon_independently_train_selected_graph"
-            || !report.disjoint_dataset_ranges_verified || report.global_frozen_selection_verified
-            || report.statistical_independence_verified || report.source_set_preregistration_verified
-            || report.statistical_significance_verified || report.full_grid_semantic_reexecution_verified
-            || !report.original_grid_selection_unchanged || report.selection_uses_holdout
-            || report.oos_ranking_performed || report.trading_authority
+            || report.evidence_scope
+                != "descriptive_equal_horizon_independently_train_selected_graph"
+            || !report.disjoint_dataset_ranges_verified
+            || report.global_frozen_selection_verified
+            || report.statistical_independence_verified
+            || report.source_set_preregistration_verified
+            || report.statistical_significance_verified
+            || report.full_grid_semantic_reexecution_verified
+            || !report.original_grid_selection_unchanged
+            || report.selection_uses_holdout
+            || report.oos_ranking_performed
+            || report.trading_authority
             || !(2..=8).contains(&report.periods.len())
             || self.sources.len() != report.periods.len()
             || report.period_count != report.periods.len()
-            || report.selected_variant_id.is_empty() || report.replay_code_version.is_empty()
+            || report.selected_variant_id.is_empty()
+            || report.replay_code_version.is_empty()
             || ArtifactId::try_from(report.result_hash.as_str()).is_err()
         {
             return Err(BAD.into());
         }
         for (entry, period) in self.sources.iter().zip(&report.periods) {
-            if entry.job_id.is_empty() || entry.job_id != period.source_job_id
+            if entry.job_id.is_empty()
+                || entry.job_id != period.source_job_id
                 || entry.result_artifact != period.source_artifact
                 || entry.source_result_hash != period.source_result_hash
                 || entry.dataset_artifact != period.dataset_artifact
                 || entry.selection_artifact != period.selection_artifact
-                || [&entry.result_artifact, &entry.source_result_hash, &entry.dataset_artifact,
-                    &entry.selection_artifact].iter().any(|id| ArtifactId::try_from(id.as_str()).is_err())
+                || [
+                    &entry.result_artifact,
+                    &entry.source_result_hash,
+                    &entry.dataset_artifact,
+                    &entry.selection_artifact,
+                ]
+                .iter()
+                .any(|id| ArtifactId::try_from(id.as_str()).is_err())
             {
                 return Err(BAD.into());
             }
@@ -139,9 +157,7 @@ fn verified_metrics(
         }
         pnl += change;
         fees += charge;
-        trades = trades
-            .checked_add(fills)
-            .ok_or_else(invalid)?;
+        trades = trades.checked_add(fills).ok_or_else(invalid)?;
         previous_end = end_nav;
     }
     let expected_trades = expected.trades;
@@ -273,8 +289,7 @@ impl AnalyticsService {
             }
             for window in windows {
                 if window.scenarios[index].id != native.id
-                    || window.scenarios[index].taker_fee_delta_bps
-                        != native.taker_fee_delta_bps
+                    || window.scenarios[index].taker_fee_delta_bps != native.taker_fee_delta_bps
                     || window.scenarios[index].slippage_delta_bps != native.slippage_delta_bps
                 {
                     return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SCENARIO_MISMATCH".into());
@@ -365,7 +380,9 @@ impl AnalyticsService {
                     trading_authority: false,
                 };
                 root.validate()?;
-                service.artifacts.publish_evidence(&root)
+                service
+                    .artifacts
+                    .publish_evidence(&root)
                     .map(|pair| pair.0)
                     .map_err(|error| error.to_string())
             })
@@ -399,8 +416,10 @@ struct Metadata<'a> {
 struct SummaryPage<'a> {
     view: &'static str,
     metadata: Metadata<'a>,
-    baseline_summary: &'a okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodDistribution,
-    scenario_summaries: &'a [okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodCaseAggregate],
+    baseline_summary:
+        &'a okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodDistribution,
+    scenario_summaries:
+        &'a [okx_research::graph_grid_oos_multi_period::GraphGridOosMultiPeriodCaseAggregate],
     returned_rows: usize,
     total_rows: usize,
     next_cursor: (),
@@ -449,10 +468,14 @@ pub(super) fn project(
     root.validate()?;
     let report = &root.report;
     let periods = &report.periods;
-    let source_refs = root.sources.iter().map(|entry| CompareResultRef {
-        job_id: entry.job_id.clone(),
-        result_id: entry.result_artifact.clone(),
-    }).collect::<Vec<_>>();
+    let source_refs = root
+        .sources
+        .iter()
+        .map(|entry| CompareResultRef {
+            job_id: entry.job_id.clone(),
+            result_id: entry.result_artifact.clone(),
+        })
+        .collect::<Vec<_>>();
     let metadata = Metadata {
         job_id,
         artifact: root_id,
@@ -483,7 +506,8 @@ pub(super) fn project(
             returned_rows: 0,
             total_rows: periods.len(),
             next_cursor: (),
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
@@ -510,9 +534,12 @@ pub(super) fn project(
                     result::read_verified_result(&service.artifacts, &reference.result_id)?;
                 source.validate()?;
                 if source.report.replay_code_version != report.replay_code_version
-                    || source.report.result_hash != periods.iter()
-                        .find(|p| p.source_artifact == reference.result_id)
-                        .ok_or(BAD)?.source_result_hash
+                    || source.report.result_hash
+                        != periods
+                            .iter()
+                            .find(|p| p.source_artifact == reference.result_id)
+                            .ok_or(BAD)?
+                            .source_result_hash
                 {
                     return Err("GRAPH_GRID_OOS_MULTI_PERIOD_SOURCE_MISMATCH".into());
                 }
@@ -527,7 +554,11 @@ pub(super) fn project(
             result_hash: report.result_hash.as_str(),
             period_count: periods.len(),
             integrity: DerivedIntegrity {
-                quality: if recomputed {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                quality: if recomputed {
+                    result::DerivedExportQuality::Partial
+                } else {
+                    result::DerivedExportQuality::NotVerified
+                },
                 root_checksum_verified: true,
                 source_manifest_verified: recomputed,
                 descriptive_aggregation_recomputed: recomputed,
@@ -536,11 +567,13 @@ pub(super) fn project(
                 global_frozen_selection_verified: false,
                 statistical_independence_verified: false,
                 statistical_significance_verified: false,
-                reason_code: (!recomputed).then_some(result::DerivedExportReason::ReplayVersionUnsupported),
+                reason_code: (!recomputed)
+                    .then_some(result::DerivedExportReason::ReplayVersionUnsupported),
             },
             side_effects: "none",
             trading_authority: false,
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_OOS_MULTI_PERIOD_VIEW_UNAVAILABLE".into());
@@ -566,7 +599,8 @@ pub(super) fn project(
         returned_rows: rows.len(),
         total_rows: periods.len(),
         next_cursor,
-    }).map_err(|_| BAD)?;
+    })
+    .map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_OOS_MULTI_PERIOD_RESPONSE_LIMIT".into());
     }

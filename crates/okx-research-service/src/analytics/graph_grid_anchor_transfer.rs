@@ -55,12 +55,18 @@ impl From<&GraphGridAnchorTransferSource> for AnchorRef {
 
 impl AnchorRef {
     fn matches(&self, source: &GraphGridAnchorTransferSource) -> bool {
-        !self.job_id.is_empty() && self.job_id == source.source_job_id
+        !self.job_id.is_empty()
+            && self.job_id == source.source_job_id
             && self.result_artifact == source.source_artifact
             && self.dataset_artifact == source.dataset_artifact
             && self.selection_artifact == source.selection_artifact
-            && [&self.result_artifact, &self.dataset_artifact, &self.selection_artifact]
-                .iter().all(|id| ArtifactId::try_from(id.as_str()).is_ok())
+            && [
+                &self.result_artifact,
+                &self.dataset_artifact,
+                &self.selection_artifact,
+            ]
+            .iter()
+            .all(|id| ArtifactId::try_from(id.as_str()).is_ok())
     }
 
     fn result_ref(&self) -> CompareResultRef {
@@ -91,22 +97,35 @@ impl AnchorTransferRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         const BAD: &str = "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID";
         let report = &self.report;
-        if !self.fixed_anchor_choice_verified || self.selection_uses_holdout
-            || self.oos_ranking_performed || self.statistical_significance_verified
-            || self.trading_authority || report.schema != ROOT_SCHEMA
-            || report.evidence_scope != "fixed_earlier_train_winner_retrospective_later_oos_transfer"
-            || !report.fixed_anchor_choice_verified || report.source_set_preregistration_verified
-            || report.historical_publication_time_verified || report.statistical_independence_verified
-            || report.statistical_significance_verified || report.selection_uses_holdout
-            || report.oos_ranking_performed || report.portfolio_compounding_performed
-            || report.trading_authority || report.replay_code_version.is_empty()
+        if !self.fixed_anchor_choice_verified
+            || self.selection_uses_holdout
+            || self.oos_ranking_performed
+            || self.statistical_significance_verified
+            || self.trading_authority
+            || report.schema != ROOT_SCHEMA
+            || report.evidence_scope
+                != "fixed_earlier_train_winner_retrospective_later_oos_transfer"
+            || !report.fixed_anchor_choice_verified
+            || report.source_set_preregistration_verified
+            || report.historical_publication_time_verified
+            || report.statistical_independence_verified
+            || report.statistical_significance_verified
+            || report.selection_uses_holdout
+            || report.oos_ranking_performed
+            || report.portfolio_compounding_performed
+            || report.trading_authority
+            || report.replay_code_version.is_empty()
             || !(1..=8).contains(&report.targets.len())
             || self.targets.len() != report.targets.len()
             || report.target_period_count != report.targets.len()
             || report.period_count != report.targets.len() + 1
             || ArtifactId::try_from(report.result_hash.as_str()).is_err()
             || !self.anchor.matches(&report.anchor)
-            || self.targets.iter().zip(&report.targets).any(|(r,t)| !r.matches(t))
+            || self
+                .targets
+                .iter()
+                .zip(&report.targets)
+                .any(|(r, t)| !r.matches(t))
         {
             return Err(BAD.into());
         }
@@ -361,7 +380,9 @@ impl AnalyticsService {
                     trading_authority: false,
                 };
                 root.validate()?;
-                service.artifacts.publish_evidence(&root)
+                service
+                    .artifacts
+                    .publish_evidence(&root)
                     .map(|pair| pair.0)
                     .map_err(|e| e.to_string())
             })
@@ -392,7 +413,8 @@ struct SummaryPage<'a> {
     view: &'static str,
     metadata: Metadata<'a>,
     anchor: &'a GraphGridAnchorTransferSource,
-    target_summary: &'a okx_research::graph_grid_anchor_transfer::GraphGridAnchorTransferDistribution,
+    target_summary:
+        &'a okx_research::graph_grid_anchor_transfer::GraphGridAnchorTransferDistribution,
     local_selection_agreement_count: usize,
     local_selection_disagreement_count: usize,
     local_selection_missing_count: usize,
@@ -455,7 +477,7 @@ pub(super) fn project(
         anchor_graph_hash: report.anchor.anchor_graph_hash.as_str(),
         anchor_dataset_end_ms: report.anchor.dataset_end_ms,
         target_period_count: targets.len(),
-        period_count: targets.len()+1,
+        period_count: targets.len() + 1,
         fixed_anchor_choice_verified: true,
         source_set_preregistration_verified: false,
         statistical_significance_verified: false,
@@ -477,14 +499,19 @@ pub(super) fn project(
             total_rows: targets.len(),
             returned_rows: 0,
             next_cursor: (),
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Export) {
         if signed.is_some() {
             return Err("INVALID_CURSOR".into());
         }
         let anchor_ref = root.anchor.result_ref();
-        let target_refs = root.targets.iter().map(AnchorRef::result_ref).collect::<Vec<_>>();
+        let target_refs = root
+            .targets
+            .iter()
+            .map(AnchorRef::result_ref)
+            .collect::<Vec<_>>();
         let current_version = report.replay_code_version == replay::CAUSAL_REPLAY_VERSION;
         let recomputed = if current_version {
             let fresh = service.verified_anchor_transfer_sources(&anchor_ref, &target_refs)?;
@@ -504,9 +531,9 @@ pub(super) fn project(
                 {
                     return Err("GRAPH_GRID_ANCHOR_TRANSFER_SOURCE_MISMATCH".into());
                 }
-                let source = result::read_graph_grid_manifest(&service.artifacts, &reference.result_id)?;
+                let source =
+                    result::read_graph_grid_manifest(&service.artifacts, &reference.result_id)?;
                 result::require_grid_lineage(&service.artifacts, &job, &source)?;
-
             }
             false
         };
@@ -518,7 +545,11 @@ pub(super) fn project(
             result_hash: report.result_hash.as_str(),
             target_period_count: targets.len(),
             integrity: DerivedIntegrity {
-                quality: if recomputed {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                quality: if recomputed {
+                    result::DerivedExportQuality::Partial
+                } else {
+                    result::DerivedExportQuality::NotVerified
+                },
                 root_checksum_verified: true,
                 source_manifest_verified: recomputed,
                 train_selection_structure_verified: recomputed,
@@ -529,11 +560,13 @@ pub(super) fn project(
                 historical_publication_time_verified: false,
                 statistical_independence_verified: false,
                 statistical_significance_verified: false,
-                reason_code: (!recomputed).then_some(result::DerivedExportReason::ReplayVersionUnsupported),
+                reason_code: (!recomputed)
+                    .then_some(result::DerivedExportReason::ReplayVersionUnsupported),
             },
             side_effects: "none",
             trading_authority: false,
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_VIEW_UNAVAILABLE".into());
@@ -559,7 +592,8 @@ pub(super) fn project(
         returned_rows: count,
         total_rows: targets.len(),
         next_cursor,
-    }).map_err(|_| BAD)?;
+    })
+    .map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_ANCHOR_TRANSFER_RESPONSE_TOO_LARGE".into());
     }

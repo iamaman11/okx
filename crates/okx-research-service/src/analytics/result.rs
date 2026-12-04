@@ -1039,7 +1039,9 @@ impl ResultBody {
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
             Self::GraphGridOosCostStress(_) => ResultKind::GraphGridOosCostStress,
             Self::GraphGridOosTemporalAttribution(_) => ResultKind::GraphGridOosTemporalAttribution,
-            Self::GraphGridOosMultiPeriodRobustness(_) => ResultKind::GraphGridOosMultiPeriodRobustness,
+            Self::GraphGridOosMultiPeriodRobustness(_) => {
+                ResultKind::GraphGridOosMultiPeriodRobustness
+            }
             Self::GraphGridAnchorTransfer(_) => ResultKind::GraphGridAnchorTransfer,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
@@ -1099,20 +1101,25 @@ pub(super) fn read_result_document(
             Ok(ResultBody::GraphGridOosCostStress(Box::new(root)))
         }
         ResultKind::GraphGridOosTemporalAttribution => {
-            let root: graph_grid_oos_temporal_attribution::TemporalRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID")?;
+            let root: graph_grid_oos_temporal_attribution::TemporalRoot =
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::GraphGridOosTemporalAttribution(Box::new(root)))
         }
         ResultKind::GraphGridOosMultiPeriodRobustness => {
-            let root: graph_grid_oos_multi_period_robustness::MultiPeriodRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID")?;
+            let root: graph_grid_oos_multi_period_robustness::MultiPeriodRoot =
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID")?;
             root.validate()?;
-            Ok(ResultBody::GraphGridOosMultiPeriodRobustness(Box::new(root)))
+            Ok(ResultBody::GraphGridOosMultiPeriodRobustness(Box::new(
+                root,
+            )))
         }
         ResultKind::GraphGridAnchorTransfer => {
-            let root: graph_grid_anchor_transfer::AnchorTransferRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID")?;
+            let root: graph_grid_anchor_transfer::AnchorTransferRoot =
+                serde_json::from_slice(&bytes)
+                    .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::GraphGridAnchorTransfer(Box::new(root)))
         }

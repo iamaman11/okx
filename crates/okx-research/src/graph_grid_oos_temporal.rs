@@ -312,7 +312,8 @@ fn segment_metrics(
         trades,
         fees,
         max_drawdown,
-        max_drawdown_reason_code: (start_nav <= 0.0).then(|| "NONPOSITIVE_WINDOW_OPEN_NAV".to_owned()),
+        max_drawdown_reason_code: (start_nav <= 0.0)
+            .then(|| "NONPOSITIVE_WINDOW_OPEN_NAV".to_owned()),
     })
 }
 

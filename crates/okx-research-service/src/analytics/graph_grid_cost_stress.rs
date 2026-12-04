@@ -547,7 +547,11 @@ fn export_page(
         total_rows: total,
         cases: root.report.scenarios.len(),
         integrity: StressExportIntegrity {
-            quality: if verified { result::DerivedExportQuality::Partial } else { result::DerivedExportQuality::NotVerified },
+            quality: if verified {
+                result::DerivedExportQuality::Partial
+            } else {
+                result::DerivedExportQuality::NotVerified
+            },
             checksums_verified: true,
             source_manifest_verified: true,
             original_train_selection_lineage_verified: true,
@@ -671,7 +675,8 @@ pub(super) fn project(
             root,
             total,
             semantic_reexecution_verified,
-            (!semantic_reexecution_verified).then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
+            (!semantic_reexecution_verified)
+                .then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
         );
     }
     if matches!(view, ResearchResultView::Summary) {

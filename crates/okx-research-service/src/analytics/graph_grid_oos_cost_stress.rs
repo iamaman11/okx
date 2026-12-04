@@ -6,7 +6,10 @@
 use super::*;
 use okx_research::{
     canonical_sha256,
-    graph_grid::{GraphGridOosCostStressResult, preflight_graph_grid_oos_cost_stress, run_graph_grid_oos_cost_stress},
+    graph_grid::{
+        GraphGridOosCostStressResult, preflight_graph_grid_oos_cost_stress,
+        run_graph_grid_oos_cost_stress,
+    },
 };
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
@@ -57,43 +60,61 @@ impl OosStressRoot {
         let report = &self.report;
         let hash = |s: &str| ArtifactId::try_from(s).is_ok();
         if !self.original_grid_selection_unchanged
-            || self.selection_uses_holdout || self.oos_ranking_performed
-            || self.trading_authority || self.historical_publication_verified
+            || self.selection_uses_holdout
+            || self.oos_ranking_performed
+            || self.trading_authority
+            || self.historical_publication_verified
             || self.statistical_significance_verified
             || report.schema != ROOT_SCHEMA
             || report.evidence_scope != "frozen_train_winner_holdout_replay"
             || report.replay_code_version.is_empty()
             || !report.original_grid_selection_unchanged
-            || report.selection_uses_holdout || report.oos_ranking_performed
+            || report.selection_uses_holdout
+            || report.oos_ranking_performed
             || !report.selected_original_oos_semantic_reexecution_verified
             || report.full_original_grid_oos_semantic_reexecution_verified
-            || report.semantic_reexecution_verified || report.trading_authority
-            || report.historical_publication_verified || report.statistical_significance_verified
+            || report.semantic_reexecution_verified
+            || report.trading_authority
+            || report.historical_publication_verified
+            || report.statistical_significance_verified
             || !(1..=4).contains(&report.scenarios.len())
             || self.input_scenarios.len() != report.scenarios.len()
-            || self.source_cost_stress_job_id.is_empty() || report.frozen_selected_variant_id.is_empty()
+            || self.source_cost_stress_job_id.is_empty()
+            || report.frozen_selected_variant_id.is_empty()
             || report.split_index == 0
-            || [&self.source_cost_stress_artifact, &self.source_grid_artifact,
-                &self.grid_input_artifact, &self.selection_artifact, &self.dataset_artifact,
-                &report.frozen_selected_graph_hash, &report.baseline_holdout_result_hash,
-                &report.baseline_holdout_dataset_hash, &report.baseline_selection_hash,
-                &report.result_hash].iter().any(|id| !hash(id))
+            || [
+                &self.source_cost_stress_artifact,
+                &self.source_grid_artifact,
+                &self.grid_input_artifact,
+                &self.selection_artifact,
+                &self.dataset_artifact,
+                &report.frozen_selected_graph_hash,
+                &report.baseline_holdout_result_hash,
+                &report.baseline_holdout_dataset_hash,
+                &report.baseline_selection_hash,
+                &report.result_hash,
+            ]
+            .iter()
+            .any(|id| !hash(id))
         {
             return Err(BAD.into());
         }
         let mut ids = std::collections::BTreeSet::new();
         let mut pairs = std::collections::BTreeSet::new();
         for (input, case) in self.input_scenarios.iter().zip(&report.scenarios) {
-            if input.id.is_empty() || case.id != input.id
+            if input.id.is_empty()
+                || case.id != input.id
                 || case.taker_fee_delta_bps != input.taker_fee_delta_bps
                 || case.slippage_delta_bps != input.slippage_delta_bps
                 || (input.taker_fee_delta_bps == 0 && input.slippage_delta_bps == 0)
-                || input.taker_fee_delta_bps > 1000 || input.slippage_delta_bps > 1000
+                || input.taker_fee_delta_bps > 1000
+                || input.slippage_delta_bps > 1000
                 || !ids.insert(&input.id)
                 || !pairs.insert((input.taker_fee_delta_bps, input.slippage_delta_bps))
                 || !(0.0..=10_000.0).contains(&case.effective_taker_fee_bps)
                 || !(0.0..=10_000.0).contains(&case.effective_slippage_bps)
-                || !hash(&case.holdout_result_hash) || !hash(&case.holdout_dataset_hash)
+                || !hash(&case.holdout_result_hash)
+                || !hash(&case.holdout_dataset_hash)
                 || !hash(&case.scenario_hash)
                 || !case.pnl_delta_from_baseline.is_finite()
                 || !case.sharpe_delta_from_baseline.is_finite()
@@ -141,7 +162,8 @@ pub(super) fn verify_archived_oos_source(
     if stress.report.replay_code_version != recorded_version
         || stress.report.baseline_selection_hash != report.baseline_selection_hash
         || stress.report.split_index != report.split_index
-        || stress.report.baseline_selected_variant_id.as_deref() != Some(report.frozen_selected_variant_id.as_str())
+        || stress.report.baseline_selected_variant_id.as_deref()
+            != Some(report.frozen_selected_variant_id.as_str())
         || stress.input_scenarios != root.input_scenarios
         || stress.source_grid_artifact.as_str() != root.source_grid_artifact
         || stress.selection_artifact.as_str() != root.selection_artifact
@@ -371,7 +393,9 @@ impl AnalyticsService {
                     trading_authority: false,
                 };
                 root.validate()?;
-                service.artifacts.publish_evidence(&root)
+                service
+                    .artifacts
+                    .publish_evidence(&root)
                     .map(|pair| pair.0)
                     .map_err(|error| error.to_string())
             })
@@ -537,7 +561,8 @@ pub(super) fn project(
                 },
                 side_effects: "none",
                 trading_authority: false,
-            }).map_err(|_| BAD.into());
+            })
+            .map_err(|_| BAD.into());
         }
         let reference = CompareResultRef {
             job_id: root.source_cost_stress_job_id.clone(),
@@ -633,7 +658,11 @@ pub(super) fn project(
             result_hash: report.result_hash.as_str(),
             total_rows: cases.len(),
             integrity: DerivedIntegrity {
-                quality: if semantic_reexecution_verified {result::DerivedExportQuality::Partial} else {result::DerivedExportQuality::NotVerified},
+                quality: if semantic_reexecution_verified {
+                    result::DerivedExportQuality::Partial
+                } else {
+                    result::DerivedExportQuality::NotVerified
+                },
                 checksums_verified: true,
                 source_manifest_verified: true,
                 frozen_train_selection_verified: true,
@@ -642,13 +671,15 @@ pub(super) fn project(
                 full_original_grid_oos_semantic_reexecution_verified: false,
                 semantic_reexecution_verified,
                 semantic_reexecution_scope: "frozen_selected_graph_oos_cost_scenarios_only",
-                reason_code: (!semantic_reexecution_verified).then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
+                reason_code: (!semantic_reexecution_verified)
+                    .then_some(result::DerivedExportReason::ReexecutionBudgetExceeded),
                 historical_publication_verified: false,
                 statistical_significance_verified: false,
             },
             side_effects: "none",
             trading_authority: false,
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if matches!(view, ResearchResultView::Summary) {
         if signed.is_some() {
@@ -666,7 +697,8 @@ pub(super) fn project(
             returned_rows: cases.len(),
             total_rows: cases.len(),
             next_cursor: (),
-        }).map_err(|_| BAD.into());
+        })
+        .map_err(|_| BAD.into());
     }
     if !matches!(view, ResearchResultView::Variants) {
         return Err("GRAPH_GRID_OOS_COST_STRESS_VIEW_UNAVAILABLE".into());
@@ -678,19 +710,17 @@ pub(super) fn project(
     let count = usize::from(limit).min(MAX_PAGE).min(cases.len() - offset);
     let rows = cases[offset..offset + count]
         .iter()
-        .map(|case| {
-            VariantRow {
-                scenario_id: case.id.as_str(),
-                frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
-                holdout_result_hash: case.holdout_result_hash.as_str(),
-                holdout_dataset_hash: case.holdout_dataset_hash.as_str(),
-                holdout_summary: &case.holdout_summary,
-                pnl_delta_from_baseline: case.pnl_delta_from_baseline,
-                sharpe_delta_from_baseline: case.sharpe_delta_from_baseline,
-                max_drawdown_delta_from_baseline: case.max_drawdown_delta_from_baseline,
-                trades_delta_from_baseline: case.trades_delta_from_baseline,
-                scenario_hash: case.scenario_hash.as_str(),
-            }
+        .map(|case| VariantRow {
+            scenario_id: case.id.as_str(),
+            frozen_selected_variant_id: report.frozen_selected_variant_id.as_str(),
+            holdout_result_hash: case.holdout_result_hash.as_str(),
+            holdout_dataset_hash: case.holdout_dataset_hash.as_str(),
+            holdout_summary: &case.holdout_summary,
+            pnl_delta_from_baseline: case.pnl_delta_from_baseline,
+            sharpe_delta_from_baseline: case.sharpe_delta_from_baseline,
+            max_drawdown_delta_from_baseline: case.max_drawdown_delta_from_baseline,
+            trades_delta_from_baseline: case.trades_delta_from_baseline,
+            scenario_hash: case.scenario_hash.as_str(),
         })
         .collect::<Vec<_>>();
     let next_cursor = if offset + count < cases.len() {
@@ -708,7 +738,8 @@ pub(super) fn project(
         returned_rows: rows.len(),
         total_rows: cases.len(),
         next_cursor,
-    }).map_err(|_| BAD)?;
+    })
+    .map_err(|_| BAD)?;
     if serde_json::to_vec(&response).map_err(|_| BAD)?.len() > MAX_RESPONSE_BYTES {
         return Err("GRAPH_GRID_OOS_COST_STRESS_RESPONSE_LIMIT".into());
     }
