@@ -4,6 +4,7 @@
 //! It never probes Edge, starts an executable, opens finance SQL, or treats an
 //! authenticated process claim as independent installation evidence.
 
+use okx_host_launcher::LauncherSlotState;
 use okx_host_protocol::{ResearchRuntimePhase, ResearchRuntimeStatus};
 use serde::Serialize;
 #[cfg(test)]
@@ -83,8 +84,8 @@ fn exact_hex(value: Option<&str>, length: usize) -> Option<String> {
 /// Borrow the already validated native Launcher observation. No JSON paths
 /// participate in release parity or owner diagnostics.
 pub(crate) struct LauncherEvidence<'a> {
-    pub active_state: Option<&'a str>,
-    pub pending_state: Option<&'a str>,
+    pub active_state: LauncherSlotState,
+    pub pending_state: LauncherSlotState,
     pub controller_sha256: Option<&'a str>,
     pub source_tree: Option<&'a str>,
     pub entrypoint_is_launcher: bool,
@@ -94,27 +95,11 @@ impl<'a> LauncherEvidence<'a> {
     pub(crate) fn from_snapshot(value: &'a okx_host_launcher::LauncherStatus) -> Self {
         let active = value.active_version();
         Self {
-            active_state: Some(value.active_state()),
-            pending_state: Some(value.pending_state()),
+            active_state: value.active_state(),
+            pending_state: value.pending_state(),
             controller_sha256: active.map(|version| version.controller_sha256.as_str()),
             source_tree: active.map(|version| version.source_tree.as_str()),
             entrypoint_is_launcher: value.entrypoint_is_launcher(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_status(value: &'a Value) -> Self {
-        Self {
-            active_state: value.pointer("/active/state").and_then(Value::as_str),
-            pending_state: value.pointer("/pending/state").and_then(Value::as_str),
-            controller_sha256: value
-                .pointer("/active/value/active/controller_sha256")
-                .and_then(Value::as_str),
-            source_tree: value
-                .pointer("/active/value/active/source_tree")
-                .and_then(Value::as_str),
-            entrypoint_is_launcher: value.get("entrypoint_is_launcher").and_then(Value::as_bool)
-                == Some(true),
         }
     }
 }
@@ -151,9 +136,9 @@ pub(crate) fn summarize_snapshot(
     let expected_control_image = exact_hex(launcher.controller_sha256, 64);
     let control_verified = control_image.is_some()
         && control_image == expected_control_image
-        && launcher.active_state == Some("READY")
+        && launcher.active_state == LauncherSlotState::Ready
         && launcher.entrypoint_is_launcher
-        && launcher.pending_state == Some("NONE");
+        && launcher.pending_state == LauncherSlotState::None;
     let control = OwnerObservation {
         owner: Owner::Control,
         reference: "active_controller",
@@ -336,16 +321,23 @@ pub(crate) fn summarize_snapshot(
 mod tests {
     use super::*;
     use okx_host_protocol::{HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1, ResearchCatalogMode};
-    use serde_json::json;
 
-    fn launcher() -> Value {
-        json!({"active":{"state":"READY","value":{"active":{
-            "controller_sha256":"a".repeat(64),"source_tree":"b".repeat(40)
-        }}},"entrypoint_is_launcher":true,"pending":{"state":"NONE"}})
+    fn launcher() -> LauncherEvidence<'static> {
+        LauncherEvidence {
+            active_state: LauncherSlotState::Ready,
+            pending_state: LauncherSlotState::None,
+            controller_sha256: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            source_tree: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            entrypoint_is_launcher: true,
+        }
     }
-    fn agent() -> Value {
-        json!({"state":"VERIFIED","binary_sha256":"c".repeat(64),
-            "provenance":{"source_tree":"b".repeat(40)}})
+
+    fn agent() -> EngineEvidence<'static> {
+        EngineEvidence {
+            verified: true,
+            binary_sha256: Some("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"),
+            source_tree: Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        }
     }
     fn research() -> ResearchRuntimeStatus {
         ResearchRuntimeStatus {
@@ -361,29 +353,25 @@ mod tests {
             last_error: None,
         }
     }
-    fn observe(launcher: &Value, agent: &Value, research: Option<&ResearchRuntimeStatus>) -> Value {
+    fn observe(
+        launcher: &LauncherEvidence<'_>,
+        agent: &EngineEvidence<'_>,
+        research: Option<&ResearchRuntimeStatus>,
+    ) -> Value {
         observe_with_running(launcher, agent, research, true, true)
     }
 
     fn observe_with_running(
-        launcher: &Value,
-        agent: &Value,
+        launcher: &LauncherEvidence<'_>,
+        agent: &EngineEvidence<'_>,
         research: Option<&ResearchRuntimeStatus>,
         running: bool,
         desired_running: bool,
     ) -> Value {
-        let launcher = LauncherEvidence::from_status(launcher);
-        let agent = EngineEvidence {
-            verified: agent["state"] == "VERIFIED",
-            binary_sha256: agent.get("binary_sha256").and_then(Value::as_str),
-            source_tree: agent
-                .pointer("/provenance/source_tree")
-                .and_then(Value::as_str),
-        };
         serde_json::to_value(summarize_snapshot(
-            &launcher,
+            launcher,
             Some(&"a".repeat(64)),
-            &agent,
+            agent,
             running,
             desired_running,
             true,
@@ -417,14 +405,14 @@ mod tests {
     #[test]
     fn first_missing_fact_is_stable_and_failed_owners_are_not_hidden() {
         let mut control = launcher();
-        control["active"]["value"]["active"]["controller_sha256"] = json!("f".repeat(64));
+        control.controller_sha256 = Some("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         let result = observe(&control, &agent(), Some(&research()));
         assert_eq!(result["first_unproven_stage"], "CONTROL_IMAGE");
         assert_eq!(result["owners"][0]["state"], "UNVERIFIED");
 
         let mut untrusted_agent = agent();
-        untrusted_agent["state"] = json!("MISMATCH");
-        untrusted_agent["binary_sha256"] = json!("SECRET_BEARER_SHOULD_NOT_ESCAPE");
+        untrusted_agent.verified = false;
+        untrusted_agent.binary_sha256 = Some("SECRET_BEARER_SHOULD_NOT_ESCAPE");
         let result = observe(&launcher(), &untrusted_agent, Some(&research()));
         assert_eq!(result["first_unproven_stage"], "ENGINE_IMAGE");
         assert_eq!(result["owners"][1]["state"], "BLOCKED");
@@ -463,9 +451,13 @@ mod tests {
 
     #[test]
     fn malformed_launcher_observation_is_fail_closed_without_raw_values() {
-        let bad = json!({"active":{"state":"READY","value":{"active":{
-            "controller_sha256":"SECRET","source_tree":["wrong-type"]
-        }}},"entrypoint_is_launcher":"true","pending":{"state":"NONE"}});
+        let bad = LauncherEvidence {
+            active_state: LauncherSlotState::Invalid,
+            pending_state: LauncherSlotState::None,
+            controller_sha256: Some("SECRET"),
+            source_tree: None,
+            entrypoint_is_launcher: false,
+        };
         let result = observe(&bad, &agent(), Some(&research()));
         assert_eq!(result["first_unproven_stage"], "CONTROL_IMAGE");
         assert_eq!(result["owners"][0]["state"], "UNVERIFIED");

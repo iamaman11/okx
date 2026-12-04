@@ -9,7 +9,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -252,16 +253,59 @@ impl FailNextActivation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ActivationOutcome {
+    Committed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ActivationReason {
+    ReadyProofAccepted,
+    ProvisionalControllerNotReady,
+    ReadyProcessNotRunning,
+    CandidateExitedBeforeReady,
+}
+
+impl ActivationReason {
+    fn outcome(self) -> ActivationOutcome {
+        match self {
+            Self::ReadyProofAccepted => ActivationOutcome::Committed,
+            Self::ProvisionalControllerNotReady
+            | Self::ReadyProcessNotRunning
+            | Self::CandidateExitedBeforeReady => ActivationOutcome::RolledBack,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActivationResult {
     schema: String,
     repository_id: u64,
     request_id: String,
-    outcome: String,
+    outcome: ActivationOutcome,
     candidate_sha256: String,
     previous_sha256: String,
-    reason: String,
+    reason: ActivationReason,
+}
+
+impl ActivationResult {
+    fn validate(&self) -> LauncherResult<()> {
+        if self.schema != RESULT_SCHEMA_V1
+            || self.repository_id != REPOSITORY_ID
+            || !valid_request_id(&self.request_id)
+            || !lower_hex(&self.candidate_sha256, 64)
+            || !lower_hex(&self.previous_sha256, 64)
+            || self.candidate_sha256 == self.previous_sha256
+            || self.outcome != self.reason.outcome()
+        {
+            return Err(LauncherError::InvalidState);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -357,10 +401,25 @@ pub fn active_controller_binary_path() -> LauncherResult<PathBuf> {
     active.active.binary_path()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum EntrypointDisposition {
+    Existing,
+    ReplacedControllerEntrypoint,
+}
+
+#[derive(Serialize)]
+pub struct EntrypointReceipt {
+    installed: bool,
+    disposition: EntrypointDisposition,
+    entrypoint_path: &'static str,
+    entrypoint_sha256: String,
+}
+
 pub fn install_launcher_entrypoint(
     expected_launcher_sha256: &str,
     expected_controller_sha256: &str,
-) -> LauncherResult<Value> {
+) -> LauncherResult<EntrypointReceipt> {
     if !lower_hex(expected_launcher_sha256, 64) || !lower_hex(expected_controller_sha256, 64) {
         return Err(LauncherError::InvalidState);
     }
@@ -375,12 +434,12 @@ pub fn install_launcher_entrypoint(
 
     let current = sha256_file(entrypoint)?;
     if current == expected_launcher_sha256 {
-        return Ok(json!({
-            "installed": true,
-            "disposition": "EXISTING",
-            "entrypoint_path": ENTRYPOINT_PATH,
-            "entrypoint_sha256": current
-        }));
+        return Ok(EntrypointReceipt {
+            installed: true,
+            disposition: EntrypointDisposition::Existing,
+            entrypoint_path: ENTRYPOINT_PATH,
+            entrypoint_sha256: current,
+        });
     }
     if current != expected_controller_sha256 {
         return Err(LauncherError::RootConflict);
@@ -397,12 +456,12 @@ pub fn install_launcher_entrypoint(
         return Err(LauncherError::HashMismatch);
     }
 
-    Ok(json!({
-        "installed": true,
-        "disposition": "REPLACED_CONTROLLER_ENTRYPOINT",
-        "entrypoint_path": ENTRYPOINT_PATH,
-        "entrypoint_sha256": expected_launcher_sha256
-    }))
+    Ok(EntrypointReceipt {
+        installed: true,
+        disposition: EntrypointDisposition::ReplacedControllerEntrypoint,
+        entrypoint_path: ENTRYPOINT_PATH,
+        entrypoint_sha256: expected_launcher_sha256.to_owned(),
+    })
 }
 
 #[derive(Serialize)]
@@ -591,7 +650,22 @@ pub fn prepare_activation(request_id: &str) -> LauncherResult<HandoffReceipt> {
     })
 }
 
-pub fn mark_terminal_ack(request_id: &str) -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct TerminalAckReceipt {
+    request_id: String,
+    terminal_ack: bool,
+}
+
+impl TerminalAckReceipt {
+    pub fn confirmed(request_id: String) -> Self {
+        Self {
+            request_id,
+            terminal_ack: true,
+        }
+    }
+}
+
+pub fn mark_terminal_ack(request_id: &str) -> LauncherResult<TerminalAckReceipt> {
     let mut pending = load_pending()?.ok_or(LauncherError::NotStaged)?;
     if pending.request_id != request_id {
         return Err(LauncherError::ActivationConflict);
@@ -600,10 +674,7 @@ pub fn mark_terminal_ack(request_id: &str) -> LauncherResult<Value> {
         pending.terminal_ack = true;
         save_json(Path::new(PENDING_PATH), &pending)?;
     }
-    Ok(json!({
-        "request_id": request_id,
-        "terminal_ack": true
-    }))
+    Ok(TerminalAckReceipt::confirmed(pending.request_id))
 }
 
 pub fn pending_activation() -> LauncherResult<Option<ActivationRecord>> {
@@ -678,6 +749,17 @@ pub fn abort_update() -> LauncherResult<AbortUpdateReceipt> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LauncherSlotState {
+    None,
+    Invalid,
+    Ready,
+    Staged,
+    Pending,
+    Recorded,
+}
+
 /// A read-only slot observation. Missing and invalid files are distinct
 /// from verified owner records; neither can attest an active version.
 #[derive(Clone, Serialize)]
@@ -702,14 +784,14 @@ impl<T> StatusObservation<T> {
         }
     }
 
-    fn state(&self) -> &'static str {
+    fn state(&self) -> LauncherSlotState {
         match self {
-            Self::None => "NONE",
-            Self::Invalid { .. } => "INVALID",
-            Self::Ready { .. } => "READY",
-            Self::Staged { .. } => "STAGED",
-            Self::Pending { .. } => "PENDING",
-            Self::Recorded { .. } => "RECORDED",
+            Self::None => LauncherSlotState::None,
+            Self::Invalid { .. } => LauncherSlotState::Invalid,
+            Self::Ready { .. } => LauncherSlotState::Ready,
+            Self::Staged { .. } => LauncherSlotState::Staged,
+            Self::Pending { .. } => LauncherSlotState::Pending,
+            Self::Recorded { .. } => LauncherSlotState::Recorded,
         }
     }
 }
@@ -730,11 +812,11 @@ pub struct LauncherStatus {
 }
 
 impl LauncherStatus {
-    pub fn active_state(&self) -> &'static str {
+    pub fn active_state(&self) -> LauncherSlotState {
         self.active.state()
     }
 
-    pub fn pending_state(&self) -> &'static str {
+    pub fn pending_state(&self) -> LauncherSlotState {
         self.pending.state()
     }
 
@@ -776,7 +858,7 @@ pub fn status_snapshot() -> LauncherStatus {
             value,
         }),
         last_result: StatusObservation::observe(
-            load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH)),
+            load_activation_result(),
             |value| StatusObservation::Recorded { value },
         ),
         fail_next_activation_armed: Path::new(FAIL_NEXT_PATH).is_file(),
@@ -821,7 +903,16 @@ mod status_observation_tests {
     }
 }
 
-pub fn signal_controller_ready(request_id: &str) -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct ControllerReadyReceipt {
+    request_id: String,
+    controller_pid: u32,
+    controller_creation_time_100ns: u64,
+    controller_sha256: String,
+    ready: bool,
+}
+
+pub fn signal_controller_ready(request_id: &str) -> LauncherResult<ControllerReadyReceipt> {
     let pending = load_pending()?.ok_or(LauncherError::NotStaged)?;
     if !pending.terminal_ack || pending.request_id != request_id {
         return Err(LauncherError::InvalidReadiness);
@@ -842,13 +933,13 @@ pub fn signal_controller_ready(request_id: &str) -> LauncherResult<Value> {
     save_json(Path::new(READY_PATH), &ready)?;
     signal_ready_event(request_id)?;
 
-    Ok(json!({
-        "request_id": request_id,
-        "controller_pid": ready.controller.pid,
-        "controller_creation_time_100ns": ready.controller.creation_time_100ns,
-        "controller_sha256": ready.controller_sha256,
-        "ready": true
-    }))
+    Ok(ControllerReadyReceipt {
+        request_id: ready.request_id,
+        controller_pid: ready.controller.pid,
+        controller_creation_time_100ns: ready.controller.creation_time_100ns,
+        controller_sha256: ready.controller_sha256,
+        ready: true,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -904,7 +995,61 @@ fn classify_recovery(
     Err(LauncherError::InvalidState)
 }
 
-pub fn run() -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct LauncherRunReceipt {
+    schema: &'static str,
+    #[serde(flatten)]
+    outcome: LauncherRunOutcome,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+enum LauncherRunOutcome {
+    ControllerAlreadyRunning {
+        active_controller_sha256: String,
+    },
+    ActiveControllerStarted {
+        controller_pid: u32,
+        active_controller_sha256: String,
+    },
+    WaitingForTerminalAck {
+        request_id: String,
+    },
+    PreviousControllerRestartedWaitingForAck {
+        controller_pid: u32,
+        request_id: String,
+    },
+    ActivationCommittedFromDurableReady {
+        request_id: String,
+        controller_pid: u32,
+        controller_sha256: String,
+    },
+    ProvisionalControllerRunningAwaitingReady {
+        request_id: String,
+    },
+    ActivationCommitted {
+        request_id: String,
+        controller_pid: u32,
+        controller_sha256: String,
+    },
+    ActivationRolledBack {
+        reason: ActivationReason,
+        request_id: String,
+        controller_pid: u32,
+        active_controller_sha256: String,
+    },
+}
+
+impl LauncherRunReceipt {
+    fn new(outcome: LauncherRunOutcome) -> Self {
+        Self {
+            schema: "okx.host-launcher.run/v1",
+            outcome,
+        }
+    }
+}
+
+pub fn run() -> LauncherResult<LauncherRunReceipt> {
     let _guard = LauncherGuard::acquire()?;
     let active = load_active()?.ok_or(LauncherError::RootNotInstalled)?;
     verify_version(&active.active)?;
@@ -923,37 +1068,29 @@ pub fn run() -> LauncherResult<Value> {
         controller_is_running,
         ready_exact_running,
     )? {
-        RecoveryDecision::ControllerAlreadyRunning => Ok(json!({
-            "schema": "okx.host-launcher.run/v1",
-            "disposition": "CONTROLLER_ALREADY_RUNNING",
-            "active_controller_sha256": active.active.controller_sha256
+        RecoveryDecision::ControllerAlreadyRunning => Ok(LauncherRunReceipt::new(LauncherRunOutcome::ControllerAlreadyRunning {
+            active_controller_sha256: active.active.controller_sha256,
         })),
         RecoveryDecision::StartActive => {
             let child = spawn_controller(&active.active, None)?;
-            Ok(json!({
-                "schema": "okx.host-launcher.run/v1",
-                "disposition": "ACTIVE_CONTROLLER_STARTED",
-                "controller_pid": child.id(),
-                "active_controller_sha256": active.active.controller_sha256
+            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActiveControllerStarted {
+                controller_pid: child.id(),
+                active_controller_sha256: active.active.controller_sha256,
             }))
         }
         RecoveryDecision::WaitingForTerminalAck => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
-            Ok(json!({
-                "schema": "okx.host-launcher.run/v1",
-                "disposition": "WAITING_FOR_TERMINAL_ACK",
-                "request_id": pending.request_id
+            Ok(LauncherRunReceipt::new(LauncherRunOutcome::WaitingForTerminalAck {
+                request_id: pending.request_id.clone(),
             }))
         }
         RecoveryDecision::RestartPreviousWaitingForAck => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
             verify_version(&pending.previous)?;
             let child = spawn_controller(&pending.previous, None)?;
-            Ok(json!({
-                "schema": "okx.host-launcher.run/v1",
-                "disposition": "PREVIOUS_CONTROLLER_RESTARTED_WAITING_FOR_ACK",
-                "controller_pid": child.id(),
-                "request_id": pending.request_id
+            Ok(LauncherRunReceipt::new(LauncherRunOutcome::PreviousControllerRestartedWaitingForAck {
+                controller_pid: child.id(),
+                request_id: pending.request_id.clone(),
             }))
         }
         RecoveryDecision::CommitDurableReady => {
@@ -964,25 +1101,21 @@ pub fn run() -> LauncherResult<Value> {
                 return Err(LauncherError::InvalidReadiness);
             }
             commit_activation(pending)?;
-            Ok(json!({
-                "schema": "okx.host-launcher.run/v1",
-                "disposition": "ACTIVATION_COMMITTED_FROM_DURABLE_READY",
-                "request_id": pending.request_id,
-                "controller_pid": ready.controller.pid,
-                "controller_sha256": pending.candidate.controller_sha256
+            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationCommittedFromDurableReady {
+                request_id: pending.request_id.clone(),
+                controller_pid: ready.controller.pid,
+                controller_sha256: pending.candidate.controller_sha256.clone(),
             }))
         }
         RecoveryDecision::AwaitProvisionalReady => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
-            Ok(json!({
-                "schema": "okx.host-launcher.run/v1",
-                "disposition": "PROVISIONAL_CONTROLLER_RUNNING_AWAITING_READY",
-                "request_id": pending.request_id
+            Ok(LauncherRunReceipt::new(LauncherRunOutcome::ProvisionalControllerRunningAwaitingReady {
+                request_id: pending.request_id.clone(),
             }))
         }
         RecoveryDecision::RollbackProvisional => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
-            rollback_activation(pending, "PROVISIONAL_CONTROLLER_NOT_READY")
+            rollback_activation(pending, ActivationReason::ProvisionalControllerNotReady)
         }
         RecoveryDecision::ActivateCandidate => {
             let pending = pending.as_ref().ok_or(LauncherError::InvalidState)?;
@@ -1009,60 +1142,59 @@ pub fn run() -> LauncherResult<Value> {
                     if ready.controller.pid != child.id()
                         || !process_identity_matches(ready.controller)?
                     {
-                        return rollback_activation(pending, "READY_PROCESS_NOT_RUNNING");
+                        return rollback_activation(pending, ActivationReason::ReadyProcessNotRunning);
                     }
                     commit_activation(pending)?;
-                    Ok(json!({
-                        "schema": "okx.host-launcher.run/v1",
-                        "disposition": "ACTIVATION_COMMITTED",
-                        "request_id": pending.request_id,
-                        "controller_pid": ready.controller.pid,
-                        "controller_sha256": pending.candidate.controller_sha256
+                    Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationCommitted {
+                        request_id: pending.request_id.clone(),
+                        controller_pid: ready.controller.pid,
+                        controller_sha256: pending.candidate.controller_sha256.clone(),
                     }))
                 }
                 ReadyWait::ChildExited => {
-                    rollback_activation(pending, "CANDIDATE_EXITED_BEFORE_READY")
+                    rollback_activation(pending, ActivationReason::CandidateExitedBeforeReady)
                 }
             }
         }
     }
 }
 
-fn rollback_activation(pending: &ActivationRecord, reason: &str) -> LauncherResult<Value> {
+fn rollback_activation(
+    pending: &ActivationRecord,
+    reason: ActivationReason,
+) -> LauncherResult<LauncherRunReceipt> {
     verify_version(&pending.previous)?;
     save_json(
         Path::new(ACTIVE_PATH),
         &ActiveController::new(pending.previous.clone(), None),
     )?;
-    save_result(pending, "ROLLED_BACK", reason)?;
+    save_result(pending, reason)?;
     clear_activation_files()?;
     let child = spawn_controller(&pending.previous, None)?;
-    Ok(json!({
-        "schema": "okx.host-launcher.run/v1",
-        "disposition": "ACTIVATION_ROLLED_BACK",
-        "reason": reason,
-        "request_id": pending.request_id,
-        "controller_pid": child.id(),
-        "active_controller_sha256": pending.previous.controller_sha256
+    Ok(LauncherRunReceipt::new(LauncherRunOutcome::ActivationRolledBack {
+        reason,
+        request_id: pending.request_id.clone(),
+        controller_pid: child.id(),
+        active_controller_sha256: pending.previous.controller_sha256.clone(),
     }))
 }
 
 fn commit_activation(pending: &ActivationRecord) -> LauncherResult<()> {
-    save_result(pending, "COMMITTED", "READY_PROOF_ACCEPTED")?;
+    save_result(pending, ActivationReason::ReadyProofAccepted)?;
     clear_activation_files()
 }
 
-fn save_result(pending: &ActivationRecord, outcome: &str, reason: &str) -> LauncherResult<()> {
+fn save_result(pending: &ActivationRecord, reason: ActivationReason) -> LauncherResult<()> {
     save_json(
         Path::new(LAST_RESULT_PATH),
         &ActivationResult {
             schema: RESULT_SCHEMA_V1.to_owned(),
             repository_id: REPOSITORY_ID,
             request_id: pending.request_id.clone(),
-            outcome: outcome.to_owned(),
+            outcome: reason.outcome(),
             candidate_sha256: pending.candidate.controller_sha256.clone(),
             previous_sha256: pending.previous.controller_sha256.clone(),
-            reason: reason.to_owned(),
+            reason,
         },
     )
 }
@@ -1119,6 +1251,14 @@ fn load_staged() -> LauncherResult<Option<StagedController>> {
 
 fn load_pending() -> LauncherResult<Option<ActivationRecord>> {
     let value = load_optional::<ActivationRecord>(Path::new(PENDING_PATH))?;
+    if let Some(value) = &value {
+        value.validate()?;
+    }
+    Ok(value)
+}
+
+fn load_activation_result() -> LauncherResult<Option<ActivationResult>> {
+    let value = load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH))?;
     if let Some(value) = &value {
         value.validate()?;
     }
@@ -1802,5 +1942,53 @@ mod privileged_receipt_tests {
             json!({"upgraded":true,"disposition":"EXISTING",
                 "launcher_sha256":"a".repeat(64),"scheduler_definition_changed":false})
         );
+    }
+}
+
+#[cfg(test)]
+mod native_evidence_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn run_receipt_has_exact_schema_and_variant_fields() {
+        let receipt = LauncherRunReceipt::new(LauncherRunOutcome::WaitingForTerminalAck {
+            request_id: "ctl_fixture_0123456789".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({
+                "schema":"okx.host-launcher.run/v1",
+                "disposition":"WAITING_FOR_TERMINAL_ACK",
+                "request_id":"ctl_fixture_0123456789"
+            })
+        );
+    }
+
+    #[test]
+    fn recorded_activation_requires_valid_identity_and_coherent_outcome() {
+        let mut result = ActivationResult {
+            schema: RESULT_SCHEMA_V1.into(),
+            repository_id: REPOSITORY_ID,
+            request_id: "ctl_fixture_0123456789".into(),
+            outcome: ActivationOutcome::Committed,
+            candidate_sha256: "a".repeat(64),
+            previous_sha256: "b".repeat(64),
+            reason: ActivationReason::ReadyProofAccepted,
+        };
+        assert!(result.validate().is_ok());
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["outcome"], "COMMITTED");
+        assert_eq!(wire["reason"], "READY_PROOF_ACCEPTED");
+        result.reason = ActivationReason::CandidateExitedBeforeReady;
+        assert!(result.validate().is_err());
+        result.reason = ActivationReason::ReadyProofAccepted;
+        result.repository_id += 1;
+        assert!(result.validate().is_err());
+        result.repository_id = REPOSITORY_ID;
+        result.candidate_sha256 = "wrong".into();
+        assert!(result.validate().is_err());
+        let mut invalid = wire;
+        invalid["outcome"] = json!("UNKNOWN");
+        assert!(serde_json::from_value::<ActivationResult>(invalid).is_err());
     }
 }

@@ -7,7 +7,8 @@ use std::{
 
 use okx_github::{GitHubClient, REPOSITORY_ID};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::json;
 
 use crate::{
     HostControlError, HostControlResult, autostart,
@@ -118,7 +119,7 @@ pub fn prepare(
     })
 }
 
-pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<Value> {
+pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<okx_host_launcher::TerminalAckReceipt> {
     let mut migration = load()?.ok_or(HostControlError::ControllerUpdateNotStaged)?;
     if migration.request_id != request_id {
         return Err(HostControlError::ControllerUpdateConflict);
@@ -127,10 +128,9 @@ pub fn mark_terminal_ack(request_id: &str) -> HostControlResult<Value> {
         migration.terminal_ack = true;
         save(&migration)?;
     }
-    Ok(json!({
-        "request_id": request_id,
-        "terminal_ack": true
-    }))
+    Ok(okx_host_launcher::TerminalAckReceipt::confirmed(
+        migration.request_id,
+    ))
 }
 
 pub async fn recover_terminal_ack(github: &GitHubClient) -> HostControlResult<bool> {
@@ -156,7 +156,14 @@ pub async fn recover_terminal_ack(github: &GitHubClient) -> HostControlResult<bo
     Ok(false)
 }
 
-pub fn spawn_migrator() -> HostControlResult<Value> {
+#[derive(Serialize)]
+pub struct MigratorSpawnReceipt {
+    spawned: bool,
+    migration_pid: u32,
+    request_id: String,
+}
+
+pub fn spawn_migrator() -> HostControlResult<MigratorSpawnReceipt> {
     let migration = load()?.ok_or(HostControlError::ControllerUpdateNotStaged)?;
     if !migration.terminal_ack {
         return Err(HostControlError::ControllerUpdateTerminalAckMissing);
@@ -182,14 +189,31 @@ pub fn spawn_migrator() -> HostControlResult<Value> {
         .stderr(Stdio::from(stderr))
         .spawn()?;
 
-    Ok(json!({
-        "spawned": true,
-        "migration_pid": child.id(),
-        "request_id": migration.request_id
-    }))
+    Ok(MigratorSpawnReceipt {
+        spawned: true,
+        migration_pid: child.id(),
+        request_id: migration.request_id,
+    })
 }
 
-pub fn activate(request_id: &str) -> HostControlResult<Value> {
+#[derive(Serialize)]
+struct MigrationSchedulerReceipt {
+    run_requested: bool,
+    disposition: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct RootActivationReceipt {
+    migrated: bool,
+    request_id: String,
+    launcher_sha256: String,
+    controller_sha256: String,
+    scheduler_definition_changed: bool,
+    entrypoint: okx_host_launcher::EntrypointReceipt,
+    scheduler: MigrationSchedulerReceipt,
+}
+
+pub fn activate(request_id: &str) -> HostControlResult<RootActivationReceipt> {
     let _guard = RootMigrationGuard::acquire()?;
     let migration = load()?.ok_or(HostControlError::ControllerUpdateNotStaged)?;
     migration.validate()?;
@@ -212,35 +236,51 @@ pub fn activate(request_id: &str) -> HostControlResult<Value> {
     // Migration changes the entrypoint only. A disabled Scheduler must stay
     // disabled, and even an enabled task resumes on its normal TimeTrigger.
     // Never force-start Agent/CONTROL as a side effect of file migration.
-    let scheduler = json!({
-        "run_requested": false,
-        "disposition": "NORMAL_SCHEDULE_ONLY"
-    });
-
-    Ok(json!({
-        "migrated": true,
-        "request_id": request_id,
-        "launcher_sha256": migration.launcher_sha256,
-        "controller_sha256": migration.controller_sha256,
-        "scheduler_definition_changed": false,
-        "entrypoint": entrypoint,
-        "scheduler": scheduler
-    }))
+    Ok(RootActivationReceipt {
+        migrated: true,
+        request_id: migration.request_id,
+        launcher_sha256: migration.launcher_sha256,
+        controller_sha256: migration.controller_sha256,
+        scheduler_definition_changed: false,
+        entrypoint,
+        scheduler: MigrationSchedulerReceipt {
+            run_requested: false,
+            disposition: "NORMAL_SCHEDULE_ONLY",
+        },
+    })
 }
 
-pub fn pending_value() -> Value {
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RootMigrationObservation {
+    Pending {
+        request_id: String,
+        terminal_ack: bool,
+        parent_pid: u32,
+        parent_creation_time_100ns: u64,
+        controller_sha256: String,
+        launcher_sha256: String,
+    },
+    None,
+    Invalid {
+        error: String,
+    },
+}
+
+pub fn pending_snapshot() -> RootMigrationObservation {
     match load() {
-        Ok(Some(value)) => json!({
-            "state": "PENDING",
-            "request_id": value.request_id,
-            "terminal_ack": value.terminal_ack,
-            "parent_pid": value.parent.pid,
-            "parent_creation_time_100ns": value.parent.creation_time_100ns,
-            "controller_sha256": value.controller_sha256,
-            "launcher_sha256": value.launcher_sha256
-        }),
-        Ok(None) => json!({"state":"NONE"}),
-        Err(error) => json!({"state":"INVALID","error":error.to_string()}),
+        Ok(Some(value)) => RootMigrationObservation::Pending {
+            request_id: value.request_id,
+            terminal_ack: value.terminal_ack,
+            parent_pid: value.parent.pid,
+            parent_creation_time_100ns: value.parent.creation_time_100ns,
+            controller_sha256: value.controller_sha256,
+            launcher_sha256: value.launcher_sha256,
+        },
+        Ok(None) => RootMigrationObservation::None,
+        Err(error) => RootMigrationObservation::Invalid {
+            error: error.to_string(),
+        },
     }
 }
 
