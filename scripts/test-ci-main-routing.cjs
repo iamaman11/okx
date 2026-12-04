@@ -1137,7 +1137,10 @@ function validate(yaml, fileNames) {
     'corrupted_and_hash_mismatched_research_image_never_launch',
     'standalone_research_lifecycle_requires_exact_image_and_process_generation',
     'research_token_provision_command_has_no_bearer_fields',
-    'typed_research_rollback_requires_two_distinct_exact_hashes',
+    'obsolete_research_rollback_command_is_rejected',
+    'failed_research_promotion_never_restores_previous_image',
+    'stale_research_transition_cannot_overwrite_a_newer_image',
+    'obsolete_research_images_pruned_without_engine_or_catalog_mutation',
     'control_bridge_denies_research_mutations_before_network',
   ]) assert.match(regression, new RegExp(witness));
   assert.match(regression, /WINDOWS_RESEARCH_SECRET_OWNER_WITNESS_NOT_RUN_\$witness/);
@@ -1589,7 +1592,7 @@ function validate(yaml, fileNames) {
   assert.doesNotMatch(researchPublish, /^\s+(?:if ! )?gh release upload[^\n]*(?:--clobber|--force)/m,
     'RESEARCH_EXISTING_ASSET_MUST_NEVER_BE_DELETED_OR_REPLACED');
   assert.match(researchPublish, /RESEARCH_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY/);
-  assert.match(researchPublish, /RESEARCH_ROLLBACK_RELEASE_RETENTION=KEEP_ALL_ACCEPTED/);
+  assert.match(researchPublish, /RESEARCH_RELEASE_PROVENANCE=IMMUTABLE/);
   assert.doesNotMatch(researchPublish, /cargo build|native-base-|gh release delete|--cleanup-tag|actions\/attest/);
 
   for (const [id, block] of map) {
@@ -2262,7 +2265,7 @@ assert.throws(() => validate(source.replace(
   'HOST_COMPONENT_CANNOT_BE_MINTED_FROM_FULL_SCOPE');
 assert.throws(() => validate(source.replace('test "sha256:$digest" = \'${{ steps.select.outputs.digest }}\'',
   'true'), workflows));
-assert.throws(() => validate(source.replace('RESEARCH_ROLLBACK_RELEASE_RETENTION=KEEP_ALL_ACCEPTED',
+assert.throws(() => validate(source.replace('RESEARCH_RELEASE_PROVENANCE=IMMUTABLE',
   'gh release delete "$old" --cleanup-tag --yes'), workflows));
 assert.throws(() => validate(changeJobInput(source, 'publish_accepted_research_component',
   '-F draft=true -F prerelease=false', '-F draft=false -F prerelease=false'), workflows),
