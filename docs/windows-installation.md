@@ -90,10 +90,14 @@ Research-only CI gates. Old archives remain historical provenance, never
 accepted for deployment. The active Research component installed after #789
 was produced by the current v3 pipeline; its image, source tree and live MCP
 readback were confirmed. The installed-pointer schema and storage/protocol
-versions are separate contracts, not old archive readers. Historical images
-are not needed for compatibility; remove them through CONTROL once the
-forward-only lifecycle is accepted. Do not remove active images or catalog
-data by hand.
+versions are separate contracts, not old archive readers. Historical images are not needed for compatibility. CONTROL inventories and
+prunes obsolete Research image directories at startup and after a successful
+forward deployment, under the existing pointer lock. It verifies the current
+image and each bounded, SHA-named obsolete directory before deletion. The
+old worker filename is recognized only for deletion, never for execution.
+The obsolete rollback pointer is removed; unknown contents or unsafe links
+block cleanup with a diagnostic. Preserve the active image, Research catalog
+and all Engine files. Do not remove active images or catalog data by hand.
 
 ## Migration from the legacy three-root installation
 

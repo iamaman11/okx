@@ -20,7 +20,8 @@ use okx_host_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    HostControlError, HostControlResult, artifact::resolve_verified_installed_research,
+    HostControlError, HostControlResult,
+    artifact::{prune_obsolete_research_images, resolve_verified_installed_research},
     background_process::hidden_command, desired::atomic_replace, job::AgentJob,
 };
 use catalog::{CatalogBinding, CatalogOnDisk};
@@ -281,10 +282,20 @@ impl ResearchSupervisor {
     }
 
     pub fn canonical() -> HostControlResult<Self> {
-        Self::at(
+        let owner = Self::at(
             PathBuf::from(okx_host_launcher::CONTROL_ROOT),
             PathBuf::from(okx_host_launcher::RUNTIME_ROOT),
-        )
+        )?;
+        if owner.state_error.is_none() {
+            let expected = owner
+                .desired
+                .desired_running
+                .then_some(owner.desired.expected_worker_sha256.as_deref())
+                .flatten();
+            let cleanup = prune_obsolete_research_images(&owner.runtime_root, expected);
+            eprintln!("Research image cleanup: {cleanup:?}");
+        }
+        Ok(owner)
     }
 
     /// Explicit roots support process acceptance without ever

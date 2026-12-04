@@ -34,13 +34,15 @@ struct BundleManifestV2 {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ResearchComponentManifest {
-    schema: ResearchComponentSchema,
+    #[serde(rename = "schema")]
+    _schema: ResearchComponentSchema,
     repository_id: u64,
     source_head_sha: String,
     source_tree: String,
     rust_version: String,
     cargo_lock_sha256: String,
-    ci_status_policy: ResearchReadyPolicy,
+    #[serde(rename = "ci_status_policy")]
+    _ci_status_policy: ResearchReadyPolicy,
     worker: ResearchComponentWorkerV1,
 }
 
@@ -194,7 +196,7 @@ struct ResearchPointerGuard;
 impl ResearchPointerGuard {
     fn acquire(_root: &Path) -> HostControlResult<Self> {
         // Production Research supervision is Windows-only; this fallback only
-        // allows cross-platform unit tests to exercise pointer compensation.
+        // allows cross-platform unit tests to exercise pointer transitions.
         Ok(Self)
     }
 }
@@ -534,6 +536,7 @@ pub struct DeployResearchReceipt {
     engine_installation: &'static str,
     activation: &'static str,
     research_process: okx_host_protocol::ResearchRuntimeStatus,
+    image_cleanup: ResearchImageCleanup,
     timing_ms: ResearchDeployTiming,
 }
 
@@ -583,7 +586,8 @@ pub async fn deploy_research(
         verify_research_ready_archive(&run, &artifact, &jobs, &zip_bytes, expected_source_tree)?;
     verify_active_control_identity()?;
     let verified = Instant::now();
-    let (status, staged) = activate_verified_research_image(supervisor, &record, &worker)?;
+    let (status, image_cleanup, staged) =
+        activate_verified_research_image(supervisor, &record, &worker)?;
     Ok(DeployResearchReceipt {
         installed: true,
         provenance: record,
@@ -591,6 +595,7 @@ pub async fn deploy_research(
         engine_installation: "not_observed",
         activation: "requires_research_edge_attestation",
         research_process: status,
+        image_cleanup,
         timing_ms: ResearchDeployTiming {
             fetch_accepted_archive: (archive_ready - started).as_millis(),
             verify_research_component: (verified - archive_ready).as_millis(),
@@ -608,7 +613,11 @@ fn activate_verified_research_image(
     supervisor: &mut ResearchSupervisor,
     record: &InstalledResearch,
     worker: &[u8],
-) -> HostControlResult<(okx_host_protocol::ResearchRuntimeStatus, Instant)> {
+) -> HostControlResult<(
+    okx_host_protocol::ResearchRuntimeStatus,
+    ResearchImageCleanup,
+    Instant,
+)> {
     let root = Path::new(okx_host_launcher::RUNTIME_ROOT);
     let _pointer_guard = ResearchPointerGuard::acquire(root)?;
     let staged = prepare_research_transition(root, record, worker)?;
@@ -619,7 +628,11 @@ fn activate_verified_research_image(
         &record.worker_sha256,
         || commit_research_transition(root, &staged),
     )?;
-    Ok((status, Instant::now()))
+    let cleanup = observe_image_cleanup(prune_research_images_locked(
+        root,
+        Some(&record.worker_sha256),
+    ));
+    Ok((status, cleanup, Instant::now()))
 }
 
 fn is_reparse(metadata: &fs::Metadata) -> bool {
@@ -742,14 +755,7 @@ fn verify_staged_research(root: &Path, record: &InstalledResearch) -> HostContro
     existing_plain_directory(&versions)?;
     let version = versions.join(&record.worker_sha256);
     existing_plain_directory(&version)?;
-    let service = version.join("okx-research-service.exe");
-    let binary = match fs::symlink_metadata(&service) {
-        Ok(_) => service,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            version.join("okx-research-worker.exe")
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let binary = version.join("okx-research-service.exe");
     let metadata = fs::symlink_metadata(&binary)?;
     if !metadata.is_file()
         || is_reparse(&metadata)
@@ -777,17 +783,164 @@ pub(crate) fn resolve_verified_installed_research(
     let version = root
         .join("research/versions")
         .join(&installed.worker_sha256);
-    let preferred = version.join("okx-research-service.exe");
-    let binary = match fs::symlink_metadata(&preferred) {
-        Ok(_) => preferred,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            version.join("okx-research-worker.exe")
-        }
-        Err(error) => return Err(error.into()),
-    };
+    let binary = version.join("okx-research-service.exe");
     Ok(VerifiedResearchImage {
         binary,
         sha256: installed.worker_sha256,
+    })
+}
+
+/// Cleanup is a separate observation of a committed forward transition.
+/// A filesystem refusal must not falsely report that deployment failed or
+/// authorize another image selection.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum ResearchImageCleanup {
+    Completed {
+        removed_images: usize,
+        removed_obsolete_pointer: bool,
+    },
+    Blocked {
+        reason_code: &'static str,
+    },
+}
+
+fn observe_image_cleanup(
+    result: HostControlResult<ResearchImageCleanup>,
+) -> ResearchImageCleanup {
+    result.unwrap_or_else(|error| ResearchImageCleanup::Blocked {
+        reason_code: error.code(),
+    })
+}
+
+pub(crate) fn prune_obsolete_research_images(
+    root: &Path,
+    expected_current: Option<&str>,
+) -> ResearchImageCleanup {
+    observe_image_cleanup((|| {
+        let _guard = ResearchPointerGuard::acquire(root)?;
+        prune_research_images_locked(root, expected_current)
+    })())
+}
+
+/// Only the installed Research pointer grants deletion authority. Validate the
+/// complete bounded inventory before the first removal. No recursive deletion,
+/// no Engine paths and no use of historical bytes as executable input.
+fn prune_research_images_locked(
+    root: &Path,
+    expected_current: Option<&str>,
+) -> HostControlResult<ResearchImageCleanup> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ResearchImageCleanup::Completed {
+                removed_images: 0,
+                removed_obsolete_pointer: false,
+            });
+        }
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    validate_existing_ancestors(root)?;
+    existing_plain_directory(root)?;
+    let Some(current) = read_research_pointer(root, CURRENT_RESEARCH_POINTER)? else {
+        return Ok(ResearchImageCleanup::Completed {
+            removed_images: 0,
+            removed_obsolete_pointer: false,
+        });
+    };
+    if expected_current.is_some_and(|sha| sha != current.worker_sha256) {
+        return Err(HostControlError::ResearchIdentityMismatch);
+    }
+    verify_staged_research(root, &current)?;
+    let versions = root.join("research/versions");
+    let mut candidates = Vec::new();
+    for entry in fs::read_dir(&versions)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or(HostControlError::ArtifactVerification(
+            "invalid Research image directory name",
+        ))?;
+        if !valid_hex(name, 64) {
+            return Err(HostControlError::ArtifactVerification(
+                "invalid Research image directory name",
+            ));
+        }
+        let directory = entry.path();
+        existing_plain_directory(&directory)?;
+        if name == current.worker_sha256 {
+            continue;
+        }
+        if candidates.len() >= 256 {
+            return Err(HostControlError::ArtifactVerification(
+                "Research obsolete image inventory limit",
+            ));
+        }
+        let mut contents = fs::read_dir(&directory)?;
+        let file = contents.next().transpose()?;
+        if contents.next().is_some() {
+            return Err(HostControlError::ArtifactVerification(
+                "unexpected obsolete Research image contents",
+            ));
+        }
+        let binary = if let Some(file) = file {
+            if !matches!(
+                file.file_name().to_str(),
+                Some("okx-research-service.exe" | "okx-research-worker.exe")
+            ) {
+                return Err(HostControlError::ArtifactVerification(
+                    "unexpected obsolete Research image contents",
+                ));
+            }
+            let path = file.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file()
+                || is_reparse(&metadata)
+                || metadata.len() == 0
+                || metadata.len() > MAX_COMPONENT_BYTES
+                || okx_host_launcher::sha256_file(&path)? != name
+            {
+                return Err(HostControlError::ArtifactHashMismatch);
+            }
+            Some(path)
+        } else {
+            // An empty SHA directory can remain after an interrupted removal.
+            None
+        };
+        candidates.push((directory, binary));
+    }
+    let obsolete_pointer = root.join("rollback-research.json");
+    let remove_pointer = match fs::symlink_metadata(&obsolete_pointer) {
+        Ok(metadata)
+            if metadata.is_file()
+                && !is_reparse(&metadata)
+                && metadata.len() <= MAX_RESEARCH_POINTER_BYTES =>
+        {
+            true
+        }
+        Ok(_) => {
+            return Err(HostControlError::ArtifactVerification(
+                "obsolete Research pointer is not a plain bounded file",
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if read_research_pointer(root, CURRENT_RESEARCH_POINTER)?.as_ref() != Some(&current) {
+        return Err(HostControlError::ResearchIdentityMismatch);
+    }
+    if remove_pointer {
+        fs::remove_file(obsolete_pointer)?;
+    }
+    let removed_images = candidates.len();
+    for (directory, binary) in candidates {
+        if let Some(path) = binary {
+            fs::remove_file(path)?;
+        }
+        fs::remove_dir(directory)?;
+    }
+    Ok(ResearchImageCleanup::Completed {
+        removed_images,
+        removed_obsolete_pointer: remove_pointer,
     })
 }
 
@@ -1713,6 +1866,64 @@ mod tests {
             owner.status_snapshot().unwrap().last_error.as_deref(),
             Some(error.code())
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn obsolete_research_images_pruned_without_engine_or_catalog_mutation() {
+        let root = std::env::temp_dir().join(format!(
+            "research-prune-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("okx-agent.exe"), b"engine").unwrap();
+        fs::create_dir(root.join("analytics")).unwrap();
+        fs::write(root.join("analytics/sentinel"), b"catalog").unwrap();
+        let old = fixture_record(b"old", 'a');
+        let current = fixture_record(b"current", 'c');
+        stage_research(&root, &old, b"old").unwrap();
+        stage_research(&root, &current, b"current").unwrap();
+        let old_dir = root.join("research/versions").join(&old.worker_sha256);
+        fs::rename(
+            old_dir.join("okx-research-service.exe"),
+            old_dir.join("okx-research-worker.exe"),
+        )
+        .unwrap();
+        fs::write(root.join("rollback-research.json"), b"obsolete pointer").unwrap();
+        fs::write(old_dir.join("unexpected"), b"preserve").unwrap();
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Blocked { .. }
+        ));
+        assert!(old_dir.join("okx-research-worker.exe").exists());
+        assert!(root.join("rollback-research.json").exists());
+        fs::remove_file(old_dir.join("unexpected")).unwrap();
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Completed {
+                removed_images: 1,
+                removed_obsolete_pointer: true,
+            }
+        ));
+        assert!(!old_dir.exists());
+        assert!(!root.join("rollback-research.json").exists());
+        assert_eq!(
+            resolve_verified_installed_research(&root).unwrap().sha256,
+            current.worker_sha256
+        );
+        assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"engine");
+        assert_eq!(fs::read(root.join("analytics/sentinel")).unwrap(), b"catalog");
+        assert!(matches!(
+            prune_obsolete_research_images(&root, Some(&current.worker_sha256)),
+            ResearchImageCleanup::Completed {
+                removed_images: 0,
+                removed_obsolete_pointer: false,
+            }
+        ));
         fs::remove_dir_all(root).unwrap();
     }
 
