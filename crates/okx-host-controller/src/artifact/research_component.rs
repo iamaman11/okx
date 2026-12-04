@@ -30,134 +30,43 @@ struct BundleManifestV2 {
     components: BTreeMap<String, ComponentManifest>,
 }
 
-/// Independent Research release. No Engine, SQL or Launcher payload may be
-/// present in this archive or referenced by its manifest.
+/// The sole current independent Research release contract.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV1 {
-    schema: String,
+struct ResearchComponentManifest {
+    schema: ResearchComponentSchema,
     repository_id: u64,
     source_head_sha: String,
     source_tree: String,
     rust_version: String,
     cargo_lock_sha256: String,
+    ci_status_policy: ResearchReadyPolicy,
     worker: ResearchComponentWorkerV1,
 }
 
-/// A future producer may explicitly opt into a new Ready-evidence policy.
-/// The archive layout stays independent of Engine and remains exactly three
-/// files. A v1 archive cannot acquire v2 semantics through an extra field.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV2 {
-    schema: String,
-    repository_id: u64,
-    source_head_sha: String,
-    source_tree: String,
-    rust_version: String,
-    cargo_lock_sha256: String,
-    ci_status_policy: NamedResearchReadyPolicyV2,
-    worker: ResearchComponentWorkerV1,
+enum ResearchComponentSchema {
+    #[serde(rename = "okx.windows.research-component/v3")]
+    V3,
 }
 
-/// The renamed owner-scoped CI uses a distinct immutable status policy. A
-/// running v1/v2 CONTROL keeps its original seven-job evidence contract.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ResearchComponentManifestV3 {
-    schema: String,
-    repository_id: u64,
-    source_head_sha: String,
-    source_tree: String,
-    rust_version: String,
-    cargo_lock_sha256: String,
-    ci_status_policy: NamedResearchReadyPolicyV3,
-    worker: ResearchComponentWorkerV1,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-enum NamedResearchReadyPolicyV2 {
-    #[serde(rename = "okx.github.actions.research-ready/v2")]
-    ReadyV2,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-enum NamedResearchReadyPolicyV3 {
+enum ResearchReadyPolicy {
     #[serde(rename = "okx.github.actions.research-ready/v3")]
-    ReadyV3,
+    V3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadyEvidencePolicy {
-    /// Existing installed CONTROL and the current producer retain this roster.
-    LegacyV1,
-    /// Only the explicit v2 manifest and typed policy string can select this.
-    NamedV2,
-    /// Only a typed v3 manifest may select the new owner-scoped status roster.
-    NamedV3,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResearchReadyGate {
-    Classify,
-    SelectChecks,
-    Architecture,
-    DependencyAudit,
-    CloudflareContracts,
-    CloudflareMcp,
-    ResearchWindows,
-    ResearchWindowsV3,
-    LinuxCore,
-    WindowsNative,
-    Ci,
-}
-
-impl ResearchReadyGate {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Classify => "classify",
-            Self::SelectChecks => "select-checks",
-            Self::Architecture => "architecture-contracts",
-            Self::DependencyAudit => "dependency-audit",
-            Self::CloudflareContracts => "cloudflare-mcp-contracts",
-            Self::CloudflareMcp => "cloudflare-mcp",
-            Self::ResearchWindows => "research-service-tests-windows",
-            Self::ResearchWindowsV3 => "research-windows",
-            Self::LinuxCore => "linux-core",
-            Self::WindowsNative => "windows-native",
-            Self::Ci => "ci",
-        }
-    }
-}
-
-const LEGACY_RESEARCH_READY_GATES: [ResearchReadyGate; 7] = [
-    ResearchReadyGate::Classify,
-    ResearchReadyGate::Architecture,
-    ResearchReadyGate::DependencyAudit,
-    ResearchReadyGate::CloudflareContracts,
-    ResearchReadyGate::ResearchWindows,
-    ResearchReadyGate::LinuxCore,
-    ResearchReadyGate::WindowsNative,
+const RESEARCH_READY_GATES: [&str; 9] = [
+    "select-checks",
+    "architecture-contracts",
+    "dependency-audit",
+    "cloudflare-mcp",
+    "research-windows",
+    "research-ipc-windows",
+    "research-clippy-windows",
+    "research-component-windows",
+    "ci",
 ];
-
-const OWNER_SCOPED_RESEARCH_READY_GATES: [ResearchReadyGate; 6] = [
-    ResearchReadyGate::SelectChecks,
-    ResearchReadyGate::Architecture,
-    ResearchReadyGate::DependencyAudit,
-    ResearchReadyGate::CloudflareMcp,
-    ResearchReadyGate::ResearchWindowsV3,
-    ResearchReadyGate::Ci,
-];
-
-impl ReadyEvidencePolicy {
-    const fn gates(self) -> &'static [ResearchReadyGate] {
-        // Never silently grant a v1/v2 artifact the new v3 status semantics.
-        match self {
-            Self::LegacyV1 | Self::NamedV2 => &LEGACY_RESEARCH_READY_GATES,
-            Self::NamedV3 => &OWNER_SCOPED_RESEARCH_READY_GATES,
-        }
-    }
-}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -216,9 +125,6 @@ const MAX_RESEARCH_POINTER_BYTES: u64 = 64 * 1024;
 const MAX_RESEARCH_LOCK_BYTES: u64 = 4 * 1024 * 1024;
 const CURRENT_RESEARCH_POINTER: &str = "installed-research.json";
 const ROLLBACK_RESEARCH_POINTER: &str = "rollback-research.json";
-const RESEARCH_COMPONENT_SCHEMA_V1: &str = "okx.windows.research-component/v1";
-const RESEARCH_COMPONENT_SCHEMA_V2: &str = "okx.windows.research-component/v2";
-const RESEARCH_COMPONENT_SCHEMA_V3: &str = "okx.windows.research-component/v3";
 
 /// The parent CONTROL singleton is scoped to the interactive Windows session.
 /// Independent sessions therefore need an installation-scoped kernel guard
@@ -322,64 +228,6 @@ fn validate_component_bytes(c: &ComponentManifest, bytes: &[u8]) -> HostControlR
     Ok(())
 }
 
-fn decode_research_manifest(
-    bytes: &[u8],
-) -> HostControlResult<(ReadyEvidencePolicy, ResearchComponentManifestV1)> {
-    // Inspect the schema only to select a *strict* typed deserializer below.
-    // Never validate a serde_json::Value and then trust its fields: duplicate
-    // keys must still be rejected by the original typed deserialization.
-    let probe: Value = serde_json::from_slice(bytes)?;
-    match probe.get("schema").and_then(Value::as_str) {
-        Some(RESEARCH_COMPONENT_SCHEMA_V1) => Ok((
-            ReadyEvidencePolicy::LegacyV1,
-            serde_json::from_slice(bytes)?,
-        )),
-        Some(RESEARCH_COMPONENT_SCHEMA_V2) => {
-            let v2: ResearchComponentManifestV2 = serde_json::from_slice(bytes)?;
-            if v2.ci_status_policy != NamedResearchReadyPolicyV2::ReadyV2 {
-                return Err(HostControlError::ArtifactVerification(
-                    "unknown research Ready-evidence policy",
-                ));
-            }
-            Ok((
-                ReadyEvidencePolicy::NamedV2,
-                ResearchComponentManifestV1 {
-                    schema: v2.schema,
-                    repository_id: v2.repository_id,
-                    source_head_sha: v2.source_head_sha,
-                    source_tree: v2.source_tree,
-                    rust_version: v2.rust_version,
-                    cargo_lock_sha256: v2.cargo_lock_sha256,
-                    worker: v2.worker,
-                },
-            ))
-        }
-        Some(RESEARCH_COMPONENT_SCHEMA_V3) => {
-            let v3: ResearchComponentManifestV3 = serde_json::from_slice(bytes)?;
-            if v3.ci_status_policy != NamedResearchReadyPolicyV3::ReadyV3 {
-                return Err(HostControlError::ArtifactVerification(
-                    "unknown research Ready-evidence policy",
-                ));
-            }
-            Ok((
-                ReadyEvidencePolicy::NamedV3,
-                ResearchComponentManifestV1 {
-                    schema: v3.schema,
-                    repository_id: v3.repository_id,
-                    source_head_sha: v3.source_head_sha,
-                    source_tree: v3.source_tree,
-                    rust_version: v3.rust_version,
-                    cargo_lock_sha256: v3.cargo_lock_sha256,
-                    worker: v3.worker,
-                },
-            ))
-        }
-        _ => Err(HostControlError::ArtifactVerification(
-            "unknown research release schema or Ready-evidence version",
-        )),
-    }
-}
-
 /// An upload-artifact archive has exactly these three root files. In particular,
 /// it is not a bundle and cannot borrow an Engine, CONTROL, or Launcher image.
 fn parse_research_component_archive(
@@ -388,7 +236,7 @@ fn parse_research_component_archive(
     expected_tree: &str,
     run_id: u64,
     artifact_id: u64,
-) -> HostControlResult<(InstalledResearch, Vec<u8>, ReadyEvidencePolicy)> {
+) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
     if !valid_hex(expected_head, 40)
         || !valid_hex(expected_tree, 40)
         || run_id == 0
@@ -430,17 +278,12 @@ fn parse_research_component_archive(
         ));
     }
 
-    let (policy, manifest) = decode_research_manifest(&read_entry(
+    let manifest: ResearchComponentManifest = serde_json::from_slice(&read_entry(
         &mut archive,
         "manifest.json",
         MAX_MANIFEST_BYTES,
     )?)?;
-    if !matches!(
-        (policy, manifest.schema.as_str()),
-        (ReadyEvidencePolicy::LegacyV1, RESEARCH_COMPONENT_SCHEMA_V1)
-            | (ReadyEvidencePolicy::NamedV2, RESEARCH_COMPONENT_SCHEMA_V2)
-            | (ReadyEvidencePolicy::NamedV3, RESEARCH_COMPONENT_SCHEMA_V3)
-    ) || manifest.repository_id != REPOSITORY_ID
+    if manifest.repository_id != REPOSITORY_ID
         || manifest.source_head_sha != expected_head
         || manifest.source_tree != expected_tree
         || manifest.rust_version.trim().is_empty()
@@ -484,7 +327,7 @@ fn parse_research_component_archive(
         storage_version: manifest.worker.storage_version,
     };
     validate_research_record(&record)?;
-    Ok((record, worker, policy))
+    Ok((record, worker))
 }
 
 /// This is a CONTROL trust anchor only: it examines its own active record and
@@ -571,8 +414,7 @@ fn is_canonical_ci_workflow_path(path: &str) -> bool {
 /// A green workflow by itself can be a Draft run whose required Ready checks
 /// never executed. Bind the accepted component to *this attempt's* completed
 /// required jobs, not another attempt or a similarly named Draft artifact.
-fn validate_research_ready_jobs_for_policy(
-    policy: ReadyEvidencePolicy,
+fn validate_research_ready_jobs(
     run: &WorkflowRun,
     artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
@@ -614,8 +456,7 @@ fn validate_research_ready_jobs_for_policy(
             ));
         }
     }
-    for gate in policy.gates() {
-        let name = gate.name();
+    for name in RESEARCH_READY_GATES {
         if !jobs.iter().any(|job| {
             job.name == name
                 && job.status == "completed"
@@ -655,10 +496,9 @@ fn verify_research_zip_digest(artifact: &WorkflowArtifact, bytes: &[u8]) -> Host
     Ok(())
 }
 
-/// Single pre-activation verification path for every Research manifest version.
-/// The manifest policy is untrusted until its archive digest, exact three-file
-/// shape, typed schema, source identity and payload hashes have been checked.
-/// Only then may it select the required Ready jobs of this first run attempt.
+/// Single pre-activation verification path for the current Research manifest.
+/// Require the archive digest, exact three-file shape, typed schema, source
+/// identity, payload hashes and all Ready jobs of this first run attempt.
 /// This function is pure: no active CONTROL identity or installation pointer
 /// is consulted or modified until the caller receives its verified result.
 fn verify_research_ready_archive(
@@ -669,14 +509,14 @@ fn verify_research_ready_archive(
     expected_source_tree: &str,
 ) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
     verify_research_zip_digest(artifact, zip_bytes)?;
-    let (record, worker, policy) = parse_research_component_archive(
+    let (record, worker) = parse_research_component_archive(
         zip_bytes,
         &run.head_sha,
         expected_source_tree,
         run.id,
         artifact.id,
     )?;
-    validate_research_ready_jobs_for_policy(policy, run, artifact, jobs)?;
+    validate_research_ready_jobs(run, artifact, jobs)?;
     Ok((record, worker))
 }
 
@@ -738,8 +578,8 @@ pub async fn deploy_research(
         ));
     }
     // DeployResearch accepts only the independent three-file Research archive.
-    // Native bundles cannot enter Research-only deploy, and v1/v2/v3 archives
-    // select their exact Ready policy only after strict archive verification.
+    // Native bundles cannot enter Research-only deploy. Only the current
+    // typed archive and complete Ready roster are accepted.
     if artifact.name != format!("okx-research-component-{}", run.head_sha) {
         return Err(HostControlError::ArtifactVerification(
             "standalone research artifact name does not bind to PR head",
@@ -1374,16 +1214,6 @@ pub(super) fn parse_bundle_compatible(zip_bytes: &[u8]) -> HostControlResult<Ver
 mod tests {
     use super::*;
 
-    fn validate_research_release_jobs(
-        run: &WorkflowRun,
-        artifact: &WorkflowArtifact,
-        jobs: &[WorkflowJob],
-    ) -> HostControlResult<()> {
-        // Preserve every original v1 negative case verbatim; the production
-        // call must always supply a policy selected by the trusted manifest.
-        validate_research_ready_jobs_for_policy(ReadyEvidencePolicy::LegacyV1, run, artifact, jobs)
-    }
-
     use crate::research_supervisor::ResearchSupervisor;
 
     fn fixture_pe_image() -> Vec<u8> {
@@ -1399,7 +1229,8 @@ mod tests {
     ) -> Vec<u8> {
         if manifest.is_null() {
             manifest = json!({
-                "schema": RESEARCH_COMPONENT_SCHEMA_V1,
+                "schema": "okx.windows.research-component/v3",
+                "ci_status_policy": "okx.github.actions.research-ready/v3",
                 "repository_id": REPOSITORY_ID,
                 "source_head_sha": "a".repeat(40),
                 "source_tree": "b".repeat(40),
@@ -1442,22 +1273,6 @@ mod tests {
         (manifest, bytes)
     }
 
-    fn standalone_v2_fixture() -> (Value, Vec<u8>) {
-        let (mut manifest, _) = standalone_fixture();
-        manifest["schema"] = json!(RESEARCH_COMPONENT_SCHEMA_V2);
-        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
-        let zip = standalone_fixture_zip(manifest.clone(), &[], None);
-        (manifest, zip)
-    }
-
-    fn standalone_v3_fixture() -> (Value, Vec<u8>) {
-        let (mut manifest, _) = standalone_fixture();
-        manifest["schema"] = json!(RESEARCH_COMPONENT_SCHEMA_V3);
-        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v3");
-        let zip = standalone_fixture_zip(manifest.clone(), &[], None);
-        (manifest, zip)
-    }
-
     fn standalone_raw_manifest_zip(manifest: &[u8]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
@@ -1473,9 +1288,7 @@ mod tests {
         writer.finish().unwrap().into_inner()
     }
 
-    fn parse_standalone(
-        bytes: &[u8],
-    ) -> HostControlResult<(InstalledResearch, Vec<u8>, ReadyEvidencePolicy)> {
+    fn parse_standalone(bytes: &[u8]) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
         parse_research_component_archive(bytes, &"a".repeat(40), &"b".repeat(40), 11, 12)
     }
 
@@ -1530,15 +1343,7 @@ mod tests {
                 head_sha: run.head_sha.clone(),
             }),
         };
-        let jobs = [
-            "classify",
-            "architecture-contracts",
-            "dependency-audit",
-            "cloudflare-mcp-contracts",
-            "research-service-tests-windows",
-            "linux-core",
-            "windows-native",
-        ]
+        let jobs = RESEARCH_READY_GATES
         .into_iter()
         .map(|name| WorkflowJob {
             run_id: run.id,
@@ -1551,34 +1356,9 @@ mod tests {
         (run, artifact, jobs)
     }
 
-    fn ready_jobs_v3() -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>) {
-        let (run, artifact, _) = ready_jobs();
-        let jobs = ReadyEvidencePolicy::NamedV3
-            .gates()
-            .iter()
-            .map(|gate| WorkflowJob {
-                run_id: run.id,
-                name: gate.name().into(),
-                status: "completed".into(),
-                conclusion: Some("success".into()),
-                head_sha: run.head_sha.clone(),
-            })
-            .collect();
-        (run, artifact, jobs)
-    }
-
-    fn ready_archive_fixture(
-        policy: ReadyEvidencePolicy,
-    ) -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>, Vec<u8>) {
-        let zip = match policy {
-            ReadyEvidencePolicy::LegacyV1 => standalone_fixture().1,
-            ReadyEvidencePolicy::NamedV2 => standalone_v2_fixture().1,
-            ReadyEvidencePolicy::NamedV3 => standalone_v3_fixture().1,
-        };
-        let (run, mut artifact, jobs) = match policy {
-            ReadyEvidencePolicy::LegacyV1 | ReadyEvidencePolicy::NamedV2 => ready_jobs(),
-            ReadyEvidencePolicy::NamedV3 => ready_jobs_v3(),
-        };
+    fn ready_archive_fixture() -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>, Vec<u8>) {
+        let (_, zip) = standalone_fixture();
+        let (run, mut artifact, jobs) = ready_jobs();
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&zip)));
         (run, artifact, jobs, zip)
     }
@@ -1593,51 +1373,21 @@ mod tests {
     }
 
     #[test]
-    fn deploy_research_pre_activation_path_accepts_exact_v1_v2_v3_ready_rosters() {
-        // Exercise the exact production helper invoked by DeployResearch,
-        // not a manifest parse and separate status check that can conceal an
-        // earlier unconditional legacy gate.
-        for policy in [
-            ReadyEvidencePolicy::LegacyV1,
-            ReadyEvidencePolicy::NamedV2,
-            ReadyEvidencePolicy::NamedV3,
-        ] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
-            let (record, worker) = verify_ready_fixture(&run, &artifact, &jobs, &zip).unwrap();
-            assert_eq!(record.run_id, run.id);
-            assert_eq!(record.artifact_id, artifact.id);
-            assert_eq!(record.source_head_sha, run.head_sha);
-            assert_eq!(record.source_tree, "b".repeat(40));
-            assert_eq!(record.worker_sha256, sha256_hex(&worker));
-            assert_eq!(worker, fixture_pe_image());
-        }
-        let (run, artifact, jobs, zip) = ready_archive_fixture(ReadyEvidencePolicy::NamedV3);
-        assert!(
-            validate_research_ready_jobs_for_policy(
-                ReadyEvidencePolicy::LegacyV1,
-                &run,
-                &artifact,
-                &jobs
-            )
-            .is_err()
-        );
-        assert!(verify_ready_fixture(&run, &artifact, &jobs, &zip).is_ok());
+    fn deploy_research_pre_activation_path_accepts_only_current_ready_contract() {
+        let (run, artifact, jobs, zip) = ready_archive_fixture();
+        let (record, worker) = verify_ready_fixture(&run, &artifact, &jobs, &zip).unwrap();
+        assert_eq!(record.run_id, run.id);
+        assert_eq!(record.artifact_id, artifact.id);
+        assert_eq!(record.source_head_sha, run.head_sha);
+        assert_eq!(record.source_tree, "b".repeat(40));
+        assert_eq!(record.worker_sha256, sha256_hex(&worker));
+        assert_eq!(worker, fixture_pe_image());
     }
 
     #[test]
     fn deploy_research_pre_activation_path_rejects_wrong_ready_policy_or_provenance() {
-        for policy in [
-            ReadyEvidencePolicy::LegacyV1,
-            ReadyEvidencePolicy::NamedV2,
-            ReadyEvidencePolicy::NamedV3,
-        ] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
-            let wrong_jobs = match policy {
-                ReadyEvidencePolicy::LegacyV1 | ReadyEvidencePolicy::NamedV2 => ready_jobs_v3().2,
-                ReadyEvidencePolicy::NamedV3 => ready_jobs().2,
-            };
-            assert!(verify_ready_fixture(&run, &artifact, &wrong_jobs, &zip).is_err());
-
+        {
+            let (run, artifact, jobs, zip) = ready_archive_fixture();
             let mut missing = jobs.clone();
             missing.pop();
             assert!(verify_ready_fixture(&run, &artifact, &missing, &zip).is_err());
@@ -1675,8 +1425,8 @@ mod tests {
         // Recalculate the outer digest to simulate a self-consistent yet
         // malicious archive. Typed v3 policy and the exact three-file shape
         // still must fail before Research activation is reachable.
-        let (run, mut artifact, jobs, _) = ready_archive_fixture(ReadyEvidencePolicy::NamedV3);
-        let (mut manifest, _) = standalone_v3_fixture();
+        let (run, mut artifact, jobs, _) = ready_archive_fixture();
+        let (mut manifest, _) = standalone_fixture();
         manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
         let bad_policy_zip = standalone_fixture_zip(manifest.clone(), &[], None);
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&bad_policy_zip)));
@@ -1705,8 +1455,8 @@ mod tests {
             // skipped, so ensure it cannot be accepted if it later succeeds.
             "trading-engine-regressions-windows (${{ matrix.suite }})",
         ];
-        for policy in [ReadyEvidencePolicy::LegacyV1, ReadyEvidencePolicy::NamedV3] {
-            let (run, artifact, jobs, zip) = ready_archive_fixture(policy);
+        {
+            let (run, artifact, jobs, zip) = ready_archive_fixture();
             for name in native_names {
                 let mut with_native = jobs.clone();
                 with_native.push(WorkflowJob {
@@ -1718,12 +1468,12 @@ mod tests {
                 });
                 assert!(
                     verify_ready_fixture(&run, &artifact, &with_native, &zip).is_err(),
-                    "{policy:?} accepted successful Native owner {name}"
+                    "accepted successful Native owner {name}"
                 );
                 with_native.last_mut().unwrap().conclusion = Some("skipped".into());
                 assert!(
                     verify_ready_fixture(&run, &artifact, &with_native, &zip).is_ok(),
-                    "{policy:?} rejected skipped Native owner {name}"
+                    "rejected skipped Native owner {name}"
                 );
             }
         }
@@ -1732,8 +1482,7 @@ mod tests {
     #[test]
     fn independent_research_component_strict_three_file_release() {
         let (manifest, zip) = standalone_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::LegacyV1);
+        let (record, worker) = parse_standalone(&zip).unwrap();
         assert_eq!(record.run_id, 11);
         assert_eq!(record.artifact_id, 12);
         assert_eq!(worker, fixture_pe_image());
@@ -1777,203 +1526,47 @@ mod tests {
     }
 
     #[test]
-    fn research_ready_policy_v2_requires_exact_explicit_manifest_and_statuses() {
-        let (manifest, zip) = standalone_v2_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::NamedV2);
-        assert_eq!(record.schema, "okx.host-control.installed-research/v1");
-        assert_eq!(record.worker_sha256, sha256_hex(&worker));
-
-        let (run, artifact, jobs) = ready_jobs();
-        validate_research_ready_jobs_for_policy(policy, &run, &artifact, &jobs).unwrap();
-        assert_eq!(policy.gates().len(), 7);
-        // A Ready policy upgrade does not license a renaming of protected or
-        // installed CONTROL job identities. Every required status is still
-        // an actual completed success in the same first attempt.
-        for gate in policy.gates() {
-            let missing: Vec<_> = jobs
-                .iter()
-                .filter(|job| job.name != gate.name())
-                .cloned()
-                .collect();
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &missing).is_err(),
-                "v2 accepted missing {}",
-                gate.name()
-            );
+    fn obsolete_manifest_and_invalid_current_policy_are_rejected() {
+        let (manifest, _) = standalone_fixture();
+        for version in [1, 2] {
+            let mut obsolete = manifest.clone();
+            obsolete["schema"] = json!(format!("okx.windows.research-component/v{version}"));
+            obsolete["ci_status_policy"] =
+                json!(format!("okx.github.actions.research-ready/v{version}"));
+            if version == 1 {
+                obsolete.as_object_mut().unwrap().remove("ci_status_policy");
+            }
+            assert!(parse_standalone(&standalone_fixture_zip(obsolete, &[], None)).is_err());
         }
-        let mut renamed = jobs.clone();
-        renamed[0].name = "classify-v2".into();
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &renamed).is_err()
-        );
-        let mut skipped = jobs.clone();
-        skipped[1].conclusion = Some("skipped".into());
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &skipped).is_err()
-        );
-        let mut wrong_attempt = run.clone();
-        wrong_attempt.run_attempt = 2;
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &wrong_attempt, &artifact, &jobs)
-                .is_err()
-        );
-        let mut duplicate = jobs.clone();
-        duplicate.push(jobs[0].clone());
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &duplicate).is_err()
-        );
-
-        let mut bad = manifest.clone();
-        bad.as_object_mut().unwrap().remove("ci_status_policy");
-        assert!(parse_standalone(&standalone_fixture_zip(bad, &[], None)).is_err());
-        for value in [
-            json!("okx.github.actions.research-ready/v1"),
-            json!("okx.github.actions.research-ready/v3"),
-            json!(""),
+        for policy in [
             json!(null),
-            json!(["okx.github.actions.research-ready/v2"]),
+            json!("okx.github.actions.research-ready/v1"),
+            json!("okx.github.actions.research-ready/v2"),
+            json!(""),
         ] {
             let mut bad = manifest.clone();
-            bad["ci_status_policy"] = value;
+            bad["ci_status_policy"] = policy;
             assert!(parse_standalone(&standalone_fixture_zip(bad, &[], None)).is_err());
-        }
-        let mut unknown = manifest.clone();
-        unknown["unreviewed_ready_alias"] = json!(true);
-        assert!(parse_standalone(&standalone_fixture_zip(unknown, &[], None)).is_err());
-        let mut unknown_version = manifest.clone();
-        unknown_version["schema"] = json!("okx.windows.research-component/v3");
-        assert!(parse_standalone(&standalone_fixture_zip(unknown_version, &[], None)).is_err());
-
-        let (mut legacy, _) = standalone_fixture();
-        legacy["ci_status_policy"] = json!("okx.github.actions.research-ready/v2");
-        assert!(parse_standalone(&standalone_fixture_zip(legacy, &[], None)).is_err());
-
-        // The schema dispatch probe uses serde_json::Value, which ignores
-        // duplicates. Deserializing the original bytes as a strict struct
-        // must still reject a duplicate v2 policy rather than choosing one.
-        let original = serde_json::to_string(&manifest).unwrap();
-        let field = "\"ci_status_policy\":\"okx.github.actions.research-ready/v2\"";
-        assert!(original.contains(field));
-        let duplicate_policy = original.replacen(field, &format!("{field},{field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_policy.as_bytes())).is_err()
-        );
-        let schema_field = format!("\"schema\":\"{RESEARCH_COMPONENT_SCHEMA_V2}\"");
-        assert!(original.contains(&schema_field));
-        let duplicate_schema =
-            original.replacen(&schema_field, &format!("{schema_field},{schema_field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_schema.as_bytes())).is_err()
-        );
-    }
-
-    #[test]
-    fn research_ready_policy_v3_accepts_only_owner_scoped_first_attempt_evidence() {
-        let (manifest, zip) = standalone_v3_fixture();
-        let (record, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::NamedV3);
-        assert_eq!(record.worker_sha256, sha256_hex(&worker));
-
-        let (run, artifact, jobs) = ready_jobs_v3();
-        assert_eq!(policy.gates().len(), 6);
-        validate_research_ready_jobs_for_policy(policy, &run, &artifact, &jobs).unwrap();
-        for gate in policy.gates() {
-            let missing: Vec<_> = jobs
-                .iter()
-                .filter(|job| job.name != gate.name())
-                .cloned()
-                .collect();
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &missing).is_err(),
-                "v3 accepted missing {}",
-                gate.name()
-            );
-        }
-        let (_, _, old_jobs) = ready_jobs();
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &run, &artifact, &old_jobs).is_err()
-        );
-        for old in [ReadyEvidencePolicy::LegacyV1, ReadyEvidencePolicy::NamedV2] {
-            assert!(validate_research_ready_jobs_for_policy(old, &run, &artifact, &jobs).is_err());
-        }
-        for changed in [
-            {
-                let mut j = jobs.clone();
-                j[0].name = "select-checks-v2".into();
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[1].conclusion = Some("skipped".into());
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[2].status = "queued".into();
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                let duplicate = j[0].clone();
-                j.push(duplicate);
-                j
-            },
-            {
-                let mut j = jobs.clone();
-                j[0].head_sha = "b".repeat(40);
-                j
-            },
-        ] {
-            assert!(
-                validate_research_ready_jobs_for_policy(policy, &run, &artifact, &changed).is_err()
-            );
-        }
-        let mut retried = run.clone();
-        retried.run_attempt = 2;
-        assert!(
-            validate_research_ready_jobs_for_policy(policy, &retried, &artifact, &jobs).is_err()
-        );
-
-        for (schema, name) in [
-            (
-                RESEARCH_COMPONENT_SCHEMA_V2,
-                "okx.github.actions.research-ready/v3",
-            ),
-            (
-                RESEARCH_COMPONENT_SCHEMA_V3,
-                "okx.github.actions.research-ready/v2",
-            ),
-            (
-                RESEARCH_COMPONENT_SCHEMA_V3,
-                "okx.github.actions.research-ready/v1",
-            ),
-        ] {
-            let mut wrong = manifest.clone();
-            wrong["schema"] = json!(schema);
-            wrong["ci_status_policy"] = json!(name);
-            assert!(parse_standalone(&standalone_fixture_zip(wrong, &[], None)).is_err());
         }
         let mut missing = manifest.clone();
         missing.as_object_mut().unwrap().remove("ci_status_policy");
         assert!(parse_standalone(&standalone_fixture_zip(missing, &[], None)).is_err());
-        let mut unknown = manifest.clone();
-        unknown["engine_source"] = json!("forbidden");
-        assert!(parse_standalone(&standalone_fixture_zip(unknown, &[], None)).is_err());
 
         let original = serde_json::to_string(&manifest).unwrap();
-        let field = "\"ci_status_policy\":\"okx.github.actions.research-ready/v3\"";
-        assert!(original.contains(field));
-        let duplicate_policy = original.replacen(field, &format!("{field},{field}"), 1);
-        assert!(
-            parse_standalone(&standalone_raw_manifest_zip(duplicate_policy.as_bytes())).is_err()
-        );
+        for field in [
+            "\"ci_status_policy\":\"okx.github.actions.research-ready/v3\"",
+            "\"schema\":\"okx.windows.research-component/v3\"",
+        ] {
+            assert!(original.contains(field));
+            let duplicate = original.replacen(field, &format!("{field},{field}"), 1);
+            assert!(parse_standalone(&standalone_raw_manifest_zip(duplicate.as_bytes())).is_err());
+        }
     }
 
     #[test]
     fn research_component_requires_this_attempts_real_ready_gates() {
         let (run, artifact, jobs) = ready_jobs();
-        validate_research_release_jobs(&run, &artifact, &jobs).unwrap();
+        validate_research_ready_jobs(&run, &artifact, &jobs).unwrap();
         let (_, zip) = standalone_fixture();
         let mut with_real_digest = artifact.clone();
         with_real_digest.digest = Some(format!("sha256:{}", sha256_hex(&zip)));
@@ -1987,7 +1580,7 @@ mod tests {
         ));
         let mut plain = run.clone();
         plain.path = ".github/workflows/ci.yml".into();
-        validate_research_release_jobs(&plain, &artifact, &jobs).unwrap();
+        validate_research_ready_jobs(&plain, &artifact, &jobs).unwrap();
         for path in [
             ".github/workflows/ci.yml@",
             ".github/workflows/ci.yml/evil",
@@ -1999,62 +1592,54 @@ mod tests {
         ] {
             let mut bad = run.clone();
             bad.path = path.into();
-            assert!(validate_research_release_jobs(&bad, &artifact, &jobs).is_err());
+            assert!(validate_research_ready_jobs(&bad, &artifact, &jobs).is_err());
         }
-        for name in [
-            "classify",
-            "architecture-contracts",
-            "dependency-audit",
-            "cloudflare-mcp-contracts",
-            "research-service-tests-windows",
-            "linux-core",
-            "windows-native",
-        ] {
+        for name in RESEARCH_READY_GATES {
             let missing: Vec<_> = jobs
                 .iter()
                 .filter(|job| job.name != name)
                 .cloned()
                 .collect();
             assert!(
-                validate_research_release_jobs(&run, &artifact, &missing).is_err(),
+                validate_research_ready_jobs(&run, &artifact, &missing).is_err(),
                 "Draft/skipped run accepted without {name}"
             );
         }
         let mut previous_attempt = run.clone();
         previous_attempt.run_attempt = 2;
-        assert!(validate_research_release_jobs(&previous_attempt, &artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&previous_attempt, &artifact, &jobs).is_err());
         previous_attempt.run_attempt = 0;
-        assert!(validate_research_release_jobs(&previous_attempt, &artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&previous_attempt, &artifact, &jobs).is_err());
         let mut bad_artifact = artifact.clone();
         bad_artifact.digest = None;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact.digest = Some("sha256:wrong".into());
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact.name = format!("okx-windows-bundle-{}", run.head_sha);
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact.workflow_run.as_mut().unwrap().id = run.id + 1;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         bad_artifact = artifact.clone();
         bad_artifact
             .workflow_run
             .as_mut()
             .unwrap()
             .head_repository_id = REPOSITORY_ID + 1;
-        assert!(validate_research_release_jobs(&run, &bad_artifact, &jobs).is_err());
+        assert!(validate_research_ready_jobs(&run, &bad_artifact, &jobs).is_err());
         let mut wrong_run = jobs.clone();
         wrong_run[0].run_id += 1;
-        assert!(validate_research_release_jobs(&run, &artifact, &wrong_run).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &wrong_run).is_err());
         let mut wrong_head = jobs.clone();
         wrong_head[0].head_sha = "c".repeat(40);
-        assert!(validate_research_release_jobs(&run, &artifact, &wrong_head).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &wrong_head).is_err());
         let mut duplicate = jobs.clone();
         duplicate.push(jobs[0].clone());
-        assert!(validate_research_release_jobs(&run, &artifact, &duplicate).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &duplicate).is_err());
         let mut skipped = jobs;
         skipped[0].conclusion = Some("skipped".into());
-        assert!(validate_research_release_jobs(&run, &artifact, &skipped).is_err());
+        assert!(validate_research_ready_jobs(&run, &artifact, &skipped).is_err());
     }
 
     #[test]
@@ -2072,8 +1657,7 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::create_dir_all(&control).unwrap();
         let (_, zip) = standalone_fixture();
-        let (first, worker, policy) = parse_standalone(&zip).unwrap();
-        assert_eq!(policy, ReadyEvidencePolicy::LegacyV1);
+        let (first, worker) = parse_standalone(&zip).unwrap();
         let mut supervisor = ResearchSupervisor::at(control, runtime.clone()).unwrap();
         let staged = prepare_research_transition(&runtime, &first, &worker).unwrap();
         supervisor

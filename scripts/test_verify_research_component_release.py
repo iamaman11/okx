@@ -18,7 +18,8 @@ digest = lambda raw: hashlib.sha256(raw).hexdigest()
 
 def manifest():
     return {
-        "schema": "okx.windows.research-component/v1",
+        "schema": "okx.windows.research-component/v3",
+        "ci_status_policy": "okx.github.actions.research-ready/v3",
         "repository_id": 1388071566,
         "source_head_sha": HEAD, "source_tree": TREE,
         "rust_version": "rustc 1.100.0 (fakehash 2026-09-01)",
@@ -53,38 +54,28 @@ class ResearchComponentReleaseTests(unittest.TestCase):
         self.assertEqual(result["worker_sha256"], digest(WORKER))
         self.assertTrue(result["no_native_engine_or_control_bytes"])
 
-    def test_named_v2_v3_policy_is_typed_and_not_appended_to_v1(self):
-        for version in (2, 3):
-            named = manifest()
-            named["schema"] = f"okx.windows.research-component/v{version}"
-            named["ci_status_policy"] = f"okx.github.actions.research-ready/v{version}"
-            self.assertEqual(verify(archive(entries(named)))["ci_status_policy"],
-                             named["ci_status_policy"])
-            for value in (None, "okx.github.actions.research-ready/v1",
-                          f"okx.github.actions.research-ready/v{5 - version}"):
-                wrong = named.copy()
-                wrong["ci_status_policy"] = value
-                with self.assertRaisesRegex(ValueError, "READY_POLICY_MISMATCH"):
-                    verify(archive(entries(wrong)))
-            missing = named.copy()
-            missing.pop("ci_status_policy")
-            with self.assertRaisesRegex(ValueError, "UNKNOWN_OR_MISSING_FIELDS"):
-                verify(archive(entries(missing)))
-            swapped = named.copy()
-            swapped["schema"] = "okx.windows.research-component/v1"
-            with self.assertRaisesRegex(ValueError, "UNKNOWN_OR_MISSING_FIELDS"):
-                verify(archive(entries(swapped)))
-            unknown = named.copy()
-            unknown["engine_component"] = "forbidden"
-            with self.assertRaisesRegex(ValueError, "UNKNOWN_OR_MISSING_FIELDS"):
-                verify(archive(entries(unknown)))
-            raw = json.dumps(named).removesuffix("}") + ',"ci_status_policy":"forged"}'
-            with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON_FIELD"):
-                verify(archive(entries(raw=raw.encode())))
-        legacy = manifest()
-        legacy["ci_status_policy"] = "okx.github.actions.research-ready/v3"
+    def test_only_current_schema_and_policy_are_accepted(self):
+        for version in (1, 2):
+            obsolete = manifest()
+            obsolete["schema"] = f"okx.windows.research-component/v{version}"
+            obsolete["ci_status_policy"] = f"okx.github.actions.research-ready/v{version}"
+            if version == 1:
+                obsolete.pop("ci_status_policy")
+            with self.assertRaisesRegex(ValueError, "SCHEMA_UNSUPPORTED"):
+                verify(archive(entries(obsolete)))
+        for value in (None, "okx.github.actions.research-ready/v1",
+                      "okx.github.actions.research-ready/v2", ""):
+            wrong = manifest()
+            wrong["ci_status_policy"] = value
+            with self.assertRaisesRegex(ValueError, "READY_POLICY_MISMATCH"):
+                verify(archive(entries(wrong)))
+        missing = manifest()
+        missing.pop("ci_status_policy")
         with self.assertRaisesRegex(ValueError, "UNKNOWN_OR_MISSING_FIELDS"):
-            verify(archive(entries(legacy)))
+            verify(archive(entries(missing)))
+        raw = json.dumps(manifest()).removesuffix("}") + ',"ci_status_policy":"forged"}'
+        with self.assertRaisesRegex(ValueError, "DUPLICATE_JSON_FIELD"):
+            verify(archive(entries(raw=raw.encode())))
 
     def test_zip_digest_and_source_are_bound(self):
         blob = archive(entries())
