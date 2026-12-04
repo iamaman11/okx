@@ -112,7 +112,7 @@ impl StagedResearchTransition {
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedResearchImage {
     pub binary: PathBuf,
-    pub sha256: String,
+    pub identity: crate::provenance::OwnerReleaseIdentity,
 }
 
 const COMPONENT_NAMES: [&str; 4] = [
@@ -784,10 +784,16 @@ pub(crate) fn resolve_verified_installed_research(
         .join("research/versions")
         .join(&installed.worker_sha256);
     let binary = version.join("okx-research-service.exe");
-    Ok(VerifiedResearchImage {
-        binary,
-        sha256: installed.worker_sha256,
-    })
+    let identity = crate::provenance::OwnerReleaseIdentity::checked(
+        installed.repository_id,
+        installed.run_id,
+        installed.artifact_id,
+        &installed.source_head_sha,
+        &installed.source_tree,
+        &installed.worker_sha256,
+    )
+    .ok_or(HostControlError::ArtifactVerification("invalid Research release identity"))?;
+    Ok(VerifiedResearchImage { binary, identity })
 }
 
 /// Cleanup is a separate observation of a committed forward transition.
@@ -1896,7 +1902,7 @@ mod tests {
         assert!(!old_dir.exists());
         assert!(!root.join("rollback-research.json").exists());
         assert_eq!(
-            resolve_verified_installed_research(&root).unwrap().sha256,
+            resolve_verified_installed_research(&root).unwrap().identity.image_sha256,
             current.worker_sha256
         );
         assert_eq!(fs::read(root.join("okx-agent.exe")).unwrap(), b"engine");

@@ -13,6 +13,52 @@ use crate::{HostControlError, HostControlResult};
 
 pub const INSTALLED_AGENT_PROVENANCE_SCHEMA_V1: &str = "okx.host-control.installed-agent/v1";
 
+/// Common native provenance, not a shared release number or readiness claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct OwnerReleaseIdentity {
+    pub repository_id: u64,
+    pub run_id: u64,
+    pub artifact_id: u64,
+    pub source_head_sha: String,
+    pub source_tree: String,
+    pub image_sha256: String,
+}
+
+impl OwnerReleaseIdentity {
+    pub(crate) fn checked(
+        repository_id: u64,
+        run_id: u64,
+        artifact_id: u64,
+        source_head_sha: &str,
+        source_tree: &str,
+        image_sha256: &str,
+    ) -> Option<Self> {
+        fn exact(value: &str, length: usize) -> bool {
+            value.len() == length
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        if repository_id != REPOSITORY_ID
+            || run_id == 0
+            || artifact_id == 0
+            || !exact(source_head_sha, 40)
+            || !exact(source_tree, 40)
+            || !exact(image_sha256, 64)
+        {
+            return None;
+        }
+        Some(Self {
+            repository_id,
+            run_id,
+            artifact_id,
+            source_head_sha: source_head_sha.to_owned(),
+            source_tree: source_tree.to_owned(),
+            image_sha256: image_sha256.to_owned(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstalledAgentProvenance {
@@ -84,10 +130,20 @@ impl InstalledAgentStatus {
         self.state == "VERIFIED"
     }
 
-    pub(crate) fn source_tree(&self) -> Option<&str> {
-        self.provenance
-            .as_ref()
-            .map(|value| value.source_tree.as_str())
+    pub(crate) fn release_identity(&self) -> Option<OwnerReleaseIdentity> {
+        let record = self.provenance.as_ref()?;
+        let actual = self.binary_sha256.as_deref()?;
+        if !self.verified() || actual != record.agent_sha256 {
+            return None;
+        }
+        OwnerReleaseIdentity::checked(
+            record.repository_id,
+            record.run_id,
+            record.artifact_id,
+            &record.source_head_sha,
+            &record.source_tree,
+            actual,
+        )
     }
 }
 
