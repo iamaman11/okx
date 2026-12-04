@@ -146,6 +146,7 @@ pub(crate) struct AutostartStatus {
 }
 
 impl AutostartStatus {
+    #[cfg(any(not(windows), test))]
     pub(crate) fn unsupported() -> Self {
         Self {
             installed: false,

@@ -8,7 +8,9 @@ use std::{
 use okx_github::{GitHubClient, REPOSITORY_ID};
 use okx_host_launcher::ControllerVersion;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use zip::{ZipArchive, result::ZipError};
 
