@@ -590,8 +590,7 @@ fn bounded_native_status_output(
             {
                 return Err(HostControlError::NativeStorageOutcomeUnknown);
             }
-            receipt
-                .rewind()
+            std::io::Seek::rewind(&mut receipt)
                 .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
             let mut bytes = Vec::new();
             receipt
