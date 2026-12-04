@@ -1,7 +1,7 @@
 use super::*;
 use okx_analysis::operators::{Operator, registry, scalar};
 use replay::Bar;
-use serde::{Serialize, de::DeserializeOwned, ser::SerializeSeq};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeSeq};
 use sha2::Digest;
 use std::{cell::Cell, io::Write, marker::PhantomData};
 use tracing::Instrument;
@@ -808,7 +808,159 @@ impl AnalyticsService {
 // domain-separated witnesses over the full ordered source, not over pages.
 // Neither a missing source nor a failed source read creates a fabricated page.
 const MARKET_SOURCE_EVIDENCE_CHUNK: usize = 4096;
+const MARKET_SOURCE_MAX_POINTS: usize = 1_000_000;
+const MARKET_SOURCE_MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 type PublishedMarketSource = (&'static str, String, String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum NormalizedSourceSchema {
+    #[serde(rename = "okx.market.normalized-source/v1")]
+    V1,
+    #[serde(rename = "okx.market.normalized-source/v2")]
+    V2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NormalizedSourceKind {
+    Candles,
+    OpenInterest,
+    FundingRate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NormalizedSourceTime {
+    ClosedCandleTime,
+    ObservationEventTimePublicationUnverified,
+    RealizedSettlementEventTimePublicationUnverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NormalizedSourceAvailability {
+    AfterClosedBar,
+    HistoricalEventOnly,
+}
+
+impl NormalizedSourceKind {
+    fn from_name(name: &str) -> Result<Self, String> {
+        match name {
+            "candles" => Ok(Self::Candles),
+            "open_interest" => Ok(Self::OpenInterest),
+            "funding_rate" => Ok(Self::FundingRate),
+            _ => Err("COMPOSITION_SOURCE_EVIDENCE_MISMATCH".into()),
+        }
+    }
+
+    fn hash_domain(self) -> &'static str {
+        match self {
+            Self::Candles => "okx.market.candle-source-capture/v1",
+            Self::OpenInterest => "okx.market.oi-source-capture/v1",
+            Self::FundingRate => "okx.market.funding-realized-event-source-capture/v1",
+        }
+    }
+
+    fn time_basis(self) -> NormalizedSourceTime {
+        match self {
+            Self::Candles => NormalizedSourceTime::ClosedCandleTime,
+            Self::OpenInterest => NormalizedSourceTime::ObservationEventTimePublicationUnverified,
+            Self::FundingRate => NormalizedSourceTime::RealizedSettlementEventTimePublicationUnverified,
+        }
+    }
+
+    fn time_basis_name(self) -> &'static str {
+        match self {
+            Self::Candles => "closed_candle_time",
+            Self::OpenInterest => "observation_event_time_publication_unverified",
+            Self::FundingRate => "realized_settlement_event_time_publication_unverified",
+        }
+    }
+
+    fn availability(self) -> NormalizedSourceAvailability {
+        match self {
+            Self::Candles => NormalizedSourceAvailability::AfterClosedBar,
+            Self::OpenInterest | Self::FundingRate => NormalizedSourceAvailability::HistoricalEventOnly,
+        }
+    }
+
+    fn capture_source(self) -> &'static str {
+        match self {
+            Self::Candles => "okx/closed_candles",
+            Self::OpenInterest => "okx/open_interest",
+            Self::FundingRate => "okx/funding-rate-history",
+        }
+    }
+}
+
+fn present_ports<'de, D, P>(deserializer: D) -> Result<Option<P>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    P: Deserialize<'de>,
+{
+    P::deserialize(deserializer).map(Some)
+}
+
+/// One source manifest for publication and readback. The compiler-owned
+/// BoundSeriesSourcePort is serialize-only. Archived port wire values are
+/// compared exactly against its freshly derived representation at this
+/// immutable decode boundary, never reconstructed into a duplicate DTO.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "P: Deserialize<'de>"))]
+struct NormalizedSourceManifest<P> {
+    schema: NormalizedSourceSchema,
+    source: NormalizedSourceKind,
+    instrument: String,
+    requested_start_ms: u64,
+    requested_end_ms: u64,
+    timeframe_ms: u64,
+    capture_hash: ArtifactId,
+    hash_domain: String,
+    #[serde(default, deserialize_with = "present_ports", skip_serializing_if = "Option::is_none")]
+    source_ports: Option<P>,
+    observed_points: usize,
+    chunk_size: usize,
+    chunks: Vec<ArtifactId>,
+    time_basis: NormalizedSourceTime,
+    publication_time_verified: bool,
+    availability_assumption: NormalizedSourceAvailability,
+}
+
+impl<P> NormalizedSourceManifest<P> {
+    fn validate(&self) -> Result<(), String> {
+        if self.instrument.is_empty()
+            || self.requested_start_ms >= self.requested_end_ms
+            || self.timeframe_ms == 0
+            || self.observed_points > MARKET_SOURCE_MAX_POINTS
+            || self.chunk_size != MARKET_SOURCE_EVIDENCE_CHUNK
+            || self.chunks.len() != self.observed_points.div_ceil(MARKET_SOURCE_EVIDENCE_CHUNK)
+            || self.hash_domain != self.source.hash_domain()
+            || self.time_basis != self.source.time_basis()
+            || self.availability_assumption != self.source.availability()
+            || self.publication_time_verified
+            || (self.schema == NormalizedSourceSchema::V2) != self.source_ports.is_some()
+        {
+            return Err("COMPOSITION_SOURCE_EVIDENCE_MISMATCH".into());
+        }
+        Ok(())
+    }
+}
+
+type RecordedSourceManifest = NormalizedSourceManifest<Vec<Value>>;
+
+fn read_normalized_source(
+    store: &ResearchArtifactStore,
+    id: &str,
+) -> Result<(RecordedSourceManifest, usize), String> {
+    const BAD: &str = "COMPOSITION_SOURCE_EVIDENCE_MISMATCH";
+    let id = ArtifactId::try_from(id).map_err(|_| BAD)?;
+    let bytes = store
+        .read_evidence_bounded(&id, MARKET_SOURCE_MAX_ARTIFACT_BYTES)
+        .map_err(|_| BAD)?;
+    let manifest: RecordedSourceManifest = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+    manifest.validate()?;
+    Ok((manifest, bytes.len()))
+}
 
 /// Stream a source's content-addressed pages through the same canonical JSON
 /// tuple as the original capture. No 1M-row reconstruction or second
@@ -816,7 +968,7 @@ type PublishedMarketSource = (&'static str, String, String);
 /// not unavailable venue publication times or a separate execution oracle.
 struct VerifiedSourcePages<'a, T> {
     store: &'a ResearchArtifactStore,
-    chunks: &'a [String],
+    chunks: &'a [ArtifactId],
     expected: usize,
     cancel: &'a super::cpu_executor::Cancel,
     successful_file_reads: &'a Cell<u64>,
@@ -834,7 +986,7 @@ impl<T: Serialize + DeserializeOwned> Serialize for VerifiedSourcePages<'_, T> {
             }
             let bytes = self
                 .store
-                .read_evidence(id)
+                .read_evidence_bounded(id, MARKET_SOURCE_MAX_ARTIFACT_BYTES)
                 .map_err(serde::ser::Error::custom)?;
             self.successful_file_reads
                 .set(self.successful_file_reads.get() + 1);
@@ -890,7 +1042,7 @@ fn capture_source_ports(
     plan: &okx_analysis::query_plan::QueryPlan,
     instrument: &str,
     kind: okx_analysis::query_plan::Source,
-) -> Result<Value, String> {
+) -> Result<Vec<okx_analysis::query_plan::BoundSeriesSourcePort>, String> {
     use okx_analysis::query_plan::SERIES_SOURCES;
     let index = plan
         .universe
@@ -906,11 +1058,10 @@ fn capture_source_ports(
     if sources.is_empty() {
         return Err("COMPOSITION_SOURCE_PORT_UNSUPPORTED".into());
     }
-    let ports = sources
+    sources
         .into_iter()
         .map(|source| source.bind(instrument, plan.range, index))
-        .collect::<Result<Vec<_>, _>>()?;
-    serde_json::to_value(ports).map_err(|_| "COMPOSITION_SOURCE_PORT_ENCODING_FAILED".into())
+        .collect()
 }
 
 fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
@@ -919,67 +1070,44 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
     instrument: &str,
     capture: &Value,
     source_spec: (&str, &str, &str),
-    expected_ports: &Value,
+    expected_ports: &[okx_analysis::query_plan::BoundSeriesSourcePort],
     cancel: &super::cpu_executor::Cancel,
 ) -> Result<Value, String> {
     let (source, hash_domain, time_basis) = source_spec;
     let invalid = || "COMPOSITION_SOURCE_EVIDENCE_MISMATCH".to_owned();
     let manifest_id = capture["evidence_artifact"].as_str().ok_or_else(invalid)?;
-    let manifest_bytes = store.read_evidence(manifest_id).map_err(|_| invalid())?;
-    let manifest: Value = serde_json::from_slice(&manifest_bytes).map_err(|_| invalid())?;
-    let expected = manifest["observed_points"].as_u64().ok_or_else(invalid)?;
-    // v1 pages are still readable and hash-verifiable, but they cannot be
-    // promoted to the new bound-port proof by merely copying the old hashes.
-    let typed_ports_verified = match manifest["schema"].as_str() {
-        Some("okx.market.normalized-source/v2") => manifest["source_ports"] == *expected_ports,
-        Some("okx.market.normalized-source/v1") => manifest.get("source_ports").is_none(),
-        _ => false,
+    let (manifest, manifest_bytes) = read_normalized_source(store, manifest_id)?;
+    let kind = NormalizedSourceKind::from_name(source)?;
+    let typed_ports_verified = manifest.schema == NormalizedSourceSchema::V2;
+    let ports_match = match &manifest.source_ports {
+        Some(ports) => serde_json::to_value(expected_ports)
+            .map_err(|_| invalid())?
+            .as_array()
+            .is_some_and(|expected| expected == ports),
+        None => manifest.schema == NormalizedSourceSchema::V1,
     };
-    if expected > 1_000_000
-        || !typed_ports_verified
-        || manifest["source"] != source
-        || manifest["instrument"] != instrument
-        || manifest["requested_start_ms"] != request.start_ms
-        || manifest["requested_end_ms"] != request.end_ms
-        || manifest["timeframe_ms"] != request.timeframe_ms
-        || manifest["hash_domain"] != hash_domain
-        || manifest["time_basis"] != time_basis
-        || manifest["publication_time_verified"] != false
-        || manifest["availability_assumption"]
-            != (if source == "candles" {
-                "after_closed_bar"
-            } else {
-                "historical_event_only"
-            })
-        || manifest["chunk_size"] != MARKET_SOURCE_EVIDENCE_CHUNK
-        || manifest["capture_hash"] != capture["capture_hash"]
-        || capture["source"]
-            != (if source == "candles" {
-                "okx/closed_candles"
-            } else if source == "open_interest" {
-                "okx/open_interest"
-            } else {
-                "okx/funding-rate-history"
-            })
+    if !ports_match
+        || manifest.source != kind
+        || manifest.instrument != instrument
+        || manifest.requested_start_ms != request.start_ms
+        || manifest.requested_end_ms != request.end_ms
+        || manifest.timeframe_ms != request.timeframe_ms
+        || manifest.hash_domain != hash_domain
+        || time_basis != kind.time_basis_name()
+        || capture["capture_hash"].as_str() != Some(manifest.capture_hash.as_str())
+        || capture["source"] != kind.capture_source()
     {
         return Err(invalid());
     }
-    let expected = expected as usize;
-    let chunks = manifest["chunks"].as_array().ok_or_else(invalid)?;
-    if chunks.len() != expected.div_ceil(MARKET_SOURCE_EVIDENCE_CHUNK) {
-        return Err(invalid());
-    }
-    let ids = chunks
-        .iter()
-        .map(|value| value.as_str().map(str::to_owned).ok_or_else(invalid))
-        .collect::<Result<Vec<_>, _>>()?;
+    let expected = manifest.observed_points;
+    let ids = &manifest.chunks;
     // These counters represent successful artifact fs::read operations during
     // source hash reconstruction, not physical disk reads or all job storage I/O.
     let file_reads = Cell::new(1u64);
-    let bytes_read = Cell::new(manifest_bytes.len() as u64);
+    let bytes_read = Cell::new(manifest_bytes as u64);
     let rows = VerifiedSourcePages::<T> {
         store,
-        chunks: &ids,
+        chunks: ids,
         expected,
         cancel,
         successful_file_reads: &file_reads,
@@ -1016,7 +1144,7 @@ fn verify_one_source_pages<T: Serialize + DeserializeOwned>(
     Ok(
         json!({"source":source,"quality":"verified_normalized_capture",
         "pages":ids.len(),"observed_points":expected,"capture_hash":reconstructed_hash,
-        "source_port_bindings_verified":manifest["schema"] == "okx.market.normalized-source/v2",
+        "source_port_bindings_verified":typed_ports_verified,
         "publication_time_verified":false,
         "verified_storage_io":{
             "scope":"source_hash_reconstruction_only",
@@ -1134,11 +1262,15 @@ fn publish_normalized_source<T: Serialize>(
     request: &MarketRequest,
     instrument: &str,
     source_spec: (&'static str, &'static str),
-    source_ports: &Value,
+    source_ports: &[okx_analysis::query_plan::BoundSeriesSourcePort],
     observations: &[T],
     cancel: &super::cpu_executor::Cancel,
 ) -> Result<PublishedMarketSource, String> {
     let (source, hash_domain) = source_spec;
+    let kind = NormalizedSourceKind::from_name(source)?;
+    if hash_domain != kind.hash_domain() || observations.len() > MARKET_SOURCE_MAX_POINTS {
+        return Err("COMPOSITION_SOURCE_EVIDENCE_MISMATCH".into());
+    }
     let capture_hash = okx_research::canonical_sha256(&(
         hash_domain,
         instrument,
@@ -1153,41 +1285,31 @@ fn publish_normalized_source<T: Serialize>(
         if cancel.load(Ordering::Acquire) {
             return Err("CANCELLED".into());
         }
-        chunks.push(store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0);
+        let id = store.publish_evidence(&chunk).map_err(|e| e.to_string())?.0;
+        chunks.push(ArtifactId::try_from(id.as_str()).map_err(|e| e.to_string())?);
     }
     if cancel.load(Ordering::Acquire) {
         return Err("CANCELLED".into());
     }
-    let manifest = store
-        .publish_evidence(&json!({
-            "schema":"okx.market.normalized-source/v2",
-            "source":source,
-            "instrument":instrument,
-            "requested_start_ms":request.start_ms,
-            "requested_end_ms":request.end_ms,
-            "timeframe_ms":request.timeframe_ms,
-            "capture_hash":capture_hash,
-            "hash_domain":hash_domain,
-            "source_ports":source_ports,
-            "observed_points":observations.len(),
-            "chunk_size":MARKET_SOURCE_EVIDENCE_CHUNK,
-            "chunks":chunks,
-            "time_basis":if source == "funding_rate" {
-                "realized_settlement_event_time_publication_unverified"
-            } else if source == "open_interest" {
-                "observation_event_time_publication_unverified"
-            } else {
-                "closed_candle_time"
-            },
-            "publication_time_verified":false,
-            "availability_assumption":if source == "candles" {
-                "after_closed_bar"
-            } else {
-                "historical_event_only"
-            },
-        }))
-        .map_err(|e| e.to_string())?
-        .0;
+    let root = NormalizedSourceManifest {
+        schema: NormalizedSourceSchema::V2,
+        source: kind,
+        instrument: instrument.to_owned(),
+        requested_start_ms: request.start_ms,
+        requested_end_ms: request.end_ms,
+        timeframe_ms: request.timeframe_ms,
+        capture_hash: ArtifactId::try_from(capture_hash.as_str()).map_err(|e| e.to_string())?,
+        hash_domain: hash_domain.to_owned(),
+        source_ports: Some(source_ports),
+        observed_points: observations.len(),
+        chunk_size: MARKET_SOURCE_EVIDENCE_CHUNK,
+        chunks,
+        time_basis: kind.time_basis(),
+        publication_time_verified: false,
+        availability_assumption: kind.availability(),
+    };
+    root.validate()?;
+    let manifest = store.publish_evidence(&root).map_err(|e| e.to_string())?.0;
     Ok((source, capture_hash, manifest))
 }
 

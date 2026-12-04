@@ -161,7 +161,7 @@ fn t06_t13_all_three_sources_are_immutable_chunked_and_reconstructable() {
         };
         assert_eq!(
             manifest["source_ports"],
-            capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap()
+            serde_json::to_value(capture_source_ports(&plan, "BTC-USDT-SWAP", kind).unwrap()).unwrap()
         );
         let expected_port_count = if *source == "candles" { 5 } else { 1 };
         assert_eq!(
@@ -372,7 +372,25 @@ fn t13_market_source_integrity_rejects_rehashed_forged_metadata_or_reordered_pag
         .as_str()
         .unwrap();
     let original: Value = service.artifacts.read_evidence_json(candle_id).unwrap();
+    let (typed, _) = read_normalized_source(&service.artifacts, candle_id).unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), original);
     let changes = [
+        ("foreign_field", {
+            let mut m = original.clone();
+            m["unexpected"] = json!(true);
+            m
+        }),
+        ("null_port_binding", {
+            let mut m = original.clone();
+            m["schema"] = json!("okx.market.normalized-source/v1");
+            m["source_ports"] = Value::Null;
+            m
+        }),
+        ("false_publication_claim", {
+            let mut m = original.clone();
+            m["publication_time_verified"] = json!(true);
+            m
+        }),
         ("forged_count", {
             let mut m = original.clone();
             m["observed_points"] = json!(count - 1);

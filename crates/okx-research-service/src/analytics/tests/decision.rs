@@ -41,6 +41,22 @@ fn recording_decision_pins_result_through_retention_and_replay_is_stable() {
     let (unsaved_job, _) = fixture(&service, 'b');
     let request = record(&saved_job, &saved_result, None, "Persistent hypothesis");
     let first = service.research_decision(request.clone()).unwrap();
+    let decision_id = first["decision_id"].as_str().unwrap();
+    let wire: Value = service.artifacts.read_evidence_json(decision_id).unwrap();
+    let typed: Decision = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+    for (field, replacement) in [
+        ("schema", json!("future")),
+        ("result_artifact", json!("not-an-artifact")),
+        ("experiment_artifact", json!("not-an-artifact")),
+        ("previous_decision_artifact", json!("not-an-artifact")),
+        ("unexpected", json!(true)),
+    ] {
+        let mut malformed = wire.clone();
+        malformed[field] = replacement;
+        assert!(serde_json::from_value::<Decision>(malformed).is_err());
+    }
+
     let pinned = service.jobs.get(&saved_job).unwrap();
     assert!(pinned.pinned);
     assert!(pinned.expires_at_ms.is_none());

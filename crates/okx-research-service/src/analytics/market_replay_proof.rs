@@ -25,26 +25,36 @@ fn load_pages<T: DeserializeOwned>(
 ) -> Result<Vec<T>, String> {
     let invalid = || "COMPOSITION_SOURCE_REEXECUTION_MISMATCH".to_owned();
     let manifest_id = capture["evidence_artifact"].as_str().ok_or_else(invalid)?;
-    let manifest: Value = store
-        .read_evidence_json(manifest_id)
-        .map_err(|_| invalid())?;
-    let expected = manifest["observed_points"].as_u64().ok_or_else(invalid)?;
-    if expected > MAX_REEXECUTION_OBSERVATIONS {
+    let (manifest, _) = read_normalized_source(store, manifest_id).map_err(|_| invalid())?;
+    if manifest.schema != NormalizedSourceSchema::V2
+        || capture["capture_hash"].as_str() != Some(manifest.capture_hash.as_str())
+        || capture["source"] != manifest.source.capture_source()
+        || manifest.observed_points as u64 > MAX_REEXECUTION_OBSERVATIONS
+    {
         return Err(invalid());
     }
-    let mut restored = Vec::with_capacity(expected as usize);
-    for id in manifest["chunks"].as_array().ok_or_else(invalid)? {
+    let expected = manifest.observed_points;
+    let mut restored = Vec::with_capacity(expected);
+    for (index, id) in manifest.chunks.iter().enumerate() {
         if cancel.load(Ordering::Acquire) {
             return Err("CANCELLED".into());
         }
-        let id = id.as_str().ok_or_else(invalid)?;
-        let mut page: Vec<T> = store.read_evidence_json(id).map_err(|_| invalid())?;
+        let bytes = store
+            .read_evidence_bounded(id, MARKET_SOURCE_MAX_ARTIFACT_BYTES)
+            .map_err(|_| invalid())?;
+        let mut page: Vec<T> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if page.is_empty()
+            || page.len() > MARKET_SOURCE_EVIDENCE_CHUNK
+            || (index + 1 < manifest.chunks.len() && page.len() != MARKET_SOURCE_EVIDENCE_CHUNK)
+        {
+            return Err(invalid());
+        }
         restored.append(&mut page);
-        if restored.len() as u64 > expected {
+        if restored.len() > expected {
             return Err(invalid());
         }
     }
-    if restored.len() as u64 != expected {
+    if restored.len() != expected {
         return Err(invalid());
     }
     Ok(restored)

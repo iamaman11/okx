@@ -156,6 +156,24 @@ async fn two_spot_pins_survive_restart_and_remain_executable_without_public_get(
     let mut ids = Vec::new();
     for (job, instrument) in [(&first, "BTC-USDT"), (&second, "ETH-USDT")] {
         let result = root_manifest(&service, job);
+        let artifact = job.artifact.as_deref().unwrap();
+        let super::result::ResultBody::PinnedDataset(typed) =
+            super::result::read_result_document(&service.artifacts, artifact).unwrap()
+        else {
+            panic!("typed pin result required");
+        };
+        assert_eq!(serde_json::to_value(&*typed).unwrap(), result);
+        for (field, replacement) in [
+            ("artifact_id", json!("invalid")),
+            ("historical_publication_verified", json!(true)),
+            ("trading_authority", json!(true)),
+            ("unexpected", json!(true)),
+        ] {
+            let mut forged = result.clone();
+            forged[field] = replacement;
+            let id = service.artifacts.publish_evidence(&forged).unwrap().0;
+            assert!(super::result::read_result_document(&service.artifacts, &id).is_err());
+        }
         assert_eq!(result["schema"], "okx.research.pinned-dataset-result/v1");
         assert_eq!(result["kind"], "pinned_dataset");
         assert_eq!(result["bar_count"], BAR_COUNT);

@@ -1007,6 +1007,7 @@ impl ResultKind {
 pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
+    PinnedDataset(Box<pin_dataset::PinResult>),
     GraphGrid(Box<GraphGridManifest>),
     GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
     GraphGridOosCostStress(Box<graph_grid_oos_cost_stress::OosStressRoot>),
@@ -1037,6 +1038,7 @@ impl ResultBody {
         match self {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
+            Self::PinnedDataset(_) => ResultKind::PinnedDataset,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
             Self::GraphGridOosCostStress(_) => ResultKind::GraphGridOosCostStress,
@@ -1083,6 +1085,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
             batch.validate()?;
             Ok(ResultBody::Batch(Box::new(batch)))
+        }
+        ResultKind::PinnedDataset => {
+            let root: pin_dataset::PinResult = serde_json::from_slice(&bytes)
+                .map_err(|_| "PIN_DATASET_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::PinnedDataset(Box::new(root)))
         }
         ResultKind::GraphGrid => {
             let grid: GraphGridManifest =
@@ -2839,6 +2847,12 @@ impl AnalyticsService {
                     view,
                 );
             }
+            ResultBody::PinnedDataset(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return pin_dataset::result_page(&self.artifacts, root, cursor.as_deref(), view);
+            }
             ResultBody::Specialized { .. } => {}
             ResultBody::Link { .. } => return Err("RESULT_MANIFEST_INVALID".into()),
         }
@@ -2854,13 +2868,11 @@ impl AnalyticsService {
             return Err("INVALID_CURSOR".into());
         }
         match kind {
-            ResultKind::PinnedDataset => {
-                return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-            }
             ResultKind::MarketPages => {}
             ResultKind::Replay
             | ResultKind::Batch
             | ResultKind::GraphGrid
+            | ResultKind::PinnedDataset
             | ResultKind::GraphGridCostStress
             | ResultKind::GraphGridOosCostStress
             | ResultKind::GraphGridOosTemporalAttribution

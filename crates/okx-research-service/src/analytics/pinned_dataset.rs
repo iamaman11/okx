@@ -10,6 +10,7 @@ use okx_research::{
     strategy_registry::{Bar, ChunkedDataHash, Mechanics},
 };
 use serde::Deserialize;
+#[cfg(test)]
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -33,6 +34,7 @@ pub(super) struct PinnedMetadata {
     pub bar_count: usize,
     pub economic_basis: EconomicBasis,
     pub mechanics: Mechanics,
+    pub source: DatasetSource,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +43,7 @@ pub(super) struct PinnedDataset {
     pub metadata: PinnedMetadata,
 }
 
-#[derive(Debug, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DatasetSource {
     pub(super) venue: String,
@@ -94,22 +96,40 @@ pub(super) struct DatasetPages {
     pub last_closed_ms: Option<u64>,
 }
 
-fn read_artifact<T: serde::de::DeserializeOwned>(
+fn read_dataset_manifest(
     store: &ResearchArtifactStore,
     id: &str,
-) -> Result<T, String> {
-    let id = ArtifactId::try_from(id).map_err(|_| "DATASET_ARTIFACT_CORRUPT")?;
+) -> Result<DatasetManifest, String> {
+    let id = ArtifactId::try_from(id).map_err(|_| "PINNED_DATASET_INVALID")?;
     let bytes = store
         .read_evidence_bounded(&id, 8 * 1024 * 1024)
         .map_err(|error| match error {
             okx_research::ResearchError::Io(ref source)
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                "DATASET_ARTIFACT_NOT_FOUND".to_owned()
+                "PINNED_DATASET_EXPIRED".to_owned()
             }
-            _ => "DATASET_ARTIFACT_CORRUPT".to_owned(),
+            _ => "PINNED_DATASET_INVALID".to_owned(),
         })?;
-    serde_json::from_slice(&bytes).map_err(|_| "DATASET_ARTIFACT_CORRUPT".into())
+    // Inspect only the discriminator of historical or foreign roots. The
+    // authoritative body is decoded directly from verified immutable bytes.
+    #[derive(Deserialize)]
+    struct Header {
+        schema: Option<String>,
+        economic_basis: Option<ProductHeader>,
+    }
+    #[derive(Deserialize)]
+    struct ProductHeader {
+        product: Option<String>,
+    }
+    let header: Header =
+        serde_json::from_slice(&bytes).map_err(|_| "PINNED_DATASET_INVALID")?;
+    if header.schema.as_deref() != Some(DATASET_SCHEMA)
+        || header.economic_basis.as_ref().and_then(|basis| basis.product.as_deref()) != Some("spot")
+    {
+        return Err("PINNED_DATASET_UNVERIFIED".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "PINNED_DATASET_INVALID".into())
 }
 
 pub(super) fn read_dataset_pages(
@@ -286,15 +306,10 @@ fn checked_dataset_with_limit(
     collect: bool,
     max_bars: Option<usize>,
 ) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
-    let manifest: Value = read_artifact(store, artifact_id).map_err(pinned_error)?;
-    if manifest["schema"] != DATASET_SCHEMA {
+    let typed = read_dataset_manifest(store, artifact_id)?;
+    if !matches!(&typed.economic_basis, EconomicBasis::Spot(_)) {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
-    if manifest["economic_basis"]["product"] != "spot" {
-        return Err("PINNED_DATASET_UNVERIFIED".into());
-    }
-    let typed: DatasetManifest =
-        serde_json::from_value(manifest.clone()).map_err(|_| "PINNED_DATASET_INVALID")?;
     if typed.schema != DATASET_SCHEMA
         || typed.instrument != expected.instrument
         || typed.timeframe_ms != expected.timeframe_ms
@@ -354,6 +369,7 @@ fn checked_dataset_with_limit(
             bar_count: pages.bar_count,
             economic_basis: basis.clone(),
             mechanics: Mechanics::Spot,
+            source: source.clone(),
         },
         pages.bars,
     ))
