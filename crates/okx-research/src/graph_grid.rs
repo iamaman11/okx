@@ -260,7 +260,8 @@ pub struct GraphGridCostStressResult {
 /// holdout. These are cost counterfactuals, never a new cross-variant OOS
 /// ranking. The original winner's saved holdout hash is independently
 /// reexecuted and checked before any adverse OOS scenario is described.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosCostStressScenarioResult {
     pub id: String,
     pub taker_fee_delta_bps: u16,
@@ -281,11 +282,12 @@ pub struct GraphGridOosCostStressScenarioResult {
 /// ledger to the same adverse costs that have already been applied on train.
 /// The containing Research artifact binds the prior completed cost-stress
 /// result, original Grid v2 and source dataset; none can be overwritten.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosCostStressResult {
-    pub schema: &'static str,
-    pub evidence_scope: &'static str,
-    pub replay_code_version: &'static str,
+    pub schema: String,
+    pub evidence_scope: String,
+    pub replay_code_version: String,
     pub split_index: usize,
     pub baseline_selection_hash: String,
     pub frozen_selected_variant_id: String,
@@ -1047,9 +1049,9 @@ pub fn run_graph_grid_oos_cost_stress(
     ))
     .map_err(|_| format!("{SCOPE}:HASH_FAILED"))?;
     Ok(GraphGridOosCostStressResult {
-        schema: "okx.research.graph-grid-oos-cost-stress/v1",
-        evidence_scope: "frozen_train_winner_holdout_replay",
-        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION,
+        schema: "okx.research.graph-grid-oos-cost-stress/v1".into(),
+        evidence_scope: "frozen_train_winner_holdout_replay".into(),
+        replay_code_version: strategy_registry::CAUSAL_REPLAY_VERSION.into(),
         split_index: selection.split_index,
         baseline_selection_hash: selection_hash,
         frozen_selected_variant_id: winner.variant_id.clone(),

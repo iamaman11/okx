@@ -61,7 +61,8 @@ pub struct GraphGridOosMultiPeriodSource {
 
 /// Returns are percentages of the fixed 10,000 starting NAV for *each*
 /// separate holdout, never one compounded or pooled account.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosMultiPeriodDistribution {
     pub mean_return_percent: f64,
     pub min_return_percent: f64,
@@ -72,7 +73,8 @@ pub struct GraphGridOosMultiPeriodDistribution {
     pub flat_periods: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosMultiPeriodCaseAggregate {
     pub id: String,
     pub taker_fee_delta_bps: u16,
@@ -84,10 +86,11 @@ pub struct GraphGridOosMultiPeriodCaseAggregate {
     pub positive_to_nonpositive_flips: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphGridOosMultiPeriodResult {
-    pub schema: &'static str,
-    pub evidence_scope: &'static str,
+    pub schema: String,
+    pub evidence_scope: String,
     pub instrument: String,
     pub timeframe_ms: u64,
     pub holdout_bar_count: usize,
@@ -334,8 +337,8 @@ pub fn aggregate_graph_grid_oos_multi_period(
     ))
     .map_err(|_| reject("HASH_FAILED"))?;
     Ok(GraphGridOosMultiPeriodResult {
-        schema: SCHEMA,
-        evidence_scope: "descriptive_equal_horizon_independently_train_selected_graph",
+        schema: SCHEMA.into(),
+        evidence_scope: "descriptive_equal_horizon_independently_train_selected_graph".into(),
         instrument: first.instrument.clone(),
         timeframe_ms: first.timeframe_ms,
         holdout_bar_count: first.holdout_bar_count,

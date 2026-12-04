@@ -991,10 +991,10 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
     )
     .unwrap();
     assert_eq!(
-        comparison["schema"],
+        comparison.schema,
         "okx.research.graph-grid-oos-comparison/v1"
     );
-    assert_eq!(comparison["semantic_reexecution_verified"], false);
+    assert!(!comparison.semantic_reexecution_verified);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }

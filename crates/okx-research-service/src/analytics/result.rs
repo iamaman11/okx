@@ -991,6 +991,10 @@ pub(super) enum ResultBody {
     Batch(Box<BatchManifest>),
     GraphGrid(Box<GraphGridManifest>),
     GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
+    GraphGridOosCostStress(Box<graph_grid_oos_cost_stress::OosStressRoot>),
+    GraphGridOosTemporalAttribution(Box<graph_grid_oos_temporal_attribution::TemporalRoot>),
+    GraphGridOosMultiPeriodRobustness(Box<graph_grid_oos_multi_period_robustness::MultiPeriodRoot>),
+    GraphGridAnchorTransfer(Box<graph_grid_anchor_transfer::AnchorTransferRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1017,6 +1021,10 @@ impl ResultBody {
             Self::Batch(_) => ResultKind::Batch,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
+            Self::GraphGridOosCostStress(_) => ResultKind::GraphGridOosCostStress,
+            Self::GraphGridOosTemporalAttribution(_) => ResultKind::GraphGridOosTemporalAttribution,
+            Self::GraphGridOosMultiPeriodRobustness(_) => ResultKind::GraphGridOosMultiPeriodRobustness,
+            Self::GraphGridAnchorTransfer(_) => ResultKind::GraphGridAnchorTransfer,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1067,6 +1075,30 @@ pub(super) fn read_result_document(
                 .map_err(|_| "GRAPH_GRID_COST_STRESS_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::GraphGridCostStress(Box::new(root)))
+        }
+        ResultKind::GraphGridOosCostStress => {
+            let root: graph_grid_oos_cost_stress::OosStressRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_OOS_COST_STRESS_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridOosCostStress(Box::new(root)))
+        }
+        ResultKind::GraphGridOosTemporalAttribution => {
+            let root: graph_grid_oos_temporal_attribution::TemporalRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridOosTemporalAttribution(Box::new(root)))
+        }
+        ResultKind::GraphGridOosMultiPeriodRobustness => {
+            let root: graph_grid_oos_multi_period_robustness::MultiPeriodRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_OOS_MULTI_PERIOD_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridOosMultiPeriodRobustness(Box::new(root)))
+        }
+        ResultKind::GraphGridAnchorTransfer => {
+            let root: graph_grid_anchor_transfer::AnchorTransferRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridAnchorTransfer(Box::new(root)))
         }
         ResultKind::JointSeries => {
             let root: JointSeriesManifest =
@@ -2489,6 +2521,106 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
+            ResultBody::GraphGridOosCostStress(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_oos_cost_stress::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::GraphGridOosTemporalAttribution(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_oos_temporal_attribution::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::GraphGridOosMultiPeriodRobustness(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_oos_multi_period_robustness::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::GraphGridAnchorTransfer(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return graph_grid_anchor_transfer::project(
+                    self,
+                    &job_id,
+                    &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
             ResultBody::JointSeries(root) => {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
@@ -2699,83 +2831,19 @@ impl AnalyticsService {
         {
             return Err("INVALID_CURSOR".into());
         }
-        if matches!(
-            kind,
-            ResultKind::GraphGridOosCostStress
-                | ResultKind::GraphGridOosTemporalAttribution
-                | ResultKind::GraphGridOosMultiPeriodRobustness
-                | ResultKind::GraphGridAnchorTransfer
-        ) {
-            if cursor.is_some() && signed.is_none() {
-                return Err("INVALID_CURSOR".into());
-            }
-            if let Some(token) = &signed {
-                token.matches(&job_id, &artifact, &artifact, view)?;
-                if token.instrument.is_some() {
-                    return Err("INVALID_CURSOR".into());
-                }
-            }
-        }
         match kind {
             ResultKind::PinnedDataset => {
                 return pin_dataset::result_page(&self.artifacts, &value, cursor.as_deref(), view);
-            }
-            ResultKind::GraphGridOosCostStress => {
-                return graph_grid_oos_cost_stress::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::GraphGridOosTemporalAttribution => {
-                return graph_grid_oos_temporal_attribution::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::GraphGridOosMultiPeriodRobustness => {
-                return graph_grid_oos_multi_period_robustness::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
-            }
-            ResultKind::GraphGridAnchorTransfer => {
-                return graph_grid_anchor_transfer::project(
-                    self,
-                    &job_id,
-                    &artifact,
-                    j.expires_at_ms,
-                    &value,
-                    signed.as_ref(),
-                    limit,
-                    view,
-                    &signing_key,
-                );
             }
             ResultKind::MarketPages => {}
             ResultKind::Replay
             | ResultKind::Batch
             | ResultKind::GraphGrid
+            | ResultKind::GraphGridCostStress
+            | ResultKind::GraphGridOosCostStress
+            | ResultKind::GraphGridOosTemporalAttribution
+            | ResultKind::GraphGridOosMultiPeriodRobustness
+            | ResultKind::GraphGridAnchorTransfer
             | ResultKind::JointSeries
             | ResultKind::JointGraph
             | ResultKind::PortfolioValidation

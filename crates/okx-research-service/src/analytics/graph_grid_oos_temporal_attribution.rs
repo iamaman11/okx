@@ -4,11 +4,10 @@
 //! model selection, resampling, or new market source.
 use super::*;
 use okx_research::graph_grid_oos_temporal::{
-    GraphGridOosTemporalSourceCase, preflight_graph_grid_oos_temporal, run_graph_grid_oos_temporal,
+    GraphGridOosTemporalResult, GraphGridOosTemporalSourceCase, preflight_graph_grid_oos_temporal, run_graph_grid_oos_temporal,
 };
 
 pub(super) const ROOT_SCHEMA: &str = "okx.research.graph-grid-oos-temporal/v1";
-pub(super) const OOS_SOURCE_SCHEMA: &str = "okx.research.graph-grid-oos-cost-stress/v1";
 const MAX_WINDOWS: usize = 3;
 const MAX_RESPONSE_BYTES: usize = 14_336;
 
@@ -16,11 +15,116 @@ fn invalid() -> String {
     "GRAPH_GRID_OOS_TEMPORAL_SOURCE_INVALID".into()
 }
 
-fn required<'a>(value: &'a Value, field: &str) -> Result<&'a str, String> {
-    value[field]
-        .as_str()
-        .filter(|x| !x.is_empty())
-        .ok_or_else(invalid)
+#[derive(serde::Serialize, serde::Deserialize)]
+enum TemporalSchema {
+    #[serde(rename = "okx.research.graph-grid-oos-temporal/v1")]
+    V1,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum TemporalKind {
+    #[serde(rename = "graph_grid_oos_temporal_attribution")]
+    Attribution,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TemporalRoot {
+    schema: TemporalSchema,
+    kind: TemporalKind,
+    producer: Option<crate::producer::Producer>,
+    pub(super) source_oos_cost_stress_job_id: String,
+    pub(super) source_oos_cost_stress_artifact: String,
+    pub(super) source_oos_result_hash: String,
+    pub(super) source_cost_stress_artifact: String,
+    pub(super) source_grid_artifact: String,
+    pub(super) selection_artifact: String,
+    pub(super) dataset_artifact: String,
+    pub(super) report: GraphGridOosTemporalResult,
+    original_grid_selection_unchanged: bool,
+    oos_ranking_performed: bool,
+    selection_uses_holdout: bool,
+    trading_authority: bool,
+    historical_publication_verified: bool,
+    statistical_significance_verified: bool,
+}
+
+impl TemporalRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        const BAD: &str = "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID";
+        let report = &self.report;
+        let hash = |s: &str| ArtifactId::try_from(s).is_ok();
+        if !self.original_grid_selection_unchanged || self.oos_ranking_performed
+            || self.selection_uses_holdout || self.trading_authority
+            || self.historical_publication_verified || self.statistical_significance_verified
+            || report.schema != ROOT_SCHEMA
+            || report.evidence_scope != "continuous_selected_winner_oos_equity_attribution"
+            || report.replay_code_version.is_empty()
+            || !report.original_grid_selection_unchanged || report.oos_ranking_performed
+            || report.selection_uses_holdout || !report.temporal_attribution_reconciled
+            || !report.selected_original_oos_semantic_reexecution_verified
+            || report.full_original_grid_oos_semantic_reexecution_verified
+            || report.semantic_reexecution_verified || report.trading_authority
+            || report.statistical_significance_verified || report.historical_publication_verified
+            || report.windows.len() != MAX_WINDOWS || !(1..=4).contains(&report.scenarios.len())
+            || self.source_oos_cost_stress_job_id.is_empty() || report.frozen_selected_variant_id.is_empty()
+            || [&self.source_oos_cost_stress_artifact, &self.source_oos_result_hash,
+                &self.source_cost_stress_artifact, &self.source_grid_artifact,
+                &self.selection_artifact, &self.dataset_artifact, &report.result_hash,
+                &report.baseline_execution_hash, &report.baseline_holdout_result_hash,
+                &report.baseline_selection_hash, &report.baseline_holdout_dataset_hash,
+                &report.frozen_selected_graph_hash].iter().any(|id| !hash(id))
+        {
+            return Err(BAD.into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        let mut pairs = std::collections::BTreeSet::new();
+        for case in &report.scenarios {
+            if case.id.is_empty() || !ids.insert(&case.id)
+                || !pairs.insert((case.taker_fee_delta_bps, case.slippage_delta_bps))
+                || (case.taker_fee_delta_bps == 0 && case.slippage_delta_bps == 0)
+                || case.taker_fee_delta_bps > 1000 || case.slippage_delta_bps > 1000
+                || !hash(&case.expected_holdout_result_hash)
+            {
+                return Err(BAD.into());
+            }
+        }
+        let mut expected = report.split_index;
+        let mut previous_end = None;
+        for (index, window) in report.windows.iter().enumerate() {
+            if window.start_bar_index != expected || window.end_bar_index <= expected
+                || window.segment_index != index
+                || window.bar_count != window.end_bar_index - window.start_bar_index
+                || window.end_time_ms_exclusive <= window.start_time_ms
+                || previous_end.is_some_and(|end| end != window.start_time_ms)
+                || window.scenarios.len() != report.scenarios.len()
+                || !hash(&window.prefix_dataset_hash) || !hash(&window.segment_hash)
+                || !valid_metrics(&window.baseline)
+            {
+                return Err(BAD.into());
+            }
+            for (recorded, source) in window.scenarios.iter().zip(&report.scenarios) {
+                if recorded.id != source.id
+                    || recorded.taker_fee_delta_bps != source.taker_fee_delta_bps
+                    || recorded.slippage_delta_bps != source.slippage_delta_bps
+                    || !recorded.pnl_delta_from_baseline.is_finite()
+                    || !hash(&recorded.scenario_hash)
+                    || !valid_metrics(&recorded.metrics)
+                {
+                    return Err(BAD.into());
+                }
+            }
+            expected = window.end_bar_index;
+            previous_end = Some(window.end_time_ms_exclusive);
+        }
+        Ok(())
+    }
+}
+
+fn valid_metrics(metrics: &okx_research::graph_grid_oos_temporal::GraphGridOosTemporalMetrics) -> bool {
+    metrics.start_nav.is_finite() && metrics.end_nav.is_finite()
+        && metrics.pnl.is_finite() && metrics.fees.is_finite() && metrics.fees >= 0.0
+        && metrics.max_drawdown.is_none_or(|x| x.is_finite() && x >= 0.0)
 }
 
 pub(super) struct VerifiedTemporalSource {
@@ -42,66 +146,40 @@ impl AnalyticsService {
         {
             return Err("GRAPH_GRID_OOS_TEMPORAL_JOB_NOT_COMPLETED_OR_MISMATCH".into());
         }
-        let root: Value = result::read_verified_result(&self.artifacts, &reference.result_id)?;
-        let report = &root["report"];
-        if root["schema"] != OOS_SOURCE_SCHEMA
-            || root["kind"] != "graph_grid_oos_cost_stress"
-            || root["original_grid_selection_unchanged"] != true
-            || root["selection_uses_holdout"] != false
-            || root["oos_ranking_performed"] != false
-            || root["trading_authority"] != false
-            || report["schema"] != OOS_SOURCE_SCHEMA
-            || report["replay_code_version"] != replay::CAUSAL_REPLAY_VERSION
-            || report["original_grid_selection_unchanged"] != true
-            || report["selected_original_oos_semantic_reexecution_verified"] != true
-            || report["full_original_grid_oos_semantic_reexecution_verified"] != false
-            || report["oos_ranking_performed"] != false
-            || report["selection_uses_holdout"] != false
-            || report["trading_authority"] != false
-        {
+        let root: graph_grid_oos_cost_stress::OosStressRoot =
+            result::read_verified_result(&self.artifacts, &reference.result_id)?;
+        root.validate()?;
+        let report = &root.report;
+        if report.replay_code_version != replay::CAUSAL_REPLAY_VERSION {
             return Err(invalid());
         }
-        // Read-only, bounded source projection checks every inherited case
-        // and its immutable typed scenario without replaying candle pages.
-        graph_grid_oos_cost_stress::project(
-            self,
-            &reference.job_id,
-            &reference.result_id,
-            job.expires_at_ms,
-            &root,
-            None,
-            3,
-            ResearchResultView::Summary,
-            &[],
-        )?;
         let cost_ref = CompareResultRef {
-            job_id: required(&root, "source_cost_stress_job_id")?.to_owned(),
-            result_id: required(&root, "source_cost_stress_artifact")?.to_owned(),
+            job_id: root.source_cost_stress_job_id.clone(),
+            result_id: root.source_cost_stress_artifact.clone(),
         };
         let oos = self.verified_oos_cost_stress_source(&cost_ref)?;
         let original_train_hash =
             okx_research::canonical_sha256(&oos.grid.frozen).map_err(|_| invalid())?;
-        if root["source_grid_artifact"] != oos.grid.source_root_id
-            || root["dataset_artifact"] != oos.grid.dataset_id
-            || root["grid_input_artifact"] != oos.grid.grid_input_id
-            || root["selection_artifact"] != oos.grid.selection_id
-            || root["input_scenarios"] != serde_json::json!(oos.input_scenarios)
-            || report["baseline_selection_hash"] != original_train_hash
-            || report["baseline_holdout_result_hash"] != oos.original_selected_holdout_hash
-            || report["frozen_selected_variant_id"]
-                != serde_json::json!(oos.grid.frozen.selected_variant_id.as_deref())
+        if root.source_grid_artifact != oos.grid.source_root_id
+            || root.dataset_artifact != oos.grid.dataset_id
+            || root.grid_input_artifact != oos.grid.grid_input_id
+            || root.selection_artifact != oos.grid.selection_id
+            || root.input_scenarios != oos.input_scenarios
+            || report.baseline_selection_hash != original_train_hash
+            || report.baseline_holdout_result_hash != oos.original_selected_holdout_hash
+            || Some(report.frozen_selected_variant_id.as_str()) != oos.grid.frozen.selected_variant_id.as_deref()
         {
             return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
         }
-        let source_cases = report["scenarios"].as_array().ok_or_else(invalid)?;
+        let source_cases = &report.scenarios;
         if source_cases.len() != oos.input_scenarios.len() {
             return Err(invalid());
         }
         let mut native_cases = Vec::with_capacity(source_cases.len());
         for (source, scenario) in source_cases.iter().zip(oos.input_scenarios.iter()) {
-            if source["id"] != scenario.id
-                || source["taker_fee_delta_bps"] != scenario.taker_fee_delta_bps
-                || source["slippage_delta_bps"] != scenario.slippage_delta_bps
+            if source.id != scenario.id
+                || source.taker_fee_delta_bps != scenario.taker_fee_delta_bps
+                || source.slippage_delta_bps != scenario.slippage_delta_bps
             {
                 return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
             }
@@ -109,7 +187,7 @@ impl AnalyticsService {
                 id: scenario.id.clone(),
                 taker_fee_delta_bps: scenario.taker_fee_delta_bps,
                 slippage_delta_bps: scenario.slippage_delta_bps,
-                expected_holdout_result_hash: required(source, "holdout_result_hash")?.to_owned(),
+                expected_holdout_result_hash: source.holdout_result_hash.clone(),
             });
         }
         preflight_graph_grid_oos_temporal(
@@ -122,7 +200,7 @@ impl AnalyticsService {
             source_root_id: reference.result_id.clone(),
             oos,
             native_cases,
-            source_oos_result_hash: required(report, "result_hash")?.to_owned(),
+            source_oos_result_hash: report.result_hash.clone(),
         })
     }
 
@@ -178,27 +256,27 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                service
-                    .artifacts
-                    .publish_evidence(&json!({
-                        "schema": ROOT_SCHEMA,
-                        "kind": "graph_grid_oos_temporal_attribution",
-                        "producer": service.producer,
-                        "source_oos_cost_stress_job_id": verified.source_job_id,
-                        "source_oos_cost_stress_artifact": verified.source_root_id,
-                        "source_oos_result_hash": verified.source_oos_result_hash,
-                        "source_cost_stress_artifact": verified.oos.cost_stress_root_id,
-                        "source_grid_artifact": grid.source_root_id,
-                        "selection_artifact": grid.selection_id,
-                        "dataset_artifact": grid.dataset_id,
-                        "report": report,
-                        "original_grid_selection_unchanged": true,
-                        "oos_ranking_performed": false,
-                        "selection_uses_holdout": false,
-                        "trading_authority": false,
-                        "historical_publication_verified": false,
-                        "statistical_significance_verified": false,
-                    }))
+                let root = TemporalRoot {
+                    schema: TemporalSchema::V1,
+                    kind: TemporalKind::Attribution,
+                    producer: service.producer.clone(),
+                    source_oos_cost_stress_job_id: verified.source_job_id,
+                    source_oos_cost_stress_artifact: verified.source_root_id,
+                    source_oos_result_hash: verified.source_oos_result_hash,
+                    source_cost_stress_artifact: verified.oos.cost_stress_root_id.clone(),
+                    source_grid_artifact: grid.source_root_id.clone(),
+                    selection_artifact: grid.selection_id.clone(),
+                    dataset_artifact: grid.dataset_id.clone(),
+                    report,
+                    original_grid_selection_unchanged: true,
+                    oos_ranking_performed: false,
+                    selection_uses_holdout: false,
+                    trading_authority: false,
+                    historical_publication_verified: false,
+                    statistical_significance_verified: false,
+                };
+                root.validate()?;
+                service.artifacts.publish_evidence(&root)
                     .map(|pair| pair.0)
                     .map_err(|err| err.to_string())
             })
@@ -214,106 +292,29 @@ pub(super) fn project(
     job_id: &str,
     root_id: &str,
     expires_at_ms: Option<u64>,
-    root: &Value,
+    root: &TemporalRoot,
     signed: Option<&cursor::Cursor>,
     limit: u16,
     view: ResearchResultView,
     signing_key: &[u8],
 ) -> Result<Value, String> {
     const BAD: &str = "GRAPH_GRID_OOS_TEMPORAL_RESULT_INVALID";
-    let report = &root["report"];
-    if root["schema"] != ROOT_SCHEMA
-        || root["kind"] != "graph_grid_oos_temporal_attribution"
-        || root["original_grid_selection_unchanged"] != true
-        || root["oos_ranking_performed"] != false
-        || root["selection_uses_holdout"] != false
-        || root["trading_authority"] != false
-        || root["historical_publication_verified"] != false
-        || root["statistical_significance_verified"] != false
-        || report["schema"] != ROOT_SCHEMA
-        || report["original_grid_selection_unchanged"] != true
-        || report["oos_ranking_performed"] != false
-        || report["selection_uses_holdout"] != false
-        || report["temporal_attribution_reconciled"] != true
-        || report["selected_original_oos_semantic_reexecution_verified"] != true
-        || report["full_original_grid_oos_semantic_reexecution_verified"] != false
-        || report["semantic_reexecution_verified"] != false
-        || report["trading_authority"] != false
-    {
-        return Err(BAD.into());
-    }
-    let windows = report["windows"]
-        .as_array()
-        .filter(|rows| rows.len() == MAX_WINDOWS)
-        .ok_or(BAD)?;
-    let cases = report["scenarios"]
-        .as_array()
-        .filter(|rows| (1..=4).contains(&rows.len()))
-        .ok_or(BAD)?;
-    let mut expected = report["split_index"].as_u64().ok_or(BAD)?;
-    for (index, window) in windows.iter().enumerate() {
-        let start = window["start_bar_index"].as_u64().ok_or(BAD)?;
-        let end = window["end_bar_index"].as_u64().ok_or(BAD)?;
-        let rows = window["scenarios"].as_array().ok_or(BAD)?;
-        if start != expected
-            || end <= start
-            || window["segment_index"].as_u64() != Some(index as u64)
-            || window["bar_count"].as_u64() != Some(end - start)
-            || rows.len() != cases.len()
-            || window["baseline"]["pnl"]
-                .as_f64()
-                .is_none_or(|v| !v.is_finite())
-            || window["baseline"]["trades"].as_u64().is_none()
-            || window["baseline"]["fees"]
-                .as_f64()
-                .is_none_or(|v| !v.is_finite() || v < 0.0)
-            || window["prefix_dataset_hash"].as_str().is_none()
-            || window["segment_hash"].as_str().is_none()
-        {
-            return Err(BAD.into());
-        }
-        for (recorded, source) in rows.iter().zip(cases) {
-            if recorded["id"] != source["id"]
-                || recorded["pnl_delta_from_baseline"]
-                    .as_f64()
-                    .is_none_or(|v| !v.is_finite())
-                || recorded["metrics"]["pnl"]
-                    .as_f64()
-                    .is_none_or(|v| !v.is_finite())
-                || recorded["metrics"]["fees"]
-                    .as_f64()
-                    .is_none_or(|v| !v.is_finite() || v < 0.0)
-                || recorded["metrics"]["trades"].as_u64().is_none()
-            {
-                return Err(BAD.into());
-            }
-        }
-        expected = end;
-    }
-    if report["result_hash"].as_str().is_none()
-        || report["baseline_execution_hash"].as_str().is_none()
-        || report["baseline_holdout_result_hash"].as_str().is_none()
-        || report["frozen_selected_variant_id"].as_str().is_none()
-        || root["source_oos_cost_stress_artifact"].as_str().is_none()
-        || root["source_oos_cost_stress_job_id"].as_str().is_none()
-        || root["source_oos_result_hash"].as_str().is_none()
-        || root["dataset_artifact"].as_str().is_none()
-        || root["selection_artifact"].as_str().is_none()
-    {
-        return Err(BAD.into());
-    }
+    root.validate()?;
+    let report = &root.report;
+    let windows = &report.windows;
+    let cases = &report.scenarios;
     let metadata = json!({
         "job_id":job_id,
         "artifact":root_id,
         "expires_at_ms":expires_at_ms,
-        "source_oos_cost_stress_artifact":root["source_oos_cost_stress_artifact"],
-        "source_oos_result_hash":root["source_oos_result_hash"],
-        "selection_artifact":root["selection_artifact"],
-        "dataset_artifact":root["dataset_artifact"],
-        "frozen_selected_variant_id":report["frozen_selected_variant_id"],
-        "split_index":report["split_index"],
-        "result_hash":report["result_hash"],
-        "baseline_execution_hash":report["baseline_execution_hash"],
+        "source_oos_cost_stress_artifact":root.source_oos_cost_stress_artifact,
+        "source_oos_result_hash":root.source_oos_result_hash,
+        "selection_artifact":root.selection_artifact,
+        "dataset_artifact":root.dataset_artifact,
+        "frozen_selected_variant_id":report.frozen_selected_variant_id,
+        "split_index":report.split_index,
+        "result_hash":report.result_hash,
+        "baseline_execution_hash":report.baseline_execution_hash,
         "temporal_attribution_reconciled":true,
         "window_ledger_mode":"partition_continuous_holdout_equity_and_trades",
         "oos_ranking_performed":false,
@@ -336,60 +337,48 @@ pub(super) fn project(
         // Archived reports remain readable without running an old ledger
         // through a different numerical kernel. Verify the content-addressed
         // source chain, but explicitly decline today's semantic proof.
-        let recorded_version = required(report, "replay_code_version")?;
+        let recorded_version = report.replay_code_version.as_str();
         if recorded_version != replay::CAUSAL_REPLAY_VERSION {
-            let source_id = required(root, "source_oos_cost_stress_artifact")?;
-            let source_job_id = required(root, "source_oos_cost_stress_job_id")?;
+            let source_id = root.source_oos_cost_stress_artifact.as_str();
+            let source_job_id = root.source_oos_cost_stress_job_id.as_str();
             let source_job = service.jobs.get(source_job_id)?;
             if source_job.state != jobs::State::Completed
                 || source_job.artifact.as_deref() != Some(source_id)
             {
                 return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
             }
-            let source: Value = result::read_verified_result(&service.artifacts, source_id)?;
-            if source["schema"] != OOS_SOURCE_SCHEMA
-                || source["kind"] != "graph_grid_oos_cost_stress"
-                || source["report"]["replay_code_version"] != recorded_version
-                || source["report"]["result_hash"] != root["source_oos_result_hash"]
-                || source["report"]["baseline_holdout_result_hash"]
-                    != report["baseline_holdout_result_hash"]
-                || source["report"]["frozen_selected_variant_id"]
-                    != report["frozen_selected_variant_id"]
-                || source["report"]["frozen_selected_graph_hash"]
-                    != report["frozen_selected_graph_hash"]
-                || source["report"]["split_index"] != report["split_index"]
-                || source["source_cost_stress_artifact"] != root["source_cost_stress_artifact"]
-                || source["selection_artifact"] != root["selection_artifact"]
-                || source["dataset_artifact"] != root["dataset_artifact"]
+            let source: graph_grid_oos_cost_stress::OosStressRoot = result::read_verified_result(&service.artifacts, source_id)?;
+            source.validate()?;
+            if source.report.replay_code_version != recorded_version
+                || source.report.result_hash != root.source_oos_result_hash
+                || source.report.baseline_holdout_result_hash
+                    != report.baseline_holdout_result_hash
+                || source.report.frozen_selected_variant_id
+                    != report.frozen_selected_variant_id
+                || source.report.frozen_selected_graph_hash
+                    != report.frozen_selected_graph_hash
+                || source.report.split_index != report.split_index
+                || source.source_cost_stress_artifact != root.source_cost_stress_artifact
+                || source.selection_artifact != root.selection_artifact
+                || source.dataset_artifact != root.dataset_artifact
             {
                 return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
             }
-            graph_grid_oos_cost_stress::project(
-                service,
-                source_job_id,
-                source_id,
-                source_job.expires_at_ms,
-                &source,
-                None,
-                3,
-                ResearchResultView::Summary,
-                &[],
-            )?;
             graph_grid_oos_cost_stress::verify_archived_oos_source(
                 service,
                 &source,
-                &source["report"],
+                &source.report,
                 recorded_version,
             )?;
-            let source_cases = source["report"]["scenarios"].as_array().ok_or(BAD)?;
+            let source_cases = &source.report.scenarios;
             if source_cases.len() != cases.len() {
                 return Err(BAD.into());
             }
             for (derived, original) in cases.iter().zip(source_cases) {
-                if derived["id"] != original["id"]
-                    || derived["taker_fee_delta_bps"] != original["taker_fee_delta_bps"]
-                    || derived["slippage_delta_bps"] != original["slippage_delta_bps"]
-                    || derived["expected_holdout_result_hash"] != original["holdout_result_hash"]
+                if derived.id != original.id
+                    || derived.taker_fee_delta_bps != original.taker_fee_delta_bps
+                    || derived.slippage_delta_bps != original.slippage_delta_bps
+                    || derived.expected_holdout_result_hash != original.holdout_result_hash
                 {
                     return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
                 }
@@ -398,11 +387,11 @@ pub(super) fn project(
                 "schema":"okx.research.graph-grid-oos-temporal-export/v1",
                 "view":"export","job_id":job_id,"result_id":root_id,
                 "source_oos_cost_stress_artifact":source_id,
-                "source_oos_result_hash":root["source_oos_result_hash"],
-                "selection_artifact":root["selection_artifact"],
-                "dataset_artifact":root["dataset_artifact"],
-                "frozen_selected_variant_id":report["frozen_selected_variant_id"],
-                "result_hash":report["result_hash"],"total_rows":windows.len(),
+                "source_oos_result_hash":root.source_oos_result_hash,
+                "selection_artifact":root.selection_artifact,
+                "dataset_artifact":root.dataset_artifact,
+                "frozen_selected_variant_id":report.frozen_selected_variant_id,
+                "result_hash":report.result_hash,"total_rows":windows.len(),
                 "integrity":{
                     "quality":"not_verified","checksums_verified":true,
                     "source_manifest_verified":true,
@@ -421,13 +410,13 @@ pub(super) fn project(
             }));
         }
         let reference = CompareResultRef {
-            job_id: required(root, "source_oos_cost_stress_job_id")?.to_owned(),
-            result_id: required(root, "source_oos_cost_stress_artifact")?.to_owned(),
+            job_id: root.source_oos_cost_stress_job_id.as_str().to_owned(),
+            result_id: root.source_oos_cost_stress_artifact.as_str().to_owned(),
         };
         let checked = service.verified_graph_grid_oos_temporal_source(&reference)?;
-        if root["source_oos_result_hash"] != checked.source_oos_result_hash
-            || root["dataset_artifact"] != checked.oos.grid.dataset_id
-            || root["selection_artifact"] != checked.oos.grid.selection_id
+        if root.source_oos_result_hash != checked.source_oos_result_hash
+            || root.dataset_artifact != checked.oos.grid.dataset_id
+            || root.selection_artifact != checked.oos.grid.selection_id
         {
             return Err("GRAPH_GRID_OOS_TEMPORAL_SOURCE_MISMATCH".into());
         }
@@ -462,7 +451,7 @@ pub(super) fn project(
         });
         let proof_ready = bars <= PROOF_BARS
             && total_work.is_some_and(|work| work <= PROOF_WORK)
-            && report["replay_code_version"] == replay::CAUSAL_REPLAY_VERSION;
+            && report.replay_code_version == replay::CAUSAL_REPLAY_VERSION;
         let semantic = if proof_ready {
             let pinned = pinned_dataset::load_pinned_dataset(
                 &service.artifacts,
@@ -483,7 +472,7 @@ pub(super) fn project(
                 &checked.native_cases,
                 &|| false,
             )?;
-            if serde_json::to_value(rerun).map_err(|_| BAD)? != *report {
+            if rerun != *report {
                 return Err("GRAPH_GRID_OOS_TEMPORAL_SEMANTIC_MISMATCH".into());
             }
             true
@@ -497,8 +486,8 @@ pub(super) fn project(
             "source_oos_result_hash":checked.source_oos_result_hash,
             "selection_artifact":grid.selection_id,
             "dataset_artifact":grid.dataset_id,
-            "frozen_selected_variant_id":report["frozen_selected_variant_id"],
-            "result_hash":report["result_hash"],
+            "frozen_selected_variant_id":report.frozen_selected_variant_id,
+            "result_hash":report.result_hash,
             "total_rows":windows.len(),
             "integrity":{
                 "quality":if semantic {"partial"} else {"not_verified"},
@@ -510,7 +499,7 @@ pub(super) fn project(
                 "full_original_grid_oos_semantic_reexecution_verified":false,
                 "semantic_reexecution_verified":semantic,
                 "semantic_reexecution_scope":"frozen_winner_continuous_oos_temporal_attribution_only",
-                "reason_code":if semantic {Value::Null} else if report["replay_code_version"]!=replay::CAUSAL_REPLAY_VERSION {
+                "reason_code":if semantic {Value::Null} else if report.replay_code_version!=replay::CAUSAL_REPLAY_VERSION {
                     json!("REPLAY_VERSION_UNSUPPORTED")
                 } else {json!("REEXECUTION_BUDGET_EXCEEDED")},
                 "historical_publication_verified":false,
