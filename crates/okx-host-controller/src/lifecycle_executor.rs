@@ -4996,10 +4996,7 @@ mod runtime_event_evidence_tests {
             observation.runtime_event_state,
             RuntimeEventState::Observed
         ));
-        assert_eq!(
-            observation.last_runtime_event.unwrap().state,
-            "READY"
-        );
+        assert_eq!(observation.last_runtime_event.unwrap().state, "READY");
         let missing = last_runtime_event("noise");
         assert!(matches!(
             missing.runtime_event_state,
