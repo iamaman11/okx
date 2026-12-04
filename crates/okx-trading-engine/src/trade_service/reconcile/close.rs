@@ -10,7 +10,7 @@ impl TradeService {
         expires: u64,
         governance: Option<&CentralGovernanceSnapshot>,
         activation: Option<&StrategyInstance>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         let public = TradeRequest::Close {
             idempotency_key: key.into(),
             reference: reference.into(),

@@ -7,8 +7,8 @@ mod replace;
 // serialized trade.status response. Keep it private to the trade service.
 pub(in crate::trade_service) mod status;
 
-// Keep the protective branch typed until trade.status emits its public JSON.
-// A protected Close outcome is an opaque exchange-facing action, never
+// Keep the protective branch and its Close outcome native until IPC.
+// A protected Close outcome is an exchange-facing action, never
 // permission to repeat a previously attempted signed POST.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -16,7 +16,7 @@ pub(super) enum ProtectionBeforeFinance {
     Attempted {
         phase: &'static str,
         elapsed_ms: u64,
-        action: Value,
+        action: Box<status::SourceBoundCloseReadback>,
         retry_create: bool,
     },
     Blocked {
@@ -56,7 +56,7 @@ async fn bounded_protection_before_finance<F>(
     action: F,
 ) -> ProtectionBeforeFinance
 where
-    F: std::future::Future<Output = Result<Value, String>>,
+    F: std::future::Future<Output = Result<status::SourceBoundCloseReadback, String>>,
 {
     let until = observed_at + bound;
     let outcome = tokio::time::timeout_at(until.into(), action).await;
@@ -65,7 +65,7 @@ where
         Ok(Ok(action)) => ProtectionBeforeFinance::Attempted {
             phase: "before_financial_capture",
             elapsed_ms,
-            action,
+            action: Box::new(action),
             retry_create: false,
         },
         Ok(Err(reason)) => ProtectionBeforeFinance::Blocked {

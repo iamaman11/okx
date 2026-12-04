@@ -187,7 +187,7 @@ pub(super) struct StatusQuality {
 }
 
 #[derive(serde::Serialize)]
-struct StatusReadback<T: serde::Serialize> {
+pub(in crate::trade_service) struct StatusReadback<T: serde::Serialize> {
     status: &'static str,
     as_of_ms: i64,
     data: T,
@@ -195,58 +195,58 @@ struct StatusReadback<T: serde::Serialize> {
     warnings: Vec<&'static str>,
 }
 
-pub(super) fn status_wire(
-    data: impl serde::Serialize,
+pub(super) fn status_readback<T: serde::Serialize>(
+    data: T,
     quality: StatusQuality,
     warning: Option<&'static str>,
     partial: bool,
-) -> Value {
-    json!(StatusReadback {
+) -> StatusReadback<T> {
+    StatusReadback {
         status: if partial { "partial" } else { "completed" },
         as_of_ms: now(),
         data,
         quality,
         warnings: warning.into_iter().collect(),
-    })
+    }
 }
 
 // Distinct observations preserve branch-specific null and omission.
 #[derive(serde::Serialize)]
-struct PreparedStatus<'a> {
-    intent: &'a StoredIntent,
+pub(in crate::trade_service) struct PreparedStatus {
+    intent: StoredIntent,
     remaining_exposure: &'static str,
     entry_costs: Option<EntryCostStatus>,
 }
 
 #[derive(serde::Serialize)]
-struct NoSendStatus<'a> {
-    intent: &'a StoredIntent,
+pub(in crate::trade_service) struct NoSendStatus {
+    intent: StoredIntent,
     send_state: &'static str,
     entry_costs: Option<EntryCostStatus>,
     rejection_origin: &'static str,
-    primary_reason: Option<&'a str>,
+    primary_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finance_state: Option<&'static str>,
     central_release: CentralRelease,
 }
 
 #[derive(serde::Serialize)]
-struct ProtectionBlockedStatus<'a> {
-    intent: &'a StoredIntent,
+pub(in crate::trade_service) struct ProtectionBlockedStatus {
+    intent: StoredIntent,
     remaining_exposure: Option<String>,
     entry_costs: Option<EntryCostStatus>,
     entry_fill_evidence: EntryFillEvidence,
     protection_incident: bool,
     protection_source_pending: bool,
     aggregate_protection_blocker: Option<String>,
-    compensation: &'a ProtectionBeforeFinance,
+    compensation: ProtectionBeforeFinance,
     financial_complete: bool,
     central_release: CentralRelease,
     next_action: &'static str,
 }
 
 #[derive(serde::Serialize)]
-struct ReconciledStatus {
+pub(in crate::trade_service) struct ReconciledStatus {
     intent: StoredIntent,
     remaining_exposure: Option<String>,
     entry_costs: Option<EntryCostStatus>,
@@ -265,15 +265,24 @@ struct ReconciledStatus {
     compensation: Option<ProtectionBeforeFinance>,
 }
 
-#[derive(serde::Serialize)]
-struct SourceBoundCloseReadback<'a> {
-    kind: &'static str,
-    intent_id: &'a str,
-    signed_position: String,
-    sql_owned_quantity: String,
-    cancel_verified: bool,
-    // Existing serialized Close reply: not a financial settlement receipt.
-    outcome: Value,
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(in crate::trade_service) enum StatusOutcome {
+    Prepared(Box<CompletedTradeReadback<PreparedStatus>>),
+    NoSend(Box<CompletedTradeReadback<NoSendStatus>>),
+    ProtectionBlocked(Box<StatusReadback<ProtectionBlockedStatus>>),
+    Reconciled(Box<StatusReadback<ReconciledStatus>>),
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct SourceBoundCloseReadback {
+    pub(super) kind: &'static str,
+    pub(super) intent_id: String,
+    pub(super) signed_position: String,
+    pub(super) sql_owned_quantity: String,
+    pub(super) cancel_verified: bool,
+    // Native Close outcome, not a financial settlement receipt.
+    pub(super) outcome: TradeOutcome,
 }
 
 impl TradeService {
@@ -353,7 +362,7 @@ impl TradeService {
         r: &Arc<AccountResources>,
         reference: &str,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         self.status_intent_with_recovery(r, reference, invocation)
             .await
             .map(|(wire, _recovery)| wire)
@@ -364,7 +373,7 @@ impl TradeService {
         r: &Arc<AccountResources>,
         reference: &str,
         invocation: Option<crate::diagnostics::ProtectionCleanupInvocation<'_>>,
-    ) -> Result<(Value, RecoveryOutcome), String> {
+    ) -> Result<(TradeOutcome, RecoveryOutcome), String> {
         let mut i = self.find_intent(r, reference).await?;
         // Historical fee/notional is a recorded fact, not an authorized entry.
         let entry_costs = if i.risk_increase
@@ -403,11 +412,13 @@ impl TradeService {
                 i = self.find_intent(r, &i.intent_id).await?;
             } else {
                 return Ok((
-                    completed(PreparedStatus {
-                        intent: &i,
-                        remaining_exposure: "not_evaluated",
-                        entry_costs,
-                    }),
+                    TradeOutcome::Status(StatusOutcome::Prepared(Box::new(
+                        completed_readback(PreparedStatus {
+                            intent: i,
+                            remaining_exposure: "not_evaluated",
+                            entry_costs,
+                        }),
+                    ))),
                     RecoveryOutcome::Pending { reason_code: None },
                 ));
             }
@@ -421,17 +432,19 @@ impl TradeService {
             .map_err(err)?;
         if declined_reserve {
             return Ok((
-                completed(NoSendStatus {
-                    intent: &i,
-                    send_state: "NOT_STARTED",
-                    entry_costs,
-                    rejection_origin: "CENTRAL",
-                    primary_reason: i.incident.as_deref(),
-                    finance_state: None,
-                    central_release: CentralRelease::NotRequired {
-                        proof: "RESERVE_DENIED",
-                    },
-                }),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
+                    completed_readback(NoSendStatus {
+                            intent: i.clone(),
+                            send_state: "NOT_STARTED",
+                            entry_costs,
+                            rejection_origin: "CENTRAL",
+                            primary_reason: i.incident.clone(),
+                            finance_state: None,
+                            central_release: CentralRelease::NotRequired {
+                                proof: "RESERVE_DENIED",
+                            },
+                    }),
+                ))),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -447,17 +460,19 @@ impl TradeService {
             .map_err(err)?;
         if unsent_before_reserve {
             return Ok((
-                completed(NoSendStatus {
-                    intent: &i,
-                    send_state: "NOT_STARTED",
-                    entry_costs,
-                    rejection_origin: "LOCAL",
-                    primary_reason: i.incident.as_deref(),
-                    finance_state: Some("NOT_APPLICABLE"),
-                    central_release: CentralRelease::NotRequired {
-                        proof: "PRE_RESERVE_SQL",
-                    },
-                }),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
+                    completed_readback(NoSendStatus {
+                            intent: i.clone(),
+                            send_state: "NOT_STARTED",
+                            entry_costs,
+                            rejection_origin: "LOCAL",
+                            primary_reason: i.incident.clone(),
+                            finance_state: Some("NOT_APPLICABLE"),
+                            central_release: CentralRelease::NotRequired {
+                                proof: "PRE_RESERVE_SQL",
+                            },
+                    }),
+                ))),
                 RecoveryOutcome::Settled,
             ));
         }
@@ -492,15 +507,17 @@ impl TradeService {
             };
             let recovery = RecoveryOutcome::from_central_release(&central_release);
             return Ok((
-                completed(NoSendStatus {
-                    intent: &i,
-                    send_state: "NOT_STARTED",
-                    entry_costs,
-                    rejection_origin: "LOCAL",
-                    primary_reason: i.incident.as_deref(),
-                    finance_state: Some("NOT_APPLICABLE"),
-                    central_release,
-                }),
+                TradeOutcome::Status(StatusOutcome::NoSend(Box::new(
+                    completed_readback(NoSendStatus {
+                            intent: i.clone(),
+                            send_state: "NOT_STARTED",
+                            entry_costs,
+                            rejection_origin: "LOCAL",
+                            primary_reason: i.incident.clone(),
+                            finance_state: Some("NOT_APPLICABLE"),
+                            central_release,
+                    }),
+                ))),
                 recovery,
             ));
         }
@@ -763,9 +780,9 @@ impl TradeService {
         // protective blocker immediately; the account background source
         // owner continues capture independently. A later trade.status may
         // perform a source-backed Close, never retry an unknown POST.
-        if let Some(ref action) = protective
-            && action.is_blocked()
+        if protective.as_ref().is_some_and(ProtectionBeforeFinance::is_blocked)
         {
+            let action = protective.expect("blocked protective outcome exists");
             eprintln!(
                 "T10_08_PROTECTIVE_BLOCKER_V1:{}",
                 json!({
@@ -776,9 +793,9 @@ impl TradeService {
                     "retry_create":false
                 })
             );
-            let result = status_wire(
+            let result = status_readback(
                 ProtectionBlockedStatus {
-                    intent: &i,
+                    intent: i,
                     remaining_exposure: None,
                     entry_costs,
                     entry_fill_evidence: EntryFillEvidence::NotEvaluated {
@@ -804,7 +821,7 @@ impl TradeService {
                 true,
             );
             return Ok((
-                result,
+                TradeOutcome::Status(StatusOutcome::ProtectionBlocked(Box::new(result))),
                 RecoveryOutcome::Pending {
                     reason_code: Some("PROTECTION_INCIDENT_UNRESOLVED".to_owned()),
                 },
@@ -1166,7 +1183,7 @@ impl TradeService {
             },
         };
         let recovery = RecoveryOutcome::from_central_release(&central_release);
-        let result = status_wire(
+        let result = status_readback(
             ReconciledStatus {
                 intent: i,
                 remaining_exposure: financial.then(|| exact(exposure)),
@@ -1189,7 +1206,7 @@ impl TradeService {
             warning,
             partial,
         );
-        Ok((result, recovery))
+        Ok((TradeOutcome::Status(StatusOutcome::Reconciled(Box::new(result))), recovery))
     }
     /// Public Status, Execute rejection and maintenance share this operation.
     pub(in crate::trade_service) async fn release_unsent(
@@ -1219,7 +1236,7 @@ impl TradeService {
         r: &Arc<AccountResources>,
         i: &StoredIntent,
         signed_position: Decimal,
-    ) -> Result<Value, String> {
+    ) -> Result<SourceBoundCloseReadback, String> {
         let current = r
             .execution
             .trade
@@ -1337,14 +1354,14 @@ impl TradeService {
         )?;
         let key = format!("safety_close_{}", i.client_order_id);
         let outcome = Box::pin(self.close(r, &key, &i.intent_id, 2000, None, None)).await?;
-        Ok(json!(SourceBoundCloseReadback {
+        Ok(SourceBoundCloseReadback {
             kind: "source_bound_close",
-            intent_id: &i.intent_id,
+            intent_id: i.intent_id.clone(),
             signed_position: exact(signed_position),
             sql_owned_quantity: exact(owned),
             cancel_verified: canceled,
             outcome,
-        }))
+        })
     }
 }
 
@@ -1353,23 +1370,24 @@ mod wire_tests {
     use super::*;
 
     #[test]
-    fn source_bound_close_keeps_opaque_outcome() {
+    fn source_bound_close_keeps_native_unknown_outcome() {
         let wire = serde_json::to_value(SourceBoundCloseReadback {
             kind: "source_bound_close",
-            intent_id: "intent",
+            intent_id: "intent".into(),
             signed_position: "2".into(),
             sql_owned_quantity: "1".into(),
             cancel_verified: false,
-            outcome: json!({"status":"unknown"}),
+            outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
         })
         .unwrap();
-        assert_eq!(
-            wire,
-            json!({
-                "kind":"source_bound_close","intent_id":"intent",
-                "signed_position":"2","sql_owned_quantity":"1",
-                "cancel_verified":false,"outcome":{"status":"unknown"}
-            })
-        );
+        assert_eq!(wire["kind"], "source_bound_close");
+        assert_eq!(wire["intent_id"], "intent");
+        assert_eq!(wire["signed_position"], "2");
+        assert_eq!(wire["sql_owned_quantity"], "1");
+        assert_eq!(wire["cancel_verified"], false);
+        assert_eq!(wire["outcome"]["status"], "unknown");
+        assert_eq!(wire["outcome"]["intent_id"], "close-intent");
+        assert_eq!(wire["outcome"]["retryable"], false);
+        assert_eq!(wire["outcome"]["next_action"], "trade.status");
     }
 }

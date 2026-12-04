@@ -25,13 +25,13 @@ enum ExecuteRiskReleaseState {
 }
 
 #[derive(serde::Serialize)]
-struct ExecuteNoSendRejection<'a> {
+pub(super) struct ExecuteNoSendRejection {
     #[serde(skip_serializing_if = "Option::is_none")]
-    intent_id: Option<&'a str>,
+    intent_id: Option<String>,
     state: &'static str,
     rejection_origin: ExecuteRejectionOrigin,
     send_state: &'static str,
-    primary_reason: &'a str,
+    primary_reason: String,
     risk_release_state: ExecuteRiskReleaseState,
 }
 
@@ -40,40 +40,51 @@ fn completed_no_send_rejection(
     rejection_origin: ExecuteRejectionOrigin,
     primary_reason: &str,
     risk_release_state: ExecuteRiskReleaseState,
-) -> Result<Value, String> {
+) -> Result<TradeOutcome, String> {
     let data = ExecuteNoSendRejection {
-        intent_id,
+        intent_id: intent_id.map(str::to_owned),
         state: "REJECTED",
         rejection_origin,
         send_state: "NOT_STARTED",
-        primary_reason,
+        primary_reason: primary_reason.to_owned(),
         risk_release_state,
     };
-    completed_checked(data)
+    Ok(TradeOutcome::Execute(ExecuteOutcome::NoSend(Box::new(
+        completed_readback(data),
+    ))))
 }
 
 #[derive(serde::Serialize)]
-struct ExecuteBoundExchangeRejection<'a> {
-    intent_id: &'a str,
+pub(super) struct ExecuteBoundExchangeRejection {
+    intent_id: String,
     state: &'static str,
-    exchange_code: &'a str,
+    exchange_code: String,
     // Unlike the omitted local intent_id above, absent central proof has
     // always been an explicit JSON null in this public response.
-    central_reservation: Option<&'a RiskResult>,
+    central_reservation: Option<RiskResult>,
 }
 
 fn completed_bound_exchange_rejection(
     intent_id: &str,
     exchange_code: &str,
     central_reservation: Option<&RiskResult>,
-) -> Result<Value, String> {
+) -> Result<TradeOutcome, String> {
     let data = ExecuteBoundExchangeRejection {
-        intent_id,
+        intent_id: intent_id.to_owned(),
         state: "REJECTED",
-        exchange_code,
-        central_reservation,
+        exchange_code: exchange_code.to_owned(),
+        central_reservation: central_reservation.cloned(),
     };
-    completed_checked(data)
+    Ok(TradeOutcome::Execute(ExecuteOutcome::ExchangeRejected(Box::new(
+        completed_readback(data),
+    ))))
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum ExecuteOutcome {
+    NoSend(Box<CompletedTradeReadback<ExecuteNoSendRejection>>),
+    ExchangeRejected(Box<CompletedTradeReadback<ExecuteBoundExchangeRejection>>),
 }
 
 use okx_api::{
@@ -784,7 +795,7 @@ impl TradeService {
         request: &TradeRequest,
         supplied: Option<&CentralGovernanceSnapshot>,
         request_id: Option<&str>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         self.execute_inner(r, request, supplied, None, None, request_id)
             .await
     }
@@ -794,7 +805,7 @@ impl TradeService {
         request: &TradeRequest,
         supplied: Option<&CentralGovernanceSnapshot>,
         bound_hash: Option<String>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         self.execute_inner(r, request, supplied, bound_hash, None, None)
             .await
     }
@@ -806,7 +817,7 @@ impl TradeService {
         bound_hash: Option<String>,
         strategy: Option<StrategyDispatch>,
         request_id: Option<&str>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         let (activation_revision, expected_definition, claimed_decision) = match strategy {
             Some(strategy) => (
                 Some(strategy.revision),
@@ -1717,7 +1728,7 @@ impl TradeService {
         client_order_id: &str,
         result: Option<okx_api::TradeResponse<okx_api::OrderOperationAck>>,
         central: Option<RiskResult>,
-    ) -> Result<Value, String> {
+    ) -> Result<TradeOutcome, String> {
         match result {
             Some(response) => match place_ack_verdict(&response, client_order_id) {
                 PlaceAckVerdict::Accepted => {
@@ -2123,6 +2134,8 @@ mod tests {
             "BUDGET_BOUND_BREACH",
             ExecuteRiskReleaseState::NotReserved,
         )
+        .unwrap()
+        .into_wire()
         .unwrap();
         assert_eq!(central["status"], "completed");
         assert_eq!(central["quality"], json!({"state":"not_evaluated"}));
@@ -2151,6 +2164,8 @@ mod tests {
             "ENTRY_SPEND_UNPROVEN",
             ExecuteRiskReleaseState::NotReserved,
         )
+        .unwrap()
+        .into_wire()
         .unwrap();
         assert_eq!(
             local["data"],
@@ -2169,6 +2184,8 @@ mod tests {
             "POST_FENCE_UNPROVEN",
             ExecuteRiskReleaseState::Released,
         )
+        .unwrap()
+        .into_wire()
         .unwrap();
         assert_eq!(released["data"]["risk_release_state"], "RELEASED");
         assert_eq!(released["data"]["send_state"], "NOT_STARTED");
@@ -2176,7 +2193,10 @@ mod tests {
 
     #[test]
     fn execute_typed_exchange_rejection_preserves_null_and_bound_receipt() {
-        let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None).unwrap();
+        let no_central = completed_bound_exchange_rejection("intent_bound", "51000", None)
+            .unwrap()
+            .into_wire()
+            .unwrap();
         assert_eq!(
             no_central["data"],
             json!({
@@ -2195,7 +2215,10 @@ mod tests {
 
         let bound = central_binding_fixture(RiskDecisionStatus::Held);
         let with_central =
-            completed_bound_exchange_rejection("intent_bound", "51000", Some(&bound)).unwrap();
+            completed_bound_exchange_rejection("intent_bound", "51000", Some(&bound))
+                .unwrap()
+                .into_wire()
+                .unwrap();
         assert_eq!(
             with_central["data"]["central_reservation"],
             serde_json::to_value(&bound).unwrap()
@@ -2208,7 +2231,9 @@ mod tests {
             "intent_bound",
             "POST_FENCE_OUTCOME_UNKNOWN_NO_POST",
             "SQL_COMMIT_UNCONFIRMED",
-        );
+        )
+        .into_wire()
+        .unwrap();
         let original_clock = typed["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             typed,

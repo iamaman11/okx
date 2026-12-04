@@ -250,10 +250,10 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 #[derive(Serialize)]
-struct CompletedTradeReadback<'a, T: Serialize> {
+struct CompletedTradeReadback<T: Serialize> {
     status: &'static str,
     as_of_ms: i64,
-    data: &'a T,
+    data: T,
     quality: UnevaluatedQuality,
     warnings: [&'static str; 0],
 }
@@ -264,50 +264,77 @@ struct UnevaluatedQuality {
 }
 
 #[derive(Serialize)]
-struct UnknownTradeReadback<'a> {
+struct UnknownTradeReadback {
     status: &'static str,
-    intent_id: &'a str,
-    reason_code: &'a str,
+    intent_id: String,
+    reason_code: String,
     scope: &'static str,
     retryable: bool,
     next_action: &'static str,
     as_of_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unsent_resolution: Option<UnsentResolutionReadback<'a>>,
+    unsent_resolution: Option<UnsentResolutionReadback>,
 }
 
 #[derive(Serialize)]
-struct UnsentResolutionReadback<'a> {
+struct UnsentResolutionReadback {
     state: &'static str,
-    reason_code: &'a str,
+    reason_code: String,
     send_permission: &'static str,
 }
 
-fn completed_checked(data: impl Serialize) -> Result<Value, String> {
-    serde_json::to_value(CompletedTradeReadback {
+/// Closed native outcome of a mutating Trade command or its Status readback.
+/// Nested protective actions carry the same outcome, never an opaque JSON
+/// map. The larger variant payloads are boxed by their owning modules.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum TradeOutcome {
+    Execute(execute::ExecuteOutcome),
+    Status(reconcile::status::StatusOutcome),
+    Unknown(UnknownTradeReadback),
+}
+
+impl std::fmt::Debug for TradeOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Execute(_) => "TradeOutcome::Execute",
+            Self::Status(_) => "TradeOutcome::Status",
+            Self::Unknown(_) => "TradeOutcome::Unknown",
+        })
+    }
+}
+
+impl TradeOutcome {
+    fn into_wire(self) -> Result<Value, String> {
+        serde_json::to_value(self).map_err(err)
+    }
+}
+
+fn completed_readback<T: Serialize>(data: T) -> CompletedTradeReadback<T> {
+    CompletedTradeReadback {
         status: "completed",
         as_of_ms: now(),
-        data: &data,
+        data,
         quality: UnevaluatedQuality {
             state: "not_evaluated",
         },
         warnings: [],
-    })
-    .map_err(err)
-}
-fn completed(data: impl Serialize) -> Value {
-    // Preserve the existing infallible adapter for established callers.
-    completed_checked(data).expect("trade readback serialization")
-}
-fn uncertain(intent: &str, reason: &str) -> Value {
-    json!(unknown_trade_readback(intent, reason))
+    }
 }
 
-fn unknown_trade_readback<'a>(intent: &'a str, reason: &'a str) -> UnknownTradeReadback<'a> {
+fn completed_checked(data: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(completed_readback(data)).map_err(err)
+}
+
+fn uncertain(intent: &str, reason: &str) -> TradeOutcome {
+    TradeOutcome::Unknown(unknown_trade_readback(intent, reason))
+}
+
+fn unknown_trade_readback(intent: &str, reason: &str) -> UnknownTradeReadback {
     UnknownTradeReadback {
         status: "unknown",
-        intent_id: intent,
-        reason_code: reason,
+        intent_id: intent.to_owned(),
+        reason_code: reason.to_owned(),
         scope: "intent",
         retryable: false,
         next_action: "trade.status",
@@ -320,14 +347,14 @@ fn uncertain_with_unproved_unsent_resolution(
     intent: &str,
     reason: &str,
     resolution_reason: &str,
-) -> Value {
+) -> TradeOutcome {
     let mut readback = unknown_trade_readback(intent, reason);
     readback.unsent_resolution = Some(UnsentResolutionReadback {
         state: "NOT_PROVEN",
-        reason_code: resolution_reason,
+        reason_code: resolution_reason.to_owned(),
         send_permission: "NOT_GRANTED",
     });
-    json!(readback)
+    TradeOutcome::Unknown(readback)
 }
 
 /// A finite SQL-policy readback. The unavailable variant intentionally omits
@@ -1074,11 +1101,15 @@ impl TradeService {
                         }),
                     )
                     .await
+                    .and_then(TradeOutcome::into_wire)
                 }
                 TradeRequest::Cancel {
                     idempotency_key,
                     reference,
-                } => self.cancel(&r, idempotency_key, reference, request).await,
+                } => self
+                    .cancel(&r, idempotency_key, reference, request)
+                    .await
+                    .and_then(TradeOutcome::into_wire),
                 TradeRequest::Close {
                     idempotency_key,
                     reference,
@@ -1093,6 +1124,7 @@ impl TradeService {
                         None,
                     )
                     .await
+                    .and_then(TradeOutcome::into_wire)
                 }
                 TradeRequest::Preview {
                     operation,
@@ -1364,7 +1396,10 @@ impl TradeService {
                 TradeRequest::Execute {
                     operation: TradeOperation::Replace,
                     ..
-                } => self.replace(&r, request, governance).await,
+                } => self
+                    .replace(&r, request, governance)
+                    .await
+                    .and_then(TradeOutcome::into_wire),
                 TradeRequest::Execute { .. } => {
                     self.execute(
                         &r,
@@ -1375,6 +1410,7 @@ impl TradeService {
                             .map(|v| v.request_id),
                     )
                     .await
+                    .and_then(TradeOutcome::into_wire)
                 }
             }
         }))
@@ -1605,7 +1641,7 @@ mod governance_sql_proof_tests {
             serde_json::to_value(unavailable).unwrap(),
             json!({"state":"not_evaluated","reason_code":"AUTHORITY_UNAVAILABLE"})
         );
-        let wire = completed(json!({"operation":"preview"}));
+        let wire = completed_checked(json!({"operation":"preview"})).unwrap();
         let at = wire["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             wire,
@@ -1617,7 +1653,7 @@ mod governance_sql_proof_tests {
                 "warnings":[]
             })
         );
-        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN");
+        let wire = uncertain("intent-1", "VENUE_REPLY_UNKNOWN").into_wire().unwrap();
         let at = wire["as_of_ms"].as_i64().unwrap();
         assert_eq!(
             wire,

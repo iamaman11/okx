@@ -247,7 +247,7 @@ fn status_typed_release_never_infers_financial_reconciliation_from_missing_proof
 
 #[test]
 fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
-    use super::status::{StatusQuality, status_wire};
+    use super::status::{StatusQuality, status_readback};
 
     let data = json!({
         "intent":{"intent_id":"intent-a"},
@@ -256,7 +256,7 @@ fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
         "financial_error":null,
         "compensation":null,
     });
-    let partial = status_wire(
+    let partial = serde_json::to_value(status_readback(
         data.clone(),
         StatusQuality {
             execution: "authenticated_readback",
@@ -266,7 +266,8 @@ fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
         },
         Some("PROTECTION_INCIDENT_REMEDIATION_UNVERIFIED"),
         true,
-    );
+    ))
+    .unwrap();
     let as_of_ms = partial["as_of_ms"]
         .as_i64()
         .expect("status wall-clock field");
@@ -291,7 +292,7 @@ fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
     assert!(partial["data"].get("compensation").is_some());
     assert!(partial["data"].get("unearned_permission").is_none());
 
-    let completed = status_wire(
+    let completed = serde_json::to_value(status_readback(
         json!({"intent":{"intent_id":"intent-a"},"financial_complete":true}),
         StatusQuality {
             execution: "authenticated_readback",
@@ -301,7 +302,8 @@ fn status_typed_readback_preserves_partial_quality_warnings_and_nulls() {
         },
         None,
         false,
-    );
+    ))
+    .unwrap();
     let completed_at = completed["as_of_ms"].as_i64().unwrap();
     assert!(completed_at > 0);
     assert_eq!(
@@ -340,7 +342,14 @@ fn t10_08_later_live_stop_get_cannot_clear_durable_protection_incident() {
 async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
     let first =
         bounded_protection_before_finance(Instant::now(), Duration::from_millis(50), async {
-            Ok(json!({"kind":"source_bound_close"}))
+            Ok(status::SourceBoundCloseReadback {
+                kind: "source_bound_close",
+                intent_id: "intent".into(),
+                signed_position: "1".into(),
+                sql_owned_quantity: "1".into(),
+                cancel_verified: true,
+                outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
+            })
         })
         .await;
     assert!(!first.is_blocked());
@@ -354,7 +363,14 @@ async fn t10_08_emergency_policy_is_bounded_before_financial_capture() {
     let began = Instant::now();
     let blocked = bounded_protection_before_finance(began, Duration::from_millis(25), async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        Ok(json!({"kind":"source_bound_close"}))
+        Ok(status::SourceBoundCloseReadback {
+                kind: "source_bound_close",
+                intent_id: "intent".into(),
+                signed_position: "1".into(),
+                sql_owned_quantity: "1".into(),
+                cancel_verified: true,
+                outcome: uncertain("close-intent", "EXCHANGE_POST_OUTCOME_UNKNOWN"),
+            })
     })
     .await;
     assert!(blocked.is_blocked());
