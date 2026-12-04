@@ -17,13 +17,15 @@ use okx_ipc_contracts::{
     NativeChildOperation, NativeChildReply, NativeChildRequest,
     storage_receipts::{AccountBackupReceipt, AccountRestoreReceipt},
 };
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use crate::{
     HostControlError, HostControlResult,
-    account_catalog::AccountCatalogStore,
+    account_catalog::{AccountCatalogStore, AccountCatalogSummary},
     artifact,
     auth::load_native_github_token,
     autostart,
@@ -38,6 +40,7 @@ use crate::{
 
 mod contracts;
 use contracts::*;
+pub use contracts::{BootstrapInstallReceipt, ControllerRecoveryReceipt};
 
 const CANONICAL_ROOT: &str = okx_host_launcher::WORKSPACE_ROOT;
 const RUNTIME_ROOT: &str = okx_host_launcher::RUNTIME_ROOT;
@@ -67,7 +70,7 @@ const FINANCE_INSTALLATION_SCHEMA_VERSION: u32 = 8;
 /// remain in the existing CONTROL owner; JSON is produced only at the public
 /// `HostControlResult.details` boundary.
 #[derive(Debug, serde::Serialize)]
-struct WorkspaceStatusDetails {
+pub(crate) struct WorkspaceStatusDetails {
     repo_root: &'static str,
     branch: String,
     head: String,
@@ -90,13 +93,13 @@ enum IdentityDisposition {
 }
 
 #[derive(Debug, serde::Serialize)]
-struct IdentityInitializationDetails {
+pub(crate) struct IdentityInitializationDetails {
     disposition: IdentityDisposition,
     identity: NativeAgentIdentity,
 }
 
 #[derive(Debug, serde::Serialize)]
-struct AgentIdentityDetails {
+pub(crate) struct AgentIdentityDetails {
     identity: NativeAgentIdentity,
 }
 
@@ -130,13 +133,13 @@ struct StatusWorkspace {
 /// Operation-specific CONTROL readback. Internal attestation and admission
 /// inspect typed evidence; only the actual wire reply becomes a JSON Value.
 #[derive(serde::Serialize)]
-struct ControlStatusDetails {
+pub(crate) struct ControlStatusDetails {
     workspace: StatusWorkspace,
     installed_agent: crate::provenance::InstalledAgentStatus,
     release_parity: ReleaseParity,
     research_runtime: Option<ResearchRuntimeStatus>,
     owner_diagnostics: RuntimeObservation,
-    account_catalog: Value,
+    account_catalog: AccountCatalogObservation,
     agent_binary_present: bool,
     agent_owned_running: bool,
     agent_pid: Option<u32>,
@@ -153,17 +156,165 @@ struct ControlStatusDetails {
 }
 
 #[derive(serde::Serialize)]
-struct RuntimeDiagnostics {
-    engine: Value,
+#[serde(untagged)]
+enum AccountCatalogObservation {
+    Observed(AccountCatalogSummary),
+    Unavailable {
+        schema: &'static str,
+        status: &'static str,
+        selectable: bool,
+    },
+}
+
+impl AccountCatalogObservation {
+    fn unavailable() -> Self {
+        Self::Unavailable {
+            schema: "okx.account-catalog/v1",
+            status: "CORRUPT_OR_UNAVAILABLE",
+            selectable: false,
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
-struct TransportStatusDetails {
+struct RuntimeDiagnostics {
+    engine: RuntimeLogSummary,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct TransportStatusDetails {
     host: ControlStatusDetails,
     identity: NativeAgentIdentity,
-    autostart: Value,
-    controller_update: Value,
-    controller_capabilities: Value,
+    autostart: autostart::AutostartStatus,
+    controller_update: okx_host_launcher::LauncherStatus,
+    controller_capabilities: ControllerCapabilities,
+}
+
+/// Closed native CONTROL operation results, including privileged receipts.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum LifecycleResult {
+    Status(Box<ControlStatusDetails>),
+    Research(Box<ResearchRuntimeStatus>),
+    Catalog(crate::account_catalog::AccountCatalogStatus),
+    Sync(SyncDetails),
+    Launcher(Box<okx_host_launcher::LauncherStatus>),
+    Abort(okx_host_launcher::AbortUpdateReceipt),
+    Workspace(WorkspaceStatusDetails),
+    WorkspaceTest(WorkspaceTestDetails),
+    InitIdentity(IdentityInitializationDetails),
+    Identity(AgentIdentityDetails),
+    Credential(CredentialReceipt),
+    RuntimeCredential(RuntimeCredentialReceipt),
+    AgentLifecycle(AgentLifecycleDetails),
+    Initialization(InitializationReceipt),
+    Storage(StorageReceipt),
+    Autostart(autostart::AutostartStatus),
+    AcceptanceKill(AcceptanceKillDetails),
+    ActivationFailureArm(okx_host_launcher::ActivationFailureArmReceipt),
+    Transport(Box<TransportStatusDetails>),
+    DeployAgent(artifact::DeployAgentReceipt),
+    DeployResearch(Box<artifact::DeployResearchReceipt>),
+    ResearchRollback(Box<artifact::ResearchRollbackReceipt>),
+    InstallLauncher(artifact::InstallLauncherRootReceipt),
+    UpgradeLauncher(artifact::UpgradeLauncherRootReceipt),
+    StageController(okx_host_launcher::StageUpdateReceipt),
+    Handoff(Box<okx_host_launcher::HandoffReceipt>),
+    AutostartRun(autostart::AutostartRunReceipt),
+    AcceptanceCrash(AcceptanceCrashReceipt),
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct AcceptanceCrashReceipt {
+    pub(crate) autostart_policy_valid: bool,
+    pub(crate) crash_after_terminal_ack: bool,
+}
+
+impl LifecycleResult {
+    pub(crate) fn into_details(self) -> HostControlResult<Value> {
+        // A storage command may already have taken effect.
+        let irreversible = matches!(&self, Self::Initialization(_) | Self::Storage(_));
+        serde_json::to_value(self).map_err(|error| {
+            if irreversible {
+                HostControlError::NativeStorageOutcomeUnknown
+            } else {
+                error.into()
+            }
+        })
+    }
+}
+
+#[derive(serde::Serialize)]
+struct DirectTransportCapabilities {
+    configured: bool,
+    runtime_id: &'static str,
+    ws_url: &'static str,
+    github_fallback_preserved: bool,
+}
+
+#[derive(serde::Serialize)]
+struct EngineCapabilities {
+    runtime_root: &'static str,
+    mailbox_issue: u64,
+    cloudflare_attached: bool,
+    single_owner: bool,
+}
+
+#[derive(serde::Serialize)]
+struct ControllerCapabilities {
+    schema: &'static str,
+    verified_self_update: bool,
+    bounded_control_results: bool,
+    bounded_workspace_status: bool,
+    self_update_acceptance_marker: &'static str,
+    scheduler_action_handoff: bool,
+    transient_activator_handoff: bool,
+    immutable_launcher_root: bool,
+    controller_self_overwrite: bool,
+    scheduler_mutation_during_update: bool,
+    abort_controller_update: bool,
+    acceptance_fail_next_controller_activation: bool,
+    background_process_windows: &'static str,
+    launcher_console_subsystem: bool,
+    remote_launcher_root_upgrade: bool,
+    launcher: okx_host_launcher::LauncherStatus,
+    cloudflare_direct_transport: DirectTransportCapabilities,
+    engine: EngineCapabilities,
+}
+
+impl ControllerCapabilities {
+    fn new(launcher: okx_host_launcher::LauncherStatus) -> Self {
+        Self {
+            schema: HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
+            verified_self_update: true,
+            bounded_control_results: true,
+            bounded_workspace_status: true,
+            self_update_acceptance_marker: "production-baseline-v1",
+            scheduler_action_handoff: false,
+            transient_activator_handoff: false,
+            immutable_launcher_root: true,
+            controller_self_overwrite: false,
+            scheduler_mutation_during_update: false,
+            abort_controller_update: true,
+            acceptance_fail_next_controller_activation: true,
+            background_process_windows: "CREATE_NO_WINDOW",
+            launcher_console_subsystem: false,
+            remote_launcher_root_upgrade: true,
+            launcher,
+            cloudflare_direct_transport: DirectTransportCapabilities {
+                configured: true,
+                runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
+                ws_url: AGENT_CLOUDFLARE_WS_URL,
+                github_fallback_preserved: true,
+            },
+            engine: EngineCapabilities {
+                runtime_root: RUNTIME_ROOT,
+                mailbox_issue: 10,
+                cloudflare_attached: true,
+                single_owner: true,
+            },
+        }
+    }
 }
 
 /// Native initialization is a potentially irreversible storage mutation.
@@ -188,7 +339,7 @@ struct NativeFinanceInitializationReceipt {
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct NativeInstallationInitializationReceipt {
+pub(crate) struct NativeInstallationInitializationReceipt {
     status: NativeInitializationStatus,
     installation_id: String,
     operation_id: String,
@@ -198,12 +349,26 @@ struct NativeInstallationInitializationReceipt {
 
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct NativeAccountInitializationReceipt {
+pub(crate) struct NativeAccountInitializationReceipt {
     status: NativeInitializationStatus,
     installation_id: String,
     operation_id: String,
     release: String,
     account_key: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum InitializationReceipt {
+    Account(NativeAccountInitializationReceipt),
+    Installation(NativeInstallationInitializationReceipt),
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum StorageReceipt {
+    Backup(AccountBackupReceipt),
+    Restore(AccountRestoreReceipt),
 }
 
 fn parse_native_initialization_receipt(
@@ -212,7 +377,7 @@ fn parse_native_initialization_receipt(
     installation: &str,
     release: &str,
     operation: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<InitializationReceipt> {
     // Unknown or malformed outcomes are never downgraded to retryable errors.
     // In particular, account and installation receipts have different fields.
     if let Some(key) = account {
@@ -225,7 +390,7 @@ fn parse_native_initialization_receipt(
         {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
-        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        Ok(InitializationReceipt::Account(receipt))
     } else {
         let receipt: NativeInstallationInitializationReceipt = serde_json::from_slice(bytes)
             .map_err(|_| HostControlError::NativeStorageOutcomeUnknown)?;
@@ -246,7 +411,7 @@ fn parse_native_initialization_receipt(
         {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
-        serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+        Ok(InitializationReceipt::Installation(receipt))
     }
 }
 
@@ -261,7 +426,7 @@ fn parse_native_storage_receipt(
     expected_release: &str,
     account_key: &str,
     operation_id: Option<&str>,
-) -> HostControlResult<Value> {
+) -> HostControlResult<StorageReceipt> {
     match (command_name, operation_id) {
         ("backup-account", None) => {
             let receipt: AccountBackupReceipt = serde_json::from_slice(bytes)
@@ -269,7 +434,7 @@ fn parse_native_storage_receipt(
             if !receipt.valid_for(installation, expected_release, account_key) {
                 return Err(HostControlError::NativeStorageOutcomeUnknown);
             }
-            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            Ok(StorageReceipt::Backup(receipt))
         }
         ("restore-account", Some(operation_id)) => {
             let receipt: AccountRestoreReceipt = serde_json::from_slice(bytes)
@@ -280,7 +445,7 @@ fn parse_native_storage_receipt(
             // The original restore wire intentionally has no snapshot_id.
             // Its SQLite/manifest binding is proved by the Engine owner;
             // CONTROL must not infer that missing field from a success flag.
-            serde_json::to_value(receipt).map_err(|_| HostControlError::NativeStorageOutcomeUnknown)
+            Ok(StorageReceipt::Restore(receipt))
         }
         _ => Err(HostControlError::NativeStorageOutcomeUnknown),
     }
@@ -639,18 +804,8 @@ impl HostExecutor {
 
     /// Independent read-only observation. Keep the supervisor private: callers
     /// cannot use this witness channel to start, stop or reconcile Research.
-    pub(crate) fn observe_research_read_only_typed(
-        &mut self,
-    ) -> HostControlResult<okx_host_protocol::ResearchRuntimeStatus> {
+    pub fn observe_research_read_only(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
         self.research.status_snapshot()
-    }
-
-    // Keep the established public Rust API for external observer callers;
-    // CONTROL's attestor consumes the typed observation directly.
-    pub fn observe_research_read_only(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(
-            self.observe_research_read_only_typed()?,
-        )?)
     }
 
     pub fn canonical() -> HostControlResult<Self> {
@@ -689,29 +844,43 @@ impl HostExecutor {
         })
     }
 
-    pub fn execute(&mut self, operation: HostControlOperation) -> HostControlResult<Value> {
+    pub(crate) fn execute(
+        &mut self,
+        operation: HostControlOperation,
+    ) -> HostControlResult<LifecycleResult> {
         self.lifecycle_gate(&operation)?;
         match operation {
-            HostControlOperation::Status => self.status(),
-            HostControlOperation::StatusResearch {} => self.research.status(),
+            HostControlOperation::Status => self
+                .status_snapshot()
+                .map(|value| LifecycleResult::Status(Box::new(value))),
+            HostControlOperation::StatusResearch {} => self
+                .research
+                .status_snapshot()
+                .map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StartResearch {
                 expected_installed_worker_sha256,
                 existing_catalog_scope_sha256,
-            } => self.research.start(
-                &expected_installed_worker_sha256,
-                existing_catalog_scope_sha256.as_deref(),
-            ),
+            } => self
+                .research
+                .start(
+                    &expected_installed_worker_sha256,
+                    existing_catalog_scope_sha256.as_deref(),
+                )
+                .map(|value| LifecycleResult::Research(Box::new(value))),
             HostControlOperation::StopResearch {
                 expected_active_worker_sha256,
                 expected_process_generation,
             } => self
                 .research
-                .stop(&expected_active_worker_sha256, expected_process_generation),
-            HostControlOperation::ProvisionResearchRuntimeToken {} => {
-                self.provision_research_runtime_token()
-            }
-            HostControlOperation::AccountCatalog => AccountCatalogStore::canonical().status(),
-            HostControlOperation::Sync => self.sync(),
+                .stop(&expected_active_worker_sha256, expected_process_generation)
+                .map(|value| LifecycleResult::Research(Box::new(value))),
+            HostControlOperation::ProvisionResearchRuntimeToken {} => self
+                .provision_research_runtime_token()
+                .map(LifecycleResult::RuntimeCredential),
+            HostControlOperation::AccountCatalog => AccountCatalogStore::canonical()
+                .status()
+                .map(LifecycleResult::Catalog),
+            HostControlOperation::Sync => self.sync().map(LifecycleResult::Sync),
             HostControlOperation::BuildAgent => Err(HostControlError::InvalidExecutionPath),
             HostControlOperation::DeployAgent { .. }
             | HostControlOperation::DeployResearch { .. }
@@ -724,57 +893,93 @@ impl HostExecutor {
             | HostControlOperation::AcceptanceCrashController => {
                 Err(HostControlError::InvalidExecutionPath)
             }
-            HostControlOperation::AbortControllerUpdate => controller_update::abort(),
-            HostControlOperation::ControllerUpdateStatus => Ok(controller_update::status_value()),
-            HostControlOperation::WorkspaceStatus => self.workspace_status(),
-            HostControlOperation::TestWorkspace => self.test_workspace(),
-            HostControlOperation::InitAgentIdentity => self.init_agent_identity(),
-            HostControlOperation::AgentIdentity => self.agent_identity(),
-            HostControlOperation::BootstrapAgentGithubToken => self.bootstrap_agent_github_token(),
-            HostControlOperation::ProvisionCloudflareRuntimeToken => {
-                self.provision_cloudflare_runtime_token()
+            HostControlOperation::AbortControllerUpdate => {
+                controller_update::abort().map(LifecycleResult::Abort)
             }
-            HostControlOperation::StartAgent => self.start_agent(),
-            HostControlOperation::StopAgent => self.stop_agent(),
-            HostControlOperation::RestartAgent => self.restart_agent(),
+            HostControlOperation::ControllerUpdateStatus => Ok(LifecycleResult::Launcher(
+                Box::new(controller_update::status_snapshot()),
+            )),
+            HostControlOperation::WorkspaceStatus => {
+                self.workspace_status().map(LifecycleResult::Workspace)
+            }
+            HostControlOperation::TestWorkspace => {
+                self.test_workspace().map(LifecycleResult::WorkspaceTest)
+            }
+            HostControlOperation::InitAgentIdentity => self
+                .init_agent_identity()
+                .map(LifecycleResult::InitIdentity),
+            HostControlOperation::AgentIdentity => {
+                self.agent_identity().map(LifecycleResult::Identity)
+            }
+            HostControlOperation::BootstrapAgentGithubToken => self
+                .bootstrap_agent_github_token()
+                .map(LifecycleResult::Credential),
+            HostControlOperation::ProvisionCloudflareRuntimeToken => self
+                .provision_cloudflare_runtime_token()
+                .map(LifecycleResult::RuntimeCredential),
+            HostControlOperation::StartAgent => {
+                self.start_agent().map(LifecycleResult::AgentLifecycle)
+            }
+            HostControlOperation::StopAgent => {
+                self.stop_agent().map(LifecycleResult::AgentLifecycle)
+            }
+            HostControlOperation::RestartAgent => {
+                self.restart_agent().map(LifecycleResult::AgentLifecycle)
+            }
             HostControlOperation::InitializeInstallation {
                 installation_id,
                 expected_release,
                 operation_id,
-            } => self.initialize_native(None, &installation_id, &expected_release, &operation_id),
+            } => self
+                .initialize_native(None, &installation_id, &expected_release, &operation_id)
+                .map(LifecycleResult::Initialization),
             HostControlOperation::InitializeAccount {
                 account_key,
                 installation_id,
                 expected_release,
                 operation_id,
-            } => self.initialize_native(
-                Some(&account_key),
-                &installation_id,
-                &expected_release,
-                &operation_id,
-            ),
-            HostControlOperation::BackupAccount { account_key } => {
-                self.storage_maintenance("backup-account", &account_key, None, None, None)
-            }
+            } => self
+                .initialize_native(
+                    Some(&account_key),
+                    &installation_id,
+                    &expected_release,
+                    &operation_id,
+                )
+                .map(LifecycleResult::Initialization),
+            HostControlOperation::BackupAccount { account_key } => self
+                .storage_maintenance("backup-account", &account_key, None, None, None)
+                .map(LifecycleResult::Storage),
             HostControlOperation::RestoreAccount {
                 account_key,
                 snapshot_id,
                 expected_release,
                 operation_id,
-            } => self.storage_maintenance(
-                "restore-account",
-                &account_key,
-                Some(&snapshot_id),
-                Some(&expected_release),
-                Some(&operation_id),
-            ),
-            HostControlOperation::InstallAutostart => autostart::install(),
-            HostControlOperation::AutostartStatus => autostart::status_value(),
-            HostControlOperation::AcceptanceKillAgent => self.acceptance_kill_agent(),
-            HostControlOperation::AcceptanceFailNextControllerActivation => {
-                Ok(okx_host_launcher::arm_fail_next_activation()?)
+            } => self
+                .storage_maintenance(
+                    "restore-account",
+                    &account_key,
+                    Some(&snapshot_id),
+                    Some(&expected_release),
+                    Some(&operation_id),
+                )
+                .map(LifecycleResult::Storage),
+            HostControlOperation::InstallAutostart => {
+                autostart::install().map(LifecycleResult::Autostart)
             }
-            HostControlOperation::TransportStatus => self.transport_status(),
+            HostControlOperation::AutostartStatus => {
+                autostart::status_snapshot().map(LifecycleResult::Autostart)
+            }
+            HostControlOperation::AcceptanceKillAgent => self
+                .acceptance_kill_agent()
+                .map(LifecycleResult::AcceptanceKill),
+            HostControlOperation::AcceptanceFailNextControllerActivation => {
+                Ok(LifecycleResult::ActivationFailureArm(
+                    okx_host_launcher::arm_fail_next_activation()?,
+                ))
+            }
+            HostControlOperation::TransportStatus => self
+                .transport_status()
+                .map(|value| LifecycleResult::Transport(Box::new(value))),
         }
     }
 
@@ -787,7 +992,7 @@ impl HostExecutor {
         run_id: u64,
         artifact_id: u64,
         expected_source_tree: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<artifact::DeployResearchReceipt> {
         artifact::deploy_research(
             github,
             &mut self.research,
@@ -802,7 +1007,7 @@ impl HostExecutor {
         &mut self,
         expected_current_worker_sha256: &str,
         expected_rollback_worker_sha256: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<artifact::ResearchRollbackReceipt> {
         artifact::rollback_research(
             &mut self.research,
             expected_current_worker_sha256,
@@ -841,25 +1046,25 @@ impl HostExecutor {
         let _ = self.terminate_agent_owned();
     }
 
-    pub fn reconcile_desired(&mut self) -> HostControlResult<Value> {
+    pub(crate) fn reconcile_desired(&mut self) -> HostControlResult<ReconcileDetails> {
         let engine_result = self.reconcile_engine_desired();
         // Each owner reports and retries its own reconciliation errors.
         let _ = self.research.reconcile();
         engine_result
     }
 
-    fn reconcile_engine_desired(&mut self) -> HostControlResult<Value> {
+    fn reconcile_engine_desired(&mut self) -> HostControlResult<ReconcileDetails> {
         let running = self.agent_is_running()?;
 
         if let Some(error) = self.desired_error.clone() {
             // Corrupt desired state cannot certify a safe exit. Leave any
             // already owned live process supervising its venue protection.
             self.last_reconcile = "DEGRADED_DESIRED_STATE".to_owned();
-            return Ok(serde_json::to_value(ReconcileDetails::Degraded {
+            return Ok(ReconcileDetails::Degraded {
                 disposition: self.last_reconcile.clone(),
                 desired: AgentDesired::Stopped,
                 error,
-            })?);
+            });
         }
 
         match self.desired_agent {
@@ -897,20 +1102,24 @@ impl HostExecutor {
             }
         }
 
-        Ok(serde_json::to_value(ReconcileDetails::Observed {
+        Ok(ReconcileDetails::Observed {
             disposition: self.last_reconcile.clone(),
             desired: self.desired_agent,
             running: self.agent_is_running()?,
             restart_attempt: self.restart_attempt,
             retry_in_ms: self.retry_in_ms(),
-        })?)
-    }
-
-    fn status(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(self.status_snapshot()?)?)
+        })
     }
 
     fn status_snapshot(&mut self) -> HostControlResult<ControlStatusDetails> {
+        let launcher = okx_host_launcher::status_snapshot();
+        self.status_snapshot_with_launcher(&launcher)
+    }
+
+    fn status_snapshot_with_launcher(
+        &mut self,
+        launcher: &okx_host_launcher::LauncherStatus,
+    ) -> HostControlResult<ControlStatusDetails> {
         let repo_present = self.repo_root.join(".git").is_dir();
         let mut head = None;
         let mut branch = None;
@@ -932,8 +1141,7 @@ impl HostExecutor {
         let installed_agent = self.agent_provenance().status_snapshot(&agent_binary);
         // Read-only release identity: the controller must not mistake an
         // independently updated agent for the same tested release set.
-        let launcher = okx_host_launcher::status_value();
-        let launcher_evidence = LauncherEvidence::from_status(&launcher);
+        let launcher_evidence = LauncherEvidence::from_snapshot(launcher);
         let engine_evidence = EngineEvidence::from_status(&installed_agent);
         let current_controller_sha256 = std::env::current_exe()
             .ok()
@@ -979,10 +1187,8 @@ impl HostExecutor {
             owner_diagnostics,
             // Catalog errors must be visible but cannot alter the lifecycle owner.
             account_catalog: match AccountCatalogStore::canonical().status_summary() {
-                Ok(value) => value,
-                Err(_) => {
-                    json!({"schema":"okx.account-catalog/v1","status":"CORRUPT_OR_UNAVAILABLE","selectable":false})
-                }
+                Ok(value) => AccountCatalogObservation::Observed(value),
+                Err(_) => AccountCatalogObservation::unavailable(),
             },
             agent_binary_present: agent_binary.is_file(),
             agent_owned_running: running,
@@ -1010,7 +1216,7 @@ impl HostExecutor {
         })
     }
 
-    fn workspace_status(&self) -> HostControlResult<Value> {
+    fn workspace_status(&self) -> HostControlResult<WorkspaceStatusDetails> {
         self.assert_repo(false, false)?;
         self.git(&["fetch", "--prune", "origin", "main"])?;
 
@@ -1036,7 +1242,7 @@ impl HostExecutor {
                 .take(WORKSPACE_STATUS_MAX_CHANGES)
                 .any(|line| line.len() > WORKSPACE_STATUS_MAX_CHANGE_BYTES);
 
-        Ok(serde_json::to_value(WorkspaceStatusDetails {
+        Ok(WorkspaceStatusDetails {
             repo_root: CANONICAL_ROOT,
             branch,
             head,
@@ -1047,10 +1253,10 @@ impl HostExecutor {
             changes_returned: changes.len(),
             changes,
             changes_truncated: truncated,
-        })?)
+        })
     }
 
-    fn sync(&mut self) -> HostControlResult<Value> {
+    fn sync(&mut self) -> HostControlResult<SyncDetails> {
         self.require_agent_stopped()?;
         self.assert_repo(true, false)?;
 
@@ -1061,14 +1267,14 @@ impl HostExecutor {
         }
         self.git(&["merge", "--ff-only", "origin/main"])?;
 
-        Ok(serde_json::to_value(SyncDetails {
+        Ok(SyncDetails {
             head: self.git(&["rev-parse", "HEAD"])?,
             branch: self.git(&["rev-parse", "--abbrev-ref", "HEAD"])?,
             clean: self.git(&["status", "--porcelain"])?.trim().is_empty(),
-        })?)
+        })
     }
 
-    fn test_workspace(&mut self) -> HostControlResult<Value> {
+    fn test_workspace(&mut self) -> HostControlResult<WorkspaceTestDetails> {
         self.require_agent_stopped()?;
         self.assert_synced_main()?;
         self.run_logged(
@@ -1078,23 +1284,23 @@ impl HostExecutor {
             "cargo test",
         )?;
 
-        Ok(serde_json::to_value(WorkspaceTestDetails {
+        Ok(WorkspaceTestDetails {
             head: self.git(&["rev-parse", "HEAD"])?,
             workspace_tests: "PASS",
-        })?)
+        })
     }
 
-    fn init_agent_identity(&mut self) -> HostControlResult<Value> {
+    fn init_agent_identity(&mut self) -> HostControlResult<IdentityInitializationDetails> {
         self.require_agent_binary()?;
         let probe = bounded_native_identity_output(
             self.agent_command().arg("identity-probe"),
             NATIVE_IDENTITY_TIMEOUT,
         )?;
         if let Some(identity) = parse_identity_probe(&probe)? {
-            return Ok(serde_json::to_value(IdentityInitializationDetails {
+            return Ok(IdentityInitializationDetails {
                 disposition: IdentityDisposition::Existing,
                 identity,
-            })?);
+            });
         }
 
         // Only a verified MISSING probe can create a key. After the native
@@ -1110,19 +1316,19 @@ impl HostExecutor {
             return Err(HostControlError::NativeStorageOutcomeUnknown);
         }
 
-        Ok(serde_json::to_value(IdentityInitializationDetails {
+        Ok(IdentityInitializationDetails {
             disposition: IdentityDisposition::Created,
             identity,
-        })?)
+        })
     }
 
-    fn agent_identity(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(AgentIdentityDetails {
+    fn agent_identity(&mut self) -> HostControlResult<AgentIdentityDetails> {
+        Ok(AgentIdentityDetails {
             identity: self.read_agent_identity()?,
-        })?)
+        })
     }
 
-    fn bootstrap_agent_github_token(&mut self) -> HostControlResult<Value> {
+    fn bootstrap_agent_github_token(&mut self) -> HostControlResult<CredentialReceipt> {
         self.require_independent_agent()?;
         let token = load_native_github_token()?;
         bounded_native_secret_input(
@@ -1131,13 +1337,15 @@ impl HostExecutor {
             NATIVE_CREDENTIAL_TIMEOUT,
         )?;
 
-        Ok(serde_json::to_value(CredentialReceipt {
+        Ok(CredentialReceipt {
             stored: true,
             destination: "Windows Credential Manager",
-        })?)
+        })
     }
 
-    fn provision_cloudflare_runtime_token(&mut self) -> HostControlResult<Value> {
+    fn provision_cloudflare_runtime_token(
+        &mut self,
+    ) -> HostControlResult<RuntimeCredentialReceipt> {
         self.require_independent_agent()?;
 
         let mut random = [0u8; 32];
@@ -1161,18 +1369,18 @@ impl HostExecutor {
         token.zeroize();
         write_result?;
 
-        Ok(serde_json::to_value(RuntimeCredentialReceipt {
+        Ok(RuntimeCredentialReceipt {
             stored: true,
             destination: "Windows Credential Manager",
             runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
             runtime_token_sha256: token_sha256,
-        })?)
+        })
     }
 
     /// Research has a distinct CredMan target and never sees the Engine bearer.
     /// The only input to the verified executable is a fresh secret over stdin;
     /// the returned SHA is public setup evidence, not the bearer itself.
-    fn provision_research_runtime_token(&mut self) -> HostControlResult<Value> {
+    fn provision_research_runtime_token(&mut self) -> HostControlResult<RuntimeCredentialReceipt> {
         #[cfg(not(windows))]
         {
             Err(HostControlError::UnsupportedPlatform)
@@ -1261,19 +1469,19 @@ impl HostExecutor {
             })();
             bearer.zeroize();
             result?;
-            Ok(serde_json::to_value(RuntimeCredentialReceipt {
+            Ok(RuntimeCredentialReceipt {
                 stored: true,
                 destination: "Windows Credential Manager (Research-only target)",
                 runtime_id: AGENT_CLOUDFLARE_RUNTIME_ID,
                 runtime_token_sha256: token_sha256,
-            })?)
+            })
         }
     }
 
-    fn start_agent(&mut self) -> HostControlResult<Value> {
+    fn start_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         if self.agent_is_running()? {
             self.persist_desired(AgentDesiredState::running())?;
-            return Ok(serde_json::to_value(AgentLifecycleDetails::AlreadyRunning)?);
+            return Ok(AgentLifecycleDetails::AlreadyRunning);
         }
         self.require_independent_agent()?;
         self.persist_desired(AgentDesiredState::running())?;
@@ -1286,31 +1494,27 @@ impl HostExecutor {
         };
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Started {
+        Ok(AgentLifecycleDetails::Started {
             pid,
             runtime_root: RUNTIME_ROOT,
-        })?)
+        })
     }
 
     /// Stop decisions and drain the owned process before terminating its Job.
-    fn stop_agent(&mut self) -> HostControlResult<Value> {
+    fn stop_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         self.persist_desired(AgentDesiredState::stopped())?;
         self.terminate_agent_owned()?;
         self.restart_attempt = 0;
         self.next_restart_at = None;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Stopped {
-            auto_close: false,
-        })?)
+        Ok(AgentLifecycleDetails::Stopped { auto_close: false })
     }
 
-    fn restart_agent(&mut self) -> HostControlResult<Value> {
+    fn restart_agent(&mut self) -> HostControlResult<AgentLifecycleDetails> {
         self.require_independent_agent()?;
         self.persist_desired(AgentDesiredState::running())?;
         self.terminate_agent_owned()?;
         let pid = self.start_agent_process_inner()?;
-        Ok(serde_json::to_value(AgentLifecycleDetails::Restarted {
-            pid,
-        })?)
+        Ok(AgentLifecycleDetails::Restarted { pid })
     }
 
     /// Fresh native ledger genesis with the existing CONTROL as sole owner. It is
@@ -1323,7 +1527,7 @@ impl HostExecutor {
         installation: &str,
         release: &str,
         operation: &str,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<InitializationReceipt> {
         self.require_storage_stopped()?;
         self.require_release(release)?;
         if let Some(key) = account {
@@ -1378,7 +1582,7 @@ impl HostExecutor {
         snapshot: Option<&str>,
         release: Option<&str>,
         operation: Option<&str>,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<StorageReceipt> {
         match (command_name, snapshot, release, operation) {
             ("backup-account", None, None, None)
             | ("restore-account", Some(_), Some(_), Some(_)) => {}
@@ -1428,12 +1632,12 @@ impl HostExecutor {
         )
     }
 
-    fn acceptance_kill_agent(&mut self) -> HostControlResult<Value> {
+    fn acceptance_kill_agent(&mut self) -> HostControlResult<AcceptanceKillDetails> {
         self.lifecycle_gate(&HostControlOperation::AcceptanceKillAgent)?;
         if !self.agent_is_running()? {
-            return Ok(serde_json::to_value(AcceptanceKillDetails::NoOwnedAgent {
+            return Ok(AcceptanceKillDetails::NoOwnedAgent {
                 desired: self.desired_agent,
-            })?);
+            });
         }
 
         self.terminate_agent_owned()?;
@@ -1442,46 +1646,21 @@ impl HostExecutor {
             self.next_restart_at = Some(Instant::now() + Duration::from_secs(1));
         }
 
-        Ok(serde_json::to_value(
-            AcceptanceKillDetails::OwnedAgentTerminated {
-                desired: self.desired_agent,
-                retry_in_ms: self.retry_in_ms(),
-            },
-        )?)
+        Ok(AcceptanceKillDetails::OwnedAgentTerminated {
+            desired: self.desired_agent,
+            retry_in_ms: self.retry_in_ms(),
+        })
     }
 
-    fn transport_status(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(TransportStatusDetails {
-            host: self.status_snapshot()?,
+    fn transport_status(&mut self) -> HostControlResult<TransportStatusDetails> {
+        let launcher = controller_update::status_snapshot();
+        Ok(TransportStatusDetails {
+            host: self.status_snapshot_with_launcher(&launcher)?,
             identity: self.read_agent_identity()?,
-            autostart: autostart::status_value()?,
-            controller_update: controller_update::status_value(),
-            controller_capabilities: json!({
-                "schema": HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
-                "verified_self_update": true,
-                "bounded_control_results": true,
-                "bounded_workspace_status": true,
-                "self_update_acceptance_marker": "production-baseline-v1",
-                "scheduler_action_handoff": false,
-                "transient_activator_handoff": false,
-                "immutable_launcher_root": true,
-                "controller_self_overwrite": false,
-                "scheduler_mutation_during_update": false,
-                "abort_controller_update": true,
-                "acceptance_fail_next_controller_activation": true,
-                "background_process_windows": "CREATE_NO_WINDOW",
-                "launcher_console_subsystem": false,
-                "remote_launcher_root_upgrade": true,
-                "launcher": okx_host_launcher::status_value(),
-                "cloudflare_direct_transport": {
-                    "configured": true,
-                    "runtime_id": AGENT_CLOUDFLARE_RUNTIME_ID,
-                    "ws_url": AGENT_CLOUDFLARE_WS_URL,
-                    "github_fallback_preserved": true
-                },
-                "engine": {"runtime_root":RUNTIME_ROOT,"mailbox_issue":10,"cloudflare_attached":true,"single_owner":true}
-            }),
-        })?)
+            autostart: autostart::status_snapshot()?,
+            controller_update: launcher.clone(),
+            controller_capabilities: ControllerCapabilities::new(launcher),
+        })
     }
 
     fn read_agent_identity(&self) -> HostControlResult<NativeAgentIdentity> {
@@ -2061,17 +2240,39 @@ fn read_log_tail(path: &Path) -> std::io::Result<(u64, String)> {
     Ok((size, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-fn last_runtime_event(stdout: &str) -> Option<Value> {
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum RuntimeMailboxIssue {
+    Number(u64),
+    Text(String),
+}
+
+#[derive(serde::Deserialize)]
+struct RuntimeEventInput {
+    schema: String,
+    state: Option<String>,
+    root: Option<String>,
+    mailbox_issue: Option<RuntimeMailboxIssue>,
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeEvent {
+    state: Option<String>,
+    root: Option<String>,
+    mailbox_issue: Option<RuntimeMailboxIssue>,
+}
+
+fn last_runtime_event(stdout: &str) -> Option<RuntimeEvent> {
     stdout.lines().rev().find_map(|line| {
-        let value: Value = serde_json::from_str(line).ok()?;
-        if value.get("schema")?.as_str()? != "okx.agent.runtime/v1" {
+        let value: RuntimeEventInput = serde_json::from_str(line).ok()?;
+        if value.schema != "okx.agent.runtime/v1" {
             return None;
         }
-        Some(json!({
-            "state": value.get("state").and_then(Value::as_str),
-            "root": value.get("root").and_then(Value::as_str),
-            "mailbox_issue": value.get("mailbox_issue")
-        }))
+        Some(RuntimeEvent {
+            state: value.state,
+            root: value.root,
+            mailbox_issue: value.mailbox_issue,
+        })
     })
 }
 
@@ -2079,7 +2280,21 @@ fn last_runtime_event(stdout: &str) -> Option<Value> {
 // has passed quick_check, hashing, durable manifest and atomic publication.
 // Surface a bounded, current-process proof through the existing STATUS
 // response without exposing database paths or raw log contents.
-fn latest_account_backup_event(stderr: &str) -> Option<Value> {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum BackupOutcome {
+    Ok,
+    Error,
+}
+
+#[derive(serde::Serialize)]
+struct AccountBackupEvent {
+    schema: &'static str,
+    elapsed_ms: u64,
+    outcome: BackupOutcome,
+}
+
+fn latest_account_backup_event(stderr: &str) -> Option<AccountBackupEvent> {
     // Only the most recent event can attest backup health. A malformed last
     // event must NOT fall back to an earlier successful backup.
     let fields = stderr
@@ -2092,15 +2307,19 @@ fn latest_account_backup_event(stderr: &str) -> Option<Value> {
         .strip_prefix("elapsed_ms=")?
         .parse::<u64>()
         .ok()?;
-    let outcome = parts.next()?.strip_prefix("outcome=")?;
-    if parts.next().is_some() || !matches!(outcome, "ok" | "error") {
+    let outcome = match parts.next()?.strip_prefix("outcome=")? {
+        "ok" => BackupOutcome::Ok,
+        "error" => BackupOutcome::Error,
+        _ => return None,
+    };
+    if parts.next().is_some() {
         return None;
     }
-    Some(json!({
-        "schema": "okx.account-backup-event/v1",
-        "elapsed_ms": elapsed_ms,
-        "outcome": outcome,
-    }))
+    Some(AccountBackupEvent {
+        schema: "okx.account-backup-event/v1",
+        elapsed_ms,
+        outcome,
+    })
 }
 
 fn extract_okx_api_code(line: &str) -> Option<String> {
@@ -2172,7 +2391,15 @@ fn missing_required_field(line: &str) -> Option<&'static str> {
         })
 }
 
-fn fatal_error_summary(stderr: &str) -> Option<Value> {
+#[derive(serde::Serialize)]
+struct FatalErrorSummary {
+    class: &'static str,
+    code: Option<&'static str>,
+    missing_field: Option<&'static str>,
+    okx_api_code: Option<String>,
+}
+
+fn fatal_error_summary(stderr: &str) -> Option<FatalErrorSummary> {
     let line = stderr.lines().rev().find(|line| line.contains("Error:"))?;
 
     let (class, code) = if line.contains("Reference(") || line.contains("reference data error") {
@@ -2220,16 +2447,20 @@ fn fatal_error_summary(stderr: &str) -> Option<Value> {
         ("other", fixed_error_code(line))
     };
 
-    Some(json!({
-        "class": class,
-        "code": code,
-        "missing_field": if code == Some("missing_required_field") {
+    Some(FatalErrorSummary {
+        class,
+        code,
+        missing_field: if code == Some("missing_required_field") {
             missing_required_field(line)
         } else {
             None
         },
-        "okx_api_code": if class == "okx_api" { extract_okx_api_code(line) } else { None }
-    }))
+        okx_api_code: if class == "okx_api" {
+            extract_okx_api_code(line)
+        } else {
+            None
+        },
+    })
 }
 
 fn read_owned_launch_tail(path: &Path, start_offset: u64) -> Option<(String, bool)> {
@@ -2257,7 +2488,63 @@ fn read_owned_launch_tail(path: &Path, start_offset: u64) -> Option<(String, boo
     Some((tail, start == start_offset))
 }
 
-fn current_launch_summary(root: &Path, launch: &AgentLaunchEvidence) -> Value {
+#[derive(serde::Serialize)]
+struct StartupMarkers {
+    reference_registry_ready: bool,
+    mailbox_repository_verified: bool,
+    observer_credential_missing: bool,
+    executor_credential_missing: bool,
+}
+
+impl StartupMarkers {
+    fn observe(stderr: &str) -> Self {
+        Self {
+            reference_registry_ready: stderr.contains("reference registry ready"),
+            mailbox_repository_verified: stderr.contains("mailbox repository identity verified"),
+            observer_credential_missing: stderr.contains(
+                "OKX observer credential for the selected environment is not provisioned",
+            ),
+            executor_credential_missing: stderr.contains(
+                "OKX executor credential for the selected environment is not provisioned",
+            ),
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LogEvidence {
+    scope: &'static str,
+    current_process_scoped: bool,
+    current_startup_attributed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    complete_since_launch: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+struct CurrentLaunchSummary {
+    pid: u32,
+    log_evidence: LogEvidence,
+    last_runtime_event: Option<RuntimeEvent>,
+    last_account_backup: Option<AccountBackupEvent>,
+    startup_markers: Option<StartupMarkers>,
+    fatal_error: Option<FatalErrorSummary>,
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeLogSummary {
+    root: PathBuf,
+    log_evidence: LogEvidence,
+    stdout_present: bool,
+    stdout_bytes: Option<u64>,
+    stderr_present: bool,
+    stderr_bytes: Option<u64>,
+    last_runtime_event: Option<RuntimeEvent>,
+    startup_markers: StartupMarkers,
+    fatal_error: Option<FatalErrorSummary>,
+    current_process: Option<CurrentLaunchSummary>,
+}
+
+fn current_launch_summary(root: &Path, launch: &AgentLaunchEvidence) -> CurrentLaunchSummary {
     let stdout = read_owned_launch_tail(&root.join("okx-agent.stdout.log"), launch.stdout_offset);
     let stderr = read_owned_launch_tail(&root.join("okx-agent.stderr.log"), launch.stderr_offset);
     let fully_observed = stdout.as_ref().is_some_and(|(_, complete)| *complete)
@@ -2266,68 +2553,59 @@ fn current_launch_summary(root: &Path, launch: &AgentLaunchEvidence) -> Value {
         && launch.stderr_health.complete();
     let stdout_text = stdout.as_ref().map_or("", |(text, _)| text.as_str());
     let stderr_text = stderr.as_ref().map_or("", |(text, _)| text.as_str());
-    json!({
-        "pid": launch.pid,
-        "log_evidence": {
-            "scope": "owned_launch_file_offsets",
-            "current_process_scoped": stdout.is_some() && stderr.is_some(),
-            "current_startup_attributed": fully_observed,
-            "complete_since_launch": fully_observed
+    CurrentLaunchSummary {
+        pid: launch.pid,
+        log_evidence: LogEvidence {
+            scope: "owned_launch_file_offsets",
+            current_process_scoped: stdout.is_some() && stderr.is_some(),
+            current_startup_attributed: fully_observed,
+            complete_since_launch: Some(fully_observed),
         },
         // A cropped / rotated log cannot establish absence of an earlier error.
-        "last_runtime_event": if fully_observed { last_runtime_event(stdout_text) } else { None },
-        "last_account_backup": if fully_observed { latest_account_backup_event(stderr_text) } else { None },
-        "startup_markers": if fully_observed {
-            Some(json!({
-                "reference_registry_ready": stderr_text.contains("reference registry ready"),
-                "mailbox_repository_verified": stderr_text.contains("mailbox repository identity verified"),
-                "observer_credential_missing": stderr_text.contains("OKX observer credential for the selected environment is not provisioned"),
-                "executor_credential_missing": stderr_text.contains("OKX executor credential for the selected environment is not provisioned")
-            }))
-        } else {
-            None
-        },
-        "fatal_error": if fully_observed { fatal_error_summary(stderr_text) } else { None }
-    })
+        last_runtime_event: fully_observed
+            .then(|| last_runtime_event(stdout_text))
+            .flatten(),
+        last_account_backup: fully_observed
+            .then(|| latest_account_backup_event(stderr_text))
+            .flatten(),
+        startup_markers: fully_observed.then(|| StartupMarkers::observe(stderr_text)),
+        fatal_error: fully_observed
+            .then(|| fatal_error_summary(stderr_text))
+            .flatten(),
+    }
 }
 
-fn runtime_log_summary(launch: Option<&AgentLaunchEvidence>) -> Value {
+fn runtime_log_summary(launch: Option<&AgentLaunchEvidence>) -> RuntimeLogSummary {
     let root = PathBuf::from(RUNTIME_ROOT);
     let mut retained = runtime_log_summary_from_root(root.clone());
-    retained["current_process"] = launch.map_or(Value::Null, |v| current_launch_summary(&root, v));
+    retained.current_process = launch.map(|value| current_launch_summary(&root, value));
     retained
 }
 
-fn runtime_log_summary_from_root(root: PathBuf) -> Value {
-    let stdout_path = root.join("okx-agent.stdout.log");
-    let stderr_path = root.join("okx-agent.stderr.log");
-    let stdout = read_log_tail(&stdout_path).ok();
-    let stderr = read_log_tail(&stderr_path).ok();
-    let stdout_text = stdout.as_ref().map(|(_, text)| text.as_str()).unwrap_or("");
-    let stderr_text = stderr.as_ref().map(|(_, text)| text.as_str()).unwrap_or("");
+fn runtime_log_summary_from_root(root: PathBuf) -> RuntimeLogSummary {
+    let stdout = read_log_tail(&root.join("okx-agent.stdout.log")).ok();
+    let stderr = read_log_tail(&root.join("okx-agent.stderr.log")).ok();
+    let stdout_text = stdout.as_ref().map_or("", |(_, text)| text.as_str());
+    let stderr_text = stderr.as_ref().map_or("", |(_, text)| text.as_str());
 
-    json!({
-        "root": root,
-        // They are not scoped to the current PID/launch. Never treat a prior
-        // fatal error or startup marker as proof of a current runtime failure.
-        "log_evidence": {
-            "scope":"retained_engine_file_tail",
-            "current_process_scoped": false,
-            "current_startup_attributed": false
+    RuntimeLogSummary {
+        root,
+        // Retained logs are never evidence about the current PID or launch.
+        log_evidence: LogEvidence {
+            scope: "retained_engine_file_tail",
+            current_process_scoped: false,
+            current_startup_attributed: false,
+            complete_since_launch: None,
         },
-        "stdout_present": stdout.is_some(),
-        "stdout_bytes": stdout.as_ref().map(|(size, _)| *size),
-        "stderr_present": stderr.is_some(),
-        "stderr_bytes": stderr.as_ref().map(|(size, _)| *size),
-        "last_runtime_event": last_runtime_event(stdout_text),
-        "startup_markers": {
-            "reference_registry_ready": stderr_text.contains("reference registry ready"),
-            "mailbox_repository_verified": stderr_text.contains("mailbox repository identity verified"),
-            "observer_credential_missing": stderr_text.contains("OKX observer credential for the selected environment is not provisioned"),
-            "executor_credential_missing": stderr_text.contains("OKX executor credential for the selected environment is not provisioned")
-        },
-        "fatal_error": fatal_error_summary(stderr_text)
-    })
+        stdout_present: stdout.is_some(),
+        stdout_bytes: stdout.as_ref().map(|(size, _)| *size),
+        stderr_present: stderr.is_some(),
+        stderr_bytes: stderr.as_ref().map(|(size, _)| *size),
+        last_runtime_event: last_runtime_event(stdout_text),
+        startup_markers: StartupMarkers::observe(stderr_text),
+        fatal_error: fatal_error_summary(stderr_text),
+        current_process: None,
+    }
 }
 
 fn bounded_utf8(value: &str, max_bytes: usize) -> String {
@@ -2399,7 +2677,9 @@ fn controller_agent_release_parity(
     }
 }
 
-pub fn install_current_executable(destination: &Path) -> HostControlResult<Value> {
+pub fn install_current_executable(
+    destination: &Path,
+) -> HostControlResult<BootstrapInstallReceipt<'_>> {
     let source = std::env::current_exe()?;
     if !source.is_file() {
         return Err(HostControlError::InvalidInstallSource);
@@ -2420,12 +2700,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
                     "bootstrap destination conflicts with the selected release",
                 ));
             }
-            return Ok(serde_json::to_value(BootstrapInstallReceipt {
+            return Ok(BootstrapInstallReceipt {
                 installed: true,
                 disposition: BootstrapInstallDisposition::Existing,
                 destination,
                 sha256: expected_hash,
-            })?);
+            });
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -2451,12 +2731,12 @@ pub fn install_current_executable(destination: &Path) -> HostControlResult<Value
         ));
     }
 
-    Ok(serde_json::to_value(BootstrapInstallReceipt {
+    Ok(BootstrapInstallReceipt {
         installed: true,
         disposition: BootstrapInstallDisposition::Created,
         destination,
         sha256: expected_hash,
-    })?)
+    })
 }
 
 fn write_verified_recovery_copy(
@@ -2525,10 +2805,10 @@ fn replace_recovery_entrypoint(staged: &Path, installed: &Path) -> HostControlRe
 /// Recover an existing stopped, launcher-less CONTROL with the existing
 /// native installer. The caller must attest the source against accepted main.
 /// The exact old SHA is mandatory; previous bytes are kept for rollback.
-pub fn recover_existing_controller(
-    destination: &Path,
-    expected_old_sha256: &str,
-) -> HostControlResult<Value> {
+pub fn recover_existing_controller<'a>(
+    destination: &'a Path,
+    expected_old_sha256: &'a str,
+) -> HostControlResult<ControllerRecoveryReceipt<'a>> {
     if expected_old_sha256.len() != 64
         || !expected_old_sha256
             .bytes()
@@ -2578,14 +2858,12 @@ pub fn recover_existing_controller(
         if !previous.is_file() {
             return Err(HostControlError::ControllerUpdateStateInvalid);
         }
-        return Ok(serde_json::to_value(
-            ControllerRecoveryReceipt::ExistingRecovered {
-                installed: true,
-                destination,
-                sha256: new_sha,
-                previous_sha256: expected_old_sha256,
-            },
-        )?);
+        return Ok(ControllerRecoveryReceipt::ExistingRecovered {
+            installed: true,
+            destination,
+            sha256: new_sha,
+            previous_sha256: expected_old_sha256,
+        });
     }
     if installed_sha != expected_old_sha256 {
         return Err(HostControlError::ControllerUpdateHashMismatch);
@@ -2604,16 +2882,14 @@ pub fn recover_existing_controller(
     if okx_host_launcher::sha256_file(destination)? != new_sha {
         return Err(HostControlError::ControllerUpdateHashMismatch);
     }
-    Ok(serde_json::to_value(
-        ControllerRecoveryReceipt::RecoveredLegacyController {
-            installed: true,
-            destination,
-            sha256: new_sha,
-            previous_sha256: expected_old_sha256,
-            scheduler_changed: false,
-            agent_started: false,
-        },
-    )?)
+    Ok(ControllerRecoveryReceipt::RecoveredLegacyController {
+        installed: true,
+        destination,
+        sha256: new_sha,
+        previous_sha256: expected_old_sha256,
+        scheduler_changed: false,
+        agent_started: false,
+    })
 }
 
 /// Git is a verification tool, not a separate transport authority. Its origin/main
@@ -2900,7 +3176,7 @@ mod tests {
             },
             research_runtime: None,
             owner_diagnostics,
-            account_catalog: fallback.clone(),
+            account_catalog: AccountCatalogObservation::unavailable(),
             agent_binary_present: false,
             agent_owned_running: false,
             agent_pid: None,
@@ -2914,7 +3190,23 @@ mod tests {
             retry_in_ms: None,
             last_reconcile: "NOT_RUN".into(),
             runtime_diagnostics: RuntimeDiagnostics {
-                engine: json!({"state":"NONE"}),
+                engine: RuntimeLogSummary {
+                    root: PathBuf::from("runtime"),
+                    log_evidence: LogEvidence {
+                        scope: "retained_engine_file_tail",
+                        current_process_scoped: false,
+                        current_startup_attributed: false,
+                        complete_since_launch: None,
+                    },
+                    stdout_present: false,
+                    stdout_bytes: None,
+                    stderr_present: false,
+                    stderr_bytes: None,
+                    last_runtime_event: None,
+                    startup_markers: StartupMarkers::observe(""),
+                    fatal_error: None,
+                    current_process: None,
+                },
             },
         };
         let status_wire = serde_json::to_value(&status).unwrap();
@@ -2947,7 +3239,18 @@ mod tests {
                 "restart_attempt":0,
                 "retry_in_ms":null,
                 "last_reconcile":"NOT_RUN",
-                "runtime_diagnostics":{"engine":{"state":"NONE"}}
+                "runtime_diagnostics":{"engine":{
+                    "root":"runtime",
+                    "log_evidence":{"scope":"retained_engine_file_tail",
+                        "current_process_scoped":false,"current_startup_attributed":false},
+                    "stdout_present":false,"stdout_bytes":null,
+                    "stderr_present":false,"stderr_bytes":null,
+                    "last_runtime_event":null,
+                    "startup_markers":{"reference_registry_ready":false,
+                        "mailbox_repository_verified":false,"observer_credential_missing":false,
+                        "executor_credential_missing":false},
+                    "fatal_error":null,"current_process":null
+                }}
             })
         );
         assert!(status_wire["installed_agent"].get("diagnostic").is_none());
@@ -2957,15 +3260,39 @@ mod tests {
             key_id: "agent-key-1".into(),
             public_key: "base64-public".into(),
         };
-        let autostart = json!({"schema":"okx.autostart/v1"});
-        let controller_update = json!({"state":"NONE"});
-        let capabilities = json!({"schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1});
+        let autostart = json!({"installed":false,"policy_valid":false,"platform":"non-windows"});
+        let launcher = okx_host_launcher::status_snapshot();
+        let controller_update = serde_json::to_value(&launcher).unwrap();
+        let capabilities = json!({
+            "schema":HOST_CONTROL_CAPABILITIES_SCHEMA_V1,
+            "verified_self_update":true,
+            "bounded_control_results":true,
+            "bounded_workspace_status":true,
+            "self_update_acceptance_marker":"production-baseline-v1",
+            "scheduler_action_handoff":false,
+            "transient_activator_handoff":false,
+            "immutable_launcher_root":true,
+            "controller_self_overwrite":false,
+            "scheduler_mutation_during_update":false,
+            "abort_controller_update":true,
+            "acceptance_fail_next_controller_activation":true,
+            "background_process_windows":"CREATE_NO_WINDOW",
+            "launcher_console_subsystem":false,
+            "remote_launcher_root_upgrade":true,
+            "launcher":controller_update,
+            "cloudflare_direct_transport":{
+                "configured":true,"runtime_id":AGENT_CLOUDFLARE_RUNTIME_ID,
+                "ws_url":AGENT_CLOUDFLARE_WS_URL,"github_fallback_preserved":true
+            },
+            "engine":{"runtime_root":RUNTIME_ROOT,"mailbox_issue":10,
+                "cloudflare_attached":true,"single_owner":true}
+        });
         let transport = TransportStatusDetails {
             host: status,
             identity,
-            autostart: autostart.clone(),
-            controller_update: controller_update.clone(),
-            controller_capabilities: capabilities.clone(),
+            autostart: autostart::AutostartStatus::unsupported(),
+            controller_update: launcher.clone(),
+            controller_capabilities: ControllerCapabilities::new(launcher),
         };
         assert_eq!(
             serde_json::to_value(transport).unwrap(),
@@ -3208,10 +3535,13 @@ mod tests {
             Err(HostControlError::IndependentEngineRequired)
         ));
         assert!(conflict.agent_child.is_none());
-        let research = conflict.research.status().unwrap();
-        assert!(research["pid"].is_null());
-        assert_eq!(research["phase"], "INVALID_PROVENANCE");
-        assert!(research["retry_in_ms"].is_number());
+        let research = conflict.research.status_snapshot().unwrap();
+        assert!(research.pid.is_none());
+        assert_eq!(
+            research.phase,
+            okx_host_protocol::ResearchRuntimePhase::InvalidProvenance
+        );
+        assert!(research.retry_in_ms.is_some());
         drop(conflict);
 
         engine.save(AgentDesiredState::stopped()).unwrap();
@@ -3267,7 +3597,10 @@ mod tests {
         let entrypoint = root.join("okx-host-control.exe");
 
         let created = install_current_executable(&entrypoint).expect("first native install");
-        assert_eq!(created["disposition"], "CREATED");
+        assert!(matches!(
+            created.disposition,
+            BootstrapInstallDisposition::Created
+        ));
         let expected_hash =
             okx_host_launcher::sha256_file(&std::env::current_exe().unwrap()).expect("source SHA");
         assert_eq!(
@@ -3276,7 +3609,10 @@ mod tests {
         );
 
         let retry = install_current_executable(&entrypoint).expect("exact retry");
-        assert_eq!(retry["disposition"], "EXISTING");
+        assert!(matches!(
+            retry.disposition,
+            BootstrapInstallDisposition::Existing
+        ));
         fs::write(&entrypoint, b"corrupted installed controller").expect("tamper");
         assert!(install_current_executable(&entrypoint).is_err());
         assert_eq!(
@@ -3318,7 +3654,10 @@ mod tests {
         )
         .unwrap();
         let repaired = recover_existing_controller(&entrypoint, &old_hash).unwrap();
-        assert_eq!(repaired["disposition"], "RECOVERED_LEGACY_CONTROLLER");
+        assert!(matches!(
+            repaired,
+            ControllerRecoveryReceipt::RecoveredLegacyController { .. }
+        ));
         assert_eq!(fs::read(&previous).unwrap(), old_bytes);
         let current_hash =
             okx_host_launcher::sha256_file(&std::env::current_exe().unwrap()).unwrap();
@@ -3327,7 +3666,10 @@ mod tests {
             current_hash
         );
         let repeated = recover_existing_controller(&entrypoint, &old_hash).unwrap();
-        assert_eq!(repeated["disposition"], "EXISTING_RECOVERED");
+        assert!(matches!(
+            repeated,
+            ControllerRecoveryReceipt::ExistingRecovered { .. }
+        ));
         assert_eq!(fs::read(&previous).unwrap(), old_bytes);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -3426,7 +3768,8 @@ mod tests {
         let mut executor = HostExecutor::canonical().expect("executor");
         let error = executor
             .execute(HostControlOperation::BuildAgent)
-            .expect_err("remote local build must fail closed");
+            .err()
+            .expect("remote local build must fail closed");
         assert!(matches!(error, HostControlError::InvalidExecutionPath));
     }
     #[test]
@@ -3440,6 +3783,7 @@ mod tests {
             "ACCOUNT_SQL_BACKUP_V1 elapsed_ms=1510 outcome=error\n",
         );
         let last = latest_account_backup_event(events).expect("backup event");
+        let last = serde_json::to_value(last).unwrap();
         assert_eq!(last["schema"], "okx.account-backup-event/v1");
         assert_eq!(last["elapsed_ms"], 1510);
         assert_eq!(last["outcome"], "error");
@@ -3493,11 +3837,13 @@ mod tests {
         let (_, stdout_tail) = read_log_tail(&stdout).expect("tail");
         let (_, stderr_tail) = read_log_tail(&stderr).expect("tail");
         let event = last_runtime_event(&stdout_tail).expect("event");
+        let event = serde_json::to_value(event).unwrap();
         assert_eq!(event["state"], "DEGRADED_MAILBOX");
         assert_eq!(event["mailbox_issue"], 234);
         assert!(event.get("public_key").is_none());
 
         let fatal = fatal_error_summary(&stderr_tail).expect("fatal");
+        let fatal = serde_json::to_value(fatal).unwrap();
         assert_eq!(fatal["class"], "okx_api");
         assert_eq!(fatal["okx_api_code"], "50101");
         assert!(!fatal.to_string().contains("redacted in summary"));
@@ -3524,6 +3870,7 @@ mod tests {
         .expect("stderr");
 
         let summary = runtime_log_summary_from_root(root.clone());
+        let summary = serde_json::to_value(summary).unwrap();
         assert_eq!(
             summary["log_evidence"]["scope"],
             "retained_engine_file_tail"
@@ -3569,6 +3916,7 @@ mod tests {
             .expect("new stderr");
 
         let fresh = current_launch_summary(&root, &launch);
+        let fresh = serde_json::to_value(fresh).unwrap();
         assert_eq!(fresh["pid"], 321);
         assert_eq!(fresh["log_evidence"]["complete_since_launch"], true);
         assert_eq!(fresh["startup_markers"]["reference_registry_ready"], true);
@@ -3577,6 +3925,7 @@ mod tests {
         // The previously accepted retained profile diagnostics are still visible
         // as historical, separately labelled evidence.
         let retained = runtime_log_summary_from_root(root.clone());
+        let retained = serde_json::to_value(retained).unwrap();
         assert_eq!(retained["fatal_error"]["missing_field"], "instId");
         assert_eq!(retained["log_evidence"]["current_process_scoped"], false);
 
@@ -3589,11 +3938,13 @@ mod tests {
             )
             .expect("new fatal");
         let failed = current_launch_summary(&root, &launch);
+        let failed = serde_json::to_value(failed).unwrap();
         assert_eq!(failed["fatal_error"]["missing_field"], "tickSz");
         assert!(!failed.to_string().contains("PRIVATE"));
 
         fs::write(&stderr, b"x").expect("rotated");
         let unavailable = current_launch_summary(&root, &launch);
+        let unavailable = serde_json::to_value(unavailable).unwrap();
         assert_eq!(unavailable["log_evidence"]["complete_since_launch"], false);
         assert!(unavailable["startup_markers"].is_null());
         assert!(unavailable["fatal_error"].is_null());
@@ -3602,6 +3953,7 @@ mod tests {
         let oversized = launch.stderr_offset + RUNTIME_DIAGNOSTIC_TAIL_BYTES + 8;
         fs::write(&stderr, vec![b'x'; oversized as usize]).expect("oversized");
         let truncated = current_launch_summary(&root, &launch);
+        let truncated = serde_json::to_value(truncated).unwrap();
         assert_eq!(truncated["log_evidence"]["complete_since_launch"], false);
         assert!(truncated["fatal_error"].is_null());
 
@@ -3644,6 +3996,7 @@ mod tests {
 
         for (line, class, code) in cases {
             let summary = fatal_error_summary(line).expect("summary");
+            let summary = serde_json::to_value(summary).unwrap();
             assert_eq!(summary["class"], class);
             assert_eq!(summary["code"].as_str(), code);
             assert!(!summary.to_string().contains("sensitive platform text"));
@@ -3657,6 +4010,7 @@ mod tests {
             r#"Error: Reference(MissingRequiredField { instrument_id: "SENSITIVE-ID", field: "tickSz" })"#,
         )
         .expect("summary");
+        let summary = serde_json::to_value(summary).unwrap();
 
         assert_eq!(summary["class"], "reference_data");
         assert_eq!(summary["code"], "missing_required_field");
@@ -3667,6 +4021,7 @@ mod tests {
             r#"Error: Reference(MissingRequiredField { instrument_id: "SENSITIVE-ID", field: "futureField" })"#,
         )
         .expect("summary");
+        let unknown = serde_json::to_value(unknown).unwrap();
         assert!(unknown["missing_field"].is_null());
         assert!(!unknown.to_string().contains("futureField"));
     }
@@ -3769,6 +4124,7 @@ mod tests {
             "initialize-identity",
         )
         .unwrap();
+        let parsed = serde_json::to_value(parsed).unwrap();
         assert_eq!(parsed, installation);
         assert!(parsed.get("account_key").is_none());
 
@@ -3787,6 +4143,7 @@ mod tests {
             "initialize-account-id",
         )
         .unwrap();
+        let parsed = serde_json::to_value(parsed).unwrap();
         assert_eq!(parsed, account);
         assert!(parsed.get("finance").is_none());
     }
@@ -3812,6 +4169,7 @@ mod tests {
             None,
         )
         .unwrap();
+        let decoded = serde_json::to_value(decoded).unwrap();
         assert_eq!(decoded, backup);
         assert!(decoded.get("reconcile_required").is_none());
 
@@ -3832,6 +4190,7 @@ mod tests {
             Some("restore-operation"),
         )
         .unwrap();
+        let decoded = serde_json::to_value(decoded).unwrap();
         assert_eq!(decoded, restored);
         assert!(decoded.get("snapshot_id").is_none());
     }

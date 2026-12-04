@@ -62,7 +62,7 @@ pub struct ObservationRequest {
 pub fn answer_observation(executor: &mut HostExecutor, request: ObservationRequest) {
     let queue_wait = request.enqueued_at.elapsed();
     let started = Instant::now();
-    let observed = executor.observe_research_read_only_typed().ok();
+    let observed = executor.observe_research_read_only().ok();
     let readback = started.elapsed();
     if queue_wait >= SLOW_OWNER_OBSERVATION || readback >= SLOW_OWNER_OBSERVATION {
         // Timing only: no bearer, process path, identity or challenge nonce.

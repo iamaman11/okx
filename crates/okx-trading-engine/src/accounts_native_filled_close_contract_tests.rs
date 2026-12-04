@@ -26,6 +26,12 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
     phases.mark("fixture_setup");
     let (market_stop, market_task, socket, public) = opened_market(&mut fixture).await;
     phases.mark("market_open");
+    // Market freshness and campaign readiness are independent fences. The
+    // opening installed by opened_market can expire during the real admission
+    // work on a contended runner. Continue the existing captured-source
+    // readiness producer only through this first Execute; never replay Execute
+    // or bypass its production readiness check.
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let account = fixture._account.clone();
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
@@ -98,6 +104,7 @@ async fn filled_close(stop_after_fill: bool, emergency: bool, fixture_id: ClockF
         .await
         .expect("finite entry market continuation joined")
         .expect("finite entry market continuation succeeded");
+    stop_captured_readiness(readiness_stop, readiness_task).await;
     let first = first_result.expect("original Native Execute before signed fill");
     assert_eq!(
         fixture.market_boundary.updates.load(Ordering::SeqCst),

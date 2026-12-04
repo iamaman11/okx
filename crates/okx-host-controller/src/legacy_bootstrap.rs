@@ -6,7 +6,6 @@ use std::{
 
 use okx_github::{GitHubClient, REPOSITORY_ID};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -51,11 +50,21 @@ struct InstalledProvenance {
     controller_sha256: String,
 }
 
+#[derive(Serialize)]
+pub struct LegacyActivationReceipt {
+    activated: bool,
+    migration_only: bool,
+    controller_sha256: String,
+    source_head_sha: String,
+    source_tree: String,
+    scheduler: autostart::AutostartRunReceipt,
+}
+
 pub async fn activate(
     github: &GitHubClient,
     parent_pid: u32,
     handoff_request_id: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<LegacyActivationReceipt> {
     if Path::new(okx_host_launcher::ACTIVE_PATH).exists()
         || Path::new(okx_host_launcher::LAUNCHER_PATH).exists()
     {
@@ -102,14 +111,14 @@ pub async fn activate(
     drop(_guard);
     let scheduler = autostart::run_legacy_now()?;
 
-    Ok(json!({
-        "activated": true,
-        "migration_only": true,
-        "controller_sha256": pending.controller_sha256,
-        "source_head_sha": pending.source_head_sha,
-        "source_tree": pending.source_tree,
-        "scheduler": scheduler
-    }))
+    Ok(LegacyActivationReceipt {
+        activated: true,
+        migration_only: true,
+        controller_sha256: pending.controller_sha256,
+        source_head_sha: pending.source_head_sha,
+        source_tree: pending.source_tree,
+        scheduler,
+    })
 }
 
 fn load_pending() -> HostControlResult<LegacyPending> {

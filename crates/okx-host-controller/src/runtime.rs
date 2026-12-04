@@ -22,7 +22,7 @@ use crate::{
     attestor::{self, ObservationRequest},
     auth::load_native_attestor_token,
     autostart, controller_update,
-    lifecycle_executor::HostExecutor,
+    lifecycle_executor::{AcceptanceCrashReceipt, HostExecutor, LifecycleResult},
     root_migration,
 };
 
@@ -414,17 +414,20 @@ async fn process_control_batch(
                 } => (
                     executor
                         .deploy_research(github, *run_id, *artifact_id, expected_source_tree)
-                        .await,
+                        .await
+                        .map(|value| LifecycleResult::DeployResearch(Box::new(value))),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::RollbackResearch {
                     expected_current_worker_sha256,
                     expected_rollback_worker_sha256,
                 } => (
-                    executor.rollback_research(
-                        expected_current_worker_sha256,
-                        expected_rollback_worker_sha256,
-                    ),
+                    executor
+                        .rollback_research(
+                            expected_current_worker_sha256,
+                            expected_rollback_worker_sha256,
+                        )
+                        .map(|value| LifecycleResult::ResearchRollback(Box::new(value))),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::DeployAgent {
@@ -439,7 +442,8 @@ async fn process_control_batch(
                         *artifact_id,
                         expected_source_tree,
                     )
-                    .await,
+                    .await
+                    .map(LifecycleResult::DeployAgent),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::InstallLauncherRoot {
@@ -455,7 +459,8 @@ async fn process_control_batch(
                         *artifact_id,
                         expected_source_tree,
                     )
-                    .await,
+                    .await
+                    .map(LifecycleResult::InstallLauncher),
                     ProcessTransition::RootMigration,
                 ),
                 HostControlOperation::UpgradeLauncherRoot {
@@ -472,7 +477,8 @@ async fn process_control_batch(
                         expected_source_tree,
                         expected_current_launcher_sha256,
                     )
-                    .await,
+                    .await
+                    .map(LifecycleResult::UpgradeLauncher),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::StageControllerUpdate {
@@ -487,27 +493,30 @@ async fn process_control_batch(
                         *artifact_id,
                         expected_source_tree,
                     )
-                    .await,
+                    .await
+                    .map(LifecycleResult::StageController),
                     ProcessTransition::None,
                 ),
                 HostControlOperation::HandoffControllerUpdate => (
                     executor
                         .ensure_quiescent_controller_handoff()
                         .and_then(|_| autostart::ensure_run_allowed())
-                        .and_then(|_| controller_update::prepare_handoff(&request.request_id)),
+                        .and_then(|_| controller_update::prepare_handoff(&request.request_id))
+                        .map(|value| LifecycleResult::Handoff(Box::new(value))),
                     ProcessTransition::Handoff,
                 ),
                 HostControlOperation::HandoffToAutostart => (
                     executor
                         .ensure_quiescent_controller_handoff()
-                        .and_then(|_| autostart::run_now()),
+                        .and_then(|_| autostart::run_now())
+                        .map(LifecycleResult::AutostartRun),
                     ProcessTransition::Handoff,
                 ),
                 HostControlOperation::AcceptanceCrashController => (
                     autostart::ensure_policy_valid().map(|()| {
-                        serde_json::json!({
-                            "autostart_policy_valid": true,
-                            "crash_after_terminal_ack": true
+                        LifecycleResult::AcceptanceCrash(AcceptanceCrashReceipt {
+                            autostart_policy_valid: true,
+                            crash_after_terminal_ack: true,
                         })
                     }),
                     ProcessTransition::Crash,
@@ -515,7 +524,7 @@ async fn process_control_batch(
                 _ => (executor.execute(operation.clone()), ProcessTransition::None),
             }
         };
-        let (status, details, failure) = match execution {
+        let (status, details, failure) = match execution.and_then(LifecycleResult::into_details) {
             Ok(details) => (HostControlStatus::Pass, Some(details), None),
             Err(error) => (
                 HostControlStatus::Fail,

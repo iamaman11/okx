@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 
 #[cfg(windows)]
 use jiff::{Span, ZonedDateTime};
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::json;
 
 use crate::{HostControlError, HostControlResult, background_process::hidden_command};
 
@@ -12,9 +13,9 @@ const ENTRYPOINT_PATH: &str = okx_host_launcher::ENTRYPOINT_PATH;
 // Installed scheduler configuration path is not a Cargo crate identity.
 const TASK_XML_PATH: &str = r"C:\okx\control\okx-host-control-task.xml";
 
-pub fn install() -> HostControlResult<Value> {
+pub(crate) fn install() -> HostControlResult<AutostartStatus> {
     install_action(ENTRYPOINT_PATH, "run", okx_host_launcher::CONTROL_ROOT)?;
-    status_value()
+    status_snapshot()
 }
 
 fn install_action(
@@ -61,7 +62,14 @@ fn install_action(
     }
 }
 
-pub fn run_now() -> HostControlResult<Value> {
+#[derive(serde::Serialize)]
+pub struct AutostartRunReceipt {
+    task_name: &'static str,
+    run_requested: bool,
+    entrypoint_path: &'static str,
+}
+
+pub fn run_now() -> HostControlResult<AutostartRunReceipt> {
     #[cfg(not(windows))]
     {
         return Err(HostControlError::UnsupportedPlatform);
@@ -78,15 +86,15 @@ pub fn run_now() -> HostControlResult<Value> {
             return Err(HostControlError::CommandFailed("schtasks run"));
         }
 
-        Ok(json!({
-            "task_name": TASK_NAME,
-            "run_requested": true,
-            "entrypoint_path": ENTRYPOINT_PATH
-        }))
+        Ok(AutostartRunReceipt {
+            task_name: TASK_NAME,
+            run_requested: true,
+            entrypoint_path: ENTRYPOINT_PATH,
+        })
     }
 }
 
-pub fn run_legacy_now() -> HostControlResult<Value> {
+pub fn run_legacy_now() -> HostControlResult<AutostartRunReceipt> {
     run_now()
 }
 
@@ -125,14 +133,46 @@ fn ensure_expected_policy(command: &str) -> HostControlResult<()> {
     }
 }
 
-pub fn status_value() -> HostControlResult<Value> {
+#[derive(serde::Serialize)]
+pub(crate) struct AutostartStatus {
+    installed: bool,
+    policy_valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_name: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entrypoint_path: Option<&'static str>,
+}
+
+impl AutostartStatus {
+    #[cfg(any(not(windows), test))]
+    pub(crate) fn unsupported() -> Self {
+        Self {
+            installed: false,
+            policy_valid: false,
+            platform: Some("non-windows"),
+            task_name: None,
+            entrypoint_path: None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows(installed: bool, policy_valid: bool) -> Self {
+        Self {
+            installed,
+            policy_valid: installed && policy_valid,
+            platform: None,
+            task_name: Some(TASK_NAME),
+            entrypoint_path: installed.then_some(ENTRYPOINT_PATH),
+        }
+    }
+}
+
+pub(crate) fn status_snapshot() -> HostControlResult<AutostartStatus> {
     #[cfg(not(windows))]
     {
-        return Ok(json!({
-            "installed": false,
-            "policy_valid": false,
-            "platform": "non-windows"
-        }));
+        return Ok(AutostartStatus::unsupported());
     }
 
     #[cfg(windows)]
@@ -142,20 +182,14 @@ pub fn status_value() -> HostControlResult<Value> {
             .output()?;
 
         if !output.status.success() {
-            return Ok(json!({
-                "installed": false,
-                "policy_valid": false,
-                "task_name": TASK_NAME
-            }));
+            return Ok(AutostartStatus::windows(false, false));
         }
 
         let xml = String::from_utf8_lossy(&output.stdout);
-        Ok(json!({
-            "installed": true,
-            "policy_valid": exported_policy_valid(&xml, ENTRYPOINT_PATH),
-            "task_name": TASK_NAME,
-            "entrypoint_path": ENTRYPOINT_PATH
-        }))
+        Ok(AutostartStatus::windows(
+            true,
+            exported_policy_valid(&xml, ENTRYPOINT_PATH),
+        ))
     }
 }
 
@@ -367,5 +401,32 @@ mod tests {
         let source = include_str!("autostart.rs");
         let forbidden = [r#""/"#, r#"Change""#].concat();
         assert!(!source.contains(&forbidden));
+    }
+}
+
+#[cfg(test)]
+mod status_wire_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_status_has_no_task_or_entrypoint() {
+        assert_eq!(
+            serde_json::to_value(AutostartStatus::unsupported()).unwrap(),
+            json!({"installed":false,"policy_valid":false,"platform":"non-windows"})
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_status_keeps_optional_entrypoint_and_fails_closed() {
+        assert_eq!(
+            serde_json::to_value(AutostartStatus::windows(false, true)).unwrap(),
+            json!({"installed":false,"policy_valid":false,"task_name":TASK_NAME})
+        );
+        assert_eq!(
+            serde_json::to_value(AutostartStatus::windows(true, false)).unwrap(),
+            json!({"installed":true,"policy_valid":false,"task_name":TASK_NAME,
+                "entrypoint_path":ENTRYPOINT_PATH})
+        );
     }
 }

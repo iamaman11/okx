@@ -264,12 +264,21 @@ struct ActivationResult {
     reason: String,
 }
 
+#[derive(Serialize)]
+pub struct InstallRootReceipt {
+    installed: bool,
+    launcher_path: &'static str,
+    launcher_sha256: String,
+    active_controller_sha256: String,
+    scheduler_action_required: &'static str,
+}
+
 pub fn install_root(
     launcher_bytes: &[u8],
     launcher_sha256: &str,
     active: ControllerVersion,
     controller_bytes: &[u8],
-) -> LauncherResult<Value> {
+) -> LauncherResult<InstallRootReceipt> {
     active.validate()?;
     if !lower_hex(launcher_sha256, 64) || sha256_bytes(launcher_bytes) != launcher_sha256 {
         return Err(LauncherError::HashMismatch);
@@ -333,13 +342,13 @@ pub fn install_root(
         )?;
     }
 
-    Ok(json!({
-        "installed": true,
-        "launcher_path": LAUNCHER_PATH,
-        "launcher_sha256": launcher_sha256,
-        "active_controller_sha256": active.controller_sha256,
-        "scheduler_action_required": "okx-host-control.exe run (immutable launcher entrypoint after root migration)"
-    }))
+    Ok(InstallRootReceipt {
+        installed: true,
+        launcher_path: LAUNCHER_PATH,
+        launcher_sha256: launcher_sha256.to_owned(),
+        active_controller_sha256: active.controller_sha256,
+        scheduler_action_required: "okx-host-control.exe run (immutable launcher entrypoint after root migration)",
+    })
 }
 
 pub fn active_controller_binary_path() -> LauncherResult<PathBuf> {
@@ -396,11 +405,28 @@ pub fn install_launcher_entrypoint(
     }))
 }
 
+#[derive(Serialize)]
+#[serde(tag = "disposition", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UpgradeRootReceipt {
+    Existing {
+        upgraded: bool,
+        launcher_sha256: String,
+        scheduler_definition_changed: bool,
+    },
+    Replaced {
+        upgraded: bool,
+        launcher_sha256: String,
+        previous_launcher_sha256: String,
+        scheduler_definition_changed: bool,
+        entrypoint_path: &'static str,
+    },
+}
+
 pub fn upgrade_launcher_root(
     candidate_bytes: &[u8],
     candidate_sha256: &str,
     expected_current_sha256: &str,
-) -> LauncherResult<Value> {
+) -> LauncherResult<UpgradeRootReceipt> {
     if !lower_hex(candidate_sha256, 64)
         || !lower_hex(expected_current_sha256, 64)
         || sha256_bytes(candidate_bytes) != candidate_sha256
@@ -421,12 +447,11 @@ pub fn upgrade_launcher_root(
     let source_hash = sha256_file(source)?;
     let entrypoint_hash = sha256_file(entrypoint)?;
     if source_hash == candidate_sha256 && entrypoint_hash == candidate_sha256 {
-        return Ok(json!({
-            "upgraded": true,
-            "disposition": "EXISTING",
-            "launcher_sha256": candidate_sha256,
-            "scheduler_definition_changed": false
-        }));
+        return Ok(UpgradeRootReceipt::Existing {
+            upgraded: true,
+            launcher_sha256: candidate_sha256.to_owned(),
+            scheduler_definition_changed: false,
+        });
     }
 
     let recoverable = (source_hash == candidate_sha256 || source_hash == expected_current_sha256)
@@ -449,17 +474,33 @@ pub fn upgrade_launcher_root(
         return Err(LauncherError::HashMismatch);
     }
 
-    Ok(json!({
-        "upgraded": true,
-        "disposition": "REPLACED",
-        "launcher_sha256": candidate_sha256,
-        "previous_launcher_sha256": expected_current_sha256,
-        "scheduler_definition_changed": false,
-        "entrypoint_path": ENTRYPOINT_PATH
-    }))
+    Ok(UpgradeRootReceipt::Replaced {
+        upgraded: true,
+        launcher_sha256: candidate_sha256.to_owned(),
+        previous_launcher_sha256: expected_current_sha256.to_owned(),
+        scheduler_definition_changed: false,
+        entrypoint_path: ENTRYPOINT_PATH,
+    })
 }
 
-pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResult<Value> {
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ReceiptDisposition {
+    Existing,
+    Created,
+}
+
+#[derive(Serialize)]
+pub struct StageUpdateReceipt {
+    staged: bool,
+    disposition: ReceiptDisposition,
+    candidate: ControllerVersion,
+}
+
+pub fn stage_update(
+    candidate: ControllerVersion,
+    bytes: &[u8],
+) -> LauncherResult<StageUpdateReceipt> {
     candidate.validate()?;
     let active = load_active()?.ok_or(LauncherError::RootNotInstalled)?;
     if candidate.controller_sha256 == active.active.controller_sha256 {
@@ -475,11 +516,11 @@ pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResul
     if let Some(existing) = load_staged()? {
         if existing.candidate == candidate {
             verify_version(&candidate)?;
-            return Ok(json!({
-                "staged": true,
-                "disposition": "EXISTING",
-                "candidate": candidate
-            }));
+            return Ok(StageUpdateReceipt {
+                staged: true,
+                disposition: ReceiptDisposition::Existing,
+                candidate,
+            });
         }
         return Err(LauncherError::ActivationConflict);
     }
@@ -489,14 +530,21 @@ pub fn stage_update(candidate: ControllerVersion, bytes: &[u8]) -> LauncherResul
         Path::new(STAGED_PATH),
         &StagedController::new(candidate.clone()),
     )?;
-    Ok(json!({
-        "staged": true,
-        "disposition": "CREATED",
-        "candidate": candidate
-    }))
+    Ok(StageUpdateReceipt {
+        staged: true,
+        disposition: ReceiptDisposition::Created,
+        candidate,
+    })
 }
 
-pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct HandoffReceipt {
+    handoff_prepared: bool,
+    disposition: ReceiptDisposition,
+    activation: ActivationRecord,
+}
+
+pub fn prepare_activation(request_id: &str) -> LauncherResult<HandoffReceipt> {
     if !valid_request_id(request_id) {
         return Err(LauncherError::InvalidState);
     }
@@ -504,11 +552,11 @@ pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
 
     if let Some(existing) = load_pending()? {
         if existing.request_id == request_id && existing.old_controller == old_controller {
-            return Ok(json!({
-                "handoff_prepared": true,
-                "disposition": "EXISTING",
-                "activation": existing
-            }));
+            return Ok(HandoffReceipt {
+                handoff_prepared: true,
+                disposition: ReceiptDisposition::Existing,
+                activation: existing,
+            });
         }
         return Err(LauncherError::ActivationConflict);
     }
@@ -536,11 +584,11 @@ pub fn prepare_activation(request_id: &str) -> LauncherResult<Value> {
     }
     save_json(Path::new(PENDING_PATH), &pending)?;
 
-    Ok(json!({
-        "handoff_prepared": true,
-        "disposition": "CREATED",
-        "activation": pending
-    }))
+    Ok(HandoffReceipt {
+        handoff_prepared: true,
+        disposition: ReceiptDisposition::Created,
+        activation: pending,
+    })
 }
 
 pub fn mark_terminal_ack(request_id: &str) -> LauncherResult<Value> {
@@ -562,7 +610,13 @@ pub fn pending_activation() -> LauncherResult<Option<ActivationRecord>> {
     load_pending()
 }
 
-pub fn arm_fail_next_activation() -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct ActivationFailureArmReceipt {
+    armed: bool,
+    candidate_sha256: String,
+}
+
+pub fn arm_fail_next_activation() -> LauncherResult<ActivationFailureArmReceipt> {
     if load_pending()?.is_some() {
         return Err(LauncherError::ActivationConflict);
     }
@@ -573,10 +627,10 @@ pub fn arm_fail_next_activation() -> LauncherResult<Value> {
         candidate_sha256: staged.candidate.controller_sha256,
     };
     save_json(Path::new(FAIL_NEXT_PATH), &marker)?;
-    Ok(json!({
-        "armed": true,
-        "candidate_sha256": marker.candidate_sha256
-    }))
+    Ok(ActivationFailureArmReceipt {
+        armed: true,
+        candidate_sha256: marker.candidate_sha256,
+    })
 }
 
 pub fn consume_fail_next_activation(request_id: &str) -> LauncherResult<bool> {
@@ -596,7 +650,13 @@ pub fn consume_fail_next_activation(request_id: &str) -> LauncherResult<bool> {
     Ok(true)
 }
 
-pub fn abort_update() -> LauncherResult<Value> {
+#[derive(Serialize)]
+pub struct AbortUpdateReceipt {
+    aborted: bool,
+    disposition: &'static str,
+}
+
+pub fn abort_update() -> LauncherResult<AbortUpdateReceipt> {
     if let Some(pending) = load_pending()? {
         if pending.terminal_ack {
             return Err(LauncherError::ActivationConflict);
@@ -612,61 +672,153 @@ pub fn abort_update() -> LauncherResult<Value> {
     if Path::new(FAIL_NEXT_PATH).exists() {
         fs::remove_file(FAIL_NEXT_PATH)?;
     }
-    Ok(json!({
-        "aborted": true,
-        "disposition": "STAGED_OR_UNACKED_ACTIVATION_CLEARED"
-    }))
+    Ok(AbortUpdateReceipt {
+        aborted: true,
+        disposition: "STAGED_OR_UNACKED_ACTIVATION_CLEARED",
+    })
 }
 
-pub fn status_value() -> Value {
-    let active = load_active()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"READY","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let staged = load_staged()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"STAGED","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let pending = load_pending()
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"PENDING","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
-    let last_result = load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH))
-        .map(|value| {
-            value.map_or_else(
-                || json!({"state":"NONE"}),
-                |v| json!({"state":"RECORDED","value":v}),
-            )
-        })
-        .unwrap_or_else(|error| json!({"state":"INVALID","error":error.to_string()}));
+/// A read-only slot observation. Missing and invalid files are distinct
+/// from verified owner records; neither can attest an active version.
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+enum StatusObservation<T> {
+    None,
+    Invalid { error: String },
+    Ready { value: T },
+    Staged { value: T },
+    Pending { value: T },
+    Recorded { value: T },
+}
 
-    json!({
-        "schema": "okx.host-launcher.status/v1",
-        "launcher_present": Path::new(LAUNCHER_PATH).is_file(),
-        "entrypoint_path": ENTRYPOINT_PATH,
-        "launcher_sha256": sha256_file(Path::new(LAUNCHER_PATH)).ok(),
-        "entrypoint_sha256": sha256_file(Path::new(ENTRYPOINT_PATH)).ok(),
-        "entrypoint_is_launcher": Path::new(ENTRYPOINT_PATH).is_file()
-            && sha256_file(Path::new(ENTRYPOINT_PATH)).ok()
-                == sha256_file(Path::new(LAUNCHER_PATH)).ok(),
-        "active": active,
-        "staged": staged,
-        "pending": pending,
-        "last_result": last_result,
-        "fail_next_activation_armed": Path::new(FAIL_NEXT_PATH).is_file()
-    })
+impl<T> StatusObservation<T> {
+    fn observe(result: LauncherResult<Option<T>>, present: impl FnOnce(T) -> Self) -> Self {
+        match result {
+            Ok(Some(value)) => present(value),
+            Ok(None) => Self::None,
+            Err(error) => Self::Invalid {
+                error: error.to_string(),
+            },
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::Invalid { .. } => "INVALID",
+            Self::Ready { .. } => "READY",
+            Self::Staged { .. } => "STAGED",
+            Self::Pending { .. } => "PENDING",
+            Self::Recorded { .. } => "RECORDED",
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct LauncherStatus {
+    schema: &'static str,
+    launcher_present: bool,
+    entrypoint_path: &'static str,
+    launcher_sha256: Option<String>,
+    entrypoint_sha256: Option<String>,
+    entrypoint_is_launcher: bool,
+    active: StatusObservation<ActiveController>,
+    staged: StatusObservation<StagedController>,
+    pending: StatusObservation<ActivationRecord>,
+    last_result: StatusObservation<ActivationResult>,
+    fail_next_activation_armed: bool,
+}
+
+impl LauncherStatus {
+    pub fn active_state(&self) -> &'static str {
+        self.active.state()
+    }
+
+    pub fn pending_state(&self) -> &'static str {
+        self.pending.state()
+    }
+
+    pub fn active_version(&self) -> Option<&ControllerVersion> {
+        match &self.active {
+            StatusObservation::Ready { value } => Some(&value.active),
+            _ => None,
+        }
+    }
+
+    pub fn entrypoint_is_launcher(&self) -> bool {
+        self.entrypoint_is_launcher
+    }
+}
+
+fn matching_image_hashes(launcher: Option<&str>, entrypoint: Option<&str>) -> bool {
+    launcher.is_some() && launcher == entrypoint
+}
+
+pub fn status_snapshot() -> LauncherStatus {
+    let launcher_sha256 = sha256_file(Path::new(LAUNCHER_PATH)).ok();
+    let entrypoint_sha256 = sha256_file(Path::new(ENTRYPOINT_PATH)).ok();
+    let entrypoint_is_launcher =
+        matching_image_hashes(launcher_sha256.as_deref(), entrypoint_sha256.as_deref());
+    LauncherStatus {
+        schema: "okx.host-launcher.status/v1",
+        launcher_present: Path::new(LAUNCHER_PATH).is_file(),
+        entrypoint_path: ENTRYPOINT_PATH,
+        launcher_sha256,
+        entrypoint_sha256,
+        entrypoint_is_launcher,
+        active: StatusObservation::observe(load_active(), |value| StatusObservation::Ready {
+            value,
+        }),
+        staged: StatusObservation::observe(load_staged(), |value| StatusObservation::Staged {
+            value,
+        }),
+        pending: StatusObservation::observe(load_pending(), |value| StatusObservation::Pending {
+            value,
+        }),
+        last_result: StatusObservation::observe(
+            load_optional::<ActivationResult>(Path::new(LAST_RESULT_PATH)),
+            |value| StatusObservation::Recorded { value },
+        ),
+        fail_next_activation_armed: Path::new(FAIL_NEXT_PATH).is_file(),
+    }
+}
+
+#[cfg(test)]
+mod status_observation_tests {
+    use super::*;
+
+    #[test]
+    fn missing_hashes_never_attest_launcher_identity() {
+        assert!(!matching_image_hashes(None, None));
+        assert!(!matching_image_hashes(Some("a"), None));
+        assert!(!matching_image_hashes(None, Some("a")));
+        assert!(!matching_image_hashes(Some("a"), Some("b")));
+        assert!(matching_image_hashes(Some("a"), Some("a")));
+    }
+
+    #[test]
+    fn status_slots_preserve_exact_wire_and_distinguish_invalid_from_absent() {
+        let missing =
+            StatusObservation::<u64>::observe(Ok(None), |value| StatusObservation::Ready { value });
+        let invalid =
+            StatusObservation::<u64>::observe(Err(LauncherError::InvalidState), |value| {
+                StatusObservation::Ready { value }
+            });
+        let ready =
+            StatusObservation::observe(Ok(Some(7_u64)), |value| StatusObservation::Ready { value });
+        assert_eq!(
+            serde_json::to_value(missing).unwrap(),
+            json!({"state":"NONE"})
+        );
+        assert_eq!(
+            serde_json::to_value(invalid).unwrap(),
+            json!({"state":"INVALID","error":LauncherError::InvalidState.to_string()})
+        );
+        assert_eq!(
+            serde_json::to_value(ready).unwrap(),
+            json!({"state":"READY","value":7})
+        );
+    }
 }
 
 pub fn signal_controller_ready(request_id: &str) -> LauncherResult<Value> {
@@ -1631,5 +1783,24 @@ mod tests {
                 "forbidden launcher surface: {forbidden}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod privileged_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn launcher_upgrade_existing_receipt_omits_replaced_fields() {
+        let receipt = UpgradeRootReceipt::Existing {
+            upgraded: true,
+            launcher_sha256: "a".repeat(64),
+            scheduler_definition_changed: false,
+        };
+        assert_eq!(
+            serde_json::to_value(receipt).unwrap(),
+            json!({"upgraded":true,"disposition":"EXISTING",
+                "launcher_sha256":"a".repeat(64),"scheduler_definition_changed":false})
+        );
     }
 }

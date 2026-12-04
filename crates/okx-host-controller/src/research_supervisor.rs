@@ -18,7 +18,6 @@ use okx_host_protocol::{
     ResearchRuntimeStatus,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::{
     HostControlError, HostControlResult, artifact::resolve_verified_installed_research,
@@ -535,7 +534,7 @@ impl ResearchSupervisor {
         &mut self,
         expected_installed_worker_sha256: &str,
         existing_catalog_scope_sha256: Option<&str>,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<ResearchRuntimeStatus> {
         if !cfg!(windows) {
             return Err(HostControlError::UnsupportedPlatform);
         }
@@ -560,7 +559,7 @@ impl ResearchSupervisor {
                 ..self.desired.clone()
             };
             self.persist(next)?;
-            return self.status();
+            return self.status_snapshot();
         }
         let scope = match &self.desired.host_scope {
             Some(scope) => scope.clone(),
@@ -573,7 +572,7 @@ impl ResearchSupervisor {
         next.catalog = Some(catalog);
         self.persist(next)?;
         match self.launch() {
-            Ok(_) => self.status(),
+            Ok(_) => self.status_snapshot(),
             Err(error) => {
                 self.last_error = Some(error.code().into());
                 self.schedule_restart();
@@ -586,7 +585,7 @@ impl ResearchSupervisor {
         &mut self,
         expected_active_worker_sha256: &str,
         expected_process_generation: u64,
-    ) -> HostControlResult<Value> {
+    ) -> HostControlResult<ResearchRuntimeStatus> {
         if self.state_error.is_some() {
             return Err(HostControlError::ResearchStateCorrupt);
         }
@@ -605,7 +604,7 @@ impl ResearchSupervisor {
         }
         self.retry_at = None;
         self.restart_attempt = 0;
-        self.status()
+        self.status_snapshot()
     }
 
     fn terminate_owned(&mut self) -> HostControlResult<()> {
@@ -685,7 +684,7 @@ impl ResearchSupervisor {
 
     /// The single typed Research status observation shared by CONTROL and its
     /// attestor. It does not launch a child or change desired process state.
-    pub(crate) fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
+    pub fn status_snapshot(&mut self) -> HostControlResult<ResearchRuntimeStatus> {
         // A readback must not spawn a child or write its desired state.
         let running = self.running()?;
         let (installed, image_issue) = match resolve_verified_installed_research(&self.runtime_root)
@@ -747,11 +746,6 @@ impl ResearchSupervisor {
         Ok(status)
     }
 
-    /// Preserve the published CONTROL JSON reply at its serialization edge.
-    pub fn status(&mut self) -> HostControlResult<Value> {
-        Ok(serde_json::to_value(self.status_snapshot()?)?)
-    }
-
     pub fn verified_installed_image(&self) -> HostControlResult<PathBuf> {
         Ok(resolve_verified_installed_research(&self.runtime_root)?.binary)
     }
@@ -773,7 +767,7 @@ impl ResearchSupervisor {
         target_sha256: &str,
         commit_pointer: C,
         restore_pointer: R,
-    ) -> HostControlResult<Value>
+    ) -> HostControlResult<ResearchRuntimeStatus>
     where
         C: FnOnce() -> HostControlResult<()>,
         R: FnOnce() -> HostControlResult<()>,
@@ -802,14 +796,14 @@ impl ResearchSupervisor {
         let original = self.desired.clone();
         if expected_current_sha256 == Some(target_sha256) {
             commit_pointer()?;
-            return self.status();
+            return self.status_snapshot();
         }
         if was_running || self.job.is_some() {
             self.terminate_owned()?;
         }
         // No await/reconcile happens between stopping the old Job, changing
         // the pointer and persisting the new expected image.
-        let activation = (|| -> HostControlResult<Value> {
+        let activation = (|| -> HostControlResult<ResearchRuntimeStatus> {
             commit_pointer()?;
             let mut next = original.clone();
             if next.expected_worker_sha256.is_some() {
@@ -822,7 +816,7 @@ impl ResearchSupervisor {
                     return Err(HostControlError::ResearchIdentityMismatch);
                 }
             }
-            self.status()
+            self.status_snapshot()
         })();
         match activation {
             Ok(status) => Ok(status),
@@ -879,8 +873,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let mut owner = ResearchSupervisor::at(root.clone(), root.join("runtime")).unwrap();
         let typed = owner.status_snapshot().unwrap();
-        let wire = owner.status().unwrap();
-        assert_eq!(serde_json::to_value(&typed).unwrap(), wire);
+        let wire = serde_json::to_value(&typed).unwrap();
         assert_eq!(wire["schema"], HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1);
         assert_eq!(wire["phase"], "STOPPED");
         for optional in [
@@ -1039,9 +1032,9 @@ mod tests {
                 .unwrap(),
             binding
         );
-        let status = reopened.status().unwrap();
-        assert_eq!(status["catalog_mode"], "EXISTING_SCOPED");
-        assert!(!status.to_string().contains(&scope));
+        let status = reopened.status_snapshot().unwrap();
+        assert_eq!(status.catalog_mode, ResearchCatalogMode::ExistingScoped);
+        assert!(!serde_json::to_string(&status).unwrap().contains(&scope));
         let independent = catalog::independent_root(&reopened.runtime_root);
         assert!(!independent.exists());
         fs::create_dir_all(&independent).unwrap();
@@ -1270,8 +1263,7 @@ mod tests {
         assert!(!owner.desired.desired_running);
         assert!(owner.child.is_some());
         assert!(owner.job.is_some());
-        let status: ResearchRuntimeStatus =
-            serde_json::from_value(owner.status().unwrap()).unwrap();
+        let status = owner.status_snapshot().unwrap();
         assert_eq!(status.phase, ResearchRuntimePhase::RunningUnverified);
         assert!(status.pid.is_some());
         assert_eq!(

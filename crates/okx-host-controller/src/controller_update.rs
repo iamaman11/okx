@@ -31,14 +31,17 @@ impl ControllerUpdateCandidate {
     }
 }
 
-pub fn stage(candidate: ControllerUpdateCandidate, bytes: &[u8]) -> HostControlResult<Value> {
+pub fn stage(
+    candidate: ControllerUpdateCandidate,
+    bytes: &[u8],
+) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
     Ok(okx_host_launcher::stage_update(
         candidate.into_version(),
         bytes,
     )?)
 }
 
-pub fn prepare_handoff(request_id: &str) -> HostControlResult<Value> {
+pub fn prepare_handoff(request_id: &str) -> HostControlResult<okx_host_launcher::HandoffReceipt> {
     Ok(okx_host_launcher::prepare_activation(request_id)?)
 }
 
@@ -69,12 +72,12 @@ pub async fn recover_terminal_ack(github: &GitHubClient) -> HostControlResult<bo
     Ok(false)
 }
 
-pub fn abort() -> HostControlResult<Value> {
+pub fn abort() -> HostControlResult<okx_host_launcher::AbortUpdateReceipt> {
     Ok(okx_host_launcher::abort_update()?)
 }
 
-pub fn status_value() -> Value {
-    okx_host_launcher::status_value()
+pub fn status_snapshot() -> okx_host_launcher::LauncherStatus {
+    okx_host_launcher::status_snapshot()
 }
 
 pub fn launcher_error_code(error: &LauncherError) -> &'static str {

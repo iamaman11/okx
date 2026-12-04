@@ -8,7 +8,9 @@ use std::{
 use okx_github::{GitHubClient, REPOSITORY_ID};
 use okx_host_launcher::ControllerVersion;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use zip::{ZipArchive, result::ZipError};
 
@@ -22,7 +24,9 @@ use crate::{
 
 mod research_component;
 pub(crate) use research_component::resolve_verified_installed_research;
-pub use research_component::{deploy_research, rollback_research};
+pub use research_component::{
+    DeployResearchReceipt, ResearchRollbackReceipt, deploy_research, rollback_research,
+};
 use research_component::{parse_bundle_compatible, parse_persisted_manifest};
 
 const BUNDLE_SCHEMA_V1: &str = "okx.windows.bundle/v1";
@@ -55,13 +59,43 @@ struct VerifiedBundle {
     launcher_bytes: Option<Vec<u8>>,
 }
 
+#[derive(Serialize)]
+pub struct DeployAgentReceipt {
+    run_id: u64,
+    artifact_id: u64,
+    source_head_sha: String,
+    source_tree: String,
+    rust_version: String,
+    agent_sha256: String,
+    installed: bool,
+    provenance_persisted: bool,
+}
+
+#[derive(Serialize)]
+pub struct InstallLauncherRootReceipt {
+    root: okx_host_launcher::InstallRootReceipt,
+    root_migration: root_migration::RootMigrationReceipt,
+    scheduler_changed: bool,
+    migration: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct UpgradeLauncherRootReceipt {
+    run_id: u64,
+    artifact_id: u64,
+    source_head_sha: String,
+    source_tree: String,
+    launcher_sha256: String,
+    root: okx_host_launcher::UpgradeRootReceipt,
+}
+
 pub async fn deploy_agent(
     github: &GitHubClient,
     executor: &mut HostExecutor,
     run_id: u64,
     artifact_id: u64,
     expected_source_tree: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<DeployAgentReceipt> {
     let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
 
     let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
@@ -81,16 +115,16 @@ pub async fn deploy_agent(
 
     executor.install_verified_agent(&bundle.agent_bytes, &provenance)?;
 
-    Ok(json!({
-        "run_id": provenance.run_id,
-        "artifact_id": provenance.artifact_id,
-        "source_head_sha": provenance.source_head_sha,
-        "source_tree": provenance.source_tree,
-        "rust_version": provenance.rust_version,
-        "agent_sha256": provenance.agent_sha256,
-        "installed": true,
-        "provenance_persisted": true
-    }))
+    Ok(DeployAgentReceipt {
+        run_id: provenance.run_id,
+        artifact_id: provenance.artifact_id,
+        source_head_sha: provenance.source_head_sha,
+        source_tree: provenance.source_tree,
+        rust_version: provenance.rust_version,
+        agent_sha256: provenance.agent_sha256,
+        installed: true,
+        provenance_persisted: true,
+    })
 }
 
 pub async fn install_launcher_root(
@@ -100,7 +134,7 @@ pub async fn install_launcher_root(
     run_id: u64,
     artifact_id: u64,
     expected_source_tree: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<InstallLauncherRootReceipt> {
     let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
 
     let launcher_bytes =
@@ -160,12 +194,12 @@ pub async fn install_launcher_root(
     let migration =
         root_migration::prepare(request_id, &actual_controller_hash, &actual_launcher_hash)?;
 
-    Ok(json!({
-        "root": root,
-        "root_migration": migration,
-        "scheduler_changed": false,
-        "migration": "ONE_TIME_IMMUTABLE_LAUNCHER_ROOT_POST_EXIT"
-    }))
+    Ok(InstallLauncherRootReceipt {
+        root,
+        root_migration: migration,
+        scheduler_changed: false,
+        migration: "ONE_TIME_IMMUTABLE_LAUNCHER_ROOT_POST_EXIT",
+    })
 }
 
 pub async fn upgrade_launcher_root(
@@ -175,7 +209,7 @@ pub async fn upgrade_launcher_root(
     artifact_id: u64,
     expected_source_tree: &str,
     expected_current_launcher_sha256: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<UpgradeLauncherRootReceipt> {
     let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
 
     let launcher_bytes =
@@ -209,14 +243,14 @@ pub async fn upgrade_launcher_root(
         expected_current_launcher_sha256,
     )?;
 
-    Ok(json!({
-        "run_id": run_id,
-        "artifact_id": artifact_id,
-        "source_head_sha": bundle.manifest.source_head_sha,
-        "source_tree": bundle.manifest.source_tree,
-        "launcher_sha256": actual_launcher_hash,
-        "root": root
-    }))
+    Ok(UpgradeLauncherRootReceipt {
+        run_id,
+        artifact_id,
+        source_head_sha: bundle.manifest.source_head_sha,
+        source_tree: bundle.manifest.source_tree,
+        launcher_sha256: actual_launcher_hash,
+        root,
+    })
 }
 
 pub async fn stage_controller_update(
@@ -225,7 +259,7 @@ pub async fn stage_controller_update(
     run_id: u64,
     artifact_id: u64,
     expected_source_tree: &str,
-) -> HostControlResult<Value> {
+) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
     let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
 
     let declared_controller_hash = declared_hash(&bundle.manifest, "okx-host-control.exe")?;
