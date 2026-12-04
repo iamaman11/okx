@@ -870,8 +870,7 @@ mod tests {
         assert_eq!(decoded.selected.trades.len(), count * 2);
         assert_eq!(decoded.stress.len(), 3);
         assert!(decoded.stress.iter().all(|scenario| {
-            scenario.result.equity.len() == count
-                && scenario.result.trades.len() == count * 2
+            scenario.result.equity.len() == count && scenario.result.trades.len() == count * 2
         }));
         println!("portfolio maximum-size envelope: {bytes} verified artifact bytes");
     }
