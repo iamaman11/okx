@@ -137,8 +137,12 @@ async fn operation_diagnostics(
     }
     if reference.starts_with("intent:") || reference.starts_with("request:") {
         return Ok(DiagnosticBody::Intent(Box::new(
-            native_intent::read(&account, ctx.finance.accounts()?.installation_id(), reference)
-                .await,
+            native_intent::read(
+                &account,
+                ctx.finance.accounts()?.installation_id(),
+                reference,
+            )
+            .await,
         )));
     }
     if reference.starts_with("cancel:")
@@ -146,54 +150,62 @@ async fn operation_diagnostics(
         || reference.starts_with("replace:")
     {
         return Ok(DiagnosticBody::Subject(Box::new(
-            trade_subject::read(&account, ctx.finance.accounts()?.installation_id(), reference)
-                .await,
+            trade_subject::read(
+                &account,
+                ctx.finance.accounts()?.installation_id(),
+                reference,
+            )
+            .await,
         )));
     }
     let account_key = account.configuration.account_key.wire();
     if let Some(intent) = reference.strip_prefix("terminal_release:") {
         let operation = account.terminal_release_trace.read_projection(intent);
-        return Ok(DiagnosticBody::Terminal(Box::new(OperationTraceReport::new(
-            account_key,
-            reference,
-            Some("terminal_release"),
-            operation.state(),
-            operation,
-        ))));
+        return Ok(DiagnosticBody::Terminal(Box::new(
+            OperationTraceReport::new(
+                account_key,
+                reference,
+                Some("terminal_release"),
+                operation.state(),
+                operation,
+            ),
+        )));
     }
     match account
         .protection_operation_trace
         .read_projection(reference)
     {
-        Ok(operation) if operation.is_observed() => {
-            Ok(DiagnosticBody::Protection(Box::new(OperationTraceReport::new(
-                account_key, reference, None, "OBSERVED", operation,
-            ))))
-        }
-        Ok(operation) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(UnavailableProtectionReport {
-            schema: "okx.operation-diagnostics/v1",
-            account: account_key,
-            reference: reference.to_owned(),
-            state: "NOT_OBSERVED",
-            reason_code: "VOLATILE_PROJECTION_UNAVAILABLE",
-            quality: "partial",
-            send_and_ack_history: Some("UNKNOWN_AFTER_RESTART_OR_EVICTION"),
-            trace_health: operation.into_health(),
-            next_action: "trade.status",
-            read_only: true,
-        }))),
-        Err(code) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(UnavailableProtectionReport {
-            schema: "okx.operation-diagnostics/v1",
-            account: account_key,
-            reference: reference.to_owned(),
-            state: "NOT_EVALUATED",
-            reason_code: code,
-            quality: "partial",
-            send_and_ack_history: None,
-            trace_health: account.protection_operation_trace.health(),
-            next_action: "retry_read_only_diagnostic",
-            read_only: true,
-        }))),
+        Ok(operation) if operation.is_observed() => Ok(DiagnosticBody::Protection(Box::new(
+            OperationTraceReport::new(account_key, reference, None, "OBSERVED", operation),
+        ))),
+        Ok(operation) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(
+            UnavailableProtectionReport {
+                schema: "okx.operation-diagnostics/v1",
+                account: account_key,
+                reference: reference.to_owned(),
+                state: "NOT_OBSERVED",
+                reason_code: "VOLATILE_PROJECTION_UNAVAILABLE",
+                quality: "partial",
+                send_and_ack_history: Some("UNKNOWN_AFTER_RESTART_OR_EVICTION"),
+                trace_health: operation.into_health(),
+                next_action: "trade.status",
+                read_only: true,
+            },
+        ))),
+        Err(code) => Ok(DiagnosticBody::ProtectionUnavailable(Box::new(
+            UnavailableProtectionReport {
+                schema: "okx.operation-diagnostics/v1",
+                account: account_key,
+                reference: reference.to_owned(),
+                state: "NOT_EVALUATED",
+                reason_code: code,
+                quality: "partial",
+                send_and_ack_history: None,
+                trace_health: account.protection_operation_trace.health(),
+                next_action: "retry_read_only_diagnostic",
+                read_only: true,
+            },
+        ))),
     }
 }
 
@@ -244,34 +256,38 @@ pub async fn diagnostics(
             .map(|report| DiagnosticResult(DiagnosticBody::Storage(Box::new(report))));
     }
     if request.view == Some(DiagnosticsView::Operation) {
-        return Ok(DiagnosticResult(operation_diagnostics(ctx, request, account)
-            .await
-            .unwrap_or_else(|reason| {
-                report(
-                    "operation",
-                    &safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE"),
-                    request.account.as_deref().or(account).unwrap_or("engine"),
-                    vec![safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE")],
-                    false,
-                    "supply an authorized account and operation reference",
-                )
-            })));
+        return Ok(DiagnosticResult(
+            operation_diagnostics(ctx, request, account)
+                .await
+                .unwrap_or_else(|reason| {
+                    report(
+                        "operation",
+                        &safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE"),
+                        request.account.as_deref().or(account).unwrap_or("engine"),
+                        vec![safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE")],
+                        false,
+                        "supply an authorized account and operation reference",
+                    )
+                }),
+        ));
     }
     // Finance evidence must be readable without SQL-owner or central RiskBook.
     if request.view == Some(DiagnosticsView::Finance) {
-        return Ok(DiagnosticResult(finance_diagnostics(ctx, request, account)
-            .await
-            .map(|report| DiagnosticBody::Finance(Box::new(report)))
-            .unwrap_or_else(|reason| {
-                report(
-                    "finance",
-                    &safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE"),
-                    request.account.as_deref().or(account).unwrap_or("engine"),
-                    vec![safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE")],
-                    false,
-                    "supply an authorized account and valid finance cycle",
-                )
-            })));
+        return Ok(DiagnosticResult(
+            finance_diagnostics(ctx, request, account)
+                .await
+                .map(|report| DiagnosticBody::Finance(Box::new(report)))
+                .unwrap_or_else(|reason| {
+                    report(
+                        "finance",
+                        &safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE"),
+                        request.account.as_deref().or(account).unwrap_or("engine"),
+                        vec![safe_code(&reason, "DIAGNOSTICS_UNAVAILABLE")],
+                        false,
+                        "supply an authorized account and valid finance cycle",
+                    )
+                }),
+        ));
     }
     if request.cycle_id.is_some() || request.limit.is_some() {
         return Ok(DiagnosticResult(report(
@@ -880,7 +896,8 @@ mod tests {
             vec!["POSSIBLE_EXPOSURE".into()],
             true,
             "poll the same intent",
-        )).unwrap();
+        ))
+        .unwrap();
         assert_eq!(r["stage"], "reconciliation");
         assert_eq!(r["quality"], "partial");
         assert_eq!(r["retryable"], true);
