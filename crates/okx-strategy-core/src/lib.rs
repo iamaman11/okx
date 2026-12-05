@@ -2,6 +2,7 @@
 //! Research owns this crate. Native Engine depends only on stable contracts.
 #![forbid(unsafe_code)]
 
+pub mod event_study;
 pub mod joint_series;
 pub mod named_series;
 pub mod operation_contract;

@@ -15,6 +15,17 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // Uses the existing Research-heavy gate; no extra source/cache owner.
         return Ok(64);
     }
+    if let ResearchRequest::EventStudy { dataset, .. } = request {
+        let bars = dataset
+            .end_ms
+            .checked_sub(dataset.start_ms)
+            .and_then(|duration| duration.checked_div(dataset.timeframe_ms))
+            .ok_or("LIMIT_EXCEEDED:RESEARCH_BARS")?;
+        if !(1..=10_000).contains(&bars) {
+            return Err("LIMIT_EXCEEDED:RESEARCH_BARS".into());
+        }
+        return budget_for(1, bars, 1);
+    }
     // Fixed K9 replay uses the SAME batch admission and CPU ownership as Grid.
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);

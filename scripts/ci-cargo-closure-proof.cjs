@@ -37,7 +37,7 @@ const PROTECTED = Object.freeze({
   // Bridge is a live MCP consumer of shared IPC contracts. A future dev-only
   // Research protocol edge in Bridge must block a scoped wire/domain edit just
   // as an Engine test dependency does, even though Bridge ships separately.
-  research: ['okx-trading-engine', 'okx-host-controller', 'okx-host-launcher', 'okx-bridge-mcp'],
+  research: ['okx-trading-engine', 'okx-host-controller', 'okx-host-launcher', 'okx-bridge-mcp', 'okx-native-finance-check'],
   'host-controller': ['okx-trading-engine', 'okx-research-service'],
   'host-launcher': ['okx-trading-engine', 'okx-research-service'],
 });
@@ -51,12 +51,6 @@ const research = p => RESEARCH.has(p) || ['crates/okx-research/', 'crates/okx-an
   (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
 const protectedResearchSource = p => ['crates/okx-research-protocol/', 'crates/okx-research-domain/']
   .some(prefix => (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
-// Keep in sync with check_ci_native_scope.py. Reviewed additions only enter
-// the proof; the protected closure and changed-path checks still apply.
-const reviewedResearchSourceAdditions = new Set([
-  'crates/okx-research-protocol/src/named_graph.rs',
-  'crates/okx-research-protocol/src/named_historical.rs',
-]);
 const edgeToolSource = p => ['crates/okx-bridge-mcp/', 'crates/okx-cli/']
   .some(prefix => (p.startsWith(prefix + 'src/') || p.startsWith(prefix + 'tests/')) && p.endsWith('.rs'));
 const host = p => ['crates/okx-host-controller/src/', 'crates/okx-host-launcher/src/',
@@ -82,10 +76,8 @@ function candidateFiles(input, scope) {
     return files;
   }
   if (files.some(file => (file === 'Cargo.lock' || manifests.has(file) ||
-      (scope === 'edge-tools' && edgeToolSource(file)) ||
-      (scope === 'research' && protectedResearchSource(file))) &&
-      statuses.get(file) !== 'modified' &&
-      !(scope === 'research' && reviewedResearchSourceAdditions.has(file) && statuses.get(file) === 'added')))
+      (scope === 'edge-tools' && edgeToolSource(file))) &&
+      statuses.get(file) !== 'modified'))
     throw Error('CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT');
   // Research wire/domain crates may enter a protected owner via future
   // dev/test edges, even if the current Engine build is decoupled. Their

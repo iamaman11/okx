@@ -21,6 +21,27 @@ are not proof that a particular installed Windows component is current or that
 its physical load budget is accepted; record exact source tree, release,
 installed binary hashes and live observations separately.
 
+## CI owner routing
+
+Owner-only changes compile and test their own crates. Research protocol/domain
+source additions, edits and removals use the same complete, immutable diff and
+resolved Windows normal/build/dev closure proof; new operation files need no
+routing allowlist. Draft Research wire feedback uses Research child IPC and
+MCP/DO/WSS, not the Engine financial process harness. Draft Engine feedback
+uses Engine/Execution only. Ready Engine-only runs its financial acceptance,
+Engine/Execution regressions, portable Engine checks and standalone Engine
+build. Ready Research-only runs its existing Research owner, IPC, lint, Edge
+and standalone component build; no Engine build or financial suite.
+Shared Edge changes retain strict consumer contract checks. Actual Windows
+process-policy/financial isolation changes retain the real cross-owner
+witnesses, with separate debug fixtures, never a production dependency.
+Unknown, mixed, renamed, manifest/build infrastructure and global CI changes
+remain fail-closed unless the existing exact closure proof can narrow them.
+A shared CI-tooling change requires one full bootstrap acceptance; it is not
+a reason to rebuild both owners on subsequent ordinary Research or Engine
+changes. A 180-second target is measured on exact owner Ready runs, not
+inferred from successful routing.
+
 ## Ownership
 
 | Responsibility | Production entrypoint / owner |

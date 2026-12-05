@@ -94,6 +94,19 @@ pub struct CompositionRequest {
     pub result_steps: Vec<String>,
 }
 
+pub const EVENT_STUDY_VERSION: &str = "okx.research.event-study/v1";
+
+/// A descriptive condition and an independent future endpoint outcome.
+/// The graph must project exactly one causal Boolean/Event. No target,
+/// missing-position policy, execution costs or trading authority belong here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventStudySpec {
+    pub version: String,
+    pub graph: CompositionRequest,
+    pub horizon_bars: u16,
+}
+
 pub const GRAPH_SIGNAL_VERSION: &str = "okx.graph-signal/v1";
 pub const GRAPH_FRAGMENT_VERSION: &str = "okx.graph-fragment/v1";
 pub const MAX_GRAPH_GRID_VARIANTS: usize = 100;

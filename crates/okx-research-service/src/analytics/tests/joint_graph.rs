@@ -12,7 +12,7 @@ const MINUTE: u64 = 60_000;
 const ETH_TF: u64 = 5 * MINUTE;
 const BTC_TF: u64 = 60 * MINUTE;
 
-fn candles(prices: &[f64], tf_ms: u64) -> Vec<replay::Bar> {
+pub(super) fn candles(prices: &[f64], tf_ms: u64) -> Vec<replay::Bar> {
     prices
         .iter()
         .enumerate()
@@ -28,7 +28,7 @@ fn candles(prices: &[f64], tf_ms: u64) -> Vec<replay::Bar> {
         .collect()
 }
 
-fn publish(
+pub(super) fn publish(
     service: &AnalyticsService,
     instrument: &str,
     timeframe_ms: u64,
@@ -128,7 +128,10 @@ fn study(
     }
 }
 
-async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (String, String) {
+pub(super) async fn completed(
+    service: &AnalyticsService,
+    request: ResearchRequest,
+) -> (String, String) {
     let id = service.research(request).await.unwrap()["id"]
         .as_str()
         .unwrap()

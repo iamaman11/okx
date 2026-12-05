@@ -1,8 +1,8 @@
 //! Public compact analytics contract. No transport or financial logic.
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
 use crate::strategy_contract::{
-    CompositionRequest, GraphFragment, GraphSignalSpec, GraphVariant, MAX_GRAPH_GRID_VARIANTS,
-    MissingSignalPolicy,
+    CompositionRequest, EVENT_STUDY_VERSION, EventStudySpec, GraphFragment, GraphSignalSpec,
+    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy,
 };
 use okx_research_domain::numeric::is_positive_decimal;
 use serde::{Deserialize, Serialize};
@@ -724,6 +724,7 @@ pub enum ResearchCapabilitySection {
     GraphGridOosMultiPeriodRobustness,
     GraphGridAnchorTransfer,
     CompareResults,
+    EventStudy,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -931,6 +932,14 @@ pub enum ResearchRequest {
     /// time boundaries, OOS policy and economic assumptions are compatible.
     CompareResults {
         results: Vec<CompareResultRef>,
+    },
+    /// A descriptive causal condition and future return distribution on
+    /// one immutable SPOT dataset; no position or execution model.
+    EventStudy {
+        idempotency_key: String,
+        dataset: JointPinnedPort,
+        study: Box<EventStudySpec>,
+        data_mode: ResearchDataMode,
     },
     /// P1-A1: two immutable SPOT source ports, joined by closed decision time
     /// for descriptive, counterfactual analysis only. This is NOT a multi-leg
@@ -1745,6 +1754,45 @@ impl ResearchRequest {
         Ok(())
     }
 
+    pub fn validate_event_study(&self) -> Result<(), String> {
+        let Self::EventStudy {
+            idempotency_key,
+            dataset,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.event_study.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err("research.event_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+        }
+        let count = dataset.validate("event_study", "dataset")?;
+        if count > 10_000 || i64::try_from(dataset.end_ms).is_err() {
+            return Err("research.event_study.dataset.range:RESOURCE_LIMIT".into());
+        }
+        if study.version != EVENT_STUDY_VERSION {
+            return Err("research.event_study.study.version:UNSUPPORTED".into());
+        }
+        if !(1..=1000).contains(&study.horizon_bars) {
+            return Err("research.event_study.study.horizon_bars:INVALID".into());
+        }
+        if study.graph.steps.is_empty()
+            || study.graph.steps.len() > 32
+            || study.graph.result_steps.len() != 1
+        {
+            return Err("research.event_study.study.graph:INVALID_SHAPE".into());
+        }
+        Ok(())
+    }
+
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
             idempotency_key,
@@ -2475,6 +2523,7 @@ impl ResearchRequest {
                 self.validate_graph_grid_anchor_transfer().is_ok()
             }
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
+            Self::EventStudy { .. } => self.validate_event_study().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::JointGatePortfolioBacktest { .. } => {
@@ -3402,6 +3451,35 @@ mod pair_residual_study_contract_tests {
                 "research.pair_residual_study.model.train_fraction_bps:INSUFFICIENT_TRAIN_GRID"
             );
         }
+    }
+
+    #[test]
+    fn rust_and_mcp_share_independent_event_study_wire_fixture() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        let fixture = fixtures
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == "research" && entry["action"] == "event_study")
+            .expect("MCP event study fixture");
+        let positive: ResearchRequest =
+            serde_json::from_value(fixture["positive"].clone()).unwrap();
+        assert!(positive.valid());
+        for negative in fixture["negative"].as_array().unwrap() {
+            if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
+                assert!(
+                    !decoded.valid(),
+                    "Rust accepted negative MCP event study fixture"
+                );
+            }
+        }
+        let mut wrong = fixture["positive"].clone();
+        wrong["study"]["horizon_bars"] = json!(0);
+        let decoded: ResearchRequest = serde_json::from_value(wrong).unwrap();
+        assert!(!decoded.valid());
     }
 
     #[test]

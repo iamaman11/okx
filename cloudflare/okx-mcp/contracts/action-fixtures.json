@@ -6092,6 +6092,200 @@
   },
   {
     "tool": "research",
+    "action": "event_study",
+    "positive": {
+      "action": "event_study",
+      "idempotency_key": "command_0001",
+      "dataset": {
+        "instrument": "BTC-USDT",
+        "timeframe_ms": 3600000,
+        "start_ms": 0,
+        "end_ms": 432000000,
+        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "study": {
+        "version": "okx.research.event-study/v1",
+        "graph": {
+          "version": "okx.market.composition/v1",
+          "steps": [
+            {
+              "id": "prior",
+              "op": "lag",
+              "input": "close",
+              "period": 6
+            },
+            {
+              "id": "ratio",
+              "op": "divide_series",
+              "input": "close",
+              "other": "prior"
+            },
+            {
+              "id": "above",
+              "op": "greater_than",
+              "input": "ratio",
+              "threshold": 0.97
+            },
+            {
+              "id": "event",
+              "op": "not",
+              "input": "above"
+            }
+          ],
+          "result_steps": [
+            "event"
+          ]
+        },
+        "horizon_bars": 24
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "event_study",
+        "idempotency_key": "command_0001",
+        "dataset": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 3600000,
+          "start_ms": 0,
+          "end_ms": 432000000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "study": {
+          "version": "okx.research.event-study/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "prior",
+                "op": "lag",
+                "input": "close",
+                "period": 6
+              },
+              {
+                "id": "ratio",
+                "op": "divide_series",
+                "input": "close",
+                "other": "prior"
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "ratio",
+                "threshold": 0.97
+              },
+              {
+                "id": "event",
+                "op": "not",
+                "input": "above"
+              }
+            ],
+            "result_steps": [
+              "event"
+            ]
+          },
+          "horizon_bars": 24
+        },
+        "data_mode": "counterfactual",
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "dataset": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 3600000,
+          "start_ms": 0,
+          "end_ms": 432000000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "study": {
+          "version": "okx.research.event-study/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "prior",
+                "op": "lag",
+                "input": "close",
+                "period": 6
+              },
+              {
+                "id": "ratio",
+                "op": "divide_series",
+                "input": "close",
+                "other": "prior"
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "ratio",
+                "threshold": 0.97
+              },
+              {
+                "id": "event",
+                "op": "not",
+                "input": "above"
+              }
+            ],
+            "result_steps": [
+              "event"
+            ]
+          },
+          "horizon_bars": 24
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "dataset": {
+          "instrument": "BTC-USDT",
+          "timeframe_ms": 3600000,
+          "start_ms": 0,
+          "end_ms": 432000000,
+          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "study": {
+          "version": "okx.research.event-study/v1",
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "prior",
+                "op": "lag",
+                "input": "close",
+                "period": 6
+              },
+              {
+                "id": "ratio",
+                "op": "divide_series",
+                "input": "close",
+                "other": "prior"
+              },
+              {
+                "id": "above",
+                "op": "greater_than",
+                "input": "ratio",
+                "threshold": 0.97
+              },
+              {
+                "id": "event",
+                "op": "not",
+                "input": "above"
+              }
+            ],
+            "result_steps": [
+              "event"
+            ]
+          },
+          "horizon_bars": 24
+        },
+        "data_mode": "counterfactual"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "joint_analysis",
     "positive": {
       "action": "joint_analysis",

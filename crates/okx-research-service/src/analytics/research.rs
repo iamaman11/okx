@@ -3,6 +3,10 @@ use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::EventStudy { .. } => (
+            "analytics/684.event-study-v1",
+            "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
+        ),
         ResearchRequest::PinDataset { .. } => (
             "analytics/684.p1c3.spot-pinned-source-v1",
             "analytics/semantic/684.p1c3.closed-public-ohlcv-v1",
@@ -205,6 +209,9 @@ impl AnalyticsService {
             } | ResearchRequest::GraphGrid {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::EventStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::JointAnalysis {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -223,6 +230,16 @@ impl AnalyticsService {
             }
         ) {
             return Err("HISTORICAL_RULES_AND_FEES_UNAVAILABLE".into());
+        }
+        if let ResearchRequest::EventStudy { dataset, study, .. } = &request {
+            let dataset = dataset.clone();
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    event_study::preflight(&store, &dataset, &study)
+                })
+                .await?;
         }
         // A graph that cannot execute must not create a durable job or fetch
         // venue data. The same pure preflight is repeated against actual bars.
@@ -697,6 +714,9 @@ impl AnalyticsService {
             | ResearchRequest::Grid {
                 idempotency_key, ..
             }
+            | ResearchRequest::EventStudy {
+                idempotency_key, ..
+            }
             | ResearchRequest::JointAnalysis {
                 idempotency_key, ..
             }
@@ -832,6 +852,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::PinDataset { .. }) {
                         return this.execute_pin_dataset(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::EventStudy { .. }) {
+                        return this.execute_event_study(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
                         return this.execute_joint_analysis(request, cancel.clone()).await;

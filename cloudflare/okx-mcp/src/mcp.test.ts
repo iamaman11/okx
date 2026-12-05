@@ -1724,17 +1724,26 @@ const namedGraphCapabilities={
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','named_historical','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
-     'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
+     'event_study','joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:31,trading_authority:false,
+   section_count:32,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
    descriptor:{version:'okx.research.named-historical/v1',actions:[
      {action:'named_graph_backtest'},{action:'named_graph_grid'},{action:'named_portfolio_backtest'}],
      source:'sha256_pinned_spot',data_mode:'counterfactual',trading_authority:false}}],
+ ['event_study',{schema:'okx.research.capability-section/v1',section:'event_study',
+   descriptor:{action:'event_study',version:'okx.research.event-study/v1',
+     result_schema:'okx.research.event-study-result/v1',source:'sha256_pinned_spot',
+     condition:'one_causal_boolean_or_event_projection',outcome:'future_close_to_close_return_ratio',
+     horizon_bars:{min:1,max:1000},max_bars:10000,
+     cohorts:['events','non_events','all_known_condition_baseline'],
+     frequency_denominator:'confirmed_outcomes',quantile:'type_7',
+     result_views:['summary','export'],summary_rows:'authenticated_cursor',data_mode:'counterfactual',
+     historical_publication_verified:false,statistical_significance_verified:false,trading_authority:false}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1793,13 +1802,21 @@ for(const [section,result] of [
     JSON.stringify(projected).includes('RESPONSE_BUDGET_EXCEEDED'))
    throw Error(`research ${section} capability MCP projection failed or exceeded budget (${projectionBytes})`);
  if(section==='overview'&&
-    (projected.data.section_count!==31||!projected.data.sections.includes('named_historical')||
+    (projected.data.section_count!==32||!projected.data.sections.includes('named_historical')||
+     !projected.data.sections.includes('event_study')||
      derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
      JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
        JSON.stringify(capturedGraphCapability)||
      Object.entries(namedGraphCapabilities).some(([action,capability])=>
        JSON.stringify(projected.data.synchronous_reads?.[action])!==JSON.stringify(capability))))
    throw Error('Research capability sections and captured graph limits must survive overview projection');
+ if(section==='event_study'){
+   const descriptor=projected.data.descriptor;
+   if(descriptor?.action!=='event_study'||descriptor?.condition!=='one_causal_boolean_or_event_projection'||
+      descriptor?.historical_publication_verified!==false||descriptor?.statistical_significance_verified!==false||
+      descriptor?.trading_authority!==false||JSON.stringify(descriptor?.result_views)!==JSON.stringify(['summary','export']))
+     throw Error('Independent event study must preserve causal descriptive-only capability');
+ }
  if(derivedGraphCapabilitySections.some(([name])=>name===section)){
    const descriptor=projected.data.descriptor;
    if(descriptor?.action!==section||

@@ -48,7 +48,7 @@ function metadata(workspaceRoot = root) {
 const files = (...names) => [names.map(filename => ({filename, status: 'modified'}))];
 const research = files('crates/okx-research-service/Cargo.toml', 'Cargo.lock');
 const host = files('crates/okx-host-controller/Cargo.toml', 'Cargo.lock');
-const reviewedNamedAdditions = ['named_graph', 'named_historical'].map(module =>
+const researchSourceAdditions = ['named_graph', 'named_historical', 'future_research_module'].map(module =>
   ({filename: `crates/okx-research-protocol/src/${module}.rs`, status: 'added'}));
 const namedDiff = added => [[added, ...files('crates/okx-research-protocol/src/lib.rs',
   'cloudflare/okx-mcp/src/tools.pagination.json')[0]]];
@@ -61,7 +61,7 @@ assert.equal(verify(before, head, files('crates/okx-research-protocol/src/analyt
   'research').protected_closures_identical, true);
 assert.equal(verify(before, head, files('crates/okx-research-domain/src/numeric.rs'),
   'research').protected_closures_identical, true);
-for (const added of reviewedNamedAdditions) {
+for (const added of researchSourceAdditions) {
   const diff = namedDiff(added);
   assert.equal(verify(before, head, diff, 'research').protected_closures_identical, true);
   for (const unsafePath of [
@@ -74,15 +74,16 @@ for (const added of reviewedNamedAdditions) {
       [[...diff[0], {filename: unsafePath, status: 'modified'}]], 'research'),
     /MIXED_OR_UNSAFE_CARGO_DIFF/);
   }
-  assert.throws(() => verify(before, head, [[{...added, status: 'removed'}]], 'research'),
-    /CARGO_PROOF_REQUIRES_EXISTING_MODIFIED_OWNER_INPUT/);
+  assert.equal(verify(before, head, [[{...added, status: 'removed'}]], 'research')
+    .protected_closures_identical, true);
   assert.throws(() => verify(before, head, [[{...added, status: 'modified',
     previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]], 'research'),
   /CARGO_DIFF_NOT_VERIFIED/);
-  for (const extra of [
-    {filename: 'crates/okx-trading-engine/src/main.rs', status: 'modified'},
-    {filename: 'crates/okx-research-protocol/src/unreviewed.rs', status: 'added'},
-  ]) assert.throws(() => verify(before, head, [[...diff[0], extra]], 'research'));
+  assert.throws(() => verify(before, head, [[...diff[0],
+    {filename: 'crates/okx-trading-engine/src/main.rs', status: 'modified'}]], 'research'));
+  assert.equal(verify(before, head, [[...diff[0],
+    {filename: 'crates/okx-research-protocol/src/another_module.rs', status: 'added'}]], 'research')
+    .protected_closures_identical, true);
 }
 // A filename-only list discards GH status and previous_filename provenance;
 // it must never stand in for the verified immutable compare API pages.
@@ -197,8 +198,6 @@ for (const diff of [
     previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]],
   [[{filename: 'crates/okx-research-protocol/src/analytics.rs', status: 'modified',
     previous_filename: 'crates/okx-trading-engine/src/research_client.rs'}]],
-  [[{filename: 'crates/okx-research-protocol/src/analytics.rs', status: 'added'}]],
-  [[{filename: 'crates/okx-research-protocol/src/analytics.rs', status: 'removed'}]],
   [[{filename: 'crates/okx-research-protocol/src/analytics.rs', status: 'added'},
     {filename: 'crates/okx-trading-engine/src/research_client.rs', status: 'removed'}]],
   [[{filename: '../Cargo.toml', status: 'modified'}]],
@@ -254,18 +253,22 @@ for (const [owner, kind] of [
   ['okx-host-controller', 'build'],
   ['okx-host-launcher', 'dev'],
   ['okx-bridge-mcp', null],
+  ['okx-native-finance-check', 'dev'],
 ]) {
   const protectedBase = structuredClone(before), protectedHead = structuredClone(head);
   for (const graph of [protectedBase, protectedHead]) {
     graph.resolve.nodes.find(node => node.id === owner)
       .deps.push(edge('okx-research-protocol', kind));
   }
-  for (const added of reviewedNamedAdditions) {
+  for (const added of researchSourceAdditions) {
     const diff = namedDiff(added);
     assert.throws(() => verify(protectedBase, protectedHead, diff, 'research'),
       /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
     assert.throws(() => verify(before, protectedHead, diff, 'research'),
       /PROTECTED_WINDOWS_CARGO_CLOSURE_CHANGED/);
+    const removed = [[{...added, status: 'removed'}]];
+    assert.throws(() => verify(protectedBase, protectedHead, removed, 'research'),
+      /EDITED_SOURCE_IN_PROTECTED_CARGO_CLOSURE/);
   }
 }
 // Bridge also consumes the IPC contract and participates in Windows Host

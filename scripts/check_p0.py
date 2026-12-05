@@ -535,6 +535,7 @@ def execute(scopes):
         # fails immediately even in a narrowly selected Draft check.
         subprocess.run([sys.executable, "scripts/check_product_contract.py", "--self-test"], cwd=ROOT, check=True)
         subprocess.run([sys.executable, "scripts/check_product_contract.py"], cwd=ROOT, check=True)
+        subprocess.run([sys.executable, "scripts/acceptance_product.py", "--self-test"], cwd=ROOT, check=True)
     if "expanded" in scopes:
         # Check the local platform and changed build inputs. Ready covers Windows and the release.
         subprocess.run(["cargo", "check", "--locked", "--workspace", "--all-targets"], cwd=ROOT, check=True)
@@ -551,6 +552,12 @@ def execute(scopes):
         tests("okx-host-launcher", ())
         tests("okx-host-controller", ())
         tests("okx-bridge-mcp", ())
+    if "engine" in scopes:
+        # Fast Engine owner feedback, not final financial acceptance.
+        # Ready independently runs the mandatory real isolation witnesses.
+        tests("okx-engine-domain")
+        tests("okx-trade-execution")
+        tests("okx-trading-engine", required=ENGINE_FEEDBACK, exact=True)
     if "kernel" in scopes:
         tests("okx-research-domain")
     if "strategy" in scopes or "analysis" in scopes or "research" in scopes or "kernel" in scopes:
@@ -561,6 +568,7 @@ def execute(scopes):
         tests("okx-research")
     if "wire" in scopes:
         tests("okx-ipc-contracts")
+    if scopes & {"wire", "research-wire"}:
         tests("okx-research-protocol")
     if "worker" in scopes:
         tests("okx-research-service", required=WORKER_TESTS)
@@ -571,8 +579,8 @@ def execute(scopes):
     elif "kernel" in scopes:
         tests("okx-research-service", required=WORKER_TESTS, exact=True)
     if "mcp" in scopes:
-        # The exact Agent IPC test below spawns a separate, actual Miniflare
-        # process. Install its existing locked dependencies before that test.
+        # The standalone Research/Edge and shared isolation witnesses use
+        # actual Miniflare. Install its existing locked dependencies once.
         subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=MCP, check=True)
         if "worker" in scopes:
             tests("okx-research-service", required=STANDALONE_MCP_TEST, exact=True, ignored=True)
@@ -691,7 +699,7 @@ def main():
         parser.error("--repeat requires --component")
     scopes = {"expanded"} if args.expanded else set()
     for status, path in changes(args.base):
-        selected = select_draft({"A": "added", "M": "modified"}.get(status, status), path)
+        selected = select_draft({"A": "added", "M": "modified", "D": "removed"}.get(status, status), path)
         print(f"{status} {path!r}: {', '.join(sorted(selected)) or 'documentation'}", flush=True)
         scopes.update(selected)
     report(f"P0 on {git('rev-parse', 'HEAD').decode().strip()} vs {args.base}: "

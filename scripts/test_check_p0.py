@@ -96,14 +96,16 @@ class FeedbackTests(unittest.TestCase):
             "full_scale_execution": "not_attempted", "side_effects": "none"}}
 
     def test_kernel_and_boundaries(self):
-        self.assertEqual(select_draft("modified", "crates/okx-research-domain/src/lib.rs"), {"expanded"})
+        self.assertEqual(select_draft("modified", "crates/okx-research-domain/src/lib.rs"),
+                         {"kernel", "research-wire", "strategy", "analysis", "research", "worker"})
         self.assertEqual(select_draft("modified", "crates/okx-strategy-core/src/time_series.rs"),
                          {"strategy", "research", "worker", "analysis"})
         self.assertEqual(select_draft("modified", "crates/okx-strategy-core/src/operators.rs"), {"strategy", "research", "worker", "analysis"})
         self.assertEqual(select_draft("modified", "crates/okx-research-protocol/src/strategy_contract.rs"),
-                         {"wire", "ipc", "worker", "mcp", "strategy", "research", "analysis"})
+                         {"research-wire", "worker-ipc", "worker", "mcp", "strategy", "research", "analysis"})
         self.assertEqual(select_draft("modified", "crates/okx-research-service/src/analytics/jobs.rs"), {"worker"})
-        self.assertEqual(select_draft("modified", "crates/okx-research-protocol/src/research_ipc.rs"), {"wire", "worker", "ipc", "mcp"})
+        self.assertEqual(select_draft("modified", "crates/okx-research-protocol/src/research_ipc.rs"),
+                         {"research-wire", "worker-ipc", "worker", "mcp", "strategy", "research", "analysis"})
         self.assertFalse(select_draft("modified", "docs/testing.md"))
 
     def test_worker_internal_changes_never_select_agent(self):
@@ -118,7 +120,7 @@ class FeedbackTests(unittest.TestCase):
             self.assertEqual(set(packages), {"okx-research-service"})
 
     def test_shared_ipc_and_process_entrypoint_select_both_sides(self):
-        for path in ("crates/okx-research-protocol/src/research_ipc.rs",
+        for path in ("crates/okx-ipc-contracts/src/lib.rs",
                      "crates/okx-research-service/src/main.rs"):
             self.assertIn("ipc", select_draft("modified", path))
             self.assertIn("worker", select_draft("modified", path))
@@ -279,7 +281,8 @@ class FeedbackTests(unittest.TestCase):
         for path in ("Cargo.lock", "crates/okx-research-domain/Cargo.toml", "rust-toolchain.toml",
                      "crates/okx-research-service/build.rs", ".github/workflows/ci.yml", "unknown"):
             self.assertEqual(select_draft("modified", path), {"expanded"})
-        self.assertEqual(select_draft("removed", "crates/okx-research-domain/src/lib.rs"), {"expanded"})
+        self.assertEqual(select_draft("removed", "crates/okx-research-domain/src/lib.rs"),
+                         {"kernel", "research-wire", "strategy", "analysis", "research", "worker"})
 
     def test_one_strategy_primitive_selects_owner_and_ready_research(self):
         def ready_scope(path):
@@ -306,10 +309,60 @@ class FeedbackTests(unittest.TestCase):
         for path in ("crates/okx-trading-engine/src/trade_service/execute.rs",
                      "crates/okx-trade-execution/src/lib.rs"):
             self.assertEqual(ready_classify([[{"filename": path, "status": "modified"}]]), "engine")
-            self.assertEqual(select_draft("modified", path), {"expanded"})
+            self.assertEqual(select_draft("modified", path), {"engine"})
         for path in ("crates/okx-strategy-core/Cargo.toml", "Cargo.lock"):
             self.assertEqual(ready_classify([[{"filename": path, "status": "modified"}]]), "full")
             self.assertEqual(select_draft("modified", path), {"expanded"})
+
+    def test_research_protocol_draft_does_not_execute_engine_or_host(self):
+        names = [
+            "crates/okx-research-protocol/src/analytics.rs",
+            "crates/okx-research-protocol/src/strategy_contract.rs",
+            "crates/okx-strategy-core/src/query_plan.rs",
+            "crates/okx-research-service/src/analytics/event_study.rs",
+        ]
+        pages = [[{"filename": name, "status": "modified"} for name in names]]
+        plan = github_plan(pages, allow_dependency_candidate=True)
+        self.assertEqual(plan["manifest_candidate"], "research")
+        scopes = set(plan["draft_checks"].split(","))
+        self.assertIn("worker-ipc", scopes)
+        self.assertNotIn("ipc", scopes)
+        self.assertNotIn("wire", scopes)
+        self.assertNotIn("expanded", scopes)
+        with (patch("check_p0.tests", return_value="") as run_tests,
+              patch("check_p0.measured_t10", return_value={}),
+              patch("check_p0.report_t10"),
+              patch("check_p0.subprocess.run") as run_commands):
+            execute(scopes)
+        packages = {call.args[0] for call in run_tests.call_args_list}
+        self.assertEqual(packages, {"okx-research-protocol", "okx-strategy-core",
+                                    "okx-analysis", "okx-research", "okx-research-service"})
+        self.assertIn(("okx-research-service", ("--test", "ipc_process")),
+                      [call.args for call in run_tests.call_args_list])
+        self.assertFalse(any(call.args[0][0] == "cargo" for call in run_commands.call_args_list))
+        self.assertTrue(any("scripts/acceptance_product.py" in call.args[0]
+                            for call in run_commands.call_args_list))
+        # Edge is a shared contract consumer, but it never requests a
+        # financial executable or a cross-owner process test for this diff.
+        pages[0].append({"filename": "cloudflare/okx-mcp/src/execution_tools.ts",
+                         "status": "modified"})
+        combined = github_plan(pages, allow_dependency_candidate=True)
+        self.assertEqual(combined["manifest_candidate"], "research")
+        self.assertNotIn("ipc", combined["draft_checks"].split(","))
+        self.assertNotIn("expanded", combined["draft_checks"].split(","))
+
+    def test_engine_draft_does_not_compile_research(self):
+        with patch("check_p0.tests", return_value="") as run_tests:
+            execute({"engine"})
+        self.assertEqual([call.args[0] for call in run_tests.call_args_list],
+                         ["okx-engine-domain", "okx-trade-execution", "okx-trading-engine"])
+        self.assertTrue(run_tests.call_args.kwargs["exact"])
+        pages = [[{"filename": name, "status": "modified"} for name in (
+            "crates/okx-trading-engine/src/query.rs",
+            "crates/okx-research-protocol/src/analytics.rs",
+        )]]
+        self.assertEqual(github_plan(pages, allow_dependency_candidate=True)["draft_checks"],
+                         "expanded")
 
     def test_missing_or_filtered_out_test_is_a_failure(self):
         self.assertEqual(check_counts("test one ... ok\ntest two ... ignored", ["one"]), 1)

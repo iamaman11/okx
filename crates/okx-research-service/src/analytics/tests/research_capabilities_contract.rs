@@ -7,10 +7,11 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["schema"], "okx.research.capabilities.overview/v1");
     assert_eq!(overview["quality"], "fresh");
     assert_eq!(overview["trading_authority"], false);
-    assert_eq!(overview["section_count"], 31);
+    assert_eq!(overview["section_count"], 32);
     let names = overview["sections"].as_array().unwrap();
     crate::edge_runtime::assert_catalog_fits_transport(&overview);
     assert!(names.iter().any(|value| value == "pin_dataset"));
+    assert!(names.iter().any(|value| value == "event_study"));
     assert!(names.iter().any(|value| value == "retention"));
     assert!(
         names
