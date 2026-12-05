@@ -26,6 +26,23 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         }
         return budget_for(1, bars, 1);
     }
+    if let ResearchRequest::MultivariateStudy { study, .. } = request {
+        study.validate()?;
+        let native_bars: u64 = study
+            .ports
+            .iter()
+            .map(|port| (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms)
+            .sum();
+        let decision_bars =
+            (study.decision_end_ms - study.decision_start_ms) / study.decision_timeframe_ms;
+        // Reserve native inputs and every projected port on the common grid.
+        // The pure compiler separately enforces aggregate cells and work.
+        return budget_for(
+            study.ports.len(),
+            native_bars + decision_bars * study.ports.len() as u64,
+            1,
+        );
+    }
     // Fixed K9 replay uses the SAME batch admission and CPU ownership as Grid.
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);

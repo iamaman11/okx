@@ -1004,7 +1004,9 @@ impl CheckedComposition {
         let reachable = self.reachable_steps();
         self.steps.iter().any(|checked| {
             reachable.contains(checked.step.id.as_str())
-                && (checked.step.input == source || checked.step.other.as_deref() == Some(source))
+                && (checked.step.input == source
+                    || checked.step.other.as_deref() == Some(source)
+                    || checked.step.when.as_deref() == Some(source))
         })
     }
     /// Resolve the transitive dependency closure of projected results. The
@@ -1073,6 +1075,21 @@ impl CheckedComposition {
     }
 
     pub fn compile(request: CompositionRequest, total_bars: u64) -> Result<Self, String> {
+        Self::compile_bound(request, total_bars, None)
+    }
+
+    /// The multivariate owner supplies only units inferred from independently
+    /// compiled native graphs. The bound plan stays private to that owner:
+    /// ordinary candle evaluation and persisted v1 decoding remain unchanged.
+    pub(crate) fn compile_bound(
+        request: CompositionRequest,
+        total_bars: u64,
+        ports: Option<&BTreeMap<String, Unit>>,
+    ) -> Result<Self, String> {
+        let source_unit = |name: &str| match ports {
+            Some(ports) => ports.get(name).copied(),
+            None => SeriesSource::parse(name).map(|source| source.contract().unit),
+        };
         if request.version != COMPOSITION_VERSION {
             return Err("composition.version:UNSUPPORTED".into());
         }
@@ -1102,11 +1119,14 @@ impl CheckedComposition {
             {
                 return Err(format!("{path}.id:INVALID"));
             }
-            if SeriesSource::parse(&step.id).is_some() || known.contains_key(&step.id) {
+            if SeriesSource::parse(&step.id).is_some()
+                || ports.is_some_and(|ports| ports.contains_key(&step.id))
+                || known.contains_key(&step.id)
+            {
                 return Err(format!("{path}.id:DUPLICATE"));
             }
-            let (input_unit, parent_depth) = match SeriesSource::parse(&step.input) {
-                Some(source) => (source.contract().unit, 0),
+            let (input_unit, parent_depth) = match source_unit(&step.input) {
+                Some(unit) => (unit, 0),
                 None => known.get(&step.input).copied().ok_or_else(|| {
                     format!("{path}.input:UNKNOWN_OR_FORWARD_STEP:{}", step.input)
                 })?,
@@ -1166,8 +1186,8 @@ impl CheckedComposition {
                     .other
                     .as_deref()
                     .ok_or_else(|| format!("{path}.other:REQUIRED"))?;
-                Some(match SeriesSource::parse(name) {
-                    Some(source) => (source.contract().unit, 0),
+                Some(match source_unit(name) {
+                    Some(unit) => (unit, 0),
                     None => known
                         .get(name)
                         .copied()
@@ -1180,6 +1200,7 @@ impl CheckedComposition {
                 let (unit, depth) = known
                     .get(id)
                     .copied()
+                    .or_else(|| ports.and_then(|ports| ports.get(id).map(|unit| (*unit, 0))))
                     .ok_or_else(|| format!("{path}.when:UNKNOWN_OR_FORWARD_STEP:{id}"))?;
                 let expected = if step.op == SeriesOp::IfElse {
                     Unit::Boolean

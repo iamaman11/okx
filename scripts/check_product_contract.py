@@ -79,12 +79,15 @@ def check(root):
             for symbol in check_source(path.read_text(encoding='utf-8-sig')):errors.append(f'{path.relative_to(root)}: obsolete production API {symbol}')
     schema=json.loads((root/'cloudflare/okx-mcp/contracts/tools.schema.json').read_text(encoding='utf-8-sig'))
     tools=schema['tools']
-    if {t['name'] for t in tools}!=TOOLS or len(tools)!=len(TOOLS):
-        errors.append('public tool set must expose six core tools and seven explicit trade operations')
+    names = [tool['name'] for tool in tools]
+    extensions = [name for name in names if re.fullmatch(r'research\.[a-z][a-z0-9_]{0,63}', name)]
+    expected = (*TOOL_ORDER[:4], *extensions, *TOOL_ORDER[4:])
+    if names != list(expected) or len(names) != len(set(names)):
+        errors.append('public tool set must preserve the core and financial operations; only explicit Research extensions may be added')
     # The live Worker consumes the same manifest. Its transport tests exercise
     # actual cursors and full envelopes while this guard checks the catalog.
     pagination = json.loads((root/'cloudflare/okx-mcp/src/tools.pagination.json').read_text(encoding='utf-8'))
-    errors.extend(check_tool_pages(tools, pagination))
+    errors.extend(check_tool_pages(tools, pagination, expected))
     for tool in tools:
         name=tool['name']
         ann=tool.get('annotations',{})
@@ -102,6 +105,15 @@ def check(root):
                 ann.get('openWorldHint') is not False):
                 errors.append(f'{name}: unsafe or misleading trading risk annotation')
             variants=[tool['inputSchema']]
+        elif name in extensions:
+            rule=tool['inputSchema']
+            if (rule.get('type')!='object' or 'action' in rule.get('properties',{})
+                    or 'action' in rule.get('required',[])
+                    or ann.get('readOnlyHint') is not False
+                    or ann.get('destructiveHint') is not False
+                    or ann.get('openWorldHint') is not False):
+                errors.append(f'{name}: scoped Research job contract must be closed and non-financial')
+            variants=[rule]
         else:
             variants=tool['inputSchema'].get('oneOf',[])
             if not variants:errors.append(f'{name}: missing strict action union')

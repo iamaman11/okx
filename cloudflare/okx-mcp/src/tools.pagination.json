@@ -4,6 +4,7 @@
     ["accounts", "strategies", "market"],
     ["research"],
     [
+      "research.multivariate_study",
       "portfolio",
       "diagnostics",
       "trade.preview",

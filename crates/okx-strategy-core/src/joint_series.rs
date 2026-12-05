@@ -6,6 +6,7 @@
 //! on its native grid first, then projected onto the decision grid.
 
 use crate::time_series::ClosedRange;
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
 pub const MAX_JOINT_SERIES_BARS: u64 = 1_000_000;
@@ -30,7 +31,8 @@ pub enum ClosedJoinPolicy {
 }
 
 /// Per-primary-bar explanation for why a feature could not be projected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClosedJoinGap {
     NoCompletedSourceBar,
     NoExactClose,
@@ -50,7 +52,8 @@ impl ClosedJoinGap {
 }
 
 /// Bounded, source-specific coverage: counts do not infer publication proof.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClosedJoinCoverage {
     pub decisions: usize,
     pub matched: usize,
@@ -96,6 +99,17 @@ pub fn join_closed_series(
     secondary: ClosedSeries<'_>,
     policy: ClosedJoinPolicy,
 ) -> Result<ClosedJoinResult, &'static str> {
+    join_closed_series_with_cancel(primary, secondary, policy, || false)
+}
+
+/// The same projection for cancellable Research jobs. A cancellation never
+/// returns partial coverage as a completed result.
+pub(crate) fn join_closed_series_with_cancel(
+    primary: ClosedRange,
+    secondary: ClosedSeries<'_>,
+    policy: ClosedJoinPolicy,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<ClosedJoinResult, &'static str> {
     let primary_len = checked_range(primary)?;
     let secondary_len = checked_range(secondary.range)?;
     if secondary.values.len() != secondary_len {
@@ -119,10 +133,16 @@ pub fn join_closed_series(
     let mut next = 0usize;
     let mut latest: Option<(usize, u64)> = None;
     for index in 0..primary_len {
+        if cancelled() {
+            return Err("CANCELLED");
+        }
         // ClosedRange's strict half-open invariant proves these additions
         // are bounded by end_ms (including at u64::MAX).
         let decision_ms = primary.start_ms + (index as u64 + 1) * primary.timeframe_ms;
         while next < secondary_len {
+            if cancelled() {
+                return Err("CANCELLED");
+            }
             let close_ms =
                 secondary.range.start_ms + (next as u64 + 1) * secondary.range.timeframe_ms;
             if close_ms > decision_ms {

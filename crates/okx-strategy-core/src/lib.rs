@@ -4,6 +4,7 @@
 
 pub mod event_study;
 pub mod joint_series;
+pub mod multivariate;
 pub mod named_series;
 pub mod operation_contract;
 pub mod operators;

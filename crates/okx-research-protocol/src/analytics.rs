@@ -356,6 +356,88 @@ pub enum JointJoinPolicy {
     LastCompleted { max_age_ms: u64 },
 }
 
+pub const MULTIVARIATE_STUDY_VERSION: &str = "okx.research.multivariate/v1";
+/// Use the same native source and memory envelope as existing graph jobs.
+pub const MAX_MULTIVARIATE_PORTS: usize = 8;
+pub const MAX_MULTIVARIATE_BARS: u64 = 10_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MultivariateSourcePort {
+    pub name: String,
+    pub dataset: JointPinnedPort,
+    pub graph: CompositionRequest,
+    pub join: JointJoinPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MultivariateStudySpec {
+    pub version: String,
+    pub decision_timeframe_ms: u64,
+    pub decision_start_ms: u64,
+    pub decision_end_ms: u64,
+    pub ports: Vec<MultivariateSourcePort>,
+    pub graph: CompositionRequest,
+}
+
+impl MultivariateStudySpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != MULTIVARIATE_STUDY_VERSION {
+            return Err("research.multivariate_study.study.version:UNSUPPORTED".into());
+        }
+        let timeframe = self.decision_timeframe_ms;
+        if !matches!(
+            timeframe,
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+        ) || self.decision_end_ms <= self.decision_start_ms
+            || !self.decision_start_ms.is_multiple_of(timeframe)
+            || !self.decision_end_ms.is_multiple_of(timeframe)
+            || i64::try_from(self.decision_end_ms).is_err()
+            || (self.decision_end_ms - self.decision_start_ms) / timeframe > MAX_MULTIVARIATE_BARS
+        {
+            return Err("research.multivariate_study.study.decision_range:INVALID".into());
+        }
+        if !(1..=MAX_MULTIVARIATE_PORTS).contains(&self.ports.len()) {
+            return Err("research.multivariate_study.study.ports:COUNT_LIMIT".into());
+        }
+        let valid_graph = |graph: &CompositionRequest, projections: usize| {
+            graph.version == "okx.market.composition/v1"
+                && (1..=32).contains(&graph.steps.len())
+                && (1..=projections).contains(&graph.result_steps.len())
+                && graph
+                    .steps
+                    .iter()
+                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+        };
+        if !valid_graph(&self.graph, 14) {
+            return Err("research.multivariate_study.study.graph:INVALID_SHAPE".into());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for port in &self.ports {
+            if !crate::named_graph::valid_identifier(&port.name) || !names.insert(&port.name) {
+                return Err(
+                    "research.multivariate_study.study.ports:INVALID_OR_DUPLICATE_NAME".into(),
+                );
+            }
+            if port.dataset.validate("multivariate_study", &port.name)? > MAX_MULTIVARIATE_BARS
+                || i64::try_from(port.dataset.end_ms).is_err()
+            {
+                return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
+            }
+            if !valid_graph(&port.graph, 1) {
+                return Err("research.multivariate_study.study.ports.graph:INVALID_SHAPE".into());
+            }
+            if let JointJoinPolicy::LastCompleted { max_age_ms } = port.join
+                && !(1..=7 * 86_400_000).contains(&max_age_ms)
+            {
+                return Err("research.multivariate_study.study.ports.join:INVALID_MAX_AGE".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A typed, three-valued gate over two independently evaluated *native*
 /// signal graphs. An unavailable operand always makes the decision unknown;
 /// this cannot synthesize a position, an order or a historical publication.
@@ -725,6 +807,7 @@ pub enum ResearchCapabilitySection {
     GraphGridAnchorTransfer,
     CompareResults,
     EventStudy,
+    MultivariateStudy,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -939,6 +1022,13 @@ pub enum ResearchRequest {
         idempotency_key: String,
         dataset: JointPinnedPort,
         study: Box<EventStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// Independently compiled native feature ports, causally aligned and
+    /// composed on a common decision grid. Descriptive only.
+    MultivariateStudy {
+        idempotency_key: String,
+        study: Box<MultivariateStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// P1-A1: two immutable SPOT source ports, joined by closed decision time
@@ -1793,6 +1883,30 @@ impl ResearchRequest {
         Ok(())
     }
 
+    pub fn validate_multivariate_study(&self) -> Result<(), String> {
+        let Self::MultivariateStudy {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.multivariate_study.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err(
+                "research.multivariate_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
+        }
+        study.validate()
+    }
+
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
             idempotency_key,
@@ -2524,6 +2638,7 @@ impl ResearchRequest {
             }
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::EventStudy { .. } => self.validate_event_study().is_ok(),
+            Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::JointGatePortfolioBacktest { .. } => {
@@ -3480,6 +3595,31 @@ mod pair_residual_study_contract_tests {
         wrong["study"]["horizon_bars"] = json!(0);
         let decoded: ResearchRequest = serde_json::from_value(wrong).unwrap();
         assert!(!decoded.valid());
+    }
+
+    #[test]
+    fn rust_and_mcp_share_multivariate_wire_fixture() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        let fixture = fixtures
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == "research" && entry["action"] == "multivariate_study")
+            .expect("MCP multivariate fixture");
+        let positive: ResearchRequest =
+            serde_json::from_value(fixture["positive"].clone()).unwrap();
+        assert!(positive.valid());
+        for negative in fixture["negative"].as_array().unwrap() {
+            if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
+                assert!(
+                    !decoded.valid(),
+                    "Rust accepted negative MCP multivariate fixture"
+                );
+            }
+        }
     }
 
     #[test]

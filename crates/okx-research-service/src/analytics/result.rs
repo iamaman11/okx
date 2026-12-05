@@ -14,6 +14,7 @@ use super::{
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result,
     market::{MarketPages, MarketRow},
+    multivariate,
     pair_contracts::{LaggedRoot, ResidualRoot, SensitivityRoot, WalkForwardRoot},
     pair_lagged_result, pair_residual_result, pair_sensitivity_result, pair_walk_forward_result,
     pin_dataset, pinned_dataset, portfolio_anchor_transfer_result, portfolio_backtest,
@@ -931,6 +932,7 @@ pub(super) enum ResultKind {
     GraphGridOosMultiPeriodRobustness,
     GraphGridAnchorTransfer,
     EventStudy,
+    MultivariateStudy,
     JointSeries,
     JointGraph,
     PortfolioBacktest,
@@ -969,6 +971,7 @@ impl ResultKind {
                 "graph_grid_oos_multi_period_robustness" => Self::GraphGridOosMultiPeriodRobustness,
                 "graph_grid_anchor_transfer" => Self::GraphGridAnchorTransfer,
                 "event_study" => Self::EventStudy,
+                "multivariate_study" => Self::MultivariateStudy,
                 "joint_series" => Self::JointSeries,
                 "joint_graph" => Self::JointGraph,
                 "portfolio_backtest" => Self::PortfolioBacktest,
@@ -1037,6 +1040,7 @@ impl ResultKind {
         match self {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
+            Self::MultivariateStudy => 512,
             _ => 256,
         }
     }
@@ -1054,6 +1058,7 @@ pub(super) enum ResultBody {
     GraphGridOosMultiPeriodRobustness(Box<graph_grid_oos_multi_period_robustness::MultiPeriodRoot>),
     GraphGridAnchorTransfer(Box<graph_grid_anchor_transfer::AnchorTransferRoot>),
     EventStudy(Box<event_study::EventStudyRoot>),
+    MultivariateStudy(Box<multivariate::MultivariateRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1085,6 +1090,7 @@ impl ResultBody {
             }
             Self::GraphGridAnchorTransfer(_) => ResultKind::GraphGridAnchorTransfer,
             Self::EventStudy(_) => ResultKind::EventStudy,
+            Self::MultivariateStudy(_) => ResultKind::MultivariateStudy,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1176,6 +1182,12 @@ pub(super) fn read_result_document(
                 .map_err(|_| "EVENT_STUDY_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::EventStudy(Box::new(root)))
+        }
+        ResultKind::MultivariateStudy => {
+            let root: multivariate::MultivariateRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::MultivariateStudy(Box::new(root)))
         }
         ResultKind::JointSeries => {
             let root: JointSeriesManifest =
@@ -2737,6 +2749,32 @@ impl AnalyticsService {
                     }
                 }
                 return event_study::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::MultivariateStudy(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return multivariate::project(
                     &self.artifacts,
                     &job_id,
                     &artifact,
