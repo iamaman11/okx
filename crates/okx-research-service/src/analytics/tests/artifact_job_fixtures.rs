@@ -2623,8 +2623,56 @@ async fn linear_portfolio_uses_captured_experiment_inputs_and_existing_job_repla
     for id in [&experiment, &dataset, &reference, &funding] {
         assert!(reachable.contains(id));
     }
-    let (_, repeated) = super::joint_graph_tests::completed(&service, request).await;
+    let (_, repeated) = super::joint_graph_tests::completed(&service, request.clone()).await;
     assert_eq!(artifact, repeated);
+
+    let prices = (0..12).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
+    let bars = super::joint_graph_tests::candles(&prices, 60_000);
+    let (port, _) = super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars);
+    let ResearchRequest::LinearBacktest { study, .. } = request else {
+        unreachable!()
+    };
+    let mixed = json!({
+        "action":"mixed_backtest","idempotency_key":"mixed-portfolio-fixture",
+        "data_mode":"counterfactual","study":{"version":MIXED_STUDY_VERSION,
+            "linear":study,"spot_legs":[{
+                "dataset":port,"graph":study.legs[0].graph,
+                "on_true_base":"1","on_false_base":"0","base_lot":"1","min_notional_quote":"1"
+            }]
+        }
+    });
+    let decoded: ResearchRequest = serde_json::from_value(mixed.clone()).unwrap();
+    assert!(decoded.valid());
+    for (field, invalid) in [("on_true_base", json!("-1")), ("base_lot", json!("0"))] {
+        let mut bad = mixed.clone();
+        bad["study"]["spot_legs"][0][field] = invalid;
+        assert!(!serde_json::from_value::<ResearchRequest>(bad).unwrap().valid());
+    }
+    let mut bad_grid = mixed.clone();
+    bad_grid["study"]["spot_legs"][0]["dataset"]["end_ms"] = json!(780000);
+    assert!(!serde_json::from_value::<ResearchRequest>(bad_grid).unwrap().valid());
+    let mut bad_roster = mixed.clone();
+    bad_roster["study"]["spot_legs"] = json!([port.clone(), port.clone()]);
+    assert!(serde_json::from_value::<ResearchRequest>(bad_roster).is_err());
+    let (mixed_job, mixed_artifact) =
+        super::joint_graph_tests::completed(&service, decoded.clone()).await;
+    let mixed_output = service.research(ResearchRequest::Result {
+        job_id: mixed_job.clone(), cursor: None, limit: 2, view: ResearchResultView::Summary,
+    }).await.unwrap();
+    assert_eq!(mixed_output["schema"], "okx.research.mixed-result/v1");
+    assert_eq!(mixed_output["rows"][0]["kind"], "phase");
+    assert_eq!(mixed_output["rows"][1]["kind"], "phase");
+    let mixed_export = service.research(ResearchRequest::Result {
+        job_id: mixed_job, cursor: None, limit: 1, view: ResearchResultView::Export,
+    }).await.unwrap();
+    assert_eq!(mixed_export["integrity"]["semantic_reexecution_verified"], true);
+    let mut mixed_reachable = std::collections::BTreeSet::new();
+    service.artifact_graph(&mixed_artifact, &mut mixed_reachable).unwrap();
+    for id in [&experiment, &dataset, &reference, &funding, &port.artifact_id] {
+        assert!(mixed_reachable.contains(id));
+    }
+    let (_, repeated_mixed) = super::joint_graph_tests::completed(&service, decoded).await;
+    assert_eq!(mixed_artifact, repeated_mixed);
     drop(service);
     std::fs::remove_dir_all(root).unwrap();
 }

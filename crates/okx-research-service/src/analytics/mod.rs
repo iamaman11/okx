@@ -371,6 +371,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::MixedBacktest { .. }) {
+            request.validate_mixed_backtest()?;
         } else if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
             request.validate_linear_backtest()?;
         } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
@@ -1298,6 +1300,22 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "mixed_backtest" {
+            let mut total = 0;
+            for (product, field) in [("linear", "experiment_artifact"), ("spot", "dataset_artifact")] {
+                let sources = value["sources"][product].as_array()
+                    .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                    .ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
+                total += sources.len();
+                if total > MAX_MULTIVARIATE_PORTS {
+                    return Err("MIXED_RESULT_MANIFEST_INVALID".into());
+                }
+                for source in sources {
+                    let child = source[field].as_str().ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
+                    self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+                }
+            }
+        }
         if value["kind"] == "linear_backtest" {
             let sources = value["sources"]
                 .as_array()
@@ -1854,6 +1872,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::HypothesisStudy,
         Section::BasketBacktest,
         Section::LinearBacktest,
+        Section::MixedBacktest,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1927,6 +1946,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         multivariate::capabilities()
     } else if section == Section::BasketBacktest {
         basket_backtest::capabilities()
+    } else if section == Section::MixedBacktest {
+        linear_backtest::mixed_capabilities()
     } else if section == Section::LinearBacktest {
         linear_backtest::capabilities()
     } else if section == Section::HypothesisStudy {

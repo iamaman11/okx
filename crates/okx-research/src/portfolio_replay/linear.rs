@@ -4,6 +4,7 @@
 use super::*;
 
 pub const LINEAR_REPLAY_VERSION: &str = "okx.research.linear-portfolio/v1";
+pub const MIXED_REPLAY_VERSION: &str = "okx.research.mixed-portfolio/v1";
 
 #[derive(Debug, Clone)]
 pub struct LinearLeg<'a> {
@@ -78,7 +79,8 @@ pub struct SpotLeg<'a> {
 }
 
 /// Explicit target quantities known at the previous close.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MixedTarget {
     Positions {
         spot_base: Vec<Decimal>,
@@ -88,7 +90,8 @@ pub enum MixedTarget {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MixedReplayRow {
     pub valuation: LinearReplayRow,
     pub cash: Decimal,

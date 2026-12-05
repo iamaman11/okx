@@ -21,6 +21,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert!(names.iter().any(|value| value == "hypothesis_study"));
     assert!(names.iter().any(|value| value == "basket_backtest"));
     assert!(names.iter().any(|value| value == "linear_backtest"));
+    assert!(names.iter().any(|value| value == "mixed_backtest"));
     assert!(names.iter().any(|value| value == "retention"));
     assert!(
         names
@@ -113,6 +114,11 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 response["descriptor"]["historical_publication_verified"],
                 false
             );
+            assert_eq!(response["descriptor"]["trading_authority"], false);
+        } else if section == Section::MixedBacktest {
+            assert!(legacy.get("mixed_backtest").is_none());
+            assert_eq!(response["descriptor"]["action"], "mixed_backtest");
+            assert_eq!(response["descriptor"]["spot_collateral"], false);
             assert_eq!(response["descriptor"]["trading_authority"], false);
         } else if section == Section::LinearBacktest {
             assert!(legacy.get("linear_backtest").is_none());

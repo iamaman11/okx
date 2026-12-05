@@ -537,6 +537,71 @@ impl LinearStudySpec {
     }
 }
 
+pub const MIXED_STUDY_VERSION: &str = "okx.research.mixed-study/v1";
+
+/// A cash-backed leg with absolute base-asset targets fixed by a causal graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedSpotLeg {
+    pub dataset: JointPinnedPort,
+    pub graph: CompositionRequest,
+    pub on_true_base: String,
+    pub on_false_base: String,
+    pub base_lot: String,
+    pub min_notional_quote: String,
+}
+
+/// The Linear recipe supplies the common clock, capital and costs; every
+/// spot leg shares them. Observed funding is applied only to Linear SWAP.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedStudySpec {
+    pub version: String,
+    pub linear: LinearStudySpec,
+    pub spot_legs: Vec<MixedSpotLeg>,
+}
+
+impl MixedStudySpec {
+    pub fn validate(&self) -> Result<u64, String> {
+        let count = self.linear.validate()?;
+        if self.version != MIXED_STUDY_VERSION
+            || self.spot_legs.is_empty()
+            || self.spot_legs.len().saturating_add(self.linear.legs.len()) > MAX_MULTIVARIATE_PORTS
+        {
+            return Err("MIXED_STUDY_VERSION_OR_ROSTER_INVALID".into());
+        }
+        let mut instruments = self.linear.legs.iter()
+            .map(|leg| leg.instrument.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut artifacts = self.linear.legs.iter()
+            .map(|leg| leg.experiment_artifact.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for leg in &self.spot_legs {
+            let port = &leg.dataset;
+            if port.validate("mixed_backtest", "spot_source")? != count
+                || (port.start_ms, port.end_ms, port.timeframe_ms)
+                    != (self.linear.start_ms, self.linear.end_ms, self.linear.timeframe_ms)
+                || !port.instrument.rsplit_once('-')
+                    .is_some_and(|(_, quote)| quote == self.linear.capital.currency)
+                || !instruments.insert(port.instrument.as_str())
+                || !artifacts.insert(port.artifact_id.as_str())
+                || ![&leg.on_true_base, &leg.on_false_base].iter()
+                    .all(|value| value.as_str() == "0" || is_positive_decimal(value))
+                || !is_positive_decimal(&leg.base_lot)
+                || !is_positive_decimal(&leg.min_notional_quote)
+                || leg.graph.version != "okx.market.composition/v1"
+                || !(1..=32).contains(&leg.graph.steps.len())
+                || leg.graph.result_steps.len() != 1
+                || leg.graph.steps.iter()
+                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+            {
+                return Err("MIXED_SPOT_LEG_INVALID".into());
+            }
+        }
+        Ok(count)
+    }
+}
+
 pub const BASKET_STUDY_VERSION: &str = "okx.research.basket/v1";
 pub const MAX_BASKET_BARS: u64 = 8_192;
 
@@ -1182,6 +1247,7 @@ pub enum ResearchCapabilitySection {
     HypothesisStudy,
     BasketBacktest,
     LinearBacktest,
+    MixedBacktest,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -1415,6 +1481,12 @@ pub enum ResearchRequest {
     LinearBacktest {
         idempotency_key: String,
         study: Box<LinearStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// One common cash ledger for cash-backed SPOT and Linear SWAP.
+    MixedBacktest {
+        idempotency_key: String,
+        study: Box<MixedStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// One shared, cash-backed SPOT ledger over a checked source roster.
@@ -2323,6 +2395,30 @@ impl ResearchRequest {
         study.validate().map(|_| ())
     }
 
+    pub fn validate_mixed_backtest(&self) -> Result<(), String> {
+        let Self::MixedBacktest {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.mixed_backtest.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err(
+                "research.mixed_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
+        }
+        study.validate().map(|_| ())
+    }
+
     pub fn validate_basket_backtest(&self) -> Result<(), String> {
         let Self::BasketBacktest {
             idempotency_key,
@@ -3105,6 +3201,7 @@ impl ResearchRequest {
             Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
             Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
             Self::LinearBacktest { .. } => self.validate_linear_backtest().is_ok(),
+            Self::MixedBacktest { .. } => self.validate_mixed_backtest().is_ok(),
             Self::BasketBacktest { .. } => self.validate_basket_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),

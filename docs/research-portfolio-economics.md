@@ -125,3 +125,15 @@ Ninth linked slice: native LinearBacktest protocol and ordinary durable Research
 Tenth linked correction: apply all 24 exact rustfmt hunks from #47574585044. Linear valuation rows distinguish open/close; a maintenance stop at open now retains terminal equity, position quantities and initial/maintenance/headroom proof without fabricated fills. Separate market PnL from slippage expense in the native cash identity and job phase summary. Add independent open/close stop and slippage/fee oracles. Source loading explicitly distinguishes proof-only from collected bars; missing collected bars fail closed. Current changes still require exact compile and test acceptance before further public or mixed temporal expansion. No Engine/CONTROL or dependency change.
 
 Twelfth linked slice: Draft #47575151609 SUCCESS at ca89ab6 (114 Research library, 15 portfolio integration, 500 Service, 104 protocol, 182 Core, 92 Analysis; 78 MCP schema branches, actual catalogue 10039/24059/23352). Publish strict scoped Linear study with capture-required sources, signed decimal contract targets, closed native causal graphs, quote/grid/roster/margin/funding admission, ordinary Research job routing, cross-language golden fixtures and capability section. Preserve native contract and all 24 KiB reserve constraints. Split catalogue into four ordered pages without new tools except Linear; retain capture wording in general Research description. Exact new Draft/Ready CI remains pending. Joint temporal SPOT/Linear execution remains open; standalone Linear is explicitly counterfactual.
+
+Mixed native integration: the existing Linear recipe owns one common quote
+capital, clock and observed-funding cost model; typed SPOT legs add immutable
+dataset references, nonnegative absolute base targets and explicit lots.
+Each causal leg is compiled and charged to one work budget. Missing any
+condition preserves the whole previous allocation. The joint replay uses
+the existing cash-backed spot fill transition and Linear variation/funding
+clock. Both train and holdout begin with fresh capital. The native job,
+typed paginated root, immutable source reachability and semantic reexecution
+use the existing Research owner. SPOT holdings are not margin collateral.
+No historical venue margin, mark or publication claim. Public Edge schema,
+cross-language parity and exact CI remain pending; no trading authority.
