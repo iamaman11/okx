@@ -3764,7 +3764,10 @@ mod pair_residual_study_contract_tests {
             assert!(positive.valid());
             for negative in fixture["negative"].as_array().unwrap() {
                 if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
-                    assert!(!decoded.valid(), "Rust accepted negative MCP hypothesis fixture");
+                    assert!(
+                        !decoded.valid(),
+                        "Rust accepted negative MCP hypothesis fixture"
+                    );
                 }
             }
         }

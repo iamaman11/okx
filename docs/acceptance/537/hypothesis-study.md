@@ -9,3 +9,7 @@ source, chronological split with horizon purge and complete outcome windows,
 conditional and disjoint-horizon cohorts, authenticated result/recipe paging
 and semantic reexecution. No trading authority, IID, significance or historic
 publication claim. Exact current HEAD CI and physical acceptance remain open.
+
+Train/holdout all-decision cohorts include the fixed-horizon Bartlett HAC
+observed-case contrast (numeric mean or crossing probability), with explicit
+insufficient-sample/nonfinite status; disjoint cohorts remain descriptive.

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const SCHEMA: &str = "okx.research.hypothesis-result/v1";
-const CODE_VERSION: &str = "hypothesis/1.purged-conditional-outcomes";
+const CODE_VERSION: &str = "hypothesis/1.purged-conditional-outcomes-hac";
 const QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
 const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 50;
@@ -257,6 +257,8 @@ impl HypothesisRoot {
             || self.summary.spec != self.study.outcome
             || self.summary.independent_samples_assumed
             || self.summary.statistical_significance_verified
+            || !self.summary.train.uncertainty.valid()
+            || !self.summary.holdout.uncertainty.valid()
             || self.summary.disjoint_stride_bars != self.study.outcome.horizon_bars
             || self.summary.purged_decisions != horizon
             || self.summary.unconfirmed_tail_decisions != horizon
@@ -463,19 +465,29 @@ pub(super) fn project(
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
             let cohorts = [
-                ("train", &root.summary.train.all),
-                ("holdout", &root.summary.holdout.all),
+                (
+                    "train",
+                    &root.summary.train.all,
+                    Some(root.summary.train.uncertainty),
+                ),
+                (
+                    "holdout",
+                    &root.summary.holdout.all,
+                    Some(root.summary.holdout.uncertainty),
+                ),
                 (
                     "train_disjoint_horizons",
                     &root.summary.train.disjoint_horizons,
+                    None,
                 ),
                 (
                     "holdout_disjoint_horizons",
                     &root.summary.holdout.disjoint_horizons,
+                    None,
                 ),
             ];
             let mut rows = cohorts.into_iter().skip(offset).take(limit as usize)
-                .map(|(partition, summary)| json!({"kind":"cohort","partition":partition,"summary":summary}))
+                .map(|(partition, summary, uncertainty)| json!({"kind":"cohort","partition":partition,"summary":summary,"uncertainty":uncertainty}))
                 .collect::<Vec<_>>();
             let row_offset = (offset + rows.len()).saturating_sub(COHORT_ROWS);
             let remaining = limit as usize - rows.len();
@@ -620,6 +632,7 @@ mod tests {
                 .unwrap();
             assert_eq!(first["total_rows"], 64);
             assert_eq!(first["rows"][0]["summary"]["decisions"], 28);
+            assert!(first["rows"][0]["uncertainty"]["status"].is_string());
             assert_eq!(first["purged_decisions"], 2);
             let mut count = 1;
             let mut cursor = first["next_cursor"].as_str().map(str::to_owned);

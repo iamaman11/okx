@@ -1,11 +1,11 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
-pub use crate::statistics::sample::SampleDistribution;
+pub use crate::statistics::sample::{HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
-    statistics::sample::{frequency, summarize},
+    statistics::sample::{frequency, horizon_contrast, summarize},
     stream::{ClosedBar, simple_return},
     time_series::ClosedRange,
 };
@@ -83,6 +83,8 @@ pub struct ConditionCohorts {
 pub struct PartitionSummary {
     pub all: ConditionCohorts,
     pub disjoint_horizons: ConditionCohorts,
+    /// Mean outcome (or crossing probability) event minus non-event, on all decisions.
+    pub uncertainty: HorizonContrast,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,10 +198,11 @@ impl Partition {
         }
     }
 
-    fn finish(self, crossing: bool) -> PartitionSummary {
+    fn finish(self, crossing: bool, uncertainty: HorizonContrast) -> PartitionSummary {
         PartitionSummary {
             all: self.all.finish(crossing),
             disjoint_horizons: self.disjoint.finish(crossing),
+            uncertainty,
         }
     }
 }
@@ -249,11 +252,12 @@ impl CheckedOutcomeStudy {
         if split <= horizon || range.expected_bars as usize - split <= horizon {
             return Err("hypothesis.split:INSUFFICIENT_COMPLETE_HORIZONS".into());
         }
+        // Outcome evaluation plus linear, cancellation-aware HAC passes.
         let work_units = range.expected_bars
-            * match spec.outcome {
+            * (8 + match spec.outcome {
                 FutureOutcome::TerminalReturn => 1,
                 _ => u64::from(spec.horizon_bars),
-            };
+            });
         if work_units > MAX_COMPOSITION_WORK_UNITS {
             return Err("hypothesis:WORK_LIMIT".into());
         }
@@ -367,8 +371,20 @@ impl CheckedOutcomeStudy {
             }
             rows.push(row);
         }
-        let train = train.finish(crossing);
-        let holdout = holdout.finish(crossing);
+        let train_uncertainty = partition_contrast(
+            &rows[..self.split - horizon],
+            crossing,
+            horizon,
+            &mut cancelled,
+        )?;
+        let holdout_uncertainty = partition_contrast(
+            &rows[self.split..bars.len() - horizon],
+            crossing,
+            horizon,
+            &mut cancelled,
+        )?;
+        let train = train.finish(crossing, train_uncertainty);
+        let holdout = holdout.finish(crossing, holdout_uncertainty);
         if cancelled() {
             return Err("CANCELLED".into());
         }
@@ -392,6 +408,32 @@ impl CheckedOutcomeStudy {
             rows,
         })
     }
+}
+
+fn partition_contrast(
+    rows: &[HypothesisObservation],
+    crossing: bool,
+    horizon: usize,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<HorizonContrast, String> {
+    let mut observed = Vec::with_capacity(rows.len());
+    for row in rows {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        let event = match row.condition {
+            EventCondition::Triggered => Some(true),
+            EventCondition::NotTriggered => Some(false),
+            EventCondition::Unknown => None,
+        };
+        let value = match row.outcome {
+            OutcomeValue::Observed { value } => Some(if crossing { 1.0 } else { value }),
+            OutcomeValue::RightCensored if crossing => Some(0.0),
+            _ => None,
+        };
+        observed.push(event.zip(value));
+    }
+    horizon_contrast(&observed, horizon, cancelled)
 }
 
 /// The start close is an anchor, not an observed future high/low.
@@ -609,6 +651,34 @@ mod tests {
         assert_eq!(before.summary.train, after.summary.train);
         assert_eq!(&before.rows[..5], &after.rows[..5]);
         assert_ne!(before.summary.holdout, after.summary.holdout);
+    }
+
+    #[test]
+    fn crossing_contrast_includes_censored_times_as_non_hits() {
+        let bars = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0,
+        ]);
+        let actual = evaluate(
+            FutureOutcome::FirstLevelCrossing {
+                direction: ThresholdDirection::Up,
+                threshold_bps: 500,
+            },
+            &bars,
+        );
+        assert_eq!(
+            actual.summary.train.uncertainty,
+            HorizonContrast::InsufficientSample
+        );
+        let mut rows = actual.rows[..3].to_vec();
+        let mut extra = rows[1].clone();
+        extra.outcome = OutcomeValue::Observed { value: 2.0 };
+        rows.push(extra);
+        let HorizonContrast::Estimated { difference, .. } =
+            partition_contrast(&rows, true, 2, &mut || false).unwrap()
+        else {
+            panic!("expected crossing probability contrast");
+        };
+        assert_eq!(difference, 0.0);
     }
 
     #[test]
