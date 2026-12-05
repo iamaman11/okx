@@ -1744,7 +1744,7 @@ for(const [section,result] of [
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:36,trading_authority:false,
+   section_count:37,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
    descriptor:{version:'okx.research.named-historical/v1',actions:[
