@@ -1265,7 +1265,15 @@ fn rolling_quantile_type7_median_and_iqr_use_existing_market_candle_path() {
     )
     .unwrap();
     assert_eq!(partial["quality"], "partial");
-    for id in ["q0", "q25", "median", "q75", "q100", "iqr", "quartile_ratio"] {
+    for id in [
+        "q0",
+        "q25",
+        "median",
+        "q75",
+        "q100",
+        "iqr",
+        "quartile_ratio",
+    ] {
         assert!(partial["metrics"][id].is_null(), "gap cannot shift {id}");
     }
 }

@@ -16,7 +16,7 @@ Research owns pure strategy mathematics. Engine owns live trading decisions, the
 
 `scale_series(input=stddev, factor=2)` uses a **dimensionless** finite factor and preserves the input unit. `add_series(mean, twice_stddev)` accepts only matching numeric units; `Price + Ratio` fails compilation. `ema_series(close, period=9)` and `ema_series(close, period=21)` are separate stateful nodes. EMA seeds from the first closed value, withholds output until the full period and restarts warmup on a missing sample; its recurrence is shared with the registered Research EMA kernel.
 
-The contract version of `add_series` advances to `2` for same-unit algebra, while all previous `Ratio + Ratio` graphs retain the same numeric semantics and the unchanged `okx.market.composition/v1` wire version. New operators start at contract version `1`.
+The contract version of `add_series`, `subtract_series` and `divide_series` is `2` for same-unit algebra. The existing `okx.market.composition/v1` request shape is unchanged. Subtraction preserves the unit and division produces Ratio. The compiler tests every pair of the eight causal/noncausal series units for each of the three operations; only identical numeric units are admitted. New operators start at contract version `1`.
 
 ## Composable logic (P0-C)
 

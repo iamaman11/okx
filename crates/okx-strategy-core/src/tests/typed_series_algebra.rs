@@ -83,31 +83,112 @@ fn dimensional_subtraction_and_division_match_batch_and_stream() {
 }
 
 #[test]
-fn dimensional_arithmetic_rejects_mixed_and_nonnumeric_operands() {
+fn dimensional_arithmetic_admission_covers_every_pair_of_series_units() {
+    let inputs = [
+        ("close", Unit::Price, true),
+        ("volume", Unit::NativeVolume, true),
+        ("open_interest", Unit::Contracts, true),
+        ("returns", Unit::Ratio, true),
+        ("coefficient", Unit::Coefficient, true),
+        ("condition", Unit::Boolean, false),
+        ("event", Unit::Event, false),
+        ("outcome", Unit::OutcomeRatio, false),
+    ];
     for op in ["add_series", "subtract_series", "divide_series"] {
-        for (input, other, reason) in [
-            ("close", "volume", "other:UNIT_MISMATCH"),
-            ("close", "returns", "other:UNIT_MISMATCH"),
-            ("condition", "condition", "input:UNIT_MISMATCH"),
-            ("event", "event", "input:UNIT_MISMATCH"),
-            ("outcome", "outcome", "input:UNIT_MISMATCH"),
-        ] {
-            let request = serde_json::from_value(json!({
-                "version": COMPOSITION_VERSION,
-                "steps": [
-                    {"id":"returns","op":"returns_series","input":"close"},
-                    {"id":"condition","op":"greater_than","input":"close","threshold":10},
-                    {"id":"event","op":"rising_edge","input":"condition"},
-                    {"id":"outcome","op":"forward_return_label","input":"close","when":"event","period":1},
-                    {"id":"bad","op":op,"input":input,"other":other}
-                ],
-                "result_steps": ["bad"]
-            }))
-            .unwrap();
-            let failure = CheckedComposition::compile(request, 100).unwrap_err();
-            assert!(failure.contains(reason), "{op}: {failure}");
+        for (input, unit, numeric) in inputs {
+            for (other, other_unit, _) in inputs {
+                let request = serde_json::from_value(json!({
+                    "version": COMPOSITION_VERSION,
+                    "steps": [
+                        {"id":"returns","op":"returns_series","input":"close"},
+                        {"id":"coefficient","op":"rolling_zscore","input":"close","period":2},
+                        {"id":"condition","op":"greater_than","input":"close","threshold":10},
+                        {"id":"event","op":"rising_edge","input":"condition"},
+                        {"id":"outcome","op":"forward_return_label","input":"close","when":"event","period":1},
+                        {"id":"probe","op":op,"input":input,"other":other}
+                    ],
+                    "result_steps": ["probe"]
+                }))
+                .unwrap();
+                let checked = CheckedComposition::compile(request, 100);
+                if numeric && unit == other_unit {
+                    let plan = checked.unwrap();
+                    assert_eq!(
+                        plan.steps().last().unwrap().unit,
+                        if op == "divide_series" {
+                            Unit::Ratio
+                        } else {
+                            unit
+                        }
+                    );
+                } else {
+                    let failure = checked.unwrap_err();
+                    let reason = if numeric {
+                        "other:UNIT_MISMATCH"
+                    } else {
+                        "input:UNIT_MISMATCH"
+                    };
+                    assert!(failure.contains(reason), "{op}: {failure}");
+                }
+            }
         }
     }
+}
+
+#[test]
+fn dimensional_arithmetic_values_preserve_native_source_units_and_missingness() {
+    for (source, unit, value) in [
+        ("close", Unit::Price, 8.0),
+        ("volume", Unit::NativeVolume, 6.0),
+        ("open_interest", Unit::Contracts, 20.0),
+        ("funding_rate", Unit::Ratio, 0.25),
+        ("coefficient", Unit::Coefficient, 1.0),
+    ] {
+        let plan = graph(
+            json!([
+                {"id":"coefficient","op":"rolling_zscore","input":"close","period":2},
+                {"id":"twice","op":"scale_series","input":source,"factor":2.0},
+                {"id":"sum","op":"add_series","input":"twice","other":source},
+                {"id":"difference","op":"subtract_series","input":source,"other":"twice"},
+                {"id":"quotient","op":"divide_series","input":"twice","other":source}
+            ]),
+            &["sum", "difference", "quotient"],
+        );
+        let (values, causes) = plan
+            .evaluate_with_candle_sources_diagnostics(
+                &[4.0, 8.0],
+                CandlePriceInputs {
+                    volume: Some(&[2.0, 6.0]),
+                    ..Default::default()
+                },
+                Some(&[Some(10.0), Some(20.0)]),
+                Some(&[Some(0.125), Some(0.25)]),
+            )
+            .unwrap();
+        assert_eq!(values["sum"], (Some(3.0 * value), unit), "{source}");
+        assert_eq!(values["difference"], (Some(-value), unit), "{source}");
+        assert_eq!(values["quotient"], (Some(2.0), Unit::Ratio), "{source}");
+        assert!(causes.is_empty());
+    }
+    let plan = graph(
+        json!([
+            {"id":"previous","op":"lag","input":"close","period":1},
+            {"id":"difference","op":"subtract_series","input":"close","other":"previous"},
+            {"id":"relative","op":"divide_series","input":"close","other":"previous"}
+        ]),
+        &["difference", "relative"],
+    );
+    let (missing, causes) = plan.evaluate_with_diagnostics(&[f64::NAN, 8.0]);
+    for id in ["difference", "relative"] {
+        assert_eq!(missing[id].0, None);
+        assert_eq!(causes[id].origin_step, "close");
+        assert_eq!(causes[id].origin_index, 0);
+        assert_eq!(causes[id].reason, "SOURCE_OBSERVATION_MISSING");
+    }
+    let (overflow, causes) = plan.evaluate_with_diagnostics(&[-f64::MAX, f64::MAX]);
+    assert_eq!(overflow["difference"], (None, Unit::Price));
+    assert_eq!(causes["difference"].reason, "NON_FINITE_RESULT");
+    assert_eq!(overflow["relative"], (Some(-1.0), Unit::Ratio));
 }
 
 #[test]
