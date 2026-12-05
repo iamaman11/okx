@@ -3,6 +3,10 @@ use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::MultivariateStudy { .. } => (
+            "analytics/684.multivariate-v1",
+            "analytics/semantic/684.native-grid-causal-composition-v1",
+        ),
         ResearchRequest::EventStudy { .. } => (
             "analytics/684.event-study-v1",
             "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
@@ -212,6 +216,9 @@ impl AnalyticsService {
             } | ResearchRequest::EventStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::MultivariateStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::JointAnalysis {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -238,6 +245,15 @@ impl AnalyticsService {
             self.cpu
                 .run(Default::default(), move |_| {
                     event_study::preflight(&store, &dataset, &study)
+                })
+                .await?;
+        }
+        if let ResearchRequest::MultivariateStudy { study, .. } = &request {
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    multivariate::preflight(&store, &study)
                 })
                 .await?;
         }
@@ -717,6 +733,9 @@ impl AnalyticsService {
             | ResearchRequest::EventStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::MultivariateStudy {
+                idempotency_key, ..
+            }
             | ResearchRequest::JointAnalysis {
                 idempotency_key, ..
             }
@@ -855,6 +874,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::EventStudy { .. }) {
                         return this.execute_event_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
+                        return this.execute_multivariate_study(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
                         return this.execute_joint_analysis(request, cancel.clone()).await;

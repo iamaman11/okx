@@ -112,7 +112,10 @@ impl CheckedMultivariate {
                 || SeriesSource::parse(&input.name).is_some()
                 || ports.contains_key(&input.name)
             {
-                return Err(format!("multivariate:INVALID_OR_DUPLICATE_PORT:{}", input.name));
+                return Err(format!(
+                    "multivariate:INVALID_OR_DUPLICATE_PORT:{}",
+                    input.name
+                ));
             }
             add_budget(
                 &mut native_bars,
@@ -122,7 +125,10 @@ impl CheckedMultivariate {
             )?;
             let checked = CheckedComposition::compile(input.graph, input.range.expected_bars)?;
             if checked.result_steps().len() != 1 {
-                return Err(format!("multivariate:SINGLE_NATIVE_PROJECTION:{}", input.name));
+                return Err(format!(
+                    "multivariate:SINGLE_NATIVE_PROJECTION:{}",
+                    input.name
+                ));
             }
             let output = checked.result_steps()[0].clone();
             let unit = checked
@@ -131,12 +137,21 @@ impl CheckedMultivariate {
                 .find(|step| step.step.id == output)
                 .expect("checked native projection")
                 .unit;
-            if !matches!(unit, Unit::Ratio | Unit::Coefficient | Unit::Boolean | Unit::Event) {
-                return Err(format!("multivariate:UNBOUND_DIMENSIONAL_PORT:{}", input.name));
+            if !matches!(
+                unit,
+                Unit::Ratio | Unit::Coefficient | Unit::Boolean | Unit::Event
+            ) {
+                return Err(format!(
+                    "multivariate:UNBOUND_DIMENSIONAL_PORT:{}",
+                    input.name
+                ));
             }
             // An event is an occurrence at one instant, not state to hold.
             if unit == Unit::Event && input.join != ClosedJoinPolicy::ExactClosed {
-                return Err(format!("multivariate:EVENT_REQUIRES_EXACT_CLOSE:{}", input.name));
+                return Err(format!(
+                    "multivariate:EVENT_REQUIRES_EXACT_CLOSE:{}",
+                    input.name
+                ));
             }
             add_budget(
                 &mut work,
@@ -152,7 +167,8 @@ impl CheckedMultivariate {
             )?;
             add_budget(
                 &mut cells,
-                checked.estimated_cells() + input.range.expected_bars
+                checked.estimated_cells()
+                    + input.range.expected_bars
                     + 2 * decision_range.expected_bars,
                 8_000_000,
                 "multivariate:CELLS_LIMIT",
@@ -170,11 +186,8 @@ impl CheckedMultivariate {
                 },
             );
         }
-        let checked = CheckedComposition::compile_bound(
-            graph,
-            decision_range.expected_bars,
-            Some(&units),
-        )?;
+        let checked =
+            CheckedComposition::compile_bound(graph, decision_range.expected_bars, Some(&units))?;
         for name in ports.keys() {
             if !checked.uses_source(name) {
                 return Err(format!("multivariate:UNUSED_PORT:{name}"));
@@ -185,7 +198,10 @@ impl CheckedMultivariate {
         // graph with bivariate windows must use the same exact native grid
         // for every declared port. Other graphs explicitly use decision time.
         if checked.steps().iter().any(|step| {
-            matches!(step.step.op, SeriesOp::RollingPearson | SeriesOp::RollingBeta)
+            matches!(
+                step.step.op,
+                SeriesOp::RollingPearson | SeriesOp::RollingBeta
+            )
         }) && ports.values().any(|port| {
             port.join != ClosedJoinPolicy::ExactClosed
                 || port.range.timeframe_ms != decision_range.timeframe_ms
@@ -221,6 +237,17 @@ impl CheckedMultivariate {
         })
     }
 
+    pub fn port_units(&self) -> BTreeMap<String, Unit> {
+        self.ports
+            .iter()
+            .map(|(name, port)| (name.clone(), port.unit))
+            .collect()
+    }
+
+    pub fn output_units(&self) -> &BTreeMap<String, Unit> {
+        &self.output_units
+    }
+
     /// Bind by exact port name, not positional caller order. The service must
     /// verify artifact SHA, instrument, range and source evidence first.
     /// A closed-candle timestamp is not historic publication evidence.
@@ -253,7 +280,9 @@ impl CheckedMultivariate {
                     .into_iter()
                     .flatten()
                     .any(|value| !value.is_finite() || value <= 0.0)
-                    || bar.volume.is_some_and(|value| !value.is_finite() || value < 0.0)
+                    || bar
+                        .volume
+                        .is_some_and(|value| !value.is_finite() || value < 0.0)
                 {
                     return Err(format!("multivariate:INVALID_CANDLE:{name}"));
                 }
@@ -285,7 +314,13 @@ impl CheckedMultivariate {
             .output_units
             .into_iter()
             .map(|(name, unit)| {
-                (name, MultivariateColumn { unit, values: Vec::with_capacity(count) })
+                (
+                    name,
+                    MultivariateColumn {
+                        unit,
+                        values: Vec::with_capacity(count),
+                    },
+                )
             })
             .collect::<BTreeMap<_, _>>();
         let mut row = vec![None; evidence.len()];
@@ -407,8 +442,7 @@ mod tests {
         assert_eq!(&column.values[..3], &[None, None, None]);
         for i in 3..6 {
             let j = (i + 1) / 2 - 1;
-            let expected = a[i] / a[i - 1] - 1.0 + b[j] / b[j - 1] - 1.0
-                - (c[i] / c[i - 1] - 1.0);
+            let expected = a[i] / a[i - 1] - 1.0 + b[j] / b[j - 1] - 1.0 - (c[i] / c[i - 1] - 1.0);
             assert!((column.values[i].unwrap() - expected).abs() < 1e-12);
         }
         assert_eq!(result.ports["eth"].projection.coverage.matched, 3);
@@ -420,8 +454,11 @@ mod tests {
             result.availability,
             DataAvailability::HistoricalPublicationTimeUnverified
         );
-        let changed = evaluate(&[100.0, 110.0, 120.0, 126.0, 500.0, 400.0],
-                               &[50.0, 55.0, 1000.0], &c);
+        let changed = evaluate(
+            &[100.0, 110.0, 120.0, 126.0, 500.0, 400.0],
+            &[50.0, 55.0, 1000.0],
+            &c,
+        );
         assert_eq!(&column.values[..4], &changed.columns["spread"].values[..4]);
     }
 
@@ -432,25 +469,40 @@ mod tests {
             json!([{"id":"p","op":"scale_series","input":"close","factor":1.0}]),
             "p",
         );
-        assert!(CheckedMultivariate::compile(grid(1_000), bad, expression())
-            .unwrap_err().contains("UNBOUND_DIMENSIONAL_PORT"));
-        let pearson = graph(json!([
-            {"id":"corr","op":"rolling_pearson","input":"btc","other":"eth","period":30},
-            {"id":"corr2","op":"rolling_pearson","input":"sol","other":"eth","period":30},
-            {"id":"total","op":"add_series","input":"corr","other":"corr2"}
-        ]), "total");
-        assert!(CheckedMultivariate::compile(grid(1_000), inputs(), pearson)
-            .unwrap_err().contains("BIVARIATE_REQUIRES_EXACT_NATIVE_TIMEFRAME"));
+        assert!(
+            CheckedMultivariate::compile(grid(1_000), bad, expression())
+                .unwrap_err()
+                .contains("UNBOUND_DIMENSIONAL_PORT")
+        );
+        let pearson = graph(
+            json!([
+                {"id":"corr","op":"rolling_pearson","input":"btc","other":"eth","period":30},
+                {"id":"corr2","op":"rolling_pearson","input":"sol","other":"eth","period":30},
+                {"id":"total","op":"add_series","input":"corr","other":"corr2"}
+            ]),
+            "total",
+        );
+        assert!(
+            CheckedMultivariate::compile(grid(1_000), inputs(), pearson)
+                .unwrap_err()
+                .contains("BIVARIATE_REQUIRES_EXACT_NATIVE_TIMEFRAME")
+        );
         let unknown = graph(
             json!([{"id":"p","op":"returns_series","input":"close"}]),
             "p",
         );
-        assert!(CheckedMultivariate::compile(grid(1_000), inputs(), unknown)
-            .unwrap_err().contains("UNKNOWN_OR_FORWARD_STEP"));
+        assert!(
+            CheckedMultivariate::compile(grid(1_000), inputs(), unknown)
+                .unwrap_err()
+                .contains("UNKNOWN_OR_FORWARD_STEP")
+        );
         let mut duplicate = inputs();
         duplicate[1].name = "btc".into();
-        assert!(CheckedMultivariate::compile(grid(1_000), duplicate, expression())
-            .unwrap_err().contains("INVALID_OR_DUPLICATE_PORT"));
+        assert!(
+            CheckedMultivariate::compile(grid(1_000), duplicate, expression())
+                .unwrap_err()
+                .contains("INVALID_OR_DUPLICATE_PORT")
+        );
     }
 
     #[test]
@@ -464,14 +516,21 @@ mod tests {
             ("sol".into(), c.as_slice()),
         ]);
         let checked = || CheckedMultivariate::compile(grid(1_000), inputs(), expression()).unwrap();
-        assert_eq!(checked().evaluate(&sources, || true).unwrap_err(), "CANCELLED");
+        assert_eq!(
+            checked().evaluate(&sources, || true).unwrap_err(),
+            "CANCELLED"
+        );
         let mut short = sources.clone();
         short.insert("sol".into(), &c[..5]);
-        assert_eq!(checked().evaluate(&short, || false).unwrap_err(),
-                   "multivariate:NATIVE_GRID_MISMATCH:sol");
+        assert_eq!(
+            checked().evaluate(&short, || false).unwrap_err(),
+            "multivariate:NATIVE_GRID_MISMATCH:sol"
+        );
         let mut missing = sources;
         missing.remove("eth");
-        assert_eq!(checked().evaluate(&missing, || false).unwrap_err(),
-                   "multivariate:SOURCE_ROSTER_MISMATCH");
+        assert_eq!(
+            checked().evaluate(&missing, || false).unwrap_err(),
+            "multivariate:SOURCE_ROSTER_MISMATCH"
+        );
     }
 }

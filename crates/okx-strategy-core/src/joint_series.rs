@@ -6,6 +6,7 @@
 //! on its native grid first, then projected onto the decision grid.
 
 use crate::time_series::ClosedRange;
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
 pub const MAX_JOINT_SERIES_BARS: u64 = 1_000_000;
@@ -30,7 +31,8 @@ pub enum ClosedJoinPolicy {
 }
 
 /// Per-primary-bar explanation for why a feature could not be projected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ClosedJoinGap {
     NoCompletedSourceBar,
     NoExactClose,
@@ -50,7 +52,8 @@ impl ClosedJoinGap {
 }
 
 /// Bounded, source-specific coverage: counts do not infer publication proof.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClosedJoinCoverage {
     pub decisions: usize,
     pub matched: usize,

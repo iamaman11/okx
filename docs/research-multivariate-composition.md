@@ -21,3 +21,11 @@ Historical publication time remains unverified. The next part of this same
 slice connects typed Research request/preflight, pinned source verification,
 durable jobs, result evidence/export/replay and MCP. No public operation or
 physical acceptance is claimed by this commit alone.
+
+Second linked slice: Rust Research request, verified pinned source preflight,
+post-admission reload, ordinary CPU/memory lease and durable job, typed result
+manifest, authenticated row and formula paging, semantic export replay and
+retention reachability for every source. The service reuses the existing
+8-port admission envelope and 10,000-bar pinned graph limit; the pure core
+also enforces aggregate work and cells. The Edge schema/catalogue and final
+CI verification are still pending in this same Draft PR.
