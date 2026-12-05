@@ -2762,6 +2762,97 @@
             "additionalProperties": false,
             "minProperties": 2
           },
+          "V": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.market.composition/v1"
+                ]
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "op": {
+                      "$ref": "#/$defs/O"
+                    },
+                    "input": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "other": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "period": {
+                      "$ref": "#/$defs/y"
+                    },
+                    "quantile_bps": {
+                      "$ref": "#/$defs/Q"
+                    },
+                    "threshold": {
+                      "type": "number"
+                    },
+                    "factor": {
+                      "type": "number"
+                    },
+                    "when": {
+                      "$ref": "#/$defs/x"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "op",
+                    "input"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 32
+              },
+              "result_steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/x"
+                },
+                "minItems": 1,
+                "maxItems": 14
+              }
+            },
+            "additionalProperties": false,
+            "minProperties": 3
+          },
+          "Q": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "E": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "o": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "Y": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 4
+          },
+          "X": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": {
+              "type": "object"
+            }
+          },
           "s": {
             "type": "string",
             "minLength": 1,
@@ -2966,97 +3057,6 @@
               "falling_edge",
               "cooldown"
             ]
-          },
-          "V": {
-            "type": "object",
-            "properties": {
-              "version": {
-                "enum": [
-                  "okx.market.composition/v1"
-                ]
-              },
-              "steps": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "$ref": "#/$defs/x"
-                    },
-                    "op": {
-                      "$ref": "#/$defs/O"
-                    },
-                    "input": {
-                      "$ref": "#/$defs/x"
-                    },
-                    "other": {
-                      "$ref": "#/$defs/x"
-                    },
-                    "period": {
-                      "$ref": "#/$defs/y"
-                    },
-                    "quantile_bps": {
-                      "$ref": "#/$defs/Q"
-                    },
-                    "threshold": {
-                      "type": "number"
-                    },
-                    "factor": {
-                      "type": "number"
-                    },
-                    "when": {
-                      "$ref": "#/$defs/x"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "op",
-                    "input"
-                  ],
-                  "additionalProperties": false
-                },
-                "minItems": 1,
-                "maxItems": 32
-              },
-              "result_steps": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/x"
-                },
-                "minItems": 1,
-                "maxItems": 14
-              }
-            },
-            "additionalProperties": false,
-            "minProperties": 3
-          },
-          "Q": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 10000
-          },
-          "E": {
-            "type": "integer",
-            "minimum": -1,
-            "maximum": 1
-          },
-          "o": {
-            "type": "number",
-            "minimum": 0,
-            "maximum": 1000
-          },
-          "Y": {
-            "type": "integer",
-            "minimum": 2,
-            "maximum": 4
-          },
-          "X": {
-            "type": "array",
-            "minItems": 2,
-            "maxItems": 8,
-            "items": {
-              "type": "object"
-            }
           }
         }
       },
