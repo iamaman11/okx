@@ -583,8 +583,9 @@ impl GitHubClient {
 
     /// A full, self-origin Native PR artifact remains admissible after main
     /// advances *only* through files outside the installed Native closure.
-    /// Compare immutable Git commits; never trust the current branch name in
-    /// a compare response or accept GitHub's truncated file listing.
+    /// A squash merge preserves the tested tree, not the PR head ancestry.
+    /// Resolve the exact merged PR on main before comparing immutable commits;
+    /// never accept a different tree or a truncated changed-file listing.
     pub async fn native_base_on_research_only_main(
         &self,
         accepted_head: &str,
@@ -615,8 +616,28 @@ impl GitHubClient {
             return Ok(true);
         }
 
+        let url = format!(
+            "{GITHUB_API_BASE}/repos/{REPOSITORY}/commits/{accepted_head}/pulls?per_page=100"
+        );
+        let response = self
+            .send_checked(
+                self.http
+                    .get(url)
+                    .bearer_auth(self.token.as_str())
+                    .header("Accept", "application/vnd.github+json"),
+            )
+            .await?;
+        let pulls: Vec<AcceptedNativePull> =
+            decode_workflow_json(response, "native_base_accepted_pull").await?;
+        let Some(merged_sha) = accepted_native_merge(accepted_head, &pulls) else {
+            return Ok(false);
+        };
+        if self.repository_commit_tree(merged_sha).await? != accepted_tree {
+            return Ok(false);
+        }
+
         let url =
-            format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/compare/{accepted_head}...{main_sha}");
+            format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/compare/{merged_sha}...{main_sha}");
         let response = self
             .send_checked(
                 self.http
@@ -627,7 +648,7 @@ impl GitHubClient {
             .await?;
         let comparison: RepositoryComparison =
             decode_workflow_json(response, "native_base_main_comparison").await?;
-        Ok(research_only_descendant(accepted_head, &comparison))
+        Ok(research_only_descendant(merged_sha, &comparison))
     }
 
     pub async fn issue_comments(
@@ -1344,6 +1365,69 @@ struct RepositoryCommitTree {
 }
 
 #[derive(Deserialize)]
+struct AcceptedNativePull {
+    number: u64,
+    state: String,
+    merged_at: Option<String>,
+    merge_commit_sha: Option<String>,
+    head: NativePullHead,
+    base: NativePullBase,
+}
+
+#[derive(Deserialize)]
+struct NativePullHead {
+    sha: String,
+    repo: Option<NativePullRepository>,
+}
+
+#[derive(Deserialize)]
+struct NativePullBase {
+    #[serde(rename = "ref")]
+    branch: String,
+    repo: Option<NativePullRepository>,
+}
+
+#[derive(Deserialize)]
+struct NativePullRepository {
+    id: u64,
+}
+
+/// The association endpoint may return unrelated, open or unmerged PRs.
+/// Only an unambiguous exact-head, same-repository merged main PR can
+/// identify an accepted squash commit. Its tree and ancestry are verified
+/// independently by the caller.
+fn accepted_native_merge<'a>(head: &str, pulls: &'a [AcceptedNativePull]) -> Option<&'a str> {
+    if !is_commit_sha(head) || pulls.is_empty() || pulls.len() >= 100 {
+        return None;
+    }
+    let mut matching = pulls.iter().filter(|pull| {
+        pull.number != 0
+            && pull.state == "closed"
+            && pull.merged_at.as_ref().is_some_and(|time| !time.is_empty())
+            && pull.head.sha == head
+            && pull.base.branch == "main"
+            && pull
+                .head
+                .repo
+                .as_ref()
+                .is_some_and(|repo| repo.id == REPOSITORY_ID)
+            && pull
+                .base
+                .repo
+                .as_ref()
+                .is_some_and(|repo| repo.id == REPOSITORY_ID)
+    });
+    let candidate = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    candidate
+        .merge_commit_sha
+        .as_deref()
+        .filter(|sha| is_commit_sha(sha))
+}
+
+#[derive(Deserialize)]
 struct RepositoryComparison {
     status: String,
     ahead_by: u64,
@@ -1641,6 +1725,57 @@ mod tests {
         assert!(validated_commit_tree(&head, parse(&tree, &tree)).is_err());
         assert!(validated_commit_tree(&head, parse(&head, "invalid")).is_err());
         assert!(!is_commit_sha("main/../../other-repository"));
+    }
+
+    #[test]
+    fn native_merge_requires_unambiguous_exact_accepted_main_pull() {
+        let head = "a".repeat(40);
+        let merge = "b".repeat(40);
+        let valid = serde_json::json!({
+            "number": 792,
+            "state": "closed",
+            "merged_at": "2026-12-05T00:33:51Z",
+            "merge_commit_sha": merge,
+            "head": {"sha": head, "repo": {"id": REPOSITORY_ID}},
+            "base": {"ref": "main", "repo": {"id": REPOSITORY_ID}}
+        });
+        let accepts = |value| {
+            let pulls: Vec<AcceptedNativePull> = serde_json::from_value(value).unwrap();
+            accepted_native_merge(&head, &pulls).map(str::to_owned)
+        };
+        assert_eq!(
+            accepts(serde_json::json!([valid.clone()])),
+            Some(merge.clone())
+        );
+        for (field, value) in [
+            ("number", serde_json::json!(0)),
+            ("state", serde_json::json!("open")),
+            ("merged_at", serde_json::Value::Null),
+            ("merge_commit_sha", serde_json::json!("main")),
+            (
+                "head",
+                serde_json::json!({"sha": merge, "repo": {"id": REPOSITORY_ID}}),
+            ),
+            (
+                "head",
+                serde_json::json!({"sha": head, "repo": {"id": 1}}),
+            ),
+            (
+                "base",
+                serde_json::json!({"ref": "dev", "repo": {"id": REPOSITORY_ID}}),
+            ),
+            ("base", serde_json::json!({"ref": "main", "repo": {"id": 1}})),
+        ] {
+            let mut pull = valid.clone();
+            pull[field] = value;
+            assert_eq!(accepts(serde_json::json!([pull])), None, "{field}");
+        }
+        assert_eq!(
+            accepts(serde_json::json!([valid.clone(), valid.clone()])),
+            None
+        );
+        assert_eq!(accepts(serde_json::json!([])), None);
+        assert_eq!(accepts(serde_json::json!(vec![valid; 100])), None);
     }
 
     #[test]

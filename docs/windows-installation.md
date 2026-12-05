@@ -24,6 +24,17 @@ The existing CONTROL operations deploy Agent, stage/activate controller and
 upgrade Launcher from an explicitly identified GitHub run/artifact. **This is
 the full Native release path, not the Research-only release format.**
 
+### Native release acceptance after squash merge
+
+The tested Native PR HEAD and the accepted main commit may have different
+commit IDs with the same exact Git tree. When main advances through narrowly
+allowed Research changes, CONTROL resolves the unique merged same-repository
+PR targeting main, verifies the merge commit's tree equals the tested tree,
+and checks the complete bounded immutable comparison from that accepted commit
+to the observed main tip. Missing or ambiguous provenance, a different tree,
+divergence, truncated comparisons and changes outside the existing Research
+allowlist fail closed. No archive or binary digest checks are relaxed.
+
 ### Research-only component update
 
 The standalone Research artifact is **not** a four-EXE composition and does not
