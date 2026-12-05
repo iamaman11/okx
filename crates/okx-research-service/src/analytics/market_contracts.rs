@@ -994,9 +994,7 @@ impl CorrelationMatrix {
                             (source.first_return_event_ms, source.last_return_event_ms),
                             (Some(first), Some(last)) if first <= last
                         )
-                        && diagonal.is_none_or(|value| {
-                            count >= 30 && (value - 1.0).abs() <= 1e-12
-                        })
+                        && diagonal.is_none_or(|value| count >= 30 && (value - 1.0).abs() <= 1e-12)
                 }
                 CorrelationSourceState::SourceUnavailable
                 | CorrelationSourceState::InvalidOrGappedClosedCandles => {
