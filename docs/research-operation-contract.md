@@ -47,6 +47,10 @@ Research-only pinned `graph_grid` can override an existing quantile node with a 
 - `log_series`, `exp_series`, `sqrt_series`: Ratio in, Ratio out; natural logarithm requires positive input, square root nonnegative input. Nulls propagate. Log/sqrt domain errors are distinguished from finite arithmetic overflow. Exponential underflow to finite zero follows IEEE floating-point semantics.
 - Every operation is pure and causal, with no arbitrary factor/threshold/window fields. Batch and stream call the same pointwise kernel. Exact-money ledger arithmetic is unchanged.
 
+## Window sum and Wilder smoothing v1
+
+`rolling_sum` reuses the bounded compensated rolling mean state, multiplied by the declared period; it preserves the numeric input dimension and requires a complete inclusive window. Nonfinite sums are unavailable, not saturated. `wilder_series` seeds with the arithmetic mean of the first period consecutive finite observations, then applies alpha=1/period. A gap resets the seed; the recurrence has constant memory and work per bar. Both accept periods 1..1000 and the same numeric dimensions as rolling_mean. The existing first-value-seeded EMA contract is unchanged. No new scalar indicator, scheduler or replay interpreter.
+
 ## Catalogue transport
 
 The finite read-only `market.capabilities` and `research.capabilities` catalogues (including existing Research sections) use the existing 64 KiB UTF-8 native Edge frame ceiling. There is no separate 12 KiB or 32 KiB catalogue quota. Native tests encode the complete response frame, including its session and request identifiers, and verify that the decoded catalogue is intact. Edge tests exercise both catalogues above the former limits and reject oversized ASCII and multibyte replies. Ordinary paginated results retain their existing response budget and admission rules. Neither catalogue size nor a passed frame check implies additional execution authority.

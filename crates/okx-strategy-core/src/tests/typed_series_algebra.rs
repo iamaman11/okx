@@ -15,6 +15,44 @@ fn graph(steps: serde_json::Value, results: &[&str]) -> CheckedComposition {
 }
 
 #[test]
+fn rolling_sum_and_wilder_share_causal_batch_stream_semantics() {
+    let plan = graph(
+        json!([
+            {"id":"sum","op":"rolling_sum","input":"close","period":2},
+            {"id":"smooth","op":"wilder_series","input":"close","period":2}
+        ]),
+        &["sum", "smooth"],
+    );
+    let prices = [1.0, 3.0, 5.0, f64::NAN, 7.0, 9.0, 13.0];
+    let sums = [None, Some(4.0), Some(8.0), None, None, Some(16.0), Some(22.0)];
+    let smoothed = [None, Some(2.0), Some(3.5), None, None, Some(8.0), Some(10.5)];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let batch = plan.evaluate_at(&prices, index);
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: price.is_finite().then_some(price),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        assert_eq!(batch["sum"], (sums[index], Unit::Price));
+        assert_eq!(batch["smooth"], (smoothed[index], Unit::Price));
+    }
+    let (_, causes) = plan.evaluate_with_diagnostics(&prices[..5]);
+    assert_eq!(causes["sum"].reason, "SOURCE_OBSERVATION_MISSING");
+    assert_eq!(causes["smooth"].origin_index, 3);
+    let mut changed = prices;
+    changed[6] = 100_000.0;
+    assert_eq!(plan.evaluate_at(&prices, 5), plan.evaluate_at(&changed, 5));
+    let (overflow, causes) = plan.evaluate_with_diagnostics(&[f64::MAX; 2]);
+    assert_eq!(overflow["sum"].0, None);
+    assert_eq!(causes["sum"].reason, "NON_FINITE_RESULT");
+    assert_eq!(overflow["smooth"].0, Some(f64::MAX));
+}
+
+#[test]
 fn pointwise_math_composes_dimensionless_weights_and_preserves_causality() {
     let plan = graph(
         json!([
@@ -27,7 +65,14 @@ fn pointwise_math_composes_dimensionless_weights_and_preserves_causality() {
             {"id":"magnitude","op":"abs_series","input":"difference"},
             {"id":"direction","op":"sign_series","input":"difference"}
         ]),
-        &["weighted", "ln", "roundtrip", "root", "magnitude", "direction"],
+        &[
+            "weighted",
+            "ln",
+            "roundtrip",
+            "root",
+            "magnitude",
+            "direction",
+        ],
     );
     let prices = [8.0, 2.0, 4.0, 0.0, -4.0];
     let opens = [4.0; 5];
@@ -68,7 +113,10 @@ fn pointwise_math_composes_dimensionless_weights_and_preserves_causality() {
         } else {
             assert_eq!(batch["roundtrip"].0, None);
         }
-        assert_eq!(batch["root"].0, (price >= 0.0).then(|| (price / 4.0).sqrt()));
+        assert_eq!(
+            batch["root"].0,
+            (price >= 0.0).then(|| (price / 4.0).sqrt())
+        );
     }
     let evaluate = |close: &[f64]| {
         plan.evaluate_with_candle_sources_diagnostics(

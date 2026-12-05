@@ -767,6 +767,15 @@ for(const extra of [{period:2},{factor:2},{other:'open'},{threshold:0},{when:'co
  fail(!validTool('market',{...marketScreen,composition:{...logReturnGraph,
   steps:[{...logReturnGraph.steps[0],...extra},logReturnGraph.steps[1]]}}),
   'log returns reject unrelated parameters');
+for(const op of ['rolling_sum','wilder_series']){
+ const step={id:'window',op,input:'close',period:2};
+ fail(validTool('market',{...marketScreen,composition:{...composed,
+  steps:[step],result_steps:['window']}}),'typed window accepted');
+ for(const change of [{period:undefined},{period:0},{period:1001},{factor:2},{other:'open'}]){
+  fail(!validTool('market',{...marketScreen,composition:{...composed,
+   steps:[{...step,...change}],result_steps:['window']}}),'typed window rejects invalid fields');
+ }
+}
 const pointwiseGraph={...composed,steps:[
  {id:'ratio',op:'divide_series',input:'close',other:'open'},
  {id:'weighted',op:'multiply_series',input:'close',other:'ratio'},
