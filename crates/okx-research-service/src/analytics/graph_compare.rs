@@ -6,17 +6,18 @@
 //! a semantically verified backtest.
 use super::{
     AnalyticsService,
-    contracts::{ExperimentInputs, ReplayManifest},
+    contracts::{EvidenceRange, ExperimentInputs, ReplayManifest},
     graph_grid_lineage, jobs, pinned_dataset,
     result::{
         ResultBody, read_batch_leaf, read_bounded_evidence, read_result_document,
         require_grid_lineage, require_replay_input_lineage, verify_replay_with_input,
     },
+    result_reexecution::ReexecutionReason,
 };
 use okx_analysis::query_plan::CheckedComposition;
 use okx_research_protocol::analytics::{CompareResultRef, GraphBacktestInput};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 const SCHEMA: &str = "okx.research.graph-comparison/v1";
@@ -37,7 +38,33 @@ fn invalid() -> String {
     "COMPARISON_PROVENANCE_INVALID".into()
 }
 
-fn mismatched(candidates: &[Candidate]) -> Vec<Value> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ComparisonField {
+    DatasetArtifact,
+    DatasetHash,
+    Instrument,
+    TimeframeMs,
+    BarCount,
+    RequestedRange,
+    EffectiveRange,
+    HoldoutStartIndex,
+    HoldoutRange,
+    TrainEndMs,
+    CodeVersion,
+    EconomicBasis,
+    Costs,
+    Seed,
+    Execution,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Mismatch {
+    candidate_index: usize,
+    field: ComparisonField,
+}
+
+fn mismatched(candidates: &[Candidate]) -> Vec<Mismatch> {
     let baseline = &candidates[0];
     let mut reasons = Vec::new();
     for (index, candidate) in candidates.iter().enumerate().skip(1) {
@@ -50,15 +77,15 @@ fn mismatched(candidates: &[Candidate]) -> Vec<Value> {
         let ae = ai.graph_spec.as_ref().map(|spec| &spec.execution);
         let be = bi.graph_spec.as_ref().map(|spec| &spec.execution);
         for (field, differs) in [
-            ("dataset_artifact", a.dataset_artifact != b.dataset_artifact),
-            ("dataset_hash", a.dataset_hash != b.dataset_hash),
-            ("instrument", ai.instrument != bi.instrument),
-            ("timeframe_ms", ai.timeframe_ms != bi.timeframe_ms),
-            ("bar_count", ai.bar_count != bi.bar_count),
-            ("requested_range", ai.requested_range != bi.requested_range),
-            ("effective_range", ai.effective_range != bi.effective_range),
+            (ComparisonField::DatasetArtifact, a.dataset_artifact != b.dataset_artifact),
+            (ComparisonField::DatasetHash, a.dataset_hash != b.dataset_hash),
+            (ComparisonField::Instrument, ai.instrument != bi.instrument),
+            (ComparisonField::TimeframeMs, ai.timeframe_ms != bi.timeframe_ms),
+            (ComparisonField::BarCount, ai.bar_count != bi.bar_count),
+            (ComparisonField::RequestedRange, ai.requested_range != bi.requested_range),
+            (ComparisonField::EffectiveRange, ai.effective_range != bi.effective_range),
             (
-                "holdout_start_index",
+                ComparisonField::HoldoutStartIndex,
                 ai.graph_oos_policy
                     .map(|policy| policy.test_score_start_index)
                     != bi
@@ -66,27 +93,30 @@ fn mismatched(candidates: &[Candidate]) -> Vec<Value> {
                         .map(|policy| policy.test_score_start_index),
             ),
             (
-                "holdout_range",
+                ComparisonField::HoldoutRange,
                 ao.map(|oos| &oos.holdout_range) != bo.map(|oos| &oos.holdout_range),
             ),
             (
-                "train_end_ms",
+                ComparisonField::TrainEndMs,
                 ao.map(|oos| oos.train_range.end_ms) != bo.map(|oos| oos.train_range.end_ms),
             ),
-            ("code_version", a.code_version != b.code_version),
-            ("economic_basis", ai.economic_basis != bi.economic_basis),
+            (ComparisonField::CodeVersion, a.code_version != b.code_version),
+            (ComparisonField::EconomicBasis, ai.economic_basis != bi.economic_basis),
             (
-                "costs",
+                ComparisonField::Costs,
                 ae.map(|execution| &execution.costs) != be.map(|execution| &execution.costs),
             ),
             (
-                "seed",
+                ComparisonField::Seed,
                 ae.map(|execution| execution.seed) != be.map(|execution| execution.seed),
             ),
-            ("execution", ae != be),
+            (ComparisonField::Execution, ae != be),
         ] {
             if differs {
-                reasons.push(json!({"candidate_index":index,"field":field}));
+                reasons.push(Mismatch {
+                    candidate_index: index,
+                    field,
+                });
             }
         }
     }
@@ -111,6 +141,87 @@ struct Holdout<'a> {
     trades: usize,
     benchmark: f64,
     turnover: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum ComparisonReason {
+    SemanticProofIncomplete,
+    ComparisonReexecutionBudgetExceeded,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ProofReason {
+    Reexecution(ReexecutionReason),
+    Comparison(ComparisonReason),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "quality", rename_all = "snake_case")]
+enum Proof {
+    VerifiedReexecution,
+    NotVerified { reason_code: ProofReason },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ProofQuality {
+    VerifiedReexecution,
+    NotVerified,
+}
+
+#[derive(Serialize)]
+struct ComparisonRow<'a> {
+    #[serde(flatten)]
+    reference: &'a CompareResultRef,
+    graph_hash: &'a str,
+    holdout: Holdout<'a>,
+    proof: Proof,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum Comparison<'a> {
+    NotComparable {
+        reasons: Vec<Mismatch>,
+        results: [ComparisonRow<'a>; 0],
+    },
+    Comparable {
+        reasons: [Mismatch; 0],
+        results: Vec<ComparisonRow<'a>>,
+        proof_quality: ProofQuality,
+        dataset_hash: &'a str,
+        holdout_range: Option<&'a EvidenceRange>,
+        historical_publication_verified: bool,
+        selection: &'static str,
+    },
+}
+
+#[derive(Serialize)]
+struct ComparisonResponse<'a> {
+    schema: &'static str,
+    #[serde(flatten)]
+    comparison: Comparison<'a>,
+    trading_authority: bool,
+    side_effects: &'static str,
+}
+
+fn serialize_comparison(comparison: Comparison<'_>) -> Result<Value, String> {
+    let response = ComparisonResponse {
+        schema: SCHEMA,
+        comparison,
+        trading_authority: false,
+        side_effects: "none",
+    };
+    if serde_json::to_vec(&response)
+        .map_err(|_| "COMPARISON_RESPONSE_INVALID")?
+        .len()
+        > MAX_RESPONSE_BYTES
+    {
+        return Err("COMPARISON_RESPONSE_LIMIT".into());
+    }
+    serde_json::to_value(response).map_err(|_| "COMPARISON_RESPONSE_INVALID".into())
 }
 
 fn extract_holdout(manifest: &ReplayManifest) -> Result<Holdout<'_>, String> {
@@ -281,10 +392,10 @@ impl AnalyticsService {
         }
         let reasons = mismatched(&candidates);
         if !reasons.is_empty() {
-            return Ok(json!({
-                "schema":SCHEMA,"status":"not_comparable","reasons":reasons,
-                "results":[],"trading_authority":false,"side_effects":"none"
-            }));
+            return serialize_comparison(Comparison::NotComparable {
+                reasons,
+                results: [],
+            });
         }
         let total_work = candidates.iter().try_fold(0u64, |work, candidate| {
             work.checked_add(candidate.proof_work?)
@@ -302,44 +413,48 @@ impl AnalyticsService {
                 let verified =
                     integrity.semantic_reexecution_verified && integrity.sources_verified;
                 if verified {
-                    json!({"quality":"verified_reexecution"})
+                    Proof::VerifiedReexecution
                 } else {
                     all_verified = false;
-                    json!({"quality":"not_verified",
-                        "reason_code":integrity.reexecution.reason_code()
-                            .map(|reason| json!(reason))
-                            .unwrap_or_else(|| json!("SEMANTIC_PROOF_INCOMPLETE"))})
+                    Proof::NotVerified {
+                        reason_code: integrity.reexecution.reason_code().copied().map_or(
+                            ProofReason::Comparison(ComparisonReason::SemanticProofIncomplete),
+                            ProofReason::Reexecution,
+                        ),
+                    }
                 }
             } else {
                 all_verified = false;
-                json!({"quality":"not_verified",
-                    "reason_code":"COMPARISON_REEXECUTION_BUDGET_EXCEEDED"})
+                Proof::NotVerified {
+                    reason_code: ProofReason::Comparison(
+                        ComparisonReason::ComparisonReexecutionBudgetExceeded,
+                    ),
+                }
             };
-            rows.push(json!({
-                "job_id":candidate.reference.job_id,
-                "result_id":candidate.reference.result_id,
-                "graph_hash":candidate.graph_hash,
-                "holdout":extract_holdout(&candidate.manifest)?,
-                "proof":evidence
-            }));
+            rows.push(ComparisonRow {
+                reference: &candidate.reference,
+                graph_hash: &candidate.graph_hash,
+                holdout: extract_holdout(&candidate.manifest)?,
+                proof: evidence,
+            });
         }
-        let response = json!({
-            "schema":SCHEMA,"status":"comparable","reasons":[],
-            "results":rows,"proof_quality":if all_verified {"verified_reexecution"} else {"not_verified"},
-            "dataset_hash":candidates[0].manifest.dataset_hash,
-            "holdout_range":candidates[0].manifest.graph_oos.as_ref().map(|oos| &oos.holdout_range),
-            "historical_publication_verified":false,
-            "selection":"descriptive_oos_comparison_no_winner_selection",
-            "trading_authority":false,"side_effects":"none"
-        });
-        if serde_json::to_vec(&response)
-            .map_err(|_| "COMPARISON_RESPONSE_INVALID")?
-            .len()
-            > MAX_RESPONSE_BYTES
-        {
-            return Err("COMPARISON_RESPONSE_LIMIT".into());
-        }
-        Ok(response)
+        serialize_comparison(Comparison::Comparable {
+            reasons: [],
+            results: rows,
+            proof_quality: if all_verified {
+                ProofQuality::VerifiedReexecution
+            } else {
+                ProofQuality::NotVerified
+            },
+            dataset_hash: &candidates[0].manifest.dataset_hash,
+            holdout_range: candidates[0]
+                .manifest
+                .graph_oos
+                .as_ref()
+                .map(|oos| &oos.holdout_range),
+            historical_publication_verified: false,
+            selection: "descriptive_oos_comparison_no_winner_selection",
+        })
     }
 }
 
@@ -349,10 +464,11 @@ mod tests {
         artifact_job_fixtures::{
             audited_batch_row, proof_experiment, proof_manifest, proof_spot_basis,
         },
-        contracts::{EvidenceRange, GraphOosEvidence, OosHoldoutEvidence, OosTrainEvidence},
+        contracts::{GraphOosEvidence, OosHoldoutEvidence, OosTrainEvidence},
     };
     use super::*;
     use okx_research::strategy_registry as replay;
+    use serde_json::json;
 
     fn signal(period: u16, quantile: bool) -> okx_research::graph_signal::GraphSignalSpec {
         let window = if quantile {
@@ -435,7 +551,10 @@ mod tests {
         let b = fixture(2, 2.0);
         assert_eq!(
             mismatched(&[a, b]),
-            vec![json!({"candidate_index":1,"field":"dataset_artifact"})]
+            vec![Mismatch {
+                candidate_index: 1,
+                field: ComparisonField::DatasetArtifact,
+            }]
         );
     }
 
@@ -453,9 +572,73 @@ mod tests {
         assert!(
             fields
                 .iter()
-                .any(|reason| reason["field"] == "holdout_range")
+                .any(|reason| reason.field == ComparisonField::HoldoutRange)
         );
-        assert!(fields.iter().any(|reason| reason["field"] == "costs"));
+        assert!(
+            fields
+                .iter()
+                .any(|reason| reason.field == ComparisonField::Costs)
+        );
+    }
+
+    #[test]
+    fn comparison_response_preserves_exact_wire_and_rejects_oversize() {
+        let response = serialize_comparison(Comparison::NotComparable {
+            reasons: vec![Mismatch {
+                candidate_index: 1,
+                field: ComparisonField::DatasetArtifact,
+            }],
+            results: [],
+        })
+        .unwrap();
+        assert_eq!(
+            response,
+            json!({
+                "schema": SCHEMA, "status": "not_comparable",
+                "reasons": [{"candidate_index": 1, "field": "dataset_artifact"}],
+                "results": [], "trading_authority": false, "side_effects": "none"
+            })
+        );
+        let candidate = fixture(1, 2.0);
+        let row = || ComparisonRow {
+            reference: &candidate.reference,
+            graph_hash: &candidate.graph_hash,
+            holdout: extract_holdout(&candidate.manifest).unwrap(),
+            proof: Proof::NotVerified {
+                reason_code: ProofReason::Reexecution(ReexecutionReason::ReexecutionBudgetExceeded),
+            },
+        };
+        let response = serialize_comparison(Comparison::Comparable {
+            reasons: [],
+            results: vec![row()],
+            proof_quality: ProofQuality::NotVerified,
+            dataset_hash: &candidate.manifest.dataset_hash,
+            holdout_range: None,
+            historical_publication_verified: false,
+            selection: "descriptive_oos_comparison_no_winner_selection",
+        })
+        .unwrap();
+        assert_eq!(response["status"], "comparable");
+        assert_eq!(response["results"][0]["job_id"], "job");
+        assert_eq!(
+            response["results"][0]["proof"],
+            json!({"quality": "not_verified", "reason_code": "REEXECUTION_BUDGET_EXCEEDED"})
+        );
+        assert_eq!(response["proof_quality"], "not_verified");
+        assert_eq!(response["holdout_range"], Value::Null);
+        let oversized = Comparison::NotComparable {
+            reasons: (0..1000)
+                .map(|candidate_index| Mismatch {
+                    candidate_index,
+                    field: ComparisonField::DatasetArtifact,
+                })
+                .collect(),
+            results: [],
+        };
+        assert_eq!(
+            serialize_comparison(oversized).unwrap_err(),
+            "COMPARISON_RESPONSE_LIMIT"
+        );
     }
 
     #[test]
