@@ -767,6 +767,29 @@ for(const extra of [{period:2},{factor:2},{other:'open'},{threshold:0},{when:'co
  fail(!validTool('market',{...marketScreen,composition:{...logReturnGraph,
   steps:[{...logReturnGraph.steps[0],...extra},logReturnGraph.steps[1]]}}),
   'log returns reject unrelated parameters');
+const pointwiseGraph={...composed,steps:[
+ {id:'ratio',op:'divide_series',input:'close',other:'open'},
+ {id:'weighted',op:'multiply_series',input:'close',other:'ratio'},
+ {id:'ln',op:'log_series',input:'ratio'},
+ {id:'exp',op:'exp_series',input:'ln'},
+ {id:'sqrt',op:'sqrt_series',input:'ratio'},
+ {id:'abs',op:'abs_series',input:'weighted'},
+ {id:'sign',op:'sign_series',input:'abs'},
+],result_steps:['weighted','ln','exp','sqrt','abs','sign']};
+fail(validTool('market',{...marketScreen,composition:pointwiseGraph}),
+ 'dimensioned pointwise arithmetic shares the public graph contract');
+for(const change of [{other:undefined},{period:2},{factor:2},{threshold:0}]){
+ const steps=pointwiseGraph.steps.map(step=>step.id==='weighted'?{...step,...change}:step);
+ fail(!validTool('market',{...marketScreen,composition:{...pointwiseGraph,steps}}),
+  'multiply requires its second input and no unrelated fields');
+}
+for(const op of ['abs_series','sign_series','log_series','exp_series','sqrt_series']){
+ for(const extra of [{other:'close'},{period:2},{factor:2},{threshold:0},{when:'condition'}]){
+  fail(!validTool('market',{...marketScreen,composition:{...composed,
+   steps:[{id:'probe',op,input:'close',...extra}],result_steps:['probe']}}),
+   'unary pointwise operation rejects unrelated fields');
+ }
+}
 const betaGraph={...composed,steps:[
  {id:'ret',op:'log_returns_series',input:'close'},
  {id:'lagged',op:'lag',input:'ret',period:1},

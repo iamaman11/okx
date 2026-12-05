@@ -40,6 +40,13 @@ The deterministic definition is linear **Type-7** interpolation: sort the `N` ob
 
 Research-only pinned `graph_grid` can override an existing quantile node with a typed `{"kind":"quantile_bps","value":7500}` parameter (or its period), retaining the original graph identity and its common train-only selection policy. Quantile semantics are included in variant deduplication. Compilation and execution charge `O(period)` per evaluated bar to the existing bounded work accounting, with a hard cap of **64,000,000 declared work units**; the usual graph cell/source budgets still apply. No new MCP tool, durable job type, Worker, Engine computation, financial permissions or live strategy registration is introduced. A quantile-derived OOS metric remains descriptive and must not be upgraded to significance or trading authority.
 
+## Pointwise mathematical operations v1
+
+- `multiply_series(input, other)`: left numeric series (Price, Ratio, Contracts, NativeVolume or Coefficient) multiplied by a right **Ratio** series; output preserves the left dimension. Operand order is explicit. Price times Price and unresolved products of native units are rejected, not silently relabelled.
+- `abs_series`: magnitude in the original numeric dimension. `sign_series`: Coefficient −1, 0 or +1, including zero for either signed zero.
+- `log_series`, `exp_series`, `sqrt_series`: Ratio in, Ratio out; natural logarithm requires positive input, square root nonnegative input. Nulls propagate. Log/sqrt domain errors are distinguished from finite arithmetic overflow. Exponential underflow to finite zero follows IEEE floating-point semantics.
+- Every operation is pure and causal, with no arbitrary factor/threshold/window fields. Batch and stream call the same pointwise kernel. Exact-money ledger arithmetic is unchanged.
+
 ## Catalogue transport
 
 The finite read-only `market.capabilities` and `research.capabilities` catalogues (including existing Research sections) use the existing 64 KiB UTF-8 native Edge frame ceiling. There is no separate 12 KiB or 32 KiB catalogue quota. Native tests encode the complete response frame, including its session and request identifiers, and verify that the decoded catalogue is intact. Edge tests exercise both catalogues above the former limits and reject oversized ASCII and multibyte replies. Ordinary paginated results retain their existing response budget and admission rules. Neither catalogue size nor a passed frame check implies additional execution authority.

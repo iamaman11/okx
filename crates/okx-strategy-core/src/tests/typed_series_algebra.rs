@@ -15,6 +15,129 @@ fn graph(steps: serde_json::Value, results: &[&str]) -> CheckedComposition {
 }
 
 #[test]
+fn pointwise_math_composes_dimensionless_weights_and_preserves_causality() {
+    let plan = graph(
+        json!([
+            {"id":"ratio","op":"divide_series","input":"close","other":"open"},
+            {"id":"weighted","op":"multiply_series","input":"close","other":"ratio"},
+            {"id":"ln","op":"log_series","input":"ratio"},
+            {"id":"roundtrip","op":"exp_series","input":"ln"},
+            {"id":"root","op":"sqrt_series","input":"ratio"},
+            {"id":"difference","op":"subtract_series","input":"close","other":"open"},
+            {"id":"magnitude","op":"abs_series","input":"difference"},
+            {"id":"direction","op":"sign_series","input":"difference"}
+        ]),
+        &["weighted", "ln", "roundtrip", "root", "magnitude", "direction"],
+    );
+    let prices = [8.0, 2.0, 4.0, 0.0, -4.0];
+    let opens = [4.0; 5];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let (batch, _) = plan
+            .evaluate_at_with_candle_sources_diagnostics(
+                &prices,
+                CandlePriceInputs {
+                    open: Some(&opens),
+                    ..Default::default()
+                },
+                None,
+                None,
+                index,
+            )
+            .unwrap();
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: Some(price),
+                open: Some(4.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        assert_eq!(batch["weighted"], (Some(price * price / 4.0), Unit::Price));
+        assert_eq!(batch["magnitude"], (Some((price - 4.0).abs()), Unit::Price));
+        let direction = if price == 4.0 {
+            0.0
+        } else {
+            (price - 4.0).signum()
+        };
+        assert_eq!(batch["direction"], (Some(direction), Unit::Coefficient));
+        if price > 0.0 {
+            assert!((batch["roundtrip"].0.unwrap() - price / 4.0).abs() < 1e-12);
+            assert_eq!(batch["ln"].0, Some((price / 4.0).ln()));
+        } else {
+            assert_eq!(batch["roundtrip"].0, None);
+        }
+        assert_eq!(batch["root"].0, (price >= 0.0).then(|| (price / 4.0).sqrt()));
+    }
+    let evaluate = |close: &[f64]| {
+        plan.evaluate_with_candle_sources_diagnostics(
+            close,
+            CandlePriceInputs {
+                open: Some(&opens),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let (_, causes) = evaluate(&prices);
+    assert_eq!(causes["ln"].reason, "LOG_NON_POSITIVE_INPUT");
+    assert_eq!(causes["root"].reason, "SQRT_NEGATIVE_INPUT");
+    let mut changed = prices;
+    changed[4] = f64::NAN;
+    let (missing, causes) = evaluate(&changed);
+    assert_eq!(missing["weighted"].0, None);
+    assert_eq!(causes["weighted"].reason, "SOURCE_OBSERVATION_MISSING");
+}
+
+#[test]
+fn pointwise_math_rejects_mixed_dimensions_and_nonfinite_results() {
+    for step in [
+        json!({"id":"probe","op":"multiply_series","input":"close","other":"volume"}),
+        json!({"id":"probe","op":"log_series","input":"close"}),
+        json!({"id":"probe","op":"sqrt_series","input":"volume"}),
+        json!({"id":"probe","op":"exp_series","input":"open_interest"}),
+    ] {
+        let request = serde_json::from_value(json!({
+            "version": COMPOSITION_VERSION,
+            "steps": [step],
+            "result_steps": ["probe"]
+        }))
+        .unwrap();
+        assert!(
+            CheckedComposition::compile(request, 100)
+                .unwrap_err()
+                .contains("UNIT_MISMATCH")
+        );
+    }
+    let plan = graph(
+        json!([
+            {"id":"growth","op":"divide_series","input":"close","other":"open"},
+            {"id":"overflow","op":"exp_series","input":"growth"},
+            {"id":"product","op":"multiply_series","input":"close","other":"growth"}
+        ]),
+        &["overflow", "product"],
+    );
+    let (values, causes) = plan
+        .evaluate_with_candle_sources_diagnostics(
+            &[f64::MAX],
+            CandlePriceInputs {
+                open: Some(&[1.0]),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    for id in ["overflow", "product"] {
+        assert_eq!(values[id].0, None);
+        assert_eq!(causes[id].reason, "NON_FINITE_RESULT");
+    }
+}
+
+#[test]
 fn rolling_beta_uses_the_right_predictor_and_matches_batch_and_stream() {
     let plan = graph(
         json!([

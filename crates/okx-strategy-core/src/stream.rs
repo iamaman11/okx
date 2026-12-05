@@ -528,9 +528,28 @@ pub(crate) fn scalar_value(
             Some(0.0) => Some(1.0),
             _ => None,
         },
+        SeriesOp::AbsSeries
+        | SeriesOp::SignSeries
+        | SeriesOp::LogSeries
+        | SeriesOp::ExpSeries
+        | SeriesOp::SqrtSeries => {
+            let input = input.filter(|value| value.is_finite())?;
+            let result = match op {
+                SeriesOp::AbsSeries => input.abs(),
+                SeriesOp::SignSeries if input == 0.0 => 0.0,
+                SeriesOp::SignSeries => input.signum(),
+                SeriesOp::LogSeries if input > 0.0 => input.ln(),
+                SeriesOp::SqrtSeries if input >= 0.0 => input.sqrt(),
+                SeriesOp::ExpSeries => input.exp(),
+                SeriesOp::LogSeries | SeriesOp::SqrtSeries => return None,
+                _ => unreachable!("pointwise unary"),
+            };
+            result.is_finite().then_some(result)
+        }
         SeriesOp::AddSeries
         | SeriesOp::SubtractSeries
         | SeriesOp::DivideSeries
+        | SeriesOp::MultiplySeries
         | SeriesOp::GreaterThanSeries
         | SeriesOp::LessThanSeries
         | SeriesOp::And
@@ -539,6 +558,7 @@ pub(crate) fn scalar_value(
                 let result = match op {
                     SeriesOp::AddSeries => a + b,
                     SeriesOp::SubtractSeries => a - b,
+                    SeriesOp::MultiplySeries => a * b,
                     SeriesOp::DivideSeries if b != 0.0 => a / b,
                     SeriesOp::DivideSeries => return None,
                     SeriesOp::GreaterThanSeries => f64::from(a > b),
