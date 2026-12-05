@@ -29,10 +29,10 @@ const researchTransportCondition = "needs.component_impact.outputs.component_sco
 // Unknown/missing manual choices produce an empty matrix (hard CI failure),
 // never an implicit two-runner cache warmup.
 const selectedCacheMatrix = "        profile: ${{ fromJSON(inputs.cache_profile == 'tests' && '[\"tests\"]' || inputs.cache_profile == 'release' && '[\"release\"]' || inputs.cache_profile == 'research' && '[\"research\"]' || inputs.cache_profile == 'both' && '[\"tests\",\"release\"]' || '[]') }}";
-// Windows Clippy runs on the existing host regression runner. It is not a
-// separately accepted matrix result, but it remains a required -D warnings
-// command inside the host cell.
+// Full CI requires all four owner cells. Pure Engine changes use only
+// Engine/Execution; Clippy remains mandatory in the corresponding owner cell.
 const regressionSuites = ['engine', 'host', 'execution', 'research'];
+const ownerRegressionMatrix = "        suite: ${{ fromJSON(needs.component_impact.outputs.component_scope == 'engine' && '[\"engine\",\"execution\"]' || '[\"engine\",\"host\",\"execution\",\"research\"]') }}";
 const releaseGates = ['engine-finance',
   ...regressionSuites.map(suite => `windows-tests (${suite})`),
   'windows-build'];
@@ -1019,8 +1019,11 @@ function validate(yaml, fileNames) {
   assert.ok(linux.includes('cargo clippy --locked -p okx-bridge-mcp -p okx-cli --all-targets -- -D warnings'));
   assert.ok(linux.includes('cargo test --locked -p okx-bridge-mcp -p okx-cli'));
   for (const step of ['Clippy portable crates', 'Test portable crates', 'Research worker and standalone process contracts']) {
-    assert.ok(linux.includes("      - name: " + step + "\n        if: needs.component_impact.outputs.component_scope != 'edge-tools'"));
+    assert.ok(linux.includes("      - name: " + step + "\n        if: needs.component_impact.outputs.component_scope == 'full'"));
   }
+  assert.ok(linux.includes("      - name: Check and test Engine portable owners only\n        if: needs.component_impact.outputs.component_scope == 'engine'"));
+  assert.match(linux, /cargo clippy --locked -p okx-engine-domain -p okx-trade-execution --all-targets -- -D warnings/);
+  assert.match(linux, /cargo test --locked -p okx-engine-domain -p okx-trade-execution/);
   assert.match(linux, /cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings/);
   assert.match(linux, /cargo test --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service/);
   assert.doesNotMatch(linux, /sqlite_million_history_bounded_rss|two_account_100_parallel_sql_readonly_isolation/,
@@ -1096,9 +1099,10 @@ function validate(yaml, fileNames) {
   assert.match(regression, /needs: component_impact/);
   assert.match(regression, /if: needs\.component_impact\.outputs\.build_required == 'true' && needs\.component_impact\.outputs\.native_required != 'false' && needs\.component_impact\.outputs\.research_only != 'true'/);
   assert.ok(regression.includes('    name: windows-tests (${{ matrix.suite }})'));
-  assert.ok(regression.includes(`      fail-fast: false\n      matrix:\n        suite: [${regressionSuites.join(', ')}]`));
+  assert.ok(regression.includes(`      fail-fast: false\n      matrix:\n${ownerRegressionMatrix}`));
   for (const [name, scope] of [
     ['Clippy native Windows crates', "matrix.suite == 'host'"],
+    ['Clippy Engine owners on Engine-only Windows', "matrix.suite == 'engine' && needs.component_impact.outputs.component_scope == 'engine'"],
     ['Strategy Core and Research owner regressions on full Windows', "matrix.suite == 'research'"],
     ['Build research worker for regression process contracts', "matrix.suite == 'engine'"],
     ['Remaining native regression tests for this suite', "matrix.suite == 'engine' || matrix.suite == 'host' || matrix.suite == 'execution'"],
@@ -1131,6 +1135,10 @@ function validate(yaml, fileNames) {
   assert.match(regression,
     /cargo clippy --locked -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-trade-execution --all-targets -- -D warnings/,
     'WINDOWS_CLIPPY_MUST_RETAIN_ALL_NATIVE_OWNERS_AND_DENY_WARNINGS');
+  assert.match(regression, /cargo clippy --locked -p okx-trading-engine -p okx-trade-execution --all-targets -- -D warnings/,
+    'ENGINE_ONLY_WINDOWS_CLIPPY_REQUIRED');
+  assert.ok(regression.includes("components: ${{ (matrix.suite == 'host' || (matrix.suite == 'engine' && needs.component_impact.outputs.component_scope == 'engine')) && 'clippy' || '' }}"),
+    'ENGINE_ONLY_WINDOWS_CLIPPY_TOOLCHAIN_REQUIRED');
   assert.doesNotMatch(regression, /matrix\.suite == 'clippy'|suite: \[[^\]\n]*clippy/,
     'RETIRED_CLIPPY_MATRIX_MUST_NOT_RETURN');
   assert.match(regression, /'host' \{ 'okx-host-controller'; 'okx-host-launcher'; 'okx-host-protocol'; 'okx-bridge-mcp' \}/);
@@ -2452,8 +2460,15 @@ assert.throws(() => validate(changeJobInput(source, 'required_ci',
   'trading_engine_acceptance_windows, trading_engine_regressions_windows,'), workflows),
   'SINGLE_CI_MUST_WAIT_FOR_ALL_FOUR_REGRESSION_CELLS');
 assert.throws(() => validate(source.replace('"windows-tests (engine)",', ''), workflows));
-assert.throws(() => validate(source.replace('suite: [engine, host, execution, research]', 'suite: [engine, host, execution]'), workflows),
-  'RESEARCH_REGRESSION_MATRIX_CANNOT_BE_DROPPED');
+assert.throws(() => validate(source.replace(ownerRegressionMatrix,
+  ownerRegressionMatrix.replace('["engine","host","execution","research"]', '["engine","host","execution"]')), workflows),
+  'FULL_RESEARCH_REGRESSION_MATRIX_CANNOT_BE_DROPPED');
+assert.throws(() => validate(source.replace(ownerRegressionMatrix,
+  ownerRegressionMatrix.replace('["engine","execution"]', '["engine","host","execution","research"]')), workflows),
+  'ENGINE_ONLY_MATRIX_MUST_NOT_REBUILD_UNCHANGED_OWNERS');
+assert.throws(() => validate(source.replace(
+  'cargo clippy --locked -p okx-trading-engine -p okx-trade-execution --all-targets -- -D warnings',
+  'echo skipped-engine-clippy'), workflows), 'ENGINE_ONLY_WINDOWS_CLIPPY_CANNOT_BE_REMOVED');
 assert.throws(() => validate(changeJobInput(source, 'trading_engine_regressions_windows',
   "if: matrix.suite == 'host'", "if: matrix.suite == 'clippy'"), workflows),
   'WINDOWS_CLIPPY_MUST_RUN_IN_THE_HOST_MATRIX');

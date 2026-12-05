@@ -667,17 +667,23 @@ jobs:
         run: |
           cargo clippy --locked -p okx-bridge-mcp -p okx-cli --all-targets -- -D warnings
           cargo test --locked -p okx-bridge-mcp -p okx-cli
+      - name: Check and test Engine portable owners only
+        if: needs.component_impact.outputs.component_scope == 'engine'
+        run: |
+          cargo clippy --locked -p okx-engine-domain -p okx-trade-execution --all-targets -- -D warnings
+          cargo test --locked -p okx-engine-domain -p okx-trade-execution
+
       - name: Clippy portable crates
-        if: needs.component_impact.outputs.component_scope != 'edge-tools'
+        if: needs.component_impact.outputs.component_scope == 'full'
         run: cargo clippy --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --all-targets -- -D warnings
 
       - name: Test portable crates
-        if: needs.component_impact.outputs.component_scope != 'edge-tools'
+        if: needs.component_impact.outputs.component_scope == 'full'
         # Research has its own complete run below, including real IPC children.
         run: cargo test --locked --workspace --exclude okx-trading-engine --exclude okx-host-controller --exclude okx-research-service
 
       - name: Research worker and standalone process contracts
-        if: needs.component_impact.outputs.component_scope != 'edge-tools'
+        if: needs.component_impact.outputs.component_scope == 'full'
         shell: bash
         run: |
           set -euo pipefail
@@ -1331,15 +1337,16 @@ jobs:
           $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
 
   trading_engine_regressions_windows:
-    # The Windows aggregate requires every suite in this matrix. Clippy runs
-    # after Host tests on its existing runner, without extra Engine jobs.
+    # Engine source changes run only Engine/Execution regressions. A shared
+    # input change retains every owner suite and the full Native gate.
+    # Clippy runs on the Engine-only or full Host cell without an extra job.
     name: windows-tests (${{ matrix.suite }})
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required != 'false' && needs.component_impact.outputs.research_only != 'true'
     strategy:
       fail-fast: false
       matrix:
-        suite: [engine, host, execution, research]
+        suite: ${{ fromJSON(needs.component_impact.outputs.component_scope == 'engine' && '["engine","execution"]' || '["engine","host","execution","research"]') }}
     runs-on: windows-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
@@ -1352,7 +1359,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master snapshot 2026-09-29
         with:
           toolchain: 1.100.0
-          components: ${{ matrix.suite == 'host' && 'clippy' || '' }}
+          components: ${{ (matrix.suite == 'host' || (matrix.suite == 'engine' && needs.component_impact.outputs.component_scope == 'engine')) && 'clippy' || '' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           # Separate runners restore the same accepted-main compiler cache.
@@ -1517,6 +1524,13 @@ jobs:
         shell: pwsh
         run: |
           cargo clippy --locked -p okx-trading-engine -p okx-host-controller -p okx-host-launcher -p okx-trade-execution --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy Engine owners on Engine-only Windows
+        if: matrix.suite == 'engine' && needs.component_impact.outputs.component_scope == 'engine'
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p okx-trading-engine -p okx-trade-execution --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Serial native account catalog and writer-termination regressions

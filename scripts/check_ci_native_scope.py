@@ -26,12 +26,8 @@ _RESEARCH_DIRS = (
 _RESEARCH_PROTECTED_SOURCES = (
     "crates/okx-research-protocol/", "crates/okx-research-domain/",
 )
-# These reviewed modules are declared by the Research protocol crate's lib.rs.
-# Their additions may request closure proof, but are never statically Research-only.
-_REVIEWED_RESEARCH_SOURCE_ADDITIONS = {
-    "crates/okx-research-protocol/src/named_graph.rs",
-    "crates/okx-research-protocol/src/named_historical.rs",
-}
+# All verified Rust source additions, edits and removals in the protected
+# Research namespace use the same resolved closure proof. No per-module list.
 _ENGINE_DIRS = ("crates/okx-trading-engine/", "crates/okx-trade-execution/")
 _CLOUDFLARE_DIR = "cloudflare/okx-mcp/"
 _HOST_CONTROL_TEST = "crates/okx-host-controller/tests/"
@@ -103,7 +99,7 @@ _HOST_MANIFESTS = {
 }
 DRAFT_CHECKS = frozenset({
     "kernel", "strategy", "analysis", "research", "worker", "worker-ipc",
-    "wire", "ipc", "mcp", "host", "edge-tools", "expanded",
+    "wire", "research-wire", "ipc", "mcp", "host", "edge-tools", "engine", "expanded",
 })
 # These two Research-owned entrypoints can affect shared Windows resource
 # policy. Their scoped PRs MUST additionally run existing Host process/Job
@@ -160,9 +156,9 @@ def category(path):
     # affect the installed product; they must not bypass the Native gate.
     if _research_source(path):
         return "research"
-    # These new Research crates are still included by an Engine dev-only
-    # compatibility test. They become Research-only *only after* the exact
-    # before/after Windows test closure proves the dependency removed.
+    # Research wire/domain changes request the exact before/after Windows
+    # closure proof. The current owner graph is independent; do not assume
+    # that a future dev/build dependency remains absent.
     if _research_protected_source(path):
         return "full"
     # Engine/Execution are both owned by the single financial writer. Their
@@ -279,23 +275,31 @@ def draft_checks(path, kind):
             return {"worker", "worker-ipc"}
         if path.startswith("crates/okx-research-service/src/"):
             return {"worker"}
-        if path.startswith(("crates/okx-research-protocol/", "crates/okx-research-domain/")):
-            return {"wire", "strategy", "research", "worker"}
     if kind == "engine":
-        return {"expanded"}
+        return {"engine"}
     if path == "crates/okx-research-service/src/main.rs":
         return {"ipc", "worker"}
     if path == "crates/okx-research-service/src/process_memory.rs":
         return {"worker"}
-    if path == "crates/okx-research-protocol/src/strategy_contract.rs":
-        return {"wire", "ipc", "worker", "mcp", "strategy", "research", "analysis"}
-    if path.startswith(("crates/okx-ipc-contracts/src/", "crates/okx-research-protocol/src/")) and path.endswith(".rs"):
+    if _research_protected_source(path):
+        # The Research wire has its own real child IPC and MCP witnesses.
+        # It is not the financial wire; do not compile Engine to test it.
+        if path.startswith("crates/okx-research-protocol/"):
+            return {"research-wire", "strategy", "analysis", "research", "worker", "worker-ipc", "mcp"}
+        return {"kernel", "research-wire", "strategy", "analysis", "research", "worker"}
+    if path.startswith("crates/okx-ipc-contracts/src/") and path.endswith(".rs"):
         return {"wire", "ipc", "worker", "mcp"}
     return {"expanded"}
 
 
 def select_draft(status, path):
-    return draft_checks(path, category(path)) if status in {"added", "modified"} else {"expanded"}
+    kind = category(path)
+    if status in {"added", "modified"} or (
+        status == "removed" and path not in _RESEARCH_RUNTIME_POLICY
+        and (_research_source(path) or _research_protected_source(path))
+    ):
+        return draft_checks(path, kind)
+    return {"expanded"}
 
 
 def github_plan(pages, *, allow_dependency_candidate):
@@ -313,11 +317,10 @@ def github_plan(pages, *, allow_dependency_candidate):
         edge = any(_needs_edge_witness(entry["filename"]) for entry, _ in owners)
         checks = set()
         for entry, kind in owners:
-            checks.update(draft_checks(entry["filename"], kind)
-                          if entry["status"] != "removed" else {"expanded"})
+            checks.update(select_draft(entry["status"], entry["filename"]))
         if _edge_tool_candidate(files):
             checks = {"edge-tools", "mcp"}
-        elif "expanded" in checks:
+        elif "expanded" in checks or (scope == "full" and "engine" in checks):
             checks = {"expanded"}
     return {
         "scope": scope,
@@ -372,13 +375,8 @@ def dependency_candidate(pages):
         return "none"
     if any(
         entry["status"] != "modified"
-        and not (
-            entry["status"] == "added"
-            and entry["filename"] in _REVIEWED_RESEARCH_SOURCE_ADDITIONS
-        )
         for entry in files
         if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS | {"Cargo.lock"}
-        or _research_protected_source(entry["filename"])
     ):
         return "none"
     kinds = set()
@@ -770,10 +768,9 @@ def _self_test() -> None:
     ):
         assert classify(selection) == "full"  # never grant scope before Cargo proof
         assert dependency_candidate(selection) == wanted
-    # A Research wire/domain source edit is *not* statically owner-only while
-    # Engine can still consume that crate through a dev/test dependency. The
-    # GitHub plan may request a Windows Cargo closure proof, but its initial
-    # scope must remain full until that independent proof succeeds.
+    # A Research wire/domain edit is not statically owner-only. The GitHub
+    # plan may request a Windows Cargo closure proof; its initial scope stays
+    # full until that independent proof succeeds. Draft uses owner feedback.
     for protected in (
         "crates/okx-research-protocol/src/analytics.rs",
         "crates/okx-research-domain/src/numeric.rs",
@@ -793,7 +790,7 @@ def _self_test() -> None:
             if status == "renamed":
                 mutation[0][0]["previous_filename"] = "crates/okx-trading-engine/src/research_client.rs"
             assert classify(mutation) == "full"
-            assert dependency_candidate(mutation) == "none"
+            assert dependency_candidate(mutation) == ("none" if status == "renamed" else "research")
         # A forged modified status with retained rename provenance is also
         # unverified, as is an apparent add+remove crossing the owner boundary.
         forged = [[{"filename": protected, "status": "modified",
@@ -805,7 +802,7 @@ def _self_test() -> None:
                          "status": "removed"}]]
         assert classify(cross_owner) == "full"
         assert dependency_candidate(cross_owner) == "none"
-    for module in ("named_graph", "named_historical"):
+    for module in ("named_graph", "named_historical", "future_research_module"):
         addition = [{"filename": f"crates/okx-research-protocol/src/{module}.rs", "status": "added"}]
         pagination = {"filename": "cloudflare/okx-mcp/src/tools.pagination.json", "status": "modified"}
         assert classify([[pagination]]) == "cloudflare"
@@ -815,7 +812,7 @@ def _self_test() -> None:
         assert plan["manifest_candidate"] == "research"
         assert plan["edge_changed"] == "true"
         assert github_plan([addition], allow_dependency_candidate=False)["manifest_candidate"] == "none"
-        assert dependency_candidate([[{**addition[0], "status": "removed"}]]) == "none"
+        assert dependency_candidate([[{**addition[0], "status": "removed"}]]) == "research"
         assert dependency_candidate([[{
             **addition[0], "previous_filename": "crates/okx-trading-engine/src/research_client.rs",
         }]]) == "none"
@@ -833,8 +830,8 @@ def _self_test() -> None:
             "filename": "crates/okx-trading-engine/src/main.rs", "status": "modified",
         }]]) == "none"
         assert dependency_candidate([addition + [{
-            "filename": "crates/okx-research-protocol/src/unreviewed.rs", "status": "added",
-        }]]) == "none"
+            "filename": "crates/okx-research-protocol/src/another_module.rs", "status": "added",
+        }]]) == "research"
     for selection in (
         files("Cargo.lock"), files("Cargo.toml", "crates/okx-research-service/Cargo.toml"),
         files("crates/okx-ipc-contracts/Cargo.toml", "Cargo.lock"),
