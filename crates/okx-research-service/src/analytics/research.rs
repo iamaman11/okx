@@ -268,7 +268,9 @@ impl AnalyticsService {
             let study = study.clone();
             let store = self.artifacts.clone();
             self.cpu
-                .run(Default::default(), move |_| hypothesis::preflight(&store, &study))
+                .run(Default::default(), move |_| {
+                    hypothesis::preflight(&store, &study)
+                })
                 .await?;
         }
         // A graph that cannot execute must not create a durable job or fetch

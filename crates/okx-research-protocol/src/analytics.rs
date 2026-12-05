@@ -1,8 +1,8 @@
 //! Public compact analytics contract. No transport or financial logic.
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
 use crate::strategy_contract::{
-    CompositionRequest, EVENT_STUDY_VERSION, EventStudySpec, GraphFragment, GraphSignalSpec,
-    FutureOutcome, GraphVariant, HYPOTHESIS_OUTCOME_VERSION, HypothesisOutcomeSpec,
+    CompositionRequest, EVENT_STUDY_VERSION, EventStudySpec, FutureOutcome, GraphFragment,
+    GraphSignalSpec, GraphVariant, HYPOTHESIS_OUTCOME_VERSION, HypothesisOutcomeSpec,
     MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, ThresholdDirection,
 };
 use okx_research_domain::numeric::is_positive_decimal;
@@ -479,9 +479,10 @@ impl HypothesisStudySpec {
             graph.version == "okx.market.composition/v1"
                 && (1..=32).contains(&graph.steps.len())
                 && graph.result_steps.len() == 1
-                && graph.steps.iter().all(|step| {
-                    step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel
-                })
+                && graph
+                    .steps
+                    .iter()
+                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
         };
         match &self.condition {
             HypothesisConditionSpec::Native { dataset, graph } => {
@@ -2022,7 +2023,9 @@ impl ResearchRequest {
             return Err("research.hypothesis_study.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.hypothesis_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.hypothesis_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         study.validate()
     }
@@ -3739,6 +3742,30 @@ mod pair_residual_study_contract_tests {
                     !decoded.valid(),
                     "Rust accepted negative MCP multivariate fixture"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn rust_and_mcp_share_hypothesis_wire_fixtures() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        for action in ["hypothesis_study", "hypothesis_study_multivariate"] {
+            let fixture = fixtures
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == "research" && entry["action"] == action)
+                .expect("MCP hypothesis fixture");
+            let positive: ResearchRequest =
+                serde_json::from_value(fixture["positive"].clone()).unwrap();
+            assert!(positive.valid());
+            for negative in fixture["negative"].as_array().unwrap() {
+                if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
+                    assert!(!decoded.valid(), "Rust accepted negative MCP hypothesis fixture");
+                }
             }
         }
     }

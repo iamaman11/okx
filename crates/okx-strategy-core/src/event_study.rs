@@ -141,7 +141,10 @@ pub struct CheckedCausalCondition {
 }
 
 impl CheckedCausalCondition {
-    pub fn compile(graph: &crate::query_plan::CompositionRequest, range: ClosedRange) -> Result<Self, String> {
+    pub fn compile(
+        graph: &crate::query_plan::CompositionRequest,
+        range: ClosedRange,
+    ) -> Result<Self, String> {
         let checked_range = ClosedRange::strict(range.start_ms, range.end_ms, range.timeframe_ms)
             .map_err(|reason| format!("event_study.range:{reason}"))?;
         if checked_range != range

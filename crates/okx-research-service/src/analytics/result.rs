@@ -1194,8 +1194,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::MultivariateStudy(Box::new(root)))
         }
         ResultKind::HypothesisStudy => {
-            let root: hypothesis::HypothesisRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
+            let root: hypothesis::HypothesisRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::HypothesisStudy(Box::new(root)))
         }

@@ -87,7 +87,8 @@ try {
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/research-retention.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/named-historical-research.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/event-study.md"),"utf8")
-    +"\n"+readFileSync(resolve("../../docs/acceptance/537/multivariate-study.md"),"utf8");
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/multivariate-study.md"),"utf8")
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/hypothesis-study.md"),"utf8");
   const documented=[...evidence.matchAll(/^\| `([a-z_]+\.[a-z_]+)` \|/gm)]
     .map(([,action])=>action).sort();
   const declared=Object.entries(semantic.ACTION_SCHEMAS).flatMap(([tool,schemas])=>

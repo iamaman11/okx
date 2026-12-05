@@ -1296,7 +1296,10 @@ impl AnalyticsService {
                 .as_object()
                 .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
                 .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
-            for source in sources.values().chain(std::iter::once(&value["outcome_source"])) {
+            for source in sources
+                .values()
+                .chain(std::iter::once(&value["outcome_source"]))
+            {
                 let child = source["dataset_artifact"]
                     .as_str()
                     .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;

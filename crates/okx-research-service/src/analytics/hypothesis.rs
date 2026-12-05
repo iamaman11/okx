@@ -82,16 +82,21 @@ fn load(
         MAX_MULTIVARIATE_BARS as usize,
     )?;
     let evidence = PinnedPortEvidence::new(port, &dataset)?;
-    let bars = dataset.bars.iter().map(|bar| {
-        Ok(ClosedBar {
-            timestamp_ms: i64::try_from(bar.time).map_err(|_| "HYPOTHESIS_TIMESTAMP_OVERFLOW")?,
-            open: Some(bar.open),
-            high: Some(bar.high),
-            low: Some(bar.low),
-            close: Some(bar.close),
-            volume: Some(bar.volume),
+    let bars = dataset
+        .bars
+        .iter()
+        .map(|bar| {
+            Ok(ClosedBar {
+                timestamp_ms: i64::try_from(bar.time)
+                    .map_err(|_| "HYPOTHESIS_TIMESTAMP_OVERFLOW")?,
+                open: Some(bar.open),
+                high: Some(bar.high),
+                low: Some(bar.low),
+                close: Some(bar.close),
+                volume: Some(bar.volume),
+            })
         })
-    }).collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     Ok((evidence, bars))
 }
 
@@ -113,7 +118,10 @@ fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutc
         HypothesisConditionSpec::Multivariate { study } => {
             let checked = multivariate::compile(study)?;
             if checked.output_units().len() != 1
-                || !checked.output_units().values().all(|unit| matches!(unit, Unit::Boolean | Unit::Event))
+                || !checked
+                    .output_units()
+                    .values()
+                    .all(|unit| matches!(unit, Unit::Boolean | Unit::Event))
             {
                 return Err("hypothesis.condition:BOOLEAN_OR_EVENT_REQUIRED".into());
             }
@@ -121,7 +129,10 @@ fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutc
             (CheckedCondition::Multivariate(checked), work)
         }
     };
-    if work.checked_add(outcome.estimated_work_units()).is_none_or(|total| total > MAX_COMPOSITION_WORK_UNITS) {
+    if work
+        .checked_add(outcome.estimated_work_units())
+        .is_none_or(|total| total > MAX_COMPOSITION_WORK_UNITS)
+    {
         return Err("hypothesis:COMBINED_WORK_LIMIT".into());
     }
     Ok((condition, outcome))
@@ -134,7 +145,9 @@ pub(super) fn preflight(
     compile(study)?;
     match &study.condition {
         HypothesisConditionSpec::Native { dataset, .. } => verify(store, dataset)?,
-        HypothesisConditionSpec::Multivariate { study } => multivariate::verify_sources(store, study)?,
+        HypothesisConditionSpec::Multivariate { study } => {
+            multivariate::verify_sources(store, study)?
+        }
     }
     verify(store, &study.outcome_dataset)
 }
@@ -165,18 +178,27 @@ fn evaluate(
                 BTreeMap::new(),
             )
         }
-        (HypothesisConditionSpec::Multivariate { study }, CheckedCondition::Multivariate(checked)) => {
+        (
+            HypothesisConditionSpec::Multivariate { study },
+            CheckedCondition::Multivariate(checked),
+        ) => {
             let evaluated = multivariate::evaluate_checked(store, study, checked, &mut cancelled)?;
             let step = &study.graph.result_steps[0];
-            let conditions = evaluated.rows.iter().map(|row| {
-                EventCondition::from_projection(row.outputs[step])
-            }).collect::<Result<Vec<_>, _>>()?;
-            let alignment = evaluated.sources.iter().map(|(name, source)| {
-                (name.clone(), source.coverage)
-            }).collect();
-            let sources = evaluated.sources.into_iter().map(|(name, source)| {
-                (name, source.source)
-            }).collect();
+            let conditions = evaluated
+                .rows
+                .iter()
+                .map(|row| EventCondition::from_projection(row.outputs[step]))
+                .collect::<Result<Vec<_>, _>>()?;
+            let alignment = evaluated
+                .sources
+                .iter()
+                .map(|(name, source)| (name.clone(), source.coverage))
+                .collect();
+            let sources = evaluated
+                .sources
+                .into_iter()
+                .map(|(name, source)| (name, source.source))
+                .collect();
             (conditions, sources, alignment)
         }
         _ => return Err("HYPOTHESIS_CHECKED_CONDITION_MISMATCH".into()),
@@ -223,37 +245,57 @@ impl HypothesisRoot {
         compile(&self.study)?;
         let range = range(&self.study.outcome_dataset)?;
         let horizon = usize::from(self.study.outcome.horizon_bars);
-        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms) as usize;
-        if self.kind != "hypothesis_study" || self.schema != SCHEMA || self.code_version != CODE_VERSION
-            || self.quality != QUALITY || self.total_rows != range.expected_bars as usize
+        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
+            as usize;
+        if self.kind != "hypothesis_study"
+            || self.schema != SCHEMA
+            || self.code_version != CODE_VERSION
+            || self.quality != QUALITY
+            || self.total_rows != range.expected_bars as usize
             || self.row_pages.len() != self.total_rows.div_ceil(PAGE_CAPACITY)
-            || self.summary.range != range || self.summary.spec != self.study.outcome
-            || self.summary.independent_samples_assumed || self.summary.statistical_significance_verified
+            || self.summary.range != range
+            || self.summary.spec != self.study.outcome
+            || self.summary.independent_samples_assumed
+            || self.summary.statistical_significance_verified
             || self.summary.disjoint_stride_bars != self.study.outcome.horizon_bars
-            || self.summary.purged_decisions != horizon || self.summary.unconfirmed_tail_decisions != horizon
+            || self.summary.purged_decisions != horizon
+            || self.summary.unconfirmed_tail_decisions != horizon
             || self.summary.train.all.decisions != split - horizon
             || self.summary.holdout.all.decisions != self.total_rows - split - horizon
             || self.summary.train.disjoint_horizons.decisions != (split - horizon).div_ceil(horizon)
-            || self.summary.holdout.disjoint_horizons.decisions != (self.total_rows - split - horizon).div_ceil(horizon)
+            || self.summary.holdout.disjoint_horizons.decisions
+                != (self.total_rows - split - horizon).div_ceil(horizon)
             || !source_matches(&self.outcome_source, &self.study.outcome_dataset)
         {
             return Err(INVALID.into());
         }
         match &self.study.condition {
             HypothesisConditionSpec::Native { dataset, .. } => {
-                if self.condition_sources.len() != 1 || !self.alignment.is_empty()
-                    || !self.condition_sources.get("native").is_some_and(|source| source_matches(source, dataset))
+                if self.condition_sources.len() != 1
+                    || !self.alignment.is_empty()
+                    || !self
+                        .condition_sources
+                        .get("native")
+                        .is_some_and(|source| source_matches(source, dataset))
                 {
                     return Err(INVALID.into());
                 }
             }
             HypothesisConditionSpec::Multivariate { study } => {
-                if self.condition_sources.len() != study.ports.len() || self.alignment.len() != study.ports.len() {
+                if self.condition_sources.len() != study.ports.len()
+                    || self.alignment.len() != study.ports.len()
+                {
                     return Err(INVALID.into());
                 }
                 for port in &study.ports {
-                    if !self.condition_sources.get(&port.name).is_some_and(|source| source_matches(source, &port.dataset))
-                        || !self.alignment.get(&port.name).is_some_and(|coverage| coverage.decisions == self.total_rows)
+                    if !self
+                        .condition_sources
+                        .get(&port.name)
+                        .is_some_and(|source| source_matches(source, &port.dataset))
+                        || !self
+                            .alignment
+                            .get(&port.name)
+                            .is_some_and(|coverage| coverage.decisions == self.total_rows)
                     {
                         return Err(INVALID.into());
                     }
@@ -266,28 +308,51 @@ impl HypothesisRoot {
     fn validate_row(&self, index: usize, row: &HypothesisObservation) -> Result<(), String> {
         let range = self.summary.range;
         let horizon = usize::from(self.study.outcome.horizon_bars);
-        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms) as usize;
+        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
+            as usize;
         let end = index + horizon;
         let expected = if index < split {
-            if end < split { DecisionPartition::Train } else { DecisionPartition::Purged }
+            if end < split {
+                DecisionPartition::Train
+            } else {
+                DecisionPartition::Purged
+            }
         } else if end < self.total_rows {
             DecisionPartition::Holdout
         } else {
             DecisionPartition::UnconfirmedTail
         };
-        let origin = if expected == DecisionPartition::Train { 0 } else { split };
-        let selected = matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout)
-            && (index - origin).is_multiple_of(horizon);
+        let origin = if expected == DecisionPartition::Train {
+            0
+        } else {
+            split
+        };
+        let selected = matches!(
+            expected,
+            DecisionPartition::Train | DecisionPartition::Holdout
+        ) && (index - origin).is_multiple_of(horizon);
         let value_valid = match row.outcome {
             OutcomeValue::Purged => expected == DecisionPartition::Purged,
             OutcomeValue::HorizonUnconfirmed => expected == DecisionPartition::UnconfirmedTail,
-            OutcomeValue::Observed { value } => value.is_finite()
-                && matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout),
-            _ => matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout),
+            OutcomeValue::Observed { value } => {
+                value.is_finite()
+                    && matches!(
+                        expected,
+                        DecisionPartition::Train | DecisionPartition::Holdout
+                    )
+            }
+            _ => matches!(
+                expected,
+                DecisionPartition::Train | DecisionPartition::Holdout
+            ),
         };
         if row.decision_closed_ms != range.start_ms + (index as u64 + 1) * range.timeframe_ms
-            || row.horizon_closed_ms != (end < self.total_rows).then(|| range.start_ms + (end as u64 + 1) * range.timeframe_ms)
-            || row.partition != expected || row.disjoint_horizon_sample != selected || !value_valid
+            || row.horizon_closed_ms
+                != (end < self.total_rows)
+                    .then(|| range.start_ms + (end as u64 + 1) * range.timeframe_ms)
+            || row.partition != expected
+            || row.disjoint_horizon_sample != selected
+            || !value_valid
         {
             return Err(INVALID.into());
         }
@@ -306,47 +371,61 @@ impl AnalyticsService {
             return Err("HYPOTHESIS_REQUEST_KIND_MISMATCH".into());
         };
         let store = self.artifacts.clone();
-        self.cpu.run(cancel, move |cancel| {
-            let cancelled = || cancel.load(Ordering::Acquire);
-            let evaluated = evaluate(&store, &study, cancelled)?;
-            let mut row_pages = Vec::new();
-            for page in evaluated.result.rows.chunks(PAGE_CAPACITY) {
+        self.cpu
+            .run(cancel, move |cancel| {
+                let cancelled = || cancel.load(Ordering::Acquire);
+                let evaluated = evaluate(&store, &study, cancelled)?;
+                let mut row_pages = Vec::new();
+                for page in evaluated.result.rows.chunks(PAGE_CAPACITY) {
+                    if cancelled() {
+                        return Err("CANCELLED".into());
+                    }
+                    let (id, _) = store
+                        .publish_evidence(&page)
+                        .map_err(|error| error.to_string())?;
+                    row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+                }
+                let root = HypothesisRoot {
+                    kind: "hypothesis_study".into(),
+                    schema: SCHEMA.into(),
+                    code_version: CODE_VERSION.into(),
+                    quality: QUALITY.into(),
+                    study: *study,
+                    condition_sources: evaluated.condition_sources,
+                    alignment: evaluated.alignment,
+                    outcome_source: evaluated.outcome_source,
+                    summary: evaluated.result.summary,
+                    row_pages,
+                    total_rows: evaluated.result.rows.len(),
+                };
+                root.validate()?;
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let (id, _) = store.publish_evidence(&page).map_err(|error| error.to_string())?;
-                row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
-            }
-            let root = HypothesisRoot {
-                kind: "hypothesis_study".into(),
-                schema: SCHEMA.into(),
-                code_version: CODE_VERSION.into(),
-                quality: QUALITY.into(),
-                study: *study,
-                condition_sources: evaluated.condition_sources,
-                alignment: evaluated.alignment,
-                outcome_source: evaluated.outcome_source,
-                summary: evaluated.result.summary,
-                row_pages,
-                total_rows: evaluated.result.rows.len(),
-            };
-            root.validate()?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            Ok(store.publish_evidence(&root).map_err(|error| error.to_string())?.0)
-        }).await
+                Ok(store
+                    .publish_evidence(&root)
+                    .map_err(|error| error.to_string())?
+                    .0)
+            })
+            .await
     }
 }
 
 fn recipe(study: &HypothesisStudySpec) -> Result<Vec<Value>, String> {
     match &study.condition {
-        HypothesisConditionSpec::Native { graph, .. } => Ok(graph.steps.iter().enumerate().map(|(index, step)| {
-            json!({"port":null,"step_index":index,"step":step,
+        HypothesisConditionSpec::Native { graph, .. } => Ok(graph
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                json!({"port":null,"step_index":index,"step":step,
                 "result_ordinal":graph.result_steps.iter().position(|name| name == &step.id)})
-        }).collect()),
+            })
+            .collect()),
         HypothesisConditionSpec::Multivariate { study } => multivariate::recipe_steps(study)
-            .into_iter().map(|step| serde_json::to_value(step).map_err(|error| error.to_string())).collect(),
+            .into_iter()
+            .map(|step| serde_json::to_value(step).map_err(|error| error.to_string()))
+            .collect(),
     }
 }
 
@@ -386,8 +465,14 @@ pub(super) fn project(
             let cohorts = [
                 ("train", &root.summary.train.all),
                 ("holdout", &root.summary.holdout.all),
-                ("train_disjoint_horizons", &root.summary.train.disjoint_horizons),
-                ("holdout_disjoint_horizons", &root.summary.holdout.disjoint_horizons),
+                (
+                    "train_disjoint_horizons",
+                    &root.summary.train.disjoint_horizons,
+                ),
+                (
+                    "holdout_disjoint_horizons",
+                    &root.summary.holdout.disjoint_horizons,
+                ),
             ];
             let mut rows = cohorts.into_iter().skip(offset).take(limit as usize)
                 .map(|(partition, summary)| json!({"kind":"cohort","partition":partition,"summary":summary}))
@@ -396,8 +481,13 @@ pub(super) fn project(
             let remaining = limit as usize - rows.len();
             if remaining > 0 && row_offset < root.total_rows {
                 let observed: Vec<HypothesisObservation> = result::read_page_window(
-                    store, &root.row_pages, root.total_rows, PAGE_CAPACITY, row_offset,
-                    remaining as u16, row_offset > 0,
+                    store,
+                    &root.row_pages,
+                    root.total_rows,
+                    PAGE_CAPACITY,
+                    row_offset,
+                    remaining as u16,
+                    row_offset > 0,
                 )?;
                 for (index, row) in observed.iter().enumerate() {
                     root.validate_row(row_offset + index, row)?;
@@ -414,8 +504,10 @@ pub(super) fn project(
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
             let replayed = evaluate(store, &root.study, || false)?;
-            if replayed.condition_sources != root.condition_sources || replayed.alignment != root.alignment
-                || replayed.outcome_source != root.outcome_source || replayed.result.summary != root.summary
+            if replayed.condition_sources != root.condition_sources
+                || replayed.alignment != root.alignment
+                || replayed.outcome_source != root.outcome_source
+                || replayed.result.summary != root.summary
                 || replayed.result.rows.len() != root.total_rows
             {
                 return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
@@ -432,7 +524,9 @@ pub(super) fn project(
             header["schema"] = json!("okx.research.hypothesis-export/v1");
             header["version"] = json!(root.study.version);
             header["condition"] = match &root.study.condition {
-                HypothesisConditionSpec::Native { graph, .. } => json!({"kind":"native","composition_version":graph.version}),
+                HypothesisConditionSpec::Native { graph, .. } => {
+                    json!({"kind":"native","composition_version":graph.version})
+                }
                 HypothesisConditionSpec::Multivariate { study } => json!({
                     "kind":"multivariate","version":study.version,"composition_version":study.graph.version,
                     "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>()
@@ -445,11 +539,28 @@ pub(super) fn project(
             });
             header["total_observations"] = json!(root.total_rows);
             let total = steps.len();
-            (steps.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                steps
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit as usize)
+                    .collect(),
+                total,
+            )
         }
         _ => return Err("HYPOTHESIS_RESULT_VIEW_UNSUPPORTED".into()),
     };
-    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
+    multivariate::bounded_page(
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
+    )
 }
 
 #[cfg(test)]
@@ -463,8 +574,10 @@ mod tests {
         let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
         let prices = (0..60).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
         let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
-        let source = super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
-        let target = super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
+        let source =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
+        let target =
+            super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
         let graph = json!({
             "version":"okx.market.composition/v1",
             "steps":[{"id":"ret","op":"returns_series","input":"close"},
@@ -480,7 +593,7 @@ mod tests {
                 "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
                     "train_end_closed_ms":1800000,"outcome":{"kind":"terminal_return"}}}
         });
-        for kind in ["native","multivariate"] {
+        for kind in ["native", "multivariate"] {
             if kind == "multivariate" {
                 request["idempotency_key"] = json!("hypothesis-multi-fixture");
                 request["study"]["condition"] = json!({"kind":"multivariate","study":{
@@ -494,10 +607,17 @@ mod tests {
             }
             let decoded: ResearchRequest = serde_json::from_value(request.clone()).unwrap();
             assert!(decoded.valid());
-            let (job, artifact) = super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
-            let first = service.research(ResearchRequest::Result {
-                job_id:job.clone(),cursor:None,limit:1,view:ResearchResultView::Summary,
-            }).await.unwrap();
+            let (job, artifact) =
+                super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
+            let first = service
+                .research(ResearchRequest::Result {
+                    job_id: job.clone(),
+                    cursor: None,
+                    limit: 1,
+                    view: ResearchResultView::Summary,
+                })
+                .await
+                .unwrap();
             assert_eq!(first["total_rows"], 64);
             assert_eq!(first["rows"][0]["summary"]["decisions"], 28);
             assert_eq!(first["purged_decisions"], 2);
@@ -505,9 +625,15 @@ mod tests {
             let mut cursor = first["next_cursor"].as_str().map(str::to_owned);
             let mut saw_oracle = false;
             while let Some(token) = cursor {
-                let page = service.research(ResearchRequest::Result {
-                    job_id:job.clone(),cursor:Some(token),limit:50,view:ResearchResultView::Summary,
-                }).await.unwrap();
+                let page = service
+                    .research(ResearchRequest::Result {
+                        job_id: job.clone(),
+                        cursor: Some(token),
+                        limit: 50,
+                        view: ResearchResultView::Summary,
+                    })
+                    .await
+                    .unwrap();
                 for row in page["rows"].as_array().unwrap() {
                     if row["observation"]["decision_closed_ms"] == 120000 {
                         let value = row["observation"]["outcome"]["value"].as_f64().unwrap();
@@ -520,9 +646,15 @@ mod tests {
             }
             assert_eq!(count, 64);
             assert!(saw_oracle);
-            let export = service.research(ResearchRequest::Result {
-                job_id:job,cursor:None,limit:1,view:ResearchResultView::Export,
-            }).await.unwrap();
+            let export = service
+                .research(ResearchRequest::Result {
+                    job_id: job,
+                    cursor: None,
+                    limit: 1,
+                    view: ResearchResultView::Export,
+                })
+                .await
+                .unwrap();
             assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
             assert!(export["next_cursor"].is_string());
             let mut referenced = std::collections::BTreeSet::new();

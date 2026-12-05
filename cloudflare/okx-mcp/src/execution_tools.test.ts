@@ -1,4 +1,4 @@
-import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
@@ -67,6 +67,18 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
     {id:'sum',op:'add_series',input:'btc',other:'eth'},
     {id:'net',op:'subtract_series',input:'sum',other:'sol'}
    ],result_steps:['net']}};
+ }
+ if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){
+  const graph={version:'okx.market.composition/v1',
+   steps:[{id:'ret',op:'returns_series',input:'close'},
+    {id:'event',op:'greater_than',input:'ret',threshold:0.0}],result_steps:['event']};
+  const dataset={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:60*60000,
+   artifact_id:'sha256:'+'a'.repeat(64)};
+  good.study={version:'okx.research.hypothesis/v1',
+   condition:{kind:'native',dataset,graph},
+   outcome_dataset:{...dataset,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)},
+   outcome:{version:'okx.research.hypothesis-outcome/v1',horizon_bars:2,train_end_closed_ms:30*60000,
+    outcome:{kind:'terminal_return'}}};
  }
  if(tool==='research'&&good.action==='evaluate_graph_signal'){
   good.available_at_ms=120000;
@@ -210,6 +222,19 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   fail(isExecutionMutation('research',good.action),'multivariate study uses durable Research job admission');
   for(const bad of negative)fail(!validTool(tool,bad),'multivariate study rejects invalid source or graph');
  }
+ if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.outcome.train_end_closed_ms=1;}));
+  negative.push(badStudy(study=>{study.outcome.train_end_closed_ms=120000;}));
+  negative.push(badStudy(study=>{study.outcome.horizon_bars=0;}));
+  negative.push(badStudy(study=>{study.outcome_dataset.end_ms+=60000;}));
+  negative.push(badStudy(study=>{study.condition.graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.outcome.outcome={kind:'first_level_crossing',direction:'down',threshold_bps:10000};}));
+  negative.push(badStudy(study=>{study.condition.conditions=[true];}));
+  negative.push({...good,data_mode:'historical_observed'});
+  fail(isExecutionMutation('research',good.action),'hypothesis study is a durable Research mutation');
+  for(const bad of negative)fail(!validTool(tool,bad),'hypothesis rejects invalid split, source or graph');
+ }
  if(tool==='research'&&['named_graph_backtest','named_graph_grid','named_portfolio_backtest'].includes(good.action)){
   const badRecipe=(update:(recipe:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.recipe);return bad;};
   negative.push(badRecipe(recipe=>{recipe.engine='forbidden';}));
@@ -230,6 +255,22 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   for(const bad of negative)fail(!validTool(tool,bad),`named historical rejection ${good.action}`);
  }
  payloadFixtures.push({tool,action:good.action,positive:good,negative});
+ if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){
+  const {dataset,graph}=good.study.condition;
+  const positive={...good,idempotency_key:'hypothesis_multi_fixture',study:{...good.study,
+   condition:{kind:'multivariate',study:{version:'okx.research.multivariate/v1',decision_timeframe_ms:60000,
+    decision_start_ms:0,decision_end_ms:60*60000,
+    ports:[{name:'btc',dataset,graph,join:{kind:'exact_closed'}},
+     {name:'eth',dataset:good.study.outcome_dataset,graph,join:{kind:'exact_closed'}}],
+    graph:{version:graph.version,steps:[{id:'event',op:'and',input:'btc',other:'eth'}],result_steps:['event']}}}}};
+  const wrong=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(positive));update(bad.study.condition.study);return bad;};
+  const bad=[{...positive,raw_rpc:'forbidden'},wrong(study=>{study.ports[1].name='btc';}),
+   wrong(study=>{study.decision_end_ms+=60000;}),wrong(study=>{study.graph.result_steps=['event','other'];}),
+   wrong(study=>{study.ports[0].graph.steps[0].op='forward_return_label';})];
+  fail(validTool(tool,positive),'multivariate causal hypothesis is strict');
+  for(const invalid of bad)fail(!validTool(tool,invalid),'multivariate hypothesis negative');
+  payloadFixtures.push({tool,action:HYPOTHESIS_STUDY_ACTION+'_multivariate',positive,negative:bad});
+ }
 }
 // MCP can explain common malformed nested Research inputs without leaking
 // caller-controlled values or unrecognized property names into its response.
@@ -347,7 +388,7 @@ const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
@@ -368,8 +409,12 @@ for(const section of deepGraphSections){
   `${section} on-demand capability is read-only and cannot accept mutation arguments`);
 }
 const scopedStudyTools=(PUBLIC_TOOLS as any[]).filter(tool=>tool.name.startsWith('research.'));
-fail(scopedStudyTools.length===1&&scopedStudyTools[0].name==='research.'+MULTIVARIATE_STUDY_ACTION,
- 'One scoped public tool for the new native study, no duplicate action descriptor');
+const scopedActions=ACTION_SCHEMAS.research.filter(schema=>isScopedResearchAction(schema.properties.action.const))
+ .map(schema=>'research.'+schema.properties.action.const);
+fail(JSON.stringify(scopedStudyTools.map(tool=>tool.name))===JSON.stringify(scopedActions)&&
+ scopedActions.includes('research.'+MULTIVARIATE_STUDY_ACTION)&&scopedActions.includes('research.'+HYPOTHESIS_STUDY_ACTION)&&
+ new Set(scopedActions).size===scopedActions.length,
+ 'Every scoped Research action is published exactly once');
 fail(validTool('research',{action:'capabilities'}),
  'Legacy full Research capabilities remains valid');
 for(const section of capabilitySections)fail(

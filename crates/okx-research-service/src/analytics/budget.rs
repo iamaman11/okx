@@ -51,14 +51,23 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         let condition = match &study.condition {
             HypothesisConditionSpec::Native { .. } => budget_for(1, bars, 1)?,
             HypothesisConditionSpec::Multivariate { study } => {
-                let native_bars: u64 = study.ports.iter().map(|port| {
-                    (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms
-                }).sum();
-                budget_for(study.ports.len(), native_bars + bars * study.ports.len() as u64, 1)?
+                let native_bars: u64 = study
+                    .ports
+                    .iter()
+                    .map(|port| {
+                        (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms
+                    })
+                    .sum();
+                budget_for(
+                    study.ports.len(),
+                    native_bars + bars * study.ports.len() as u64,
+                    1,
+                )?
             }
         };
         let outcome = budget_for(1, bars * 3, 1)?;
-        return condition.checked_add(outcome)
+        return condition
+            .checked_add(outcome)
             .filter(|total| *total <= MEMORY_TOTAL_MIB)
             .ok_or_else(|| "LIMIT_EXCEEDED:RESEARCH_MEMORY".into());
     }

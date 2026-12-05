@@ -5,6 +5,7 @@
     ["research"],
     [
       "research.multivariate_study",
+      "research.hypothesis_study",
       "portfolio",
       "diagnostics",
       "trade.preview",
