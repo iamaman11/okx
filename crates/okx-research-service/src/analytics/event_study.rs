@@ -3,8 +3,8 @@
 use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
 use okx_strategy_core::{
     event_study::{
-        CheckedEventStudy, EVENT_STUDY_VERSION, EventDistribution, EventObservation,
-        EventOutcome, EventStudyResult, EventStudySpec, EventStudySummary,
+        CheckedEventStudy, EVENT_STUDY_VERSION, EventDistribution, EventObservation, EventOutcome,
+        EventStudyResult, EventStudySpec, EventStudySummary,
     },
     stream::ClosedBar,
     time_series::ClosedRange,
@@ -62,8 +62,12 @@ pub(super) fn preflight(
 ) -> Result<(), String> {
     let range = range(port)?;
     CheckedEventStudy::compile(spec, range)?;
-    let metadata =
-        pinned_dataset::verify_pinned_graph_dataset(store, &port.artifact_id, &expected(port), 10_000)?;
+    let metadata = pinned_dataset::verify_pinned_graph_dataset(
+        store,
+        &port.artifact_id,
+        &expected(port),
+        10_000,
+    )?;
     if metadata.bar_count as u64 != range.expected_bars {
         return Err("PINNED_DATASET_MISMATCH".into());
     }
@@ -81,8 +85,12 @@ fn evaluate(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let dataset =
-        pinned_dataset::load_pinned_graph_dataset(store, &port.artifact_id, &expected(port), 10_000)?;
+    let dataset = pinned_dataset::load_pinned_graph_dataset(
+        store,
+        &port.artifact_id,
+        &expected(port),
+        10_000,
+    )?;
     if dataset.metadata.bar_count as u64 != range.expected_bars {
         return Err("PINNED_DATASET_MISMATCH".into());
     }
@@ -92,7 +100,8 @@ fn evaluate(
         .iter()
         .map(|bar| {
             Ok(ClosedBar {
-                timestamp_ms: i64::try_from(bar.time).map_err(|_| "EVENT_STUDY_TIMESTAMP_OVERFLOW")?,
+                timestamp_ms: i64::try_from(bar.time)
+                    .map_err(|_| "EVENT_STUDY_TIMESTAMP_OVERFLOW")?,
                 open: Some(bar.open),
                 high: Some(bar.high),
                 low: Some(bar.low),
@@ -131,12 +140,13 @@ fn distribution_valid(value: &EventDistribution, count: usize) -> bool {
     value.eligible <= count
         && fields.iter().all(|&field| field <= count)
         && value.eligible
-            == value.confirmed + value.horizon_unconfirmed + value.missing_endpoint
+            == value.confirmed
+                + value.horizon_unconfirmed
+                + value.missing_endpoint
                 + value.nonfinite_return
         && value.confirmed == value.positive + value.negative + value.unchanged
         && value.positive_frequency
-            == (value.confirmed != 0)
-                .then(|| value.positive as f64 / value.confirmed as f64)
+            == (value.confirmed != 0).then(|| value.positive as f64 / value.confirmed as f64)
 }
 
 impl EventStudyRoot {
@@ -297,15 +307,8 @@ pub(super) fn project(
             result::trim_result_rows(&mut rows)?;
             let next_cursor = if offset + rows.len() < root.total_rows {
                 Some(
-                    cursor::Cursor::new(
-                        job_id,
-                        root_id,
-                        leaf_id,
-                        view,
-                        offset + rows.len(),
-                        None,
-                    )
-                    .encode(signing_key)?,
+                    cursor::Cursor::new(job_id, root_id, leaf_id, view, offset + rows.len(), None)
+                        .encode(signing_key)?,
                 )
             } else {
                 None
@@ -444,14 +447,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exported["integrity"]["semantic_reexecution_verified"], true);
-        assert_eq!(exported["integrity"]["historical_publication_verified"], false);
+        assert_eq!(
+            exported["integrity"]["historical_publication_verified"],
+            false
+        );
         assert_eq!(exported["summary"], page["summary"]);
         let mut referenced = std::collections::BTreeSet::new();
         service.artifact_graph(&artifact, &mut referenced).unwrap();
         assert!(referenced.contains(&dataset.artifact_id));
         assert!(transport.routes.lock().unwrap().is_empty());
-        let (_, repeated) =
-            super::super::joint_graph_tests::completed(&service, request).await;
+        let (_, repeated) = super::super::joint_graph_tests::completed(&service, request).await;
         assert_eq!(repeated, artifact);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();

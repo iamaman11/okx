@@ -128,7 +128,10 @@ fn study(
     }
 }
 
-pub(super) async fn completed(service: &AnalyticsService, request: ResearchRequest) -> (String, String) {
+pub(super) async fn completed(
+    service: &AnalyticsService,
+    request: ResearchRequest,
+) -> (String, String) {
     let id = service.research(request).await.unwrap()["id"]
         .as_str()
         .unwrap()

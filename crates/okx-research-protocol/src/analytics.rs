@@ -1764,7 +1764,7 @@ impl ResearchRequest {
         else {
             return Err("INVALID_RESEARCH_REQUEST".into());
         };
-        if !(1..=128).contains(&idempotency_key.len())
+        if !(8..=128).contains(&idempotency_key.len())
             || !idempotency_key
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))

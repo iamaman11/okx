@@ -72,8 +72,9 @@ Source SHA trees are verified before durable admission and again during
 execution. Summary pages use existing authenticated cursors; export
 recomputes the summary and every observation on the verified input and
 checks the retained row pages. No historical-publication, significance,
-trading or execution claims are made. Public Edge schema and final CI/live
-acceptance remain separate.
+trading or execution claims are made. Edge exposes the strict typed action
+and capability descriptor through the existing Research tool; CI/live
+acceptance remains separate.
 
 ## Catalogue transport
 

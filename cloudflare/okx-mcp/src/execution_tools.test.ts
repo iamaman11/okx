@@ -44,6 +44,16 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.instrument='BTC-USDT';good.timeframe_ms=60000;
   good.start_ms=0;good.end_ms=30*60000;
  }
+ if(tool==='research'&&good.action==='event_study'){
+  good.study={version:'okx.research.event-study/v1',
+   graph:{version:'okx.market.composition/v1',steps:[
+    {id:'prior',op:'lag',input:'close',period:6},
+    {id:'ratio',op:'divide_series',input:'close',other:'prior'},
+    {id:'above',op:'greater_than',input:'ratio',threshold:0.97},
+    {id:'event',op:'not',input:'above'}
+   ],result_steps:['event']},horizon_bars:24};
+  good.dataset={...good.dataset,timeframe_ms:3600000,end_ms:120*3600000};
+ }
  if(tool==='research'&&good.action==='evaluate_graph_signal'){
   good.available_at_ms=120000;
   good.bars=[{time_ms:60000,open:100,high:101,low:99,close:100,volume:2}];
@@ -1277,6 +1287,25 @@ for(const [i,bad] of [
  {...compareSeed,results:[{...compareSeed.results[0],account:'private'},compareSeed.results[1]]},
  {...compareSeed,idempotency_key:'forbidden'},
 ].entries())fail(!validTool('research',bad),`CompareResults rejects untyped or duplicate references ${i}`);
+const eventStudyFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='event_study')!;
+const eventStudyRequest=eventStudyFixture.positive;
+fail(isExecutionMutation('research','event_study'),'independent event study uses existing durable job admission');
+for(const change of [
+ {data_mode:'historical_observed'},
+ {account:'forbidden'},
+ {dataset:{...eventStudyRequest.dataset,instrument:'BTC-USDT-SWAP'}},
+ {dataset:{...eventStudyRequest.dataset,end_ms:100001}},
+ {dataset:{...eventStudyRequest.dataset,end_ms:10001*3600000}},
+ {study:{...eventStudyRequest.study,horizon_bars:0}},
+ {study:{...eventStudyRequest.study,target_if_true:1}},
+ {study:{...eventStudyRequest.study,graph:{...eventStudyRequest.study.graph,result_steps:['ratio','event']}}},
+ {study:{...eventStudyRequest.study,graph:{...eventStudyRequest.study.graph,steps:[
+  ...eventStudyRequest.study.graph.steps,{id:'future',op:'forward_return_label',input:'close',when:'event',period:1}
+ ]}}},
+ {study:{...eventStudyRequest.study,graph:{...eventStudyRequest.study.graph,steps:[
+  {id:'invalid',op:'lag',input:'close'}
+ ]}}},
+])fail(!validTool('research',{...eventStudyRequest,...change}),'event study rejects untyped or noncausal request');
 const joint=payloadFixtures.find(x=>x.tool==='research'&&x.action==='joint_analysis')!.positive;
 fail(validTool('research',joint),'P1-A joint descriptive study is strictly typed');
 fail(isExecutionMutation('research','joint_analysis'),'durable joint study is a Research job');
