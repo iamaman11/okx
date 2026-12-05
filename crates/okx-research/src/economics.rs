@@ -218,6 +218,29 @@ impl LinearContract {
     }
 }
 
+/// A declared signed funding rate and explicit mark price, not a historical
+/// cadence or a substitute for missing settlement evidence. Positive funding
+/// is paid by a long and received by a short.
+impl LinearContract {
+    pub fn funding_at_mark(
+        &self,
+        signed_contracts: Decimal,
+        mark_quote_per_base: Decimal,
+        signed_rate: Decimal,
+    ) -> Result<QuoteAmount, String> {
+        if self.base_per_contract <= Decimal::ZERO || mark_quote_per_base <= Decimal::ZERO {
+            return Err("INVALID_LINEAR_POSITION".into());
+        }
+        let paid = self
+            .base_per_contract
+            .checked_mul(signed_contracts)
+            .and_then(|quantity| quantity.checked_mul(mark_quote_per_base))
+            .and_then(|notional| notional.checked_mul(signed_rate))
+            .ok_or("MONEY_OVERFLOW")?;
+        QuoteAmount::exact(&self.quote_currency, paid)
+    }
+}
+
 /// Exact quote-face inverse swap economics in its *base settlement* currency.
 /// Only a complete explicitly supplied counterfactual model is admissible;
 /// this does not authorize inverse replay or assert historical contract rules.
