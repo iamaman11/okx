@@ -920,7 +920,7 @@
     },
     {
       "name": "research",
-      "description": "Research jobs, data, results and decisions.",
+      "description": "Research jobs, studies, results; caller bars or verified Research capture.",
       "inputSchema": {
         "type": "object",
         "properties": {

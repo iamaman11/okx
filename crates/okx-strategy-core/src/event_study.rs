@@ -384,6 +384,79 @@ mod tests {
     }
 
     #[test]
+    fn six_bar_decline_and_twenty_four_bar_outcome_match_price_oracle() {
+        let tf = 3_600_000;
+        let prices: Vec<f64> = (0..96)
+            .map(|index| 100.0 - 0.9 * (index % 12) as f64 + (index / 12) as f64)
+            .collect();
+        let bars: Vec<ClosedBar> = prices
+            .iter()
+            .enumerate()
+            .map(|(index, &close)| ClosedBar {
+                timestamp_ms: index as i64 * tf as i64,
+                close: Some(close),
+                ..Default::default()
+            })
+            .collect();
+        let range = ClosedRange::strict(0, bars.len() as u64 * tf, tf).unwrap();
+        let mut study = spec();
+        study.graph.steps[0].period = Some(6);
+        study.horizon_bars = 24;
+        let actual = CheckedEventStudy::compile(&study, range)
+            .unwrap()
+            .evaluate(&bars, || false)
+            .unwrap();
+        let mut eligible = 0;
+        let mut confirmed = 0;
+        let mut positive = 0;
+        for (index, row) in actual.rows.iter().enumerate() {
+            if index < 6 {
+                assert_eq!(row.condition, EventCondition::Unknown);
+                continue;
+            }
+            let triggered = prices[index] / prices[index - 6] <= 0.97;
+            assert_eq!(
+                row.condition,
+                if triggered {
+                    EventCondition::Triggered
+                } else {
+                    EventCondition::NotTriggered
+                }
+            );
+            if triggered {
+                eligible += 1;
+            }
+            if index + 24 >= prices.len() {
+                assert_eq!(row.outcome, EventOutcome::HorizonUnconfirmed);
+            } else {
+                let expected = prices[index + 24] / prices[index] - 1.0;
+                assert_eq!(
+                    row.outcome,
+                    EventOutcome::Confirmed {
+                        outcome_closed_ms: (index as u64 + 25) * tf,
+                        return_ratio: expected,
+                    }
+                );
+                if triggered {
+                    confirmed += 1;
+                    positive += usize::from(expected > 0.0);
+                }
+            }
+        }
+        assert!(eligible > confirmed && confirmed > 0);
+        assert!(eligible < prices.len() - 6);
+        assert_eq!(actual.summary.unknown_conditions, 6);
+        assert_eq!(actual.summary.events.eligible, eligible);
+        assert_eq!(actual.summary.events.confirmed, confirmed);
+        assert_eq!(actual.summary.events.positive, positive);
+        assert_eq!(
+            actual.summary.events.positive_frequency,
+            Some(positive as f64 / confirmed as f64)
+        );
+        assert_eq!(actual.summary.baseline.horizon_unconfirmed, 24);
+    }
+
+    #[test]
     fn missing_endpoints_tail_and_unknown_condition_are_not_zero_returns() {
         let bars = bars(&[Some(100.0), Some(96.0), Some(100.0), None, Some(100.0)]);
         let actual = evaluate(&bars);

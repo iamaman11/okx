@@ -180,6 +180,15 @@ impl EventStudyRoot {
             || summary.events.eligible + summary.non_events.eligible != summary.baseline.eligible
             || summary.baseline.eligible + summary.unknown_conditions != count
             || summary.events.confirmed + summary.non_events.confirmed != summary.baseline.confirmed
+            || summary.events.positive + summary.non_events.positive != summary.baseline.positive
+            || summary.events.negative + summary.non_events.negative != summary.baseline.negative
+            || summary.events.unchanged + summary.non_events.unchanged != summary.baseline.unchanged
+            || summary.events.horizon_unconfirmed + summary.non_events.horizon_unconfirmed
+                != summary.baseline.horizon_unconfirmed
+            || summary.events.missing_endpoint + summary.non_events.missing_endpoint
+                != summary.baseline.missing_endpoint
+            || summary.events.nonfinite_return + summary.non_events.nonfinite_return
+                != summary.baseline.nonfinite_return
             || summary.event_frequency
                 != (summary.baseline.eligible != 0)
                     .then(|| summary.events.eligible as f64 / summary.baseline.eligible as f64)
@@ -452,6 +461,17 @@ mod tests {
             false
         );
         assert_eq!(exported["summary"], page["summary"]);
+        let mut invalid: EventStudyRoot = result::read_bounded_evidence(
+            &service.artifacts,
+            &ArtifactId::try_from(artifact.clone()).unwrap(),
+        )
+        .unwrap();
+        invalid.summary.baseline.positive -= 1;
+        invalid.summary.baseline.negative += 1;
+        invalid.summary.baseline.positive_frequency = Some(
+            invalid.summary.baseline.positive as f64 / invalid.summary.baseline.confirmed as f64,
+        );
+        assert_eq!(invalid.validate().unwrap_err(), INVALID);
         let mut referenced = std::collections::BTreeSet::new();
         service.artifact_graph(&artifact, &mut referenced).unwrap();
         assert!(referenced.contains(&dataset.artifact_id));
