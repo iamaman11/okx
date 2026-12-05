@@ -4,8 +4,8 @@
 //! trading authority remain with the caller. Restoring means replaying closed
 //! observations once, **without** replaying previously emitted orders.
 use crate::query_plan::{
-    CheckedComposition, CompositionValues, RollingDispersionWindow, RollingPearsonWindow, SeriesOp,
-    SeriesSource,
+    BivariateStatistic, CheckedComposition, CompositionValues, RollingBivariateWindow,
+    RollingDispersionWindow, SeriesOp, SeriesSource,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -62,7 +62,7 @@ enum Memory {
     Range(MonotoneWindow, MonotoneWindow),
     Quantile(RollingQuantile),
     Dispersion(RollingDispersionWindow),
-    Pearson(RollingPearsonWindow),
+    Bivariate(RollingBivariateWindow),
     Lag(VecDeque<Option<f64>>),
 }
 
@@ -117,9 +117,12 @@ impl CausalGraphStream {
                 SeriesOp::ForwardReturnLabel => {
                     return Err("composition.stream:NON_CAUSAL_OPERATOR".into());
                 }
-                SeriesOp::RollingPearson => Memory::Pearson(RollingPearsonWindow::new(
-                    step.period.expect("checked correlation period") as usize,
-                )),
+                SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
+                    Memory::Bivariate(RollingBivariateWindow::new(
+                        step.period.expect("checked bivariate period") as usize,
+                        BivariateStatistic::from_operation(step.op),
+                    ))
+                }
                 SeriesOp::RollingStddev | SeriesOp::RollingZscore => {
                     Memory::Dispersion(RollingDispersionWindow::new(
                         step.period.expect("checked dispersion period") as usize,
@@ -158,9 +161,7 @@ impl CausalGraphStream {
                 SeriesOp::ReturnsSeries
                 | SeriesOp::LogReturnsSeries
                 | SeriesOp::RisingEdge
-                | SeriesOp::FallingEdge => {
-                    Memory::Previous(None)
-                }
+                | SeriesOp::FallingEdge => Memory::Previous(None),
                 _ => Memory::Stateless,
             };
             nodes.push(CompiledNode {
@@ -221,7 +222,7 @@ impl CausalGraphStream {
                 Memory::Ema(window) => window.push(input),
                 Memory::Cooldown(gate) => gate.push(input),
                 Memory::Dispersion(window) => window.push(input),
-                Memory::Pearson(window) => window.push(input, other),
+                Memory::Bivariate(window) => window.push(input, other),
                 Memory::Quantile(window) => window.push(input),
                 Memory::Extremum(window) => window.push(input),
                 Memory::Range(maximum, minimum) => {

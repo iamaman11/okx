@@ -114,7 +114,7 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         capabilities["composition"]["operations"],
         serde_json::to_value(okx_analysis::query_plan::series_operation_contracts()).unwrap()
     );
-    assert_eq!(operations.len(), 28);
+    assert_eq!(operations.len(), 29);
     assert_eq!(
         operations
             .iter()
@@ -217,6 +217,17 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
     assert_eq!(pearson["output_unit"], "coefficient");
     assert_eq!(pearson["period_min"], 30);
     assert_eq!(pearson["compute_cost"], "linear_in_series_length");
+    let beta = operations
+        .iter()
+        .find(|item| item["op"] == "rolling_beta")
+        .unwrap();
+    assert_eq!(beta["input_unit"], "ratio");
+    assert_eq!(beta["other_unit"], "ratio");
+    assert_eq!(beta["output_unit"], "coefficient");
+    assert_eq!(beta["minimum_pairs"], 30);
+    assert_eq!(beta["period_min"], 30);
+    assert_eq!(beta["null_policy"], "strict_exact_pairs");
+    assert_eq!(beta["numeric_policy"], "finite_only");
     assert_eq!(
         capabilities["composition"]["null_diagnostics"]["origin_step"],
         true

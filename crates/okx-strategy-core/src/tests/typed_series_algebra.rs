@@ -15,6 +15,81 @@ fn graph(steps: serde_json::Value, results: &[&str]) -> CheckedComposition {
 }
 
 #[test]
+fn rolling_beta_uses_the_right_predictor_and_matches_batch_and_stream() {
+    let plan = graph(
+        json!([
+            {"id":"response","op":"divide_series","input":"close","other":"low"},
+            {"id":"predictor","op":"divide_series","input":"open","other":"low"},
+            {"id":"beta","op":"rolling_beta","input":"response","other":"predictor","period":30},
+            {"id":"inverse","op":"rolling_beta","input":"predictor","other":"response","period":30},
+            {"id":"pearson","op":"rolling_pearson","input":"response","other":"predictor","period":30}
+        ]),
+        &["beta", "inverse", "pearson"],
+    );
+    let predictor = (0..35).map(|i| 2.0 + f64::from(i)).collect::<Vec<_>>();
+    let response = predictor.iter().map(|x| 3.0 + 2.0 * x).collect::<Vec<_>>();
+    let low = [1.0; 35];
+    let mut stream = CausalGraphStream::new(&plan).unwrap();
+    for index in 0..predictor.len() {
+        let (batch, _) = plan
+            .evaluate_at_with_candle_sources_diagnostics(
+                &response,
+                CandlePriceInputs {
+                    open: Some(&predictor),
+                    low: Some(&low),
+                    ..Default::default()
+                },
+                None,
+                None,
+                index,
+            )
+            .unwrap();
+        let streamed = stream
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                open: Some(predictor[index]),
+                close: Some(response[index]),
+                low: Some(1.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        for (id, expected) in [("beta", 2.0), ("inverse", 0.5), ("pearson", 1.0)] {
+            assert_eq!(batch[id].1, Unit::Coefficient);
+            if index < 29 {
+                assert_eq!(batch[id].0, None);
+            } else {
+                assert!((batch[id].0.unwrap() - expected).abs() < 1e-12);
+            }
+        }
+    }
+    let evaluate = |predictor: &[f64], response: &[f64]| {
+        plan.evaluate_with_candle_sources_diagnostics(
+            response,
+            CandlePriceInputs {
+                open: Some(predictor),
+                low: Some(&low),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let (constant, causes) = evaluate(&[2.0; 35], &response);
+    assert_eq!(constant["beta"].0, None);
+    assert_eq!(causes["beta"].reason, "ZERO_VARIANCE");
+    let (flat_response, _) = evaluate(&predictor, &[3.0; 35]);
+    assert_eq!(flat_response["beta"].0, Some(0.0));
+    let mut missing = predictor.clone();
+    missing[20] = f64::NAN;
+    let (gap, causes) = evaluate(&missing, &response);
+    assert_eq!(gap["beta"].0, None);
+    assert_eq!(causes["beta"].origin_step, "open");
+    assert_eq!(causes["beta"].origin_index, 20);
+}
+
+#[test]
 fn log_returns_compose_with_existing_windows_and_match_the_stream() {
     let plan = graph(
         json!([
