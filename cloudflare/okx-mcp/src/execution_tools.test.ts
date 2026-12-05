@@ -321,16 +321,16 @@ const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
  'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
 const capabilitiesBranch=ACTION_SCHEMAS.research.find((branch:any)=>
  branch.properties?.action?.const==='capabilities');
-fail(capabilitySections.length===32&&new Set(capabilitySections).size===32&&
+fail(capabilitySections.length===33&&new Set(capabilitySections).size===33&&
  JSON.stringify(capabilitiesBranch?.properties?.section?.enum)===JSON.stringify(capabilitySections),
- 'Exactly 31 typed on-demand Research sections plus overview, no duplicate or unlisted names');
+ 'Exactly 32 typed on-demand Research sections plus overview, no duplicate or unlisted names');
 const deepGraphSections=['graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer'];
