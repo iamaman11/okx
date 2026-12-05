@@ -1205,10 +1205,10 @@ fn rolling_quantile_type7_median_and_iqr_use_existing_market_candle_path() {
                 {"id":"median","op":"rolling_quantile","input":"close","period":4,"quantile_bps":5000},
                 {"id":"q75","op":"rolling_quantile","input":"close","period":4,"quantile_bps":7500},
                 {"id":"q100","op":"rolling_quantile","input":"close","period":4,"quantile_bps":10000},
-                {"id":"negative_q25","op":"scale_series","input":"q25","factor":-1},
-                {"id":"iqr","op":"add_series","input":"q75","other":"negative_q25"}
+                {"id":"iqr","op":"subtract_series","input":"q75","other":"q25"},
+                {"id":"quartile_ratio","op":"divide_series","input":"q75","other":"q25"}
             ],
-            "result_steps":["q0","q25","median","q75","q100","iqr"]
+            "result_steps":["q0","q25","median","q75","q100","iqr","quartile_ratio"]
         }))
         .unwrap(),
     ));
@@ -1253,6 +1253,8 @@ fn rolling_quantile_type7_median_and_iqr_use_existing_market_candle_path() {
         );
         assert_eq!(result["units"][id], "price", "unit for {id}");
     }
+    assert_eq!(result["metrics"]["quartile_ratio"], 2.2);
+    assert_eq!(result["units"]["quartile_ratio"], "ratio");
     Arc::make_mut(gap_fixture.bars.as_mut().unwrap()).remove(2);
     let partial = compute_row_checked(
         gap_fixture,
@@ -1263,7 +1265,7 @@ fn rolling_quantile_type7_median_and_iqr_use_existing_market_candle_path() {
     )
     .unwrap();
     assert_eq!(partial["quality"], "partial");
-    for id in ["q0", "q25", "median", "q75", "q100", "iqr"] {
+    for id in ["q0", "q25", "median", "q75", "q100", "iqr", "quartile_ratio"] {
         assert!(partial["metrics"][id].is_null(), "gap cannot shift {id}");
     }
 }

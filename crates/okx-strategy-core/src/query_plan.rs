@@ -498,8 +498,10 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
         }
         RollingMax | RollingMin => U::NumericOrBoolean,
-        AddSeries => U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
-        RollingPearson | SubtractSeries | DivideSeries => U::Ratio,
+        AddSeries | SubtractSeries | DivideSeries => {
+            U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
+        }
+        RollingPearson => U::Ratio,
         And | Or | Not | RisingEdge | FallingEdge => U::Boolean,
         Lag | IfElse => U::CausalSeries,
         Cooldown => U::Event,
@@ -507,16 +509,16 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         ForwardReturnLabel => U::Price,
     };
     let other_unit = match op {
-        AddSeries | IfElse => Some(U::SameAsInput),
-        RollingPearson | SubtractSeries | DivideSeries => Some(U::Ratio),
+        AddSeries | SubtractSeries | DivideSeries | IfElse => Some(U::SameAsInput),
+        RollingPearson => Some(U::Ratio),
         And | Or => Some(U::Boolean),
         GreaterThanSeries | LessThanSeries => Some(U::SameAsInput),
         _ => None,
     };
     let output_unit = match op {
-        ReturnsSeries | SubtractSeries | DivideSeries => U::Ratio,
+        ReturnsSeries | DivideSeries => U::Ratio,
         RollingMean | RollingMax | RollingMin | RollingRange | RollingQuantile | RollingStddev
-        | EmaSeries | ScaleSeries | AddSeries | Lag => U::SameAsInput,
+        | EmaSeries | ScaleSeries | AddSeries | SubtractSeries | Lag => U::SameAsInput,
         RollingPearson | RollingZscore => U::Coefficient,
         And | Or | Not | GreaterThan | GreaterThanSeries | LessThan | LessThanSeries => U::Boolean,
         RisingEdge | FallingEdge | Cooldown => U::Event,
@@ -565,12 +567,11 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     let causal = op != ForwardReturnLabel;
     SeriesOperationContract {
         op,
-        // AddSeries/v2 admits equal price/volume/etc. dimensions while
-        // preserving all previously valid ratio+ratio graphs byte-for-byte.
-        version: if matches!(op, AddSeries | RollingMax | RollingMin) {
-            2
-        } else {
-            1
+        // Dimensional arithmetic admits matching numeric units; division
+        // returns a ratio, while addition and subtraction preserve the unit.
+        version: match op {
+            AddSeries | SubtractSeries | DivideSeries | RollingMax | RollingMin => 2,
+            _ => 1,
         },
         input_unit,
         other_unit,
@@ -649,7 +650,11 @@ mod typed_operation_catalog_tests {
                 contract.version,
                 if matches!(
                     contract.op,
-                    SeriesOp::AddSeries | SeriesOp::RollingMax | SeriesOp::RollingMin
+                    SeriesOp::AddSeries
+                        | SeriesOp::SubtractSeries
+                        | SeriesOp::DivideSeries
+                        | SeriesOp::RollingMax
+                        | SeriesOp::RollingMin
                 ) {
                     2
                 } else {
@@ -1211,12 +1216,7 @@ impl CheckedComposition {
                 SeriesOp::AddSeries | SeriesOp::SubtractSeries | SeriesOp::DivideSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
-                            "{path}.input:UNIT_MISMATCH:expected={}:actual={}",
-                            if step.op == SeriesOp::AddSeries {
-                                "numeric_series"
-                            } else {
-                                "ratio"
-                            },
+                            "{path}.input:UNIT_MISMATCH:expected=numeric_series:actual={}",
                             composition_unit_name(input_unit)
                         ));
                     }
@@ -1228,11 +1228,7 @@ impl CheckedComposition {
                     {
                         return Err(format!(
                             "{path}.other:UNIT_MISMATCH:expected={}:actual={}",
-                            if step.op == SeriesOp::AddSeries {
-                                composition_unit_name(input_unit)
-                            } else {
-                                "ratio"
-                            },
+                            composition_unit_name(input_unit),
                             composition_unit_name(unit)
                         ));
                     }
@@ -1242,10 +1238,10 @@ impl CheckedComposition {
                     if step.threshold.is_some() {
                         return Err(format!("{path}.threshold:UNEXPECTED"));
                     }
-                    if step.op == SeriesOp::AddSeries {
-                        input_unit
-                    } else {
+                    if step.op == SeriesOp::DivideSeries {
                         Unit::Ratio
+                    } else {
+                        input_unit
                     }
                 }
                 SeriesOp::ScaleSeries => {
@@ -5339,7 +5335,7 @@ mod t02_t06_multisource_regression {
         wrong_first.steps[2].input = "open_interest".into();
         assert_eq!(
             CheckedComposition::compile(wrong_first, 3).unwrap_err(),
-            "composition.steps[2].input:UNIT_MISMATCH:expected=ratio:actual=contracts"
+            "composition.steps[2].other:UNIT_MISMATCH:expected=contracts:actual=ratio"
         );
         let mut wrong_second = spec.clone();
         wrong_second.steps[3].other = Some("close".into());

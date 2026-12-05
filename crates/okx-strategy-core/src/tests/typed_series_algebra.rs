@@ -37,6 +37,80 @@ fn bollinger_bands_are_composed_from_dimensional_price_series() {
 }
 
 #[test]
+fn dimensional_subtraction_and_division_match_batch_and_stream() {
+    let plan = graph(
+        json!([
+            {"id":"previous","op":"lag","input":"close","period":1},
+            {"id":"difference","op":"subtract_series","input":"close","other":"previous"},
+            {"id":"relative","op":"divide_series","input":"close","other":"previous"},
+            {"id":"zero","op":"scale_series","input":"close","factor":0.0},
+            {"id":"undefined","op":"divide_series","input":"close","other":"zero"}
+        ]),
+        &["difference", "relative", "undefined"],
+    );
+    let prices = [10.0, 20.0, 5.0];
+    let expected = [
+        (None, None),
+        (Some(10.0), Some(2.0)),
+        (Some(-15.0), Some(0.25)),
+    ];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let batch = plan.evaluate_at(&prices, index);
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: Some(price),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(streamed, batch);
+        assert_eq!(batch["difference"], (expected[index].0, Unit::Price));
+        assert_eq!(batch["relative"], (expected[index].1, Unit::Ratio));
+        assert_eq!(batch["undefined"], (None, Unit::Ratio));
+    }
+    let (_, causes) = plan.evaluate_with_diagnostics(&prices);
+    assert_eq!(causes["undefined"].reason, "DIVISION_BY_ZERO");
+    assert_eq!(causes["undefined"].origin_step, "undefined");
+    let mut revised = prices;
+    revised[2] = 100.0;
+    assert_eq!(plan.evaluate_at(&prices, 1), plan.evaluate_at(&revised, 1));
+    assert_eq!(
+        series_operation_contract(SeriesOp::SubtractSeries).version,
+        2
+    );
+    assert_eq!(series_operation_contract(SeriesOp::DivideSeries).version, 2);
+}
+
+#[test]
+fn dimensional_arithmetic_rejects_mixed_and_nonnumeric_operands() {
+    for op in ["add_series", "subtract_series", "divide_series"] {
+        for (input, other, reason) in [
+            ("close", "volume", "other:UNIT_MISMATCH"),
+            ("close", "returns", "other:UNIT_MISMATCH"),
+            ("condition", "condition", "input:UNIT_MISMATCH"),
+            ("event", "event", "input:UNIT_MISMATCH"),
+            ("outcome", "outcome", "input:UNIT_MISMATCH"),
+        ] {
+            let request = serde_json::from_value(json!({
+                "version": COMPOSITION_VERSION,
+                "steps": [
+                    {"id":"returns","op":"returns_series","input":"close"},
+                    {"id":"condition","op":"greater_than","input":"close","threshold":10},
+                    {"id":"event","op":"rising_edge","input":"condition"},
+                    {"id":"outcome","op":"forward_return_label","input":"close","when":"event","period":1},
+                    {"id":"bad","op":op,"input":input,"other":other}
+                ],
+                "result_steps": ["bad"]
+            }))
+            .unwrap();
+            let failure = CheckedComposition::compile(request, 100).unwrap_err();
+            assert!(failure.contains(reason), "{op}: {failure}");
+        }
+    }
+}
+
+#[test]
 fn price_plus_ratio_and_invalid_factors_fail_before_source_reads() {
     let parse = |steps| {
         let request: CompositionRequest = serde_json::from_value(json!({
