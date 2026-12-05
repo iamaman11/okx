@@ -437,20 +437,29 @@ impl RollingQuantile {
         if self.history.len() != self.period || self.missing != 0 {
             return None;
         }
-        let offset = (self.period as u64 - 1) * u64::from(self.bps);
-        let lower = (offset / 10_000) as usize;
-        let fraction = (offset % 10_000) as f64 / 10_000.0;
-        let left = self.sorted[lower];
-        let right = self.sorted[(lower + 1).min(self.period - 1)];
-        // Weighted terms avoid overflowing `(right - left)` on large but
-        // individually finite opposite-sign observations.
-        let result = if fraction == 0.0 {
-            left
-        } else {
-            left * (1.0 - fraction) + right * fraction
-        };
-        result.is_finite().then_some(result)
+        quantile_type7_sorted(&self.sorted, self.bps)
     }
+}
+
+/// Type-7 quantile over a finite, nondecreasing sample. Callers establish
+/// sample completeness and order; the same interpolation serves rolling
+/// windows and descriptive event-study distributions.
+pub(crate) fn quantile_type7_sorted(sorted: &[f64], bps: u16) -> Option<f64> {
+    if sorted.is_empty() || bps > 10_000 {
+        return None;
+    }
+    let offset = (sorted.len() as u64 - 1) * u64::from(bps);
+    let lower = (offset / 10_000) as usize;
+    let fraction = (offset % 10_000) as f64 / 10_000.0;
+    let left = sorted[lower];
+    let right = sorted[(lower + 1).min(sorted.len() - 1)];
+    // Weighted terms avoid overflowing the difference of opposite extremes.
+    let result = if fraction == 0.0 {
+        left
+    } else {
+        left * (1.0 - fraction) + right * fraction
+    };
+    result.is_finite().then_some(result)
 }
 
 /// The registered strategy's first-value EMA seed, with strict graph warmup.
@@ -543,6 +552,16 @@ impl RollingWilder {
     }
 }
 
+/// The same positive-endpoint return semantics apply to causal returns,
+/// future labels and descriptive studies. Missingness is owned by callers.
+pub(crate) fn simple_return(start: f64, end: f64) -> Option<f64> {
+    if !start.is_finite() || !end.is_finite() || start <= 0.0 || end <= 0.0 {
+        return None;
+    }
+    let result = end / start - 1.0;
+    result.is_finite().then_some(result)
+}
+
 /// One pointwise oracle shared by the batch and streaming interpreters.
 /// Windowed functions use the state machines below in both paths.
 pub(crate) fn scalar_value(
@@ -553,13 +572,7 @@ pub(crate) fn scalar_value(
     threshold: Option<f64>,
 ) -> Option<f64> {
     match op {
-        SeriesOp::ReturnsSeries => match (previous, input) {
-            (Some(a), Some(b)) if a > 0.0 && b > 0.0 => {
-                let result = b / a - 1.0;
-                result.is_finite().then_some(result)
-            }
-            _ => None,
-        },
+        SeriesOp::ReturnsSeries => simple_return(previous?, input?),
         SeriesOp::LogReturnsSeries => match (previous, input) {
             (Some(a), Some(b)) if a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite() => {
                 // log1p preserves tiny adjacent changes; separate logarithms

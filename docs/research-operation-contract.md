@@ -51,6 +51,24 @@ Research-only pinned `graph_grid` can override an existing quantile node with a 
 
 `rolling_sum` reuses the bounded compensated rolling mean state, multiplied by the declared period; it preserves the numeric input dimension and requires a complete inclusive window. Nonfinite sums are unavailable, not saturated. `wilder_series` seeds with the arithmetic mean of the first period consecutive finite observations, then applies alpha=1/period. A gap resets the seed; the recurrence has constant memory and work per bar. Both accept periods 1..1000 and the same numeric dimensions as rolling_mean. The existing first-value-seeded EMA contract is unchanged. No new scalar indicator, scheduler or replay interpreter.
 
+## Independent event study foundation
+
+The pure `CheckedEventStudy` compiles one causal Boolean/Event projection
+through the existing QueryPlan and CausalGraphStream on an exact closed
+OHLCV grid. The protocol's `EventStudySpec` contains only the graph and
+future endpoint horizon; it has no signal target or execution economics.
+Future return labels use the same finite positive-endpoint return kernel
+as existing graph labels. Event, non-event and all-known-condition
+baseline cohorts use identical horizon and availability semantics. Unknown
+conditions are excluded from all denominators; unconfirmed tails, missing
+endpoints and nonfinite returns are counted separately. Positive frequency
+uses confirmed outcomes as denominator. Quantiles reuse the Type-7
+interpolation; no independence, confidence or predictive claim is made.
+The numerical oracle and prefix invariance tests operate directly on raw
+prices, not technical indicators. This is the pure foundation only:
+pinned dataset admission, durable jobs, artifact validation, paginated
+export and the public MCP operation still require integration.
+
 ## Catalogue transport
 
 The finite read-only `market.capabilities` and `research.capabilities` catalogues (including existing Research sections) use the existing 64 KiB UTF-8 native Edge frame ceiling. There is no separate 12 KiB or 32 KiB catalogue quota. Native tests encode the complete response frame, including its session and request identifiers, and verify that the decoded catalogue is intact. Edge tests exercise both catalogues above the former limits and reject oversized ASCII and multibyte replies. Ordinary paginated results retain their existing response budget and admission rules. Neither catalogue size nor a passed frame check implies additional execution authority.

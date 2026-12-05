@@ -4,7 +4,7 @@ use crate::operators::{Operator, registry};
 use crate::statistics::online_bivariate::OnlineBivariateMoments as SlidingPearson;
 use crate::stream::{
     CooldownGate, MonotoneWindow, RollingEma, RollingMean, RollingQuantile, RollingWilder,
-    if_else_value, scalar_value, scale_value,
+    if_else_value, scalar_value, scale_value, simple_return,
 };
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
@@ -2054,11 +2054,8 @@ impl CheckedComposition {
                     for i in 0..end.min(input.len().saturating_sub(horizon)) {
                         if condition[i] == Some(1.0)
                             && let (Some(start), Some(end)) = (input[i], input[i + horizon])
-                            && start > 0.0
-                            && end > 0.0
                         {
-                            let outcome = end / start - 1.0;
-                            result[i] = outcome.is_finite().then_some(outcome);
+                            result[i] = simple_return(start, end);
                         }
                     }
                     result
