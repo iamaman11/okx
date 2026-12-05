@@ -556,7 +556,7 @@ function validate(yaml, fileNames) {
   // Short stable job display names are the only accepted Ready-v4 status roster.
   const classify = job('component_impact');
   assert.match(classify, /^    name: plan$/m);
-  assert.equal((source.match(/python3 -B scripts\/check_ci_native_scope\.py --self-test/g) || []).length, 1,
+  assert.equal((yaml.match(/python3 -B scripts\/check_ci_native_scope\.py --self-test/g) || []).length, 1,
     'CI_CLASSIFIER_SELF_TEST_MUST_RUN_ONCE');
   assert.match(classify, /python3 -B scripts\/test_verify_host_component_release\.py/,
     'HOST_COMPONENT_STRICT_BYTE_NEGATIVE_TESTS_MUST_RUN_ON_FULL_BOOTSTRAP');

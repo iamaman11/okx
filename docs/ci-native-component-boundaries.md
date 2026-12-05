@@ -93,46 +93,28 @@ HEAD. `control-tests` runs the existing installation-root safety
 fixture, architecture guard, formatting, Clippy and typed consumer Rust tests.
 The separate `control-build` producer compiles CONTROL and Launcher release
 executables from a clean checkout, retaining exact HEAD, tree, component scope
-and binary hashes as **non-deployable** evidence. For a Host-only PR it also
-uploads the actual CONTROL and Launcher executables, `Cargo.lock`, and strict
-`okx.windows.host-component/v1` manifest with the exact four-file allowlist.
-The manifest binds the PR HEAD, tree, exact pinned compiler identity
-`rustc 1.100.0 (0ef1bc386 2026-11-09)`, lockfile digest,
-and both executable SHA-256/size values, while explicitly declaring
-`release_is_complete=false` and `installation_allowed=false`.
-`scripts/verify_host_component_release.py` checks these bytes before upload
-and can re-check the immutable artifact ZIP against an externally obtained
-SHA-256. Negative tests cover missing/extra Engine or Research bytes, manifest
-drift, malformed identities, byte mismatches, ZIP overlays/NUL aliases,
-unconsumed bytes hidden after a member's DEFLATE end marker, and unsafe ZIP
-entries. Git checkout cleanliness is checked both before and after the
-release build, preventing PR-controlled build scripts from altering source
-bytes after the recorded HEAD/tree. Producer and test runners never share a
-checkout or target directory; test code cannot rewrite retained bytes at any
-stage. A later failing test leaves an unaccepted artifact, not an accepted
-component, even when the producer separately uploaded non-installable
-evidence. The single required `ci` status verifies **both** jobs with
-fail-closed per-route assertions. The
-manifest's `ci_status_policy` is a **policy identifier, not a verified Ready
-receipt**: neither the producer nor the byte verifier authenticates Actions
-status, the accepted-main tree or a protected publication origin. Existing
-CONTROL and Launcher readers do not accept the new schema. The artifact
-expires with the configured Actions retention and is not an accepted release.
+and binary hashes as build evidence. For a Host-only PR it also uploads
+the actual CONTROL and Launcher executables, `Cargo.lock`, and the strict
+`okx.windows.host-component/v2` manifest with an exact four-file allowlist.
+The manifest binds PR HEAD, tree, pinned compiler identity, lockfile digest,
+both executable SHA-256/size values, `release_is_complete=false`, and
+`activation_policy=accepted_main_ready`. The current Ready policy is
+`okx.github.actions.host-ready/v3`.
 
-**Next mandatory gate, before any Host-only deployment:** add an independent
-publisher in the protected `main` CI that resolves the *exact* first-attempt
-Ready PR run for the accepted tree, checks `plan`,
-`architecture-checks`, `dependency-audit`, `control-build`,
-`control-tests`, `ci` and all
-applicable consumer checks against the versioned Host roster, and verifies
-the original Actions artifact ID, SHA-256 digest and all four files. Require
-immutable accepted-main origin plus a complete, compatible installed Native
-base, and preserve its Engine/Research bytes and rollback ancestry. Version
-the runtime CONTROL/Launcher consumer and fail closed on missing, expired,
-replaced, incompatible or replayed Host bytes. Activate those consumers via a
-separate Full verified four-EXE release **before** enabling any Host-only
-publication or installation; exercise negative and Windows rollback tests.
-Do not accept this producer's current CI evidence as completing those steps.
+`scripts/verify_host_component_release.py` checks the bytes before upload.
+The producer and contract runners are independent; the single required
+`ci` status must verify both. A candidate is not an accepted financial
+ReleaseSet, and a successful producer alone cannot authorize installation.
+
+The existing `StageControllerUpdate` is the only CONTROL staging route.
+It validates the exact first-attempt Ready job roster, repository and
+artifact identity, SHA-256 digest, both executable hashes, and the current
+accepted main tree. It passes only CONTROL bytes to the existing update
+slot; Launcher bytes remain evidence, and Engine/Research are not installed.
+There is no second publisher or installer. The updated consumer must first
+be accepted through a Full verified Native release. A real independent
+Host-only CI and installed activation remain separate acceptance criteria;
+activation still requires the existing quiescent handoff. No rollback.
 
 The Host job itself never publishes a new Native base;
 `publish-native` inside the **same** protected
