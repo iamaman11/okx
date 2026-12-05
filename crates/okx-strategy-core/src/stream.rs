@@ -4,8 +4,8 @@
 //! trading authority remain with the caller. Restoring means replaying closed
 //! observations once, **without** replaying previously emitted orders.
 use crate::query_plan::{
-    CheckedComposition, CompositionValues, RollingDispersionWindow, RollingPearsonWindow, SeriesOp,
-    SeriesSource,
+    BivariateStatistic, CheckedComposition, CompositionValues, RollingBivariateWindow,
+    RollingDispersionWindow, SeriesOp, SeriesSource,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -62,7 +62,7 @@ enum Memory {
     Range(MonotoneWindow, MonotoneWindow),
     Quantile(RollingQuantile),
     Dispersion(RollingDispersionWindow),
-    Pearson(RollingPearsonWindow),
+    Bivariate(RollingBivariateWindow),
     Lag(VecDeque<Option<f64>>),
 }
 
@@ -117,9 +117,12 @@ impl CausalGraphStream {
                 SeriesOp::ForwardReturnLabel => {
                     return Err("composition.stream:NON_CAUSAL_OPERATOR".into());
                 }
-                SeriesOp::RollingPearson => Memory::Pearson(RollingPearsonWindow::new(
-                    step.period.expect("checked correlation period") as usize,
-                )),
+                SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
+                    Memory::Bivariate(RollingBivariateWindow::new(
+                        step.period.expect("checked bivariate period") as usize,
+                        BivariateStatistic::from_operation(step.op),
+                    ))
+                }
                 SeriesOp::RollingStddev | SeriesOp::RollingZscore => {
                     Memory::Dispersion(RollingDispersionWindow::new(
                         step.period.expect("checked dispersion period") as usize,
@@ -155,9 +158,10 @@ impl CausalGraphStream {
                 SeriesOp::Lag => Memory::Lag(VecDeque::with_capacity(
                     step.period.expect("checked period") as usize + 1,
                 )),
-                SeriesOp::ReturnsSeries | SeriesOp::RisingEdge | SeriesOp::FallingEdge => {
-                    Memory::Previous(None)
-                }
+                SeriesOp::ReturnsSeries
+                | SeriesOp::LogReturnsSeries
+                | SeriesOp::RisingEdge
+                | SeriesOp::FallingEdge => Memory::Previous(None),
                 _ => Memory::Stateless,
             };
             nodes.push(CompiledNode {
@@ -218,7 +222,7 @@ impl CausalGraphStream {
                 Memory::Ema(window) => window.push(input),
                 Memory::Cooldown(gate) => gate.push(input),
                 Memory::Dispersion(window) => window.push(input),
-                Memory::Pearson(window) => window.push(input, other),
+                Memory::Bivariate(window) => window.push(input, other),
                 Memory::Quantile(window) => window.push(input),
                 Memory::Extremum(window) => window.push(input),
                 Memory::Range(maximum, minimum) => {
@@ -486,6 +490,20 @@ pub(crate) fn scalar_value(
         SeriesOp::ReturnsSeries => match (previous, input) {
             (Some(a), Some(b)) if a > 0.0 && b > 0.0 => {
                 let result = b / a - 1.0;
+                result.is_finite().then_some(result)
+            }
+            _ => None,
+        },
+        SeriesOp::LogReturnsSeries => match (previous, input) {
+            (Some(a), Some(b)) if a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite() => {
+                // log1p preserves tiny adjacent changes; separate logarithms
+                // avoid overflow/underflow of b/a at extreme positive levels.
+                let relative_change = (b - a) / a;
+                let result = if relative_change.abs() <= 0.5 {
+                    relative_change.ln_1p()
+                } else {
+                    b.ln() - a.ln()
+                };
                 result.is_finite().then_some(result)
             }
             _ => None,
@@ -914,7 +932,7 @@ mod tests {
                     match &node.memory {
                         Memory::Mean(window) => assert!(window.history.len() <= window.period),
                         Memory::Dispersion(window) => assert!(window.buffered() <= 1000),
-                        Memory::Pearson(window) => assert!(window.buffered() <= 1000),
+                        Memory::Bivariate(window) => assert!(window.buffered() <= 1000),
                         Memory::Extremum(window) => {
                             assert!(window.deque.len() <= window.period);
                             assert!(window.gaps.len() <= window.period);
@@ -981,7 +999,7 @@ mod tests {
         for node in &stream.nodes {
             match &node.memory {
                 Memory::Dispersion(window) => assert!(window.buffered() <= 20),
-                Memory::Pearson(window) => assert!(window.buffered() <= 30),
+                Memory::Bivariate(window) => assert!(window.buffered() <= 30),
                 _ => {}
             }
         }

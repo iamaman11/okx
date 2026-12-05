@@ -757,6 +757,28 @@ fail(!validTool('market',{...marketScreen,action:'compare',composition:composed}
 fail(!validTool('market',{...marketScreen,composition:{...composed,version:'unknown'}}), 'composition version rejected');
 fail(!validTool('market',{...marketScreen,composition:{...composed,steps:[{id:'r1',op:'rolling_mean',input:'close'}]}}), 'window must specify period');
 fail(!validTool('market',{...marketScreen,composition:{...composed,steps:[{id:'r1',op:'returns_series',input:'close',period:2}]}}), 'returns does not accept window period');
+const logReturnGraph={...composed,steps:[
+ {id:'log_return',op:'log_returns_series',input:'close'},
+ {id:'mean',op:'rolling_mean',input:'log_return',period:2},
+],result_steps:['mean']};
+fail(validTool('market',{...marketScreen,composition:logReturnGraph}),
+ 'log returns compose through the existing strict market graph');
+for(const extra of [{period:2},{factor:2},{other:'open'},{threshold:0},{when:'condition'}])
+ fail(!validTool('market',{...marketScreen,composition:{...logReturnGraph,
+  steps:[{...logReturnGraph.steps[0],...extra},logReturnGraph.steps[1]]}}),
+  'log returns reject unrelated parameters');
+const betaGraph={...composed,steps:[
+ {id:'ret',op:'log_returns_series',input:'close'},
+ {id:'lagged',op:'lag',input:'ret',period:1},
+ {id:'beta',op:'rolling_beta',input:'ret',other:'lagged',period:30},
+],result_steps:['beta']};
+fail(validTool('market',{...marketScreen,composition:betaGraph}),
+ 'rolling beta is admitted as a strict bivariate window');
+for(const change of [{period:29},{period:1001},{other:undefined},{threshold:0},{factor:2}]){
+ const steps=betaGraph.steps.map(step=>step.id==='beta'?{...step,...change}:step);
+ fail(!validTool('market',{...marketScreen,composition:{...betaGraph,steps}}),
+  'rolling beta requires two series, bounded period and no unrelated fields');
+}
 const extremaGraph={...composed,steps:[
  {id:'upper',op:'rolling_max',input:'close',period:20},
  {id:'lower',op:'rolling_min',input:'close',period:20},

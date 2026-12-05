@@ -595,12 +595,14 @@
                         "op": {
                           "enum": [
                             "returns_series",
+                            "log_returns_series",
                             "rolling_mean",
                             "rolling_max",
                             "rolling_min",
                             "rolling_range",
                             "rolling_quantile",
                             "rolling_pearson",
+                            "rolling_beta",
                             "rolling_zscore",
                             "rolling_stddev",
                             "ema_series",
@@ -2984,12 +2986,14 @@
           "O": {
             "enum": [
               "returns_series",
+              "log_returns_series",
               "rolling_mean",
               "rolling_max",
               "rolling_min",
               "rolling_range",
               "rolling_quantile",
               "rolling_pearson",
+              "rolling_beta",
               "rolling_zscore",
               "rolling_stddev",
               "ema_series",

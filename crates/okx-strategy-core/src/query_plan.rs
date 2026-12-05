@@ -492,14 +492,16 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     use SeriesOp::*;
     use SeriesUnitRule as U;
     let input_unit = match op {
-        ReturnsSeries => U::PriceOrContractsOrNativeVolume,
+        ReturnsSeries | LogReturnsSeries => U::PriceOrContractsOrNativeVolume,
         RollingMean | RollingRange | RollingQuantile | RollingZscore | RollingStddev
         | EmaSeries | ScaleSeries | GreaterThanSeries | LessThanSeries => {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
         }
         RollingMax | RollingMin => U::NumericOrBoolean,
-        AddSeries => U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
-        RollingPearson | SubtractSeries | DivideSeries => U::Ratio,
+        AddSeries | SubtractSeries | DivideSeries => {
+            U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
+        }
+        RollingPearson | RollingBeta => U::Ratio,
         And | Or | Not | RisingEdge | FallingEdge => U::Boolean,
         Lag | IfElse => U::CausalSeries,
         Cooldown => U::Event,
@@ -507,17 +509,17 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         ForwardReturnLabel => U::Price,
     };
     let other_unit = match op {
-        AddSeries | IfElse => Some(U::SameAsInput),
-        RollingPearson | SubtractSeries | DivideSeries => Some(U::Ratio),
+        AddSeries | SubtractSeries | DivideSeries | IfElse => Some(U::SameAsInput),
+        RollingPearson | RollingBeta => Some(U::Ratio),
         And | Or => Some(U::Boolean),
         GreaterThanSeries | LessThanSeries => Some(U::SameAsInput),
         _ => None,
     };
     let output_unit = match op {
-        ReturnsSeries | SubtractSeries | DivideSeries => U::Ratio,
+        ReturnsSeries | LogReturnsSeries | DivideSeries => U::Ratio,
         RollingMean | RollingMax | RollingMin | RollingRange | RollingQuantile | RollingStddev
-        | EmaSeries | ScaleSeries | AddSeries | Lag => U::SameAsInput,
-        RollingPearson | RollingZscore => U::Coefficient,
+        | EmaSeries | ScaleSeries | AddSeries | SubtractSeries | Lag => U::SameAsInput,
+        RollingPearson | RollingBeta | RollingZscore => U::Coefficient,
         And | Or | Not | GreaterThan | GreaterThanSeries | LessThan | LessThanSeries => U::Boolean,
         RisingEdge | FallingEdge | Cooldown => U::Event,
         IfElse => U::SameAsInput,
@@ -528,16 +530,16 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
             Some((1, 1000))
         }
         RollingRange | RollingQuantile | RollingStddev | RollingZscore => Some((2, 1000)),
-        RollingPearson => Some((30, 1000)),
+        RollingPearson | RollingBeta => Some((30, 1000)),
         _ => None,
     };
     let null_policy = match op {
-        ReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
+        ReturnsSeries | LogReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
         RollingMean | RollingMax | RollingMin | RollingQuantile => {
             NullPolicy::StrictCompleteWindowNoForwardFill
         }
         RollingRange => NullPolicy::StrictCompleteWindowNoSyntheticZero,
-        RollingPearson => NullPolicy::StrictExactPairs,
+        RollingPearson | RollingBeta => NullPolicy::StrictExactPairs,
         RollingZscore => NullPolicy::StrictWindowOrZeroVariance,
         RollingStddev => NullPolicy::StrictWindowZeroForConstant,
         EmaSeries => NullPolicy::ExponentialWarmupResetOnMissing,
@@ -552,12 +554,13 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let cost_per_bar = match op {
         RollingMean => 3,
+        LogReturnsSeries => 6,
         // The advertised factor is multiplied by the typed period at
         // admission, not treated as a misleading constant-time operator.
         RollingQuantile => 1,
         RollingZscore | RollingStddev => 6,
         RollingRange => 4,
-        RollingPearson => 8,
+        RollingPearson | RollingBeta => 8,
         EmaSeries | AddSeries | SubtractSeries | DivideSeries | GreaterThanSeries
         | LessThanSeries | And | Or | IfElse => 2,
         _ => 1,
@@ -565,12 +568,11 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     let causal = op != ForwardReturnLabel;
     SeriesOperationContract {
         op,
-        // AddSeries/v2 admits equal price/volume/etc. dimensions while
-        // preserving all previously valid ratio+ratio graphs byte-for-byte.
-        version: if matches!(op, AddSeries | RollingMax | RollingMin) {
-            2
-        } else {
-            1
+        // Dimensional arithmetic admits matching numeric units; division
+        // returns a ratio, while addition and subtraction preserve the unit.
+        version: match op {
+            AddSeries | SubtractSeries | DivideSeries | RollingMax | RollingMin => 2,
+            _ => 1,
         },
         input_unit,
         other_unit,
@@ -588,7 +590,10 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         },
         warmup: if period.is_some() && op != Cooldown {
             WarmupPolicy::PeriodClosedBars
-        } else if matches!(op, ReturnsSeries | RisingEdge | FallingEdge) {
+        } else if matches!(
+            op,
+            ReturnsSeries | LogReturnsSeries | RisingEdge | FallingEdge
+        ) {
             WarmupPolicy::OnePriorClosedBar
         } else {
             WarmupPolicy::None
@@ -613,9 +618,12 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         verification: VerificationPolicy::CheckedCompositionUnitAndReplayTests,
         variance: matches!(op, RollingZscore | RollingStddev)
             .then_some(VariancePolicy::PopulationInclusiveWindow),
-        minimum_pairs: (op == RollingPearson).then_some(30),
-        numeric_policy: matches!(op, SubtractSeries | DivideSeries)
-            .then_some(NumericPolicy::FiniteOnly),
+        minimum_pairs: matches!(op, RollingPearson | RollingBeta).then_some(30),
+        numeric_policy: matches!(
+            op,
+            SubtractSeries | DivideSeries | LogReturnsSeries | RollingBeta
+        )
+        .then_some(NumericPolicy::FiniteOnly),
         trigger: match op {
             RisingEdge => Some(EventTrigger::FalseToTrue),
             FallingEdge => Some(EventTrigger::TrueToFalse),
@@ -639,7 +647,7 @@ mod typed_operation_catalog_tests {
     #[test]
     fn all_protocol_operations_have_unique_versioned_pure_contracts() {
         let contracts = series_operation_contracts();
-        assert_eq!(contracts.len(), 27);
+        assert_eq!(contracts.len(), 29);
         assert_eq!(contracts.len(), SeriesOp::ALL.len());
         let mut ids = BTreeSet::new();
         for contract in contracts {
@@ -649,7 +657,11 @@ mod typed_operation_catalog_tests {
                 contract.version,
                 if matches!(
                     contract.op,
-                    SeriesOp::AddSeries | SeriesOp::RollingMax | SeriesOp::RollingMin
+                    SeriesOp::AddSeries
+                        | SeriesOp::SubtractSeries
+                        | SeriesOp::DivideSeries
+                        | SeriesOp::RollingMax
+                        | SeriesOp::RollingMin
                 ) {
                     2
                 } else {
@@ -670,19 +682,24 @@ mod typed_operation_catalog_tests {
                 assert!(max <= 1000);
             }
         }
-        assert_eq!(ids.len(), 27);
+        assert_eq!(ids.len(), 29);
     }
 
     #[test]
     fn typed_semantics_preserve_the_existing_version_one_capability_wire() {
         let expected_nulls = [
             ("returns_series", "propagate_missing_or_nonpositive_price"),
+            (
+                "log_returns_series",
+                "propagate_missing_or_nonpositive_price",
+            ),
             ("rolling_mean", "strict_complete_window_no_forward_fill"),
             ("rolling_max", "strict_complete_window_no_forward_fill"),
             ("rolling_min", "strict_complete_window_no_forward_fill"),
             ("rolling_range", "strict_complete_window_no_synthetic_zero"),
             ("rolling_quantile", "strict_complete_window_no_forward_fill"),
             ("rolling_pearson", "strict_exact_pairs"),
+            ("rolling_beta", "strict_exact_pairs"),
             ("rolling_zscore", "strict_window_or_zero_variance"),
             ("rolling_stddev", "strict_window_zero_for_constant"),
             ("ema_series", "exponential_warmup_reset_on_missing"),
@@ -1089,6 +1106,7 @@ impl CheckedComposition {
                         | SeriesOp::SubtractSeries
                         | SeriesOp::DivideSeries
                         | SeriesOp::RollingPearson
+                        | SeriesOp::RollingBeta
                         | SeriesOp::GreaterThanSeries
                         | SeriesOp::LessThanSeries
                         | SeriesOp::And
@@ -1104,6 +1122,7 @@ impl CheckedComposition {
                     | SeriesOp::SubtractSeries
                     | SeriesOp::DivideSeries
                     | SeriesOp::RollingPearson
+                    | SeriesOp::RollingBeta
                     | SeriesOp::GreaterThanSeries
                     | SeriesOp::LessThanSeries
                     | SeriesOp::And
@@ -1182,7 +1201,7 @@ impl CheckedComposition {
                         input_unit
                     }
                 }
-                SeriesOp::RollingPearson => {
+                SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
                             "{path}.input:UNIT_MISMATCH:expected=ratio:actual={}",
@@ -1211,12 +1230,7 @@ impl CheckedComposition {
                 SeriesOp::AddSeries | SeriesOp::SubtractSeries | SeriesOp::DivideSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
-                            "{path}.input:UNIT_MISMATCH:expected={}:actual={}",
-                            if step.op == SeriesOp::AddSeries {
-                                "numeric_series"
-                            } else {
-                                "ratio"
-                            },
+                            "{path}.input:UNIT_MISMATCH:expected=numeric_series:actual={}",
                             composition_unit_name(input_unit)
                         ));
                     }
@@ -1228,11 +1242,7 @@ impl CheckedComposition {
                     {
                         return Err(format!(
                             "{path}.other:UNIT_MISMATCH:expected={}:actual={}",
-                            if step.op == SeriesOp::AddSeries {
-                                composition_unit_name(input_unit)
-                            } else {
-                                "ratio"
-                            },
+                            composition_unit_name(input_unit),
                             composition_unit_name(unit)
                         ));
                     }
@@ -1242,10 +1252,10 @@ impl CheckedComposition {
                     if step.threshold.is_some() {
                         return Err(format!("{path}.threshold:UNEXPECTED"));
                     }
-                    if step.op == SeriesOp::AddSeries {
-                        input_unit
-                    } else {
+                    if step.op == SeriesOp::DivideSeries {
                         Unit::Ratio
+                    } else {
+                        input_unit
                     }
                 }
                 SeriesOp::ScaleSeries => {
@@ -1334,7 +1344,7 @@ impl CheckedComposition {
                     }
                     input_unit
                 }
-                SeriesOp::ReturnsSeries => {
+                SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
                             "{path}.input:UNIT_MISMATCH:expected=price:actual={}",
@@ -1817,13 +1827,14 @@ impl CheckedComposition {
                         .map(|value| window.push(value))
                         .collect()
                 }
-                SeriesOp::RollingPearson => {
+                SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
                     let other =
                         &values[checked.step.other.as_ref().expect("validated second input")];
-                    rolling_pearson(
+                    rolling_bivariate(
                         input,
                         other,
                         checked.step.period.expect("validated period") as usize,
+                        BivariateStatistic::from_operation(checked.step.op),
                     )
                 }
                 SeriesOp::AddSeries | SeriesOp::SubtractSeries | SeriesOp::DivideSeries => {
@@ -1878,7 +1889,7 @@ impl CheckedComposition {
                         .map(|event| gate.push(event))
                         .collect()
                 }
-                SeriesOp::ReturnsSeries => {
+                SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                     let mut result = vec![None; input.len()];
                     for i in 1..input.len() {
                         result[i] =
@@ -2071,7 +2082,7 @@ impl CheckedComposition {
                 }
                 cause("NON_FINITE_RESULT")
             }
-            SeriesOp::RollingPearson => {
+            SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
                 let period = step.period.expect("validated correlation window") as usize;
                 if at + 1 < period {
                     return cause("WARMUP");
@@ -2091,12 +2102,17 @@ impl CheckedComposition {
                         value(other, index).unwrap(),
                     );
                 }
-                if stats.m2_x <= 0.0 || stats.m2_y <= 0.0 {
+                let constant_predictor = step.op == SeriesOp::RollingBeta
+                    && (at + 1 - period..=at).all(|index| value(other, index) == value(other, at));
+                if constant_predictor
+                    || stats.m2_y <= 0.0
+                    || (step.op == SeriesOp::RollingPearson && stats.m2_x <= 0.0)
+                {
                     return cause("ZERO_VARIANCE");
                 }
                 cause("NON_FINITE_RESULT")
             }
-            SeriesOp::ReturnsSeries => {
+            SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                 if at == 0 {
                     return cause("WARMUP");
                 }
@@ -2242,27 +2258,49 @@ mod typed_rolling_quantile_tests;
 #[path = "tests/typed_logic_composition.rs"]
 mod typed_logic_composition_tests;
 
-/// Exact-index join of two dimensionless return series. Every observation in
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BivariateStatistic {
+    Pearson,
+    Beta,
+}
+
+impl BivariateStatistic {
+    pub(crate) fn from_operation(op: SeriesOp) -> Self {
+        match op {
+            SeriesOp::RollingPearson => Self::Pearson,
+            SeriesOp::RollingBeta => Self::Beta,
+            _ => unreachable!("checked bivariate operation"),
+        }
+    }
+}
+
+/// Exact-index join of two dimensionless series. Every observation in
 /// the specified window must be present; no as-of filling, future values or
 /// exclusion of missing pairs. Periodic bounded rebasing limits numeric drift
-/// without making the per-bar cost depend on window size.
+/// without making the amortized per-bar cost depend on window size.
 #[derive(Debug)]
-pub(crate) struct RollingPearsonWindow {
+pub(crate) struct RollingBivariateWindow {
     period: usize,
+    statistic: BivariateStatistic,
     history: VecDeque<Option<(f64, f64)>>,
     stats: SlidingPearson,
     missing: usize,
     seen: usize,
+    identical_left: usize,
+    identical_right: usize,
 }
 
-impl RollingPearsonWindow {
-    pub(crate) fn new(period: usize) -> Self {
+impl RollingBivariateWindow {
+    pub(crate) fn new(period: usize, statistic: BivariateStatistic) -> Self {
         Self {
             period,
+            statistic,
             history: VecDeque::with_capacity(period),
             stats: SlidingPearson::default(),
             missing: 0,
             seen: 0,
+            identical_left: 0,
+            identical_right: 0,
         }
     }
 
@@ -2270,6 +2308,17 @@ impl RollingPearsonWindow {
         let pair = match (left, right) {
             (Some(a), Some(b)) if a.is_finite() && b.is_finite() => Some((a, b)),
             _ => None,
+        };
+        let previous = self.history.back().copied().flatten();
+        self.identical_left = match (previous, pair) {
+            (Some((a, _)), Some((b, _))) if a == b => (self.identical_left + 1).min(self.period),
+            (_, Some(_)) => 1,
+            _ => 0,
+        };
+        self.identical_right = match (previous, pair) {
+            (Some((_, a)), Some((_, b))) if a == b => (self.identical_right + 1).min(self.period),
+            (_, Some(_)) => 1,
+            _ => 0,
         };
         if self.history.len() == self.period {
             match self.history.pop_front().expect("full correlation window") {
@@ -2295,10 +2344,25 @@ impl RollingPearsonWindow {
         }
         self.history.push_back(pair);
         self.seen += 1;
-        if self.history.len() == self.period && self.missing == 0 {
-            self.stats.coefficient()
-        } else {
-            None
+        if self.history.len() != self.period || self.missing != 0 {
+            return None;
+        }
+        match self.statistic {
+            BivariateStatistic::Pearson => self.stats.coefficient(),
+            BivariateStatistic::Beta => {
+                if self.identical_right == self.period
+                    || self.stats.m2_y <= 0.0
+                    || !self.stats.is_finite()
+                {
+                    return None;
+                }
+                if self.identical_left == self.period {
+                    return Some(0.0);
+                }
+                // OLS slope of the left (response) on the right (predictor).
+                let beta = self.stats.covariance / self.stats.m2_y;
+                beta.is_finite().then_some(beta)
+            }
         }
     }
 
@@ -2308,8 +2372,13 @@ impl RollingPearsonWindow {
     }
 }
 
-fn rolling_pearson(left: &[Option<f64>], right: &[Option<f64>], period: usize) -> Vec<Option<f64>> {
-    let mut window = RollingPearsonWindow::new(period);
+fn rolling_bivariate(
+    left: &[Option<f64>],
+    right: &[Option<f64>],
+    period: usize,
+    statistic: BivariateStatistic,
+) -> Vec<Option<f64>> {
+    let mut window = RollingBivariateWindow::new(period, statistic);
     left.iter()
         .copied()
         .zip(right.iter().copied())
@@ -5339,7 +5408,7 @@ mod t02_t06_multisource_regression {
         wrong_first.steps[2].input = "open_interest".into();
         assert_eq!(
             CheckedComposition::compile(wrong_first, 3).unwrap_err(),
-            "composition.steps[2].input:UNIT_MISMATCH:expected=ratio:actual=contracts"
+            "composition.steps[2].other:UNIT_MISMATCH:expected=contracts:actual=ratio"
         );
         let mut wrong_second = spec.clone();
         wrong_second.steps[3].other = Some("close".into());
@@ -5564,13 +5633,13 @@ mod t02_t06_multisource_regression {
             .map(|i| Some(((i * 7) % 191) as f64 * 0.000_001))
             .collect::<Vec<_>>();
         let right = left.iter().map(|v| v.map(|x| 2.0 * x)).collect::<Vec<_>>();
-        let result = rolling_pearson(&left, &right, 1000);
+        let result = rolling_bivariate(&left, &right, 1000, BivariateStatistic::Pearson);
         assert!(result[..999].iter().all(Option::is_none));
         assert!((result[999].unwrap() - 1.0).abs() < 1e-10);
         assert!((result[99_999].unwrap() - 1.0).abs() < 1e-7);
         let mut interrupted = left;
         interrupted[500] = None;
-        let after = rolling_pearson(&interrupted, &right, 1000);
+        let after = rolling_bivariate(&interrupted, &right, 1000, BivariateStatistic::Pearson);
         assert!(after[999].is_none());
         assert!((after[99_999].unwrap() - 1.0).abs() < 1e-7);
     }

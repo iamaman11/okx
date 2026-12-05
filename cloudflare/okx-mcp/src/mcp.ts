@@ -36,12 +36,9 @@ function invalidCall(id:Json,diagnostic:{reason_code:string;field_path:string;
      ?diagnostic.next_action:'review_declared_tool_schema'};
  return Response.json({jsonrpc:'2.0',id,error:{code:-32602,message,data}});
 }
-// An on-demand, read-only operator catalogue includes all versioned type and
-// provenance descriptors. It is not a normal Research decision packet; keep
-// its own finite bound rather than silently dropping required T01/T15 fields.
-// The canonical 21 series + 16 scalar + 7 source descriptors currently
-// require ~25.6 KiB; keep discovery complete and retain a finite response cap.
-const MARKET_CAPABILITIES_RESULT_BYTES=32_768;
+// Finite read-only catalogues carry their complete typed descriptors. Their
+// existing transport frame limit is sufficient; do not impose a second,
+// smaller catalogue quota. Normal result pages keep their ordinary budget.
 function hasOnlyKeys(v:Record<string,unknown>,keys:string[]){return Object.keys(v).every(k=>keys.includes(k));}
 function canonical(v:unknown):string{if(Array.isArray(v))return '['+v.map(canonical).join(',')+']';if(isObject(v))return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';return JSON.stringify(v);}
 function bytes(value:Json):number{return new TextEncoder().encode(JSON.stringify(value)).byteLength;}
@@ -1152,7 +1149,7 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
  if(name==='market'&&args.action==='capabilities'){
    return jsonRpc(id,toolResult(await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:edgeRequestId,
      ...RESEARCH_OWNER,
-     operation:{type:'market_capabilities'}}),MARKET_CAPABILITIES_RESULT_BYTES));
+     operation:{type:'market_capabilities'}}),MAX_BODY_BYTES));
  }
  if(name==='portfolio'&&args.action==='scenario'){
    const {action:scopedAction,...scenario}=args;
@@ -1190,7 +1187,8 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
    ?RESEARCH_OWNER:{};
  const reply=await dispatchCorrelated(env,{schema:'okx.agent.request/v1',request_id:nativeRequestId,
    ...researchRoute,...(typeof account==='string'?{account}:{}),operation});
- return jsonRpc(id,toolResult(reply,NORMAL_RESULT_BYTES,
+ return jsonRpc(id,toolResult(reply,
+   nativeName==='research'&&nativeArgs.action==='capabilities'?MAX_BODY_BYTES:NORMAL_RESULT_BYTES,
    nativeName==='diagnostics'&&nativeArgs.action==='explain'&&
    (nativeArgs.view==='research'||nativeArgs.view==='operation')
      ?{view:nativeArgs.view,reference:typeof nativeArgs.reference==='string'?nativeArgs.reference:undefined}:undefined));

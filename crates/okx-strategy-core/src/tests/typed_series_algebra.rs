@@ -15,6 +15,151 @@ fn graph(steps: serde_json::Value, results: &[&str]) -> CheckedComposition {
 }
 
 #[test]
+fn rolling_beta_uses_the_right_predictor_and_matches_batch_and_stream() {
+    let plan = graph(
+        json!([
+            {"id":"response","op":"divide_series","input":"close","other":"low"},
+            {"id":"predictor","op":"divide_series","input":"open","other":"low"},
+            {"id":"beta","op":"rolling_beta","input":"response","other":"predictor","period":30},
+            {"id":"inverse","op":"rolling_beta","input":"predictor","other":"response","period":30},
+            {"id":"pearson","op":"rolling_pearson","input":"response","other":"predictor","period":30}
+        ]),
+        &["beta", "inverse", "pearson"],
+    );
+    let predictor = (0..35).map(|i| 2.0 + f64::from(i)).collect::<Vec<_>>();
+    let response = predictor.iter().map(|x| 3.0 + 2.0 * x).collect::<Vec<_>>();
+    let low = [1.0; 35];
+    let mut stream = CausalGraphStream::new(&plan).unwrap();
+    for index in 0..predictor.len() {
+        let (batch, _) = plan
+            .evaluate_at_with_candle_sources_diagnostics(
+                &response,
+                CandlePriceInputs {
+                    open: Some(&predictor),
+                    low: Some(&low),
+                    ..Default::default()
+                },
+                None,
+                None,
+                index,
+            )
+            .unwrap();
+        let streamed = stream
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                open: Some(predictor[index]),
+                close: Some(response[index]),
+                low: Some(1.0),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        for (id, expected) in [("beta", 2.0), ("inverse", 0.5), ("pearson", 1.0)] {
+            assert_eq!(batch[id].1, Unit::Coefficient);
+            if index < 29 {
+                assert_eq!(batch[id].0, None);
+            } else {
+                assert!((batch[id].0.unwrap() - expected).abs() < 1e-12);
+            }
+        }
+    }
+    let evaluate = |predictor: &[f64], response: &[f64]| {
+        plan.evaluate_with_candle_sources_diagnostics(
+            response,
+            CandlePriceInputs {
+                open: Some(predictor),
+                low: Some(&low),
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let (constant, causes) = evaluate(&[2.0; 35], &response);
+    assert_eq!(constant["beta"].0, None);
+    assert_eq!(causes["beta"].reason, "ZERO_VARIANCE");
+    let (flat_response, _) = evaluate(&predictor, &[3.0; 35]);
+    assert_eq!(flat_response["beta"].0, Some(0.0));
+    let mut missing = predictor.clone();
+    missing[20] = f64::NAN;
+    let (gap, causes) = evaluate(&missing, &response);
+    assert_eq!(gap["beta"].0, None);
+    assert_eq!(causes["beta"].origin_step, "open");
+    assert_eq!(causes["beta"].origin_index, 20);
+}
+
+#[test]
+fn log_returns_compose_with_existing_windows_and_match_the_stream() {
+    let plan = graph(
+        json!([
+            {"id":"log_return","op":"log_returns_series","input":"close"},
+            {"id":"mean","op":"rolling_mean","input":"log_return","period":2},
+            {"id":"two_bar_log_return","op":"scale_series","input":"mean","factor":2.0}
+        ]),
+        &["log_return", "two_bar_log_return"],
+    );
+    let prices = [100.0, 200.0, 50.0, 50.0];
+    let expected = [None, Some(2.0_f64.ln()), Some(0.25_f64.ln()), Some(0.0)];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let batch = plan.evaluate_at(&prices, index);
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: Some(price),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        assert_eq!(batch["log_return"].1, Unit::Ratio);
+        match expected[index] {
+            Some(expected) => {
+                assert!((batch["log_return"].0.unwrap() - expected).abs() < 1e-12);
+            }
+            None => assert_eq!(batch["log_return"].0, None),
+        }
+        if index >= 2 {
+            let expected = (price / prices[index - 2]).ln();
+            assert!((batch["two_bar_log_return"].0.unwrap() - expected).abs() < 1e-12);
+        } else {
+            assert_eq!(batch["two_bar_log_return"].0, None);
+        }
+    }
+    let mut changed = prices;
+    changed[3] = 100_000.0;
+    assert_eq!(plan.evaluate_at(&prices, 2), plan.evaluate_at(&changed, 2));
+}
+
+#[test]
+fn log_returns_preserve_domain_missingness_and_extreme_finite_values() {
+    let plan = graph(
+        json!([{"id":"log_return","op":"log_returns_series","input":"close"}]),
+        &["log_return"],
+    );
+    for (prices, expected_reason) in [
+        ([100.0, 0.0], "NON_POSITIVE_RETURN_INPUT"),
+        ([100.0, -1.0], "NON_POSITIVE_RETURN_INPUT"),
+        ([f64::NAN, 100.0], "SOURCE_OBSERVATION_MISSING"),
+    ] {
+        let (values, causes) = plan.evaluate_with_diagnostics(&prices);
+        assert_eq!(values["log_return"].0, None);
+        assert_eq!(causes["log_return"].reason, expected_reason);
+    }
+    let (values, causes) = plan.evaluate_with_diagnostics(&[100.0]);
+    assert_eq!(values["log_return"].0, None);
+    assert_eq!(causes["log_return"].reason, "WARMUP");
+    let extreme = plan.evaluate(&[f64::MIN_POSITIVE, f64::MAX]);
+    let expected = f64::MAX.ln() - f64::MIN_POSITIVE.ln();
+    assert_eq!(extreme["log_return"].0, Some(expected));
+    let tiny = plan.evaluate(&[1.0, 1.0 + f64::EPSILON]);
+    assert_eq!(tiny["log_return"].0, Some(f64::EPSILON.ln_1p()));
+    let gap = [100.0, f64::NAN, 200.0, 400.0];
+    assert_eq!(plan.evaluate_at(&gap, 2)["log_return"].0, None);
+    assert!((plan.evaluate_at(&gap, 3)["log_return"].0.unwrap() - 2.0_f64.ln()).abs() < 1e-12);
+}
+
+#[test]
 fn bollinger_bands_are_composed_from_dimensional_price_series() {
     let plan = graph(
         json!([
@@ -34,6 +179,161 @@ fn bollinger_bands_are_composed_from_dimensional_price_series() {
     assert_eq!(result["upper"].1, Unit::Price);
     assert_eq!(result["lower"].1, Unit::Price);
     assert_eq!(series_operation_contract(SeriesOp::AddSeries).version, 2);
+}
+
+#[test]
+fn dimensional_subtraction_and_division_match_batch_and_stream() {
+    let plan = graph(
+        json!([
+            {"id":"previous","op":"lag","input":"close","period":1},
+            {"id":"difference","op":"subtract_series","input":"close","other":"previous"},
+            {"id":"relative","op":"divide_series","input":"close","other":"previous"},
+            {"id":"zero","op":"scale_series","input":"close","factor":0.0},
+            {"id":"undefined","op":"divide_series","input":"close","other":"zero"}
+        ]),
+        &["difference", "relative", "undefined"],
+    );
+    let prices = [10.0, 20.0, 5.0];
+    let expected = [
+        (None, None),
+        (Some(10.0), Some(2.0)),
+        (Some(-15.0), Some(0.25)),
+    ];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let batch = plan.evaluate_at(&prices, index);
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: Some(price),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(streamed, batch);
+        assert_eq!(batch["difference"], (expected[index].0, Unit::Price));
+        assert_eq!(batch["relative"], (expected[index].1, Unit::Ratio));
+        assert_eq!(batch["undefined"], (None, Unit::Ratio));
+    }
+    let (_, causes) = plan.evaluate_with_diagnostics(&prices);
+    assert_eq!(causes["undefined"].reason, "DIVISION_BY_ZERO");
+    assert_eq!(causes["undefined"].origin_step, "undefined");
+    let mut revised = prices;
+    revised[2] = 100.0;
+    assert_eq!(plan.evaluate_at(&prices, 1), plan.evaluate_at(&revised, 1));
+    assert_eq!(
+        series_operation_contract(SeriesOp::SubtractSeries).version,
+        2
+    );
+    assert_eq!(series_operation_contract(SeriesOp::DivideSeries).version, 2);
+}
+
+#[test]
+fn dimensional_arithmetic_admission_covers_every_pair_of_series_units() {
+    let inputs = [
+        ("close", Unit::Price, true),
+        ("volume", Unit::NativeVolume, true),
+        ("open_interest", Unit::Contracts, true),
+        ("returns", Unit::Ratio, true),
+        ("coefficient", Unit::Coefficient, true),
+        ("condition", Unit::Boolean, false),
+        ("event", Unit::Event, false),
+        ("outcome", Unit::OutcomeRatio, false),
+    ];
+    for op in ["add_series", "subtract_series", "divide_series"] {
+        for (input, unit, numeric) in inputs {
+            for (other, other_unit, _) in inputs {
+                let request = serde_json::from_value(json!({
+                    "version": COMPOSITION_VERSION,
+                    "steps": [
+                        {"id":"returns","op":"returns_series","input":"close"},
+                        {"id":"coefficient","op":"rolling_zscore","input":"close","period":2},
+                        {"id":"condition","op":"greater_than","input":"close","threshold":10},
+                        {"id":"event","op":"rising_edge","input":"condition"},
+                        {"id":"outcome","op":"forward_return_label","input":"close","when":"event","period":1},
+                        {"id":"probe","op":op,"input":input,"other":other}
+                    ],
+                    "result_steps": ["probe"]
+                }))
+                .unwrap();
+                let checked = CheckedComposition::compile(request, 100);
+                if numeric && unit == other_unit {
+                    let plan = checked.unwrap();
+                    assert_eq!(
+                        plan.steps().last().unwrap().unit,
+                        if op == "divide_series" {
+                            Unit::Ratio
+                        } else {
+                            unit
+                        }
+                    );
+                } else {
+                    let failure = checked.unwrap_err();
+                    let reason = if numeric {
+                        "other:UNIT_MISMATCH"
+                    } else {
+                        "input:UNIT_MISMATCH"
+                    };
+                    assert!(failure.contains(reason), "{op}: {failure}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dimensional_arithmetic_values_preserve_native_source_units_and_missingness() {
+    for (source, unit, value) in [
+        ("close", Unit::Price, 8.0),
+        ("volume", Unit::NativeVolume, 6.0),
+        ("open_interest", Unit::Contracts, 20.0),
+        ("funding_rate", Unit::Ratio, 0.25),
+        ("coefficient", Unit::Coefficient, 1.0),
+    ] {
+        let plan = graph(
+            json!([
+                {"id":"coefficient","op":"rolling_zscore","input":"close","period":2},
+                {"id":"twice","op":"scale_series","input":source,"factor":2.0},
+                {"id":"sum","op":"add_series","input":"twice","other":source},
+                {"id":"difference","op":"subtract_series","input":source,"other":"twice"},
+                {"id":"quotient","op":"divide_series","input":"twice","other":source}
+            ]),
+            &["sum", "difference", "quotient"],
+        );
+        let (values, causes) = plan
+            .evaluate_with_candle_sources_diagnostics(
+                &[4.0, 8.0],
+                CandlePriceInputs {
+                    volume: Some(&[2.0, 6.0]),
+                    ..Default::default()
+                },
+                Some(&[Some(10.0), Some(20.0)]),
+                Some(&[Some(0.125), Some(0.25)]),
+            )
+            .unwrap();
+        assert_eq!(values["sum"], (Some(3.0 * value), unit), "{source}");
+        assert_eq!(values["difference"], (Some(-value), unit), "{source}");
+        assert_eq!(values["quotient"], (Some(2.0), Unit::Ratio), "{source}");
+        assert!(causes.is_empty());
+    }
+    let plan = graph(
+        json!([
+            {"id":"previous","op":"lag","input":"close","period":1},
+            {"id":"difference","op":"subtract_series","input":"close","other":"previous"},
+            {"id":"relative","op":"divide_series","input":"close","other":"previous"}
+        ]),
+        &["difference", "relative"],
+    );
+    let (missing, causes) = plan.evaluate_with_diagnostics(&[f64::NAN, 8.0]);
+    for id in ["difference", "relative"] {
+        assert_eq!(missing[id].0, None);
+        assert_eq!(causes[id].origin_step, "close");
+        assert_eq!(causes[id].origin_index, 0);
+        assert_eq!(causes[id].reason, "SOURCE_OBSERVATION_MISSING");
+    }
+    let (overflow, causes) = plan.evaluate_with_diagnostics(&[-f64::MAX, f64::MAX]);
+    assert_eq!(overflow["difference"], (None, Unit::Price));
+    assert_eq!(causes["difference"].reason, "NON_FINITE_RESULT");
+    assert_eq!(overflow["relative"], (Some(-1.0), Unit::Ratio));
 }
 
 #[test]

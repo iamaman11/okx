@@ -31,6 +31,7 @@ async fn legacy_ema_signal_is_computed_by_research_cpu_with_exact_warmup() {
 fn market_capabilities_discloses_supported_operator_names_and_units() {
     let (root, service) = super::artifact_job_fixtures::service();
     let capabilities = service.market_capabilities();
+    crate::edge_runtime::assert_catalog_fits_transport(&capabilities);
     let operators = capabilities["operators"].as_array().unwrap();
     assert_eq!(operators.len(), 16);
     assert_eq!(
@@ -114,7 +115,7 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         capabilities["composition"]["operations"],
         serde_json::to_value(okx_analysis::query_plan::series_operation_contracts()).unwrap()
     );
-    assert_eq!(operations.len(), 27);
+    assert_eq!(operations.len(), 29);
     assert_eq!(
         operations
             .iter()
@@ -177,11 +178,35 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
             .iter()
             .find(|item| item["op"] == op)
             .unwrap();
-        assert_eq!(operation["input_unit"], "ratio");
-        assert_eq!(operation["other_unit"], "ratio");
-        assert_eq!(operation["output_unit"], "ratio");
+        assert_eq!(
+            operation["input_unit"],
+            "price_or_ratio_or_contracts_or_native_volume_or_coefficient"
+        );
+        assert_eq!(operation["other_unit"], "same_as_input");
+        assert_eq!(
+            operation["output_unit"],
+            if op == "subtract_series" {
+                "same_as_input"
+            } else {
+                "ratio"
+            }
+        );
+        assert_eq!(operation["version"], 2);
         assert_eq!(operation["numeric_policy"], "finite_only");
     }
+    let log_returns = operations
+        .iter()
+        .find(|item| item["op"] == "log_returns_series")
+        .unwrap();
+    assert_eq!(log_returns["version"], 1);
+    assert_eq!(
+        log_returns["input_unit"],
+        "price_or_contracts_or_native_volume"
+    );
+    assert_eq!(log_returns["output_unit"], "ratio");
+    assert_eq!(log_returns["warmup"], "one_prior_closed_bar");
+    assert_eq!(log_returns["causal"], true);
+    assert_eq!(log_returns["numeric_policy"], "finite_only");
     let pearson = capabilities["composition"]["operations"]
         .as_array()
         .unwrap()
@@ -193,6 +218,17 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
     assert_eq!(pearson["output_unit"], "coefficient");
     assert_eq!(pearson["period_min"], 30);
     assert_eq!(pearson["compute_cost"], "linear_in_series_length");
+    let beta = operations
+        .iter()
+        .find(|item| item["op"] == "rolling_beta")
+        .unwrap();
+    assert_eq!(beta["input_unit"], "ratio");
+    assert_eq!(beta["other_unit"], "ratio");
+    assert_eq!(beta["output_unit"], "coefficient");
+    assert_eq!(beta["minimum_pairs"], 30);
+    assert_eq!(beta["period_min"], 30);
+    assert_eq!(beta["null_policy"], "strict_exact_pairs");
+    assert_eq!(beta["numeric_policy"], "finite_only");
     assert_eq!(
         capabilities["composition"]["null_diagnostics"]["origin_step"],
         true
