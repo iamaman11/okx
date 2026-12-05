@@ -155,7 +155,10 @@ fn spot_variation(
 ) -> Result<Decimal, String> {
     let mut total = Decimal::ZERO;
     for ((&quantity, &before), &after) in quantities.iter().zip(from).zip(to) {
-        add_money(&mut total, checked_mul(quantity, sub_money(after, before)?)?)?;
+        add_money(
+            &mut total,
+            checked_mul(quantity, sub_money(after, before)?)?,
+        )?;
     }
     Ok(total)
 }
@@ -201,14 +204,26 @@ fn spot_candidate(
             {
                 return Ok(None);
             }
-            money.fill(index, side, quantity, opens[index], costs, time_ms, &mut trades)?;
+            money.fill(
+                index,
+                side,
+                quantity,
+                opens[index],
+                costs,
+                time_ms,
+                &mut trades,
+            )?;
             add_money(
                 &mut slippage,
                 checked_mul(quantity, sub_money(price, opens[index])?.abs())?,
             )?;
         }
     }
-    Ok(Some(SpotCandidate { money, slippage, trades }))
+    Ok(Some(SpotCandidate {
+        money,
+        slippage,
+        trades,
+    }))
 }
 
 fn variation(
@@ -251,7 +266,9 @@ pub fn replay_linear(
     if targets.len() > MAX_PORTFOLIO_BARS {
         return Err("PORTFOLIO_SCORE_RANGE_INVALID".into());
     }
-    if targets.iter().any(|target| matches!(target, LinearTarget::Contracts(counts) if counts.len() != legs.len())) {
+    if targets.iter().any(
+        |target| matches!(target, LinearTarget::Contracts(counts) if counts.len() != legs.len()),
+    ) {
         return Err("LINEAR_TARGET_LOT_OR_ROSTER_INVALID".into());
     }
     let joint_targets = targets
@@ -266,8 +283,16 @@ pub fn replay_linear(
         })
         .collect::<Vec<_>>();
     let result = replay_joint(
-        capital, &[], legs, &joint_targets, taker_fee_bps, slippage_bps,
-        timeframe_ms, score_start, score_end, cancel,
+        capital,
+        &[],
+        legs,
+        &joint_targets,
+        taker_fee_bps,
+        slippage_bps,
+        timeframe_ms,
+        score_start,
+        score_end,
+        cancel,
     )?;
     Ok(LinearReplay {
         rows: result.rows.into_iter().map(|row| row.valuation).collect(),
@@ -301,8 +326,16 @@ pub fn replay_mixed(
         return Err("MIXED_PRODUCT_ROSTER_REQUIRED".into());
     }
     replay_joint(
-        capital, spot, legs, targets, taker_fee_bps, slippage_bps,
-        timeframe_ms, score_start, score_end, cancel,
+        capital,
+        spot,
+        legs,
+        targets,
+        taker_fee_bps,
+        slippage_bps,
+        timeframe_ms,
+        score_start,
+        score_end,
+        cancel,
     )
 }
 
@@ -319,17 +352,23 @@ fn replay_joint(
     score_end: usize,
     cancel: &impl Fn() -> bool,
 ) -> Result<MixedReplay, String> {
-    if legs.is_empty() || legs.len().saturating_add(spot.len()) > MAX_PORTFOLIO_ASSETS
+    if legs.is_empty()
+        || legs.len().saturating_add(spot.len()) > MAX_PORTFOLIO_ASSETS
         || capital.value <= Decimal::ZERO
     {
         return Err("LINEAR_ROSTER_OR_CAPITAL_INVALID".into());
     }
     let sources = legs.iter().map(|leg| leg.bars).collect::<Vec<_>>();
     let spot_sources = spot.iter().map(|leg| leg.bars).collect::<Vec<_>>();
-    let all_sources = sources.iter().chain(&spot_sources).copied().collect::<Vec<_>>();
+    let all_sources = sources
+        .iter()
+        .chain(&spot_sources)
+        .copied()
+        .collect::<Vec<_>>();
     checked_market_grid(&all_sources, timeframe_ms, true)?;
     for leg in spot {
-        if leg.base_lot <= Decimal::ZERO || leg.min_notional <= Decimal::ZERO
+        if leg.base_lot <= Decimal::ZERO
+            || leg.min_notional <= Decimal::ZERO
             || leg.bars.iter().any(|bar| bar.funding_rate.is_some())
         {
             return Err("MIXED_SPOT_SOURCE_INVALID".into());
@@ -366,7 +405,10 @@ fn replay_joint(
         }
     }
     for target in targets {
-        if let MixedTarget::Positions { spot_base, signed_contracts } = target
+        if let MixedTarget::Positions {
+            spot_base,
+            signed_contracts,
+        } = target
             && (signed_contracts.len() != legs.len()
                 || signed_contracts.iter().zip(legs).any(|(&quantity, leg)| {
                     quantity.checked_rem(leg.contract_lot) != Some(Decimal::ZERO)
@@ -391,7 +433,11 @@ fn replay_joint(
         legs,
         &quantities,
         &previous,
-        SpotValuation { legs: spot, quantities: &spot_base, marks: &spot_previous },
+        SpotValuation {
+            legs: spot,
+            quantities: &spot_base,
+            marks: &spot_previous,
+        },
     )?;
     let mut cash = capital.value;
     let mut gross_pnl = Decimal::ZERO;
@@ -410,9 +456,22 @@ fn replay_joint(
         add_money(&mut cash, gap)?;
         add_money(&mut gross_pnl, gap)?;
         let spot_opens = marks(&spot_sources, index, true)?;
-        add_money(&mut gross_pnl, spot_variation(&spot_base, &spot_previous, &spot_opens)?)?;
-        let opening = mark(&capital.currency, cash, legs, &quantities, &opens,
-            SpotValuation { legs: spot, quantities: &spot_base, marks: &spot_opens })?;
+        add_money(
+            &mut gross_pnl,
+            spot_variation(&spot_base, &spot_previous, &spot_opens)?,
+        )?;
+        let opening = mark(
+            &capital.currency,
+            cash,
+            legs,
+            &quantities,
+            &opens,
+            SpotValuation {
+                legs: spot,
+                quantities: &spot_base,
+                marks: &spot_opens,
+            },
+        )?;
         if opening.collateral_state == PortfolioCollateralState::MaintenanceRequirementDeficit {
             let time_ms = sources[0][index].time;
             stopped_at_open = Some(time_ms);
@@ -422,21 +481,21 @@ fn replay_joint(
                 spot_value: opening.spot_value,
                 spot_trades: Vec::new(),
                 valuation: LinearReplayRow {
-                time_ms,
-                valuation_point: ValuationPoint::Open,
-                signed_contracts: quantities.clone(),
-                equity: opening.equity,
-                gross_exposure: opening.gross_exposure,
-                net_exposure: opening.net_exposure,
-                fees: Decimal::ZERO,
-                funding_paid: Decimal::ZERO,
-                observed_events: 0,
-                slippage_cost: Decimal::ZERO,
-                initial_requirement: opening.initial_requirement,
-                maintenance_requirement: opening.maintenance_requirement,
-                maintenance_headroom: opening.maintenance_headroom,
-                target_rejected: false,
-                collateral_state: opening.collateral_state,
+                    time_ms,
+                    valuation_point: ValuationPoint::Open,
+                    signed_contracts: quantities.clone(),
+                    equity: opening.equity,
+                    gross_exposure: opening.gross_exposure,
+                    net_exposure: opening.net_exposure,
+                    fees: Decimal::ZERO,
+                    funding_paid: Decimal::ZERO,
+                    observed_events: 0,
+                    slippage_cost: Decimal::ZERO,
+                    initial_requirement: opening.initial_requirement,
+                    maintenance_requirement: opening.maintenance_requirement,
+                    maintenance_headroom: opening.maintenance_headroom,
+                    target_rejected: false,
+                    collateral_state: opening.collateral_state,
                 },
             });
             break;
@@ -445,7 +504,10 @@ fn replay_joint(
         let mut row_fees = Decimal::ZERO;
         let mut row_slippage = Decimal::ZERO;
         let mut spot_trades = Vec::new();
-        if let MixedTarget::Positions { spot_base: target_spot, signed_contracts: target } = &targets[index - 1]
+        if let MixedTarget::Positions {
+            spot_base: target_spot,
+            signed_contracts: target,
+        } = &targets[index - 1]
             && (target != &quantities || target_spot != &spot_base)
         {
             let mut candidate_fees = Decimal::ZERO;
@@ -466,12 +528,33 @@ fn replay_joint(
                 add_money(&mut slippage_loss, checked_mul(base_delta, slip)?)?;
             }
             let spot_result = spot_candidate(
-                cash, spot, &spot_base, target_spot, &spot_opens, costs, sources[0][index].time,
+                cash,
+                spot,
+                &spot_base,
+                target_spot,
+                &spot_opens,
+                costs,
+                sources[0][index].time,
             )?;
-            if let Some(SpotCandidate { money, slippage: spot_slippage, trades }) = spot_result {
+            if let Some(SpotCandidate {
+                money,
+                slippage: spot_slippage,
+                trades,
+            }) = spot_result
+            {
                 let candidate = sub_money(sub_money(money.cash, candidate_fees)?, slippage_loss)?;
-                let proposed = mark(&capital.currency, candidate, legs, target, &opens,
-                    SpotValuation { legs: spot, quantities: target_spot, marks: &spot_opens })?;
+                let proposed = mark(
+                    &capital.currency,
+                    candidate,
+                    legs,
+                    target,
+                    &opens,
+                    SpotValuation {
+                        legs: spot,
+                        quantities: target_spot,
+                        marks: &spot_opens,
+                    },
+                )?;
                 if proposed.collateral_state == PortfolioCollateralState::Sufficient {
                     cash = candidate;
                     quantities.clone_from(target);
@@ -510,9 +593,22 @@ fn replay_joint(
         cash = sub_money(cash, row_funding)?;
         add_money(&mut funding_paid, row_funding)?;
         let spot_closes = marks(&spot_sources, index, false)?;
-        add_money(&mut gross_pnl, spot_variation(&spot_base, &spot_opens, &spot_closes)?)?;
-        let closing = mark(&capital.currency, cash, legs, &quantities, &closes,
-            SpotValuation { legs: spot, quantities: &spot_base, marks: &spot_closes })?;
+        add_money(
+            &mut gross_pnl,
+            spot_variation(&spot_base, &spot_opens, &spot_closes)?,
+        )?;
+        let closing = mark(
+            &capital.currency,
+            cash,
+            legs,
+            &quantities,
+            &closes,
+            SpotValuation {
+                legs: spot,
+                quantities: &spot_base,
+                marks: &spot_closes,
+            },
+        )?;
         let time_ms = sources[0][index]
             .time
             .checked_add(timeframe_ms)
@@ -523,21 +619,21 @@ fn replay_joint(
             spot_value: closing.spot_value,
             spot_trades,
             valuation: LinearReplayRow {
-            time_ms,
-            valuation_point: ValuationPoint::Close,
-            signed_contracts: quantities.clone(),
-            equity: closing.equity,
-            gross_exposure: closing.gross_exposure,
-            net_exposure: closing.net_exposure,
-            fees: row_fees,
-            funding_paid: row_funding,
-            observed_events,
-            slippage_cost: row_slippage,
-            initial_requirement: closing.initial_requirement,
-            maintenance_requirement: closing.maintenance_requirement,
-            maintenance_headroom: closing.maintenance_headroom,
-            target_rejected: rejected,
-            collateral_state: closing.collateral_state,
+                time_ms,
+                valuation_point: ValuationPoint::Close,
+                signed_contracts: quantities.clone(),
+                equity: closing.equity,
+                gross_exposure: closing.gross_exposure,
+                net_exposure: closing.net_exposure,
+                fees: row_fees,
+                funding_paid: row_funding,
+                observed_events,
+                slippage_cost: row_slippage,
+                initial_requirement: closing.initial_requirement,
+                maintenance_requirement: closing.maintenance_requirement,
+                maintenance_headroom: closing.maintenance_headroom,
+                target_rejected: rejected,
+                collateral_state: closing.collateral_state,
             },
         });
         if closing.collateral_state == PortfolioCollateralState::MaintenanceRequirementDeficit {
@@ -552,7 +648,11 @@ fn replay_joint(
         .checked_add(gross_pnl)
         .ok_or("PORTFOLIO_MONEY_OVERFLOW")?;
     let net_equity = sub_money(sub_money(gross_equity, slippage_cost)?, fees)?;
-    let final_equity = rows.last().ok_or("PORTFOLIO_SCORE_RANGE_INVALID")?.valuation.equity;
+    let final_equity = rows
+        .last()
+        .ok_or("PORTFOLIO_SCORE_RANGE_INVALID")?
+        .valuation
+        .equity;
     if sub_money(net_equity, funding_paid)? != final_equity {
         return Err("LINEAR_CASH_RECONCILIATION_FAILED".into());
     }
@@ -593,39 +693,75 @@ mod tests {
     fn mixed_spot_and_short_swap_share_cash_and_clock() {
         let pair = SpotPair::from_instrument("BTC-USDT").unwrap();
         let contract = LinearContract::from_reference(
-            "BTC-USDT-SWAP", Some("linear"), Some("1"), Some("BTC"), Some("USDT"),
-        ).unwrap();
+            "BTC-USDT-SWAP",
+            Some("linear"),
+            Some("1"),
+            Some("BTC"),
+            Some("USDT"),
+        )
+        .unwrap();
         let bars = [
             bar(0, 100.0, 100.0, 0.0),
             bar(1, 100.0, 120.0, 0.01),
             bar(2, 130.0, 140.0, 0.0),
         ];
-        let spot_bars = [bar(0, 100.0, 100.0, 0.0), bar(1, 100.0, 120.0, 0.0),
-            bar(2, 130.0, 140.0, 0.0)].map(|mut bar| {
+        let spot_bars = [
+            bar(0, 100.0, 100.0, 0.0),
+            bar(1, 100.0, 120.0, 0.0),
+            bar(2, 130.0, 140.0, 0.0),
+        ]
+        .map(|mut bar| {
             bar.funding_rate = None;
             bar
         });
         let spot = [SpotLeg {
-            pair: &pair, bars: &spot_bars, base_lot: d(1), min_notional: d(1),
+            pair: &pair,
+            bars: &spot_bars,
+            base_lot: d(1),
+            min_notional: d(1),
         }];
         let rates = [None, Some(0.01), Some(0.0)];
         let linear = [LinearLeg {
-            contract: &contract, bars: &bars, observed_funding: &rates,
+            contract: &contract,
+            bars: &bars,
+            observed_funding: &rates,
             contract_lot: d(1),
-            margin: LinearMarginAssumption { initial_bps: 2000, maintenance_bps: 1000 },
+            margin: LinearMarginAssumption {
+                initial_bps: 2000,
+                maintenance_bps: 1000,
+            },
         }];
         let capital = QuoteAmount::exact("USDT", d(1000)).unwrap();
         let targets = [
-            MixedTarget::Positions { spot_base: vec![d(2)], signed_contracts: vec![d(-3)] },
-            MixedTarget::Positions { spot_base: vec![d(0)], signed_contracts: vec![d(0)] },
+            MixedTarget::Positions {
+                spot_base: vec![d(2)],
+                signed_contracts: vec![d(-3)],
+            },
+            MixedTarget::Positions {
+                spot_base: vec![d(0)],
+                signed_contracts: vec![d(0)],
+            },
             MixedTarget::Hold,
         ];
         let result = replay_mixed(
-            &capital, &spot, &linear, &targets, 0.0, 0.0, 60_000, 1, 3, &|| false,
-        ).unwrap();
+            &capital,
+            &spot,
+            &linear,
+            &targets,
+            0.0,
+            0.0,
+            60_000,
+            1,
+            3,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(result.rows[0].cash, Decimal::from_str("743.6").unwrap());
         assert_eq!(result.rows[0].spot_value, d(240));
-        assert_eq!(result.rows[0].valuation.equity, Decimal::from_str("983.6").unwrap());
+        assert_eq!(
+            result.rows[0].valuation.equity,
+            Decimal::from_str("983.6").unwrap()
+        );
         assert_eq!(result.rows[0].valuation.gross_exposure, d(600));
         assert_eq!(result.rows[0].valuation.net_exposure, d(-120));
         assert_eq!(result.rows[0].spot_trades.len(), 1);
@@ -636,20 +772,46 @@ mod tests {
         assert_eq!(result.funding_paid, Decimal::from_str("-3.6").unwrap());
 
         let rejected = [
-            MixedTarget::Positions { spot_base: vec![d(9)], signed_contracts: vec![d(10)] },
+            MixedTarget::Positions {
+                spot_base: vec![d(9)],
+                signed_contracts: vec![d(10)],
+            },
             MixedTarget::Hold,
             MixedTarget::Hold,
         ];
         let blocked = replay_mixed(
-            &capital, &spot, &linear, &rejected, 0.0, 0.0, 60_000, 1, 3, &|| false,
-        ).unwrap();
+            &capital,
+            &spot,
+            &linear,
+            &rejected,
+            0.0,
+            0.0,
+            60_000,
+            1,
+            3,
+            &|| false,
+        )
+        .unwrap();
         assert!(blocked.rows[0].valuation.target_rejected);
         assert!(blocked.rows[0].spot_trades.is_empty());
         assert_eq!(blocked.rows[0].cash, d(1000));
         assert_eq!(blocked.final_equity, d(1000));
-        assert_eq!(replay_mixed(
-            &capital, &spot, &linear, &targets, 0.0, 0.0, 60_000, 1, 3, &|| true,
-        ).unwrap_err(), "CANCELLED");
+        assert_eq!(
+            replay_mixed(
+                &capital,
+                &spot,
+                &linear,
+                &targets,
+                0.0,
+                0.0,
+                60_000,
+                1,
+                3,
+                &|| true,
+            )
+            .unwrap_err(),
+            "CANCELLED"
+        );
     }
 
     #[test]
