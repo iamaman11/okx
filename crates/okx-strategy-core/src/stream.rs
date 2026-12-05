@@ -39,13 +39,15 @@ impl ClosedBar {
 #[derive(Debug, Clone, Copy)]
 enum Input {
     Source(SeriesSource),
+    Port(usize),
     Step(usize),
 }
 
 impl Input {
-    fn value(self, bar: ClosedBar, columns: &[Option<f64>]) -> Option<f64> {
+    fn value(self, bar: ClosedBar, ports: &[Option<f64>], columns: &[Option<f64>]) -> Option<f64> {
         match self {
             Self::Source(source) => bar.source(source),
+            Self::Port(index) => ports[index],
             Self::Step(index) => columns[index],
         }
     }
@@ -86,6 +88,7 @@ pub struct CausalGraphStream {
     projection: Vec<usize>,
     capacity: u64,
     requires_volume: bool,
+    port_count: usize,
     seen: u64,
     last_timestamp_ms: Option<i64>,
     /// A deterministic operation counter for complexity regression tests.
@@ -94,21 +97,39 @@ pub struct CausalGraphStream {
 
 impl CausalGraphStream {
     pub fn new(plan: &CheckedComposition) -> Result<Self, String> {
+        Self::new_with_ports(plan, &[])
+    }
+
+    /// The multivariate compiler supplies the same ordered names used to
+    /// infer the checked units. Only its aligned-row path can feed them.
+    pub(crate) fn new_with_ports(
+        plan: &CheckedComposition,
+        port_names: &[&str],
+    ) -> Result<Self, String> {
+        let ports = port_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (*name, index))
+            .collect::<BTreeMap<_, _>>();
+        if ports.len() != port_names.len() {
+            return Err("composition.stream:DUPLICATE_PORT".into());
+        }
         let mut bindings = BTreeMap::<&str, usize>::new();
         let mut nodes = Vec::with_capacity(plan.steps().len());
         for (index, checked) in plan.steps().iter().enumerate() {
             let step = &checked.step;
-            let input = resolve_input(&bindings, &step.input)?;
+            let input = resolve_input(&bindings, &ports, &step.input)?;
             let other = step
                 .other
                 .as_deref()
-                .map(|name| resolve_input(&bindings, name))
+                .map(|name| resolve_input(&bindings, &ports, name))
                 .transpose()?;
             // `when` is the Boolean selector of `if_else` (it remains the
             // Event selector of the non-streamable forward label elsewhere).
             let when = if step.op == SeriesOp::IfElse {
                 Some(resolve_input(
                     &bindings,
+                    &ports,
                     step.when.as_deref().expect("checked if_else condition"),
                 )?)
             } else {
@@ -186,7 +207,8 @@ impl CausalGraphStream {
             nodes,
             projection,
             capacity: plan.estimated_cells() / plan.steps().len() as u64,
-            requires_volume: plan.uses_source("volume"),
+            requires_volume: port_names.is_empty() && plan.uses_source("volume"),
+            port_count: port_names.len(),
             seen: 0,
             last_timestamp_ms: None,
             operations: 0,
@@ -197,6 +219,37 @@ impl CausalGraphStream {
     /// out-of-order bars leave all state unchanged. At the compiled budget
     /// boundary the caller must compile a new version/budget and restore.
     pub fn on_closed_bar(&mut self, bar: ClosedBar) -> Result<CompositionValues, String> {
+        if self.port_count != 0 {
+            return Err("composition.stream:ALIGNED_ROW_REQUIRED".into());
+        }
+        self.on_row(bar, &[])
+    }
+
+    pub(crate) fn on_aligned_row(
+        &mut self,
+        closed_ms: i64,
+        values: &[Option<f64>],
+    ) -> Result<CompositionValues, String> {
+        if self.port_count == 0 || values.len() != self.port_count {
+            return Err("composition.stream:PORT_COUNT_MISMATCH".into());
+        }
+        if values.iter().flatten().any(|value| !value.is_finite()) {
+            return Err("composition.stream:NONFINITE_PORT_VALUE".into());
+        }
+        self.on_row(
+            ClosedBar {
+                timestamp_ms: closed_ms,
+                ..Default::default()
+            },
+            values,
+        )
+    }
+
+    fn on_row(
+        &mut self,
+        bar: ClosedBar,
+        ports: &[Option<f64>],
+    ) -> Result<CompositionValues, String> {
         if self.seen >= self.capacity {
             return Err("composition.stream:COMPILED_CAPACITY_EXCEEDED".into());
         }
@@ -218,9 +271,13 @@ impl CausalGraphStream {
         let mut columns = vec![None; self.nodes.len()];
         for (index, node) in self.nodes.iter_mut().enumerate() {
             let step = &self.plan.steps()[index].step;
-            let input = node.input.value(bar, &columns);
-            let other = node.other.and_then(|binding| binding.value(bar, &columns));
-            let when = node.when.and_then(|binding| binding.value(bar, &columns));
+            let input = node.input.value(bar, ports, &columns);
+            let other = node
+                .other
+                .and_then(|binding| binding.value(bar, ports, &columns));
+            let when = node
+                .when
+                .and_then(|binding| binding.value(bar, ports, &columns));
             columns[index] = match &mut node.memory {
                 Memory::Mean(window) => {
                     let mean = window.push(input);
@@ -308,8 +365,17 @@ impl CausalGraphStream {
     }
 }
 
-fn resolve_input(bindings: &BTreeMap<&str, usize>, name: &str) -> Result<Input, String> {
-    if let Some(source) = SeriesSource::parse(name) {
+fn resolve_input(
+    bindings: &BTreeMap<&str, usize>,
+    ports: &BTreeMap<&str, usize>,
+    name: &str,
+) -> Result<Input, String> {
+    if let Some(&index) = ports.get(name) {
+        return Ok(Input::Port(index));
+    }
+    if ports.is_empty()
+        && let Some(source) = SeriesSource::parse(name)
+    {
         // Physical closed-candle ports follow the canonical typed contract.
         // The presence of OI/funding in the catalog cannot enable them here.
         return source

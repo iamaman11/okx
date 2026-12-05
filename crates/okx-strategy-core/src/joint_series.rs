@@ -96,6 +96,17 @@ pub fn join_closed_series(
     secondary: ClosedSeries<'_>,
     policy: ClosedJoinPolicy,
 ) -> Result<ClosedJoinResult, &'static str> {
+    join_closed_series_with_cancel(primary, secondary, policy, || false)
+}
+
+/// The same projection for cancellable Research jobs. A cancellation never
+/// returns partial coverage as a completed result.
+pub(crate) fn join_closed_series_with_cancel(
+    primary: ClosedRange,
+    secondary: ClosedSeries<'_>,
+    policy: ClosedJoinPolicy,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<ClosedJoinResult, &'static str> {
     let primary_len = checked_range(primary)?;
     let secondary_len = checked_range(secondary.range)?;
     if secondary.values.len() != secondary_len {
@@ -119,10 +130,16 @@ pub fn join_closed_series(
     let mut next = 0usize;
     let mut latest: Option<(usize, u64)> = None;
     for index in 0..primary_len {
+        if cancelled() {
+            return Err("CANCELLED");
+        }
         // ClosedRange's strict half-open invariant proves these additions
         // are bounded by end_ms (including at u64::MAX).
         let decision_ms = primary.start_ms + (index as u64 + 1) * primary.timeframe_ms;
         while next < secondary_len {
+            if cancelled() {
+                return Err("CANCELLED");
+            }
             let close_ms =
                 secondary.range.start_ms + (next as u64 + 1) * secondary.range.timeframe_ms;
             if close_ms > decision_ms {
