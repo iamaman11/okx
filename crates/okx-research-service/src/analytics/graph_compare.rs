@@ -77,13 +77,28 @@ fn mismatched(candidates: &[Candidate]) -> Vec<Mismatch> {
         let ae = ai.graph_spec.as_ref().map(|spec| &spec.execution);
         let be = bi.graph_spec.as_ref().map(|spec| &spec.execution);
         for (field, differs) in [
-            (ComparisonField::DatasetArtifact, a.dataset_artifact != b.dataset_artifact),
-            (ComparisonField::DatasetHash, a.dataset_hash != b.dataset_hash),
+            (
+                ComparisonField::DatasetArtifact,
+                a.dataset_artifact != b.dataset_artifact,
+            ),
+            (
+                ComparisonField::DatasetHash,
+                a.dataset_hash != b.dataset_hash,
+            ),
             (ComparisonField::Instrument, ai.instrument != bi.instrument),
-            (ComparisonField::TimeframeMs, ai.timeframe_ms != bi.timeframe_ms),
+            (
+                ComparisonField::TimeframeMs,
+                ai.timeframe_ms != bi.timeframe_ms,
+            ),
             (ComparisonField::BarCount, ai.bar_count != bi.bar_count),
-            (ComparisonField::RequestedRange, ai.requested_range != bi.requested_range),
-            (ComparisonField::EffectiveRange, ai.effective_range != bi.effective_range),
+            (
+                ComparisonField::RequestedRange,
+                ai.requested_range != bi.requested_range,
+            ),
+            (
+                ComparisonField::EffectiveRange,
+                ai.effective_range != bi.effective_range,
+            ),
             (
                 ComparisonField::HoldoutStartIndex,
                 ai.graph_oos_policy
@@ -100,8 +115,14 @@ fn mismatched(candidates: &[Candidate]) -> Vec<Mismatch> {
                 ComparisonField::TrainEndMs,
                 ao.map(|oos| oos.train_range.end_ms) != bo.map(|oos| oos.train_range.end_ms),
             ),
-            (ComparisonField::CodeVersion, a.code_version != b.code_version),
-            (ComparisonField::EconomicBasis, ai.economic_basis != bi.economic_basis),
+            (
+                ComparisonField::CodeVersion,
+                a.code_version != b.code_version,
+            ),
+            (
+                ComparisonField::EconomicBasis,
+                ai.economic_basis != bi.economic_basis,
+            ),
             (
                 ComparisonField::Costs,
                 ae.map(|execution| &execution.costs) != be.map(|execution| &execution.costs),
