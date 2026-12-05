@@ -177,9 +177,20 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
             .iter()
             .find(|item| item["op"] == op)
             .unwrap();
-        assert_eq!(operation["input_unit"], "ratio");
-        assert_eq!(operation["other_unit"], "ratio");
-        assert_eq!(operation["output_unit"], "ratio");
+        assert_eq!(
+            operation["input_unit"],
+            "price_or_ratio_or_contracts_or_native_volume_or_coefficient"
+        );
+        assert_eq!(operation["other_unit"], "same_as_input");
+        assert_eq!(
+            operation["output_unit"],
+            if op == "subtract_series" {
+                "same_as_input"
+            } else {
+                "ratio"
+            }
+        );
+        assert_eq!(operation["version"], 2);
         assert_eq!(operation["numeric_policy"], "finite_only");
     }
     let pearson = capabilities["composition"]["operations"]
