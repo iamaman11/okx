@@ -1,11 +1,9 @@
 //! Engine-owned atomic publication of the canonical account catalog.
+pub use okx_ipc_contracts::account_catalog_proto::CATALOG_FILE;
+use okx_ipc_contracts::account_catalog_proto::{decode, encode};
+use okx_ipc_contracts::accounts::{AccountCatalog, VerifiedAccountConfig};
 #[cfg(test)]
 use okx_ipc_contracts::accounts::{AccountKey, Environment};
-use okx_ipc_contracts::accounts::{AccountCatalog, VerifiedAccountConfig};
-pub use okx_ipc_contracts::account_catalog_proto::{CATALOG_FILE, load};
-#[cfg(test)]
-use okx_ipc_contracts::account_catalog_proto::decode;
-use okx_ipc_contracts::account_catalog_proto::encode;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,6 +12,11 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+/// Read the one canonical snapshot through the shared strict wire decoder.
+pub fn load(root: &Path) -> io::Result<AccountCatalog> {
+    decode(&fs::read(root.join(CATALOG_FILE))?)
+}
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "ACCOUNT_CATALOG_INVALID")

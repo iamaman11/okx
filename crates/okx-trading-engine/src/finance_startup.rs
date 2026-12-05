@@ -236,8 +236,7 @@ mod tests {
         crate::account_catalog_store::initialize(&root, "installation_test").unwrap();
         assert_eq!(select_code(&root).await, "UNIFIED_FINANCE_WRITER_BUSY");
         close(owner).await;
-        std::fs::remove_file(root.join(crate::account_catalog_store::CATALOG_FILE))
-            .unwrap();
+        std::fs::remove_file(root.join(crate::account_catalog_store::CATALOG_FILE)).unwrap();
         crate::account_catalog_store::initialize(&root, "installation_other").unwrap();
         assert_eq!(
             select_code(&root).await,

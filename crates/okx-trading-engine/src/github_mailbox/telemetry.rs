@@ -173,8 +173,7 @@ impl IssuePollTelemetryStore {
             return Ok(None);
         }
 
-        let bytes =
-            fs::read(&self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
+        let bytes = fs::read(&self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         let value: PersistedIssuePollTelemetry =
             serde_json::from_slice(&bytes).map_err(TelemetryError::Json)?;
         if value.schema != ISSUE_POLL_TELEMETRY_SCHEMA_V1
@@ -188,24 +187,20 @@ impl IssuePollTelemetryStore {
 
     fn write_atomic(&self, value: &PersistedIssuePollTelemetry) -> Result<(), TelemetryError> {
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| TelemetryError::Io(error.to_string()))?;
+            fs::create_dir_all(parent).map_err(|error| TelemetryError::Io(error.to_string()))?;
         }
 
         let bytes = serde_json::to_vec(value).map_err(TelemetryError::Json)?;
         let tmp = self.path.with_extension("tmp");
-        let mut file =
-            File::create(&tmp).map_err(|error| TelemetryError::Io(error.to_string()))?;
+        let mut file = File::create(&tmp).map_err(|error| TelemetryError::Io(error.to_string()))?;
         file.write_all(&bytes)
             .map_err(|error| TelemetryError::Io(error.to_string()))?;
         file.sync_all()
             .map_err(|error| TelemetryError::Io(error.to_string()))?;
         if self.path.exists() {
-            fs::remove_file(&self.path)
-                .map_err(|error| TelemetryError::Io(error.to_string()))?;
+            fs::remove_file(&self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         }
-        fs::rename(&tmp, &self.path)
-            .map_err(|error| TelemetryError::Io(error.to_string()))?;
+        fs::rename(&tmp, &self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         Ok(())
     }
 }
@@ -293,10 +288,7 @@ mod tests {
             .expect("record");
 
         let other = IssuePollTelemetryStore::new(&path, 12).expect("other");
-        assert!(matches!(
-            other.status(),
-            Err(TelemetryError::StateMismatch)
-        ));
+        assert!(matches!(other.status(), Err(TelemetryError::StateMismatch)));
 
         let _ = fs::remove_file(path);
     }

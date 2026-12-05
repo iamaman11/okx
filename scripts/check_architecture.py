@@ -74,6 +74,24 @@ def github_transport_violations(source: str) -> list[str]:
     ]
 
 
+def native_protocol_source_violations(sources: dict[str, str]) -> list[str]:
+    """The shared native crate owns only wire identities/codecs, never I/O."""
+    allowed = {"lib.rs", "accounts.rs", "account_catalog_proto.rs", "storage_receipts.rs"}
+    forbidden = re.compile(
+        r"\b(?:fs|File|OpenOptions|reqwest|tokio|rusqlite|std::(?:net|process|env|thread))\b"
+    )
+    errors = [
+        f"unreviewed shared native protocol source: {name}"
+        for name in sorted(set(sources) ^ allowed)
+    ]
+    for name, source in sorted(sources.items()):
+        for lineno, line in enumerate(source.splitlines(), 1):
+            code = line.split("//", 1)[0].strip()
+            if code and forbidden.search(code):
+                errors.append(f"owner implementation in native protocol: {name}:{lineno}")
+    return errors
+
+
 def load_risk_sources() -> dict[str, str]:
     folder = Path(__file__).resolve().parents[1] / "crates/okx-trade-execution/src/risk"
     source_files = ("model.rs", "money.rs", "rules.rs", "settlement.rs", "money_property_tests.rs")
@@ -665,6 +683,17 @@ def self_test() -> int:
         print("self-test failed: CONTROL release ownership", file=sys.stderr)
         return 1
 
+    native_wire = {
+        name: "pub struct Wire;"
+        for name in ("lib.rs", "accounts.rs", "account_catalog_proto.rs", "storage_receipts.rs")
+    }
+    if native_protocol_source_violations(native_wire):
+        print("self-test failed: pure shared native wire rejected", file=sys.stderr)
+        return 1
+    native_wire["account_catalog_proto.rs"] = "use std::{fs, io};"
+    if not native_protocol_source_violations(native_wire):
+        print("self-test failed: shared native wire acquired filesystem access", file=sys.stderr)
+        return 1
     if owner_closure_violations(ALLOWED):
         print("self-test failed: accepted owner closures", file=sys.stderr)
         return 1
@@ -705,8 +734,14 @@ def main() -> int:
 
     normal, dev = load_graph(metadata)
     errors = validate(normal, dev)
-    transport = Path(__file__).resolve().parents[1] / "crates/okx-github/src/lib.rs"
-    errors.extend(github_transport_violations(transport.read_text(encoding="utf-8")))
+    crates = Path(__file__).resolve().parents[1] / "crates"
+    for transport in sorted((crates / "okx-github/src").rglob("*.rs")):
+        errors.extend(github_transport_violations(transport.read_text(encoding="utf-8")))
+    native = crates / "okx-native-protocol/src"
+    errors.extend(native_protocol_source_violations({
+        path.relative_to(native).as_posix(): path.read_text(encoding="utf-8")
+        for path in native.rglob("*.rs")
+    }))
     errors.extend(pure_risk_source_violations(load_risk_sources()))
     graph, names = load_complete_workspace_graph(metadata)
     errors.extend(pure_dependency_violations(graph, K10_ENFORCED_PURE, names))

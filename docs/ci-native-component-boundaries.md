@@ -16,6 +16,32 @@ The historical All26 branch-only workflow and explicit recovery promotion
 remain separate from the normal `main` CI path. Closed #510/#512 migration
 jobs were removed from the main workflow.
 
+## Owner dependency boundary
+
+The owner graph has four independent roots. The financial diagnostics CLI
+and financial acceptance collector are Engine-owned tools, not runtime Edge
+dependencies. Research has no local implementation or wire dependency on
+Engine, CONTROL or Edge. CONTROL does not import Engine domain, IPC trading
+or financial implementations. Its desired process state, release admission
+and artifact retrieval are private CONTROL code. Engine owns the catalog
+writer and mailbox telemetry.
+
+The only admitted cross-owner crates are:
+* `okx-github`: generic authenticated GitHub transport/mailbox mechanics for
+  Engine, CONTROL and the local Edge bridge; no release or Engine telemetry policy.
+* `okx-native-protocol`: shared native wire identities, strict catalog codec
+  and storage/lifecycle receipts; no filesystem access, writer or financial logic.
+* `okx-ipc-contracts`: Engine/Edge business wire contracts.
+* `okx-host-protocol`: CONTROL/Edge control wire contracts.
+
+`check_architecture.py` rejects additional owner intersections through normal
+and dev dependency edges. Edits to true shared wire/transport inputs still
+require checks of actual consumers; they must never be disguised as an
+owner-only change. The existing protected Cargo closure proof admits edits
+to the CONTROL-only release retrieval module without compiling Engine.
+Changes that can affect Engine installation or lifecycle remain Full until
+a complete independent lifecycle witness proves that narrower route safe.
+
 | Changed files (complete GitHub diff) | Direct owner and consumers | Ready CI | Native release artifact |
 | --- | --- | --- | --- |
 | Only audited Launcher diagnostics source (`logging.rs`, `stdio_capture.rs`) or Launcher tests (+ docs) | Launcher and CONTROL consumer | Parallel `control-build` and `control-tests`; no Trading Engine/SQL compilation | Strict four-file CONTROL candidate `okx-host-component-<PR_HEAD_SHA>` proof; not a Native ReleaseSet |

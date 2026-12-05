@@ -540,9 +540,7 @@ async fn run(cli: Cli) -> AgentResult<()> {
 #[cfg(test)]
 mod native_finance_startup_tests {
     use super::*;
-    use okx_ipc_contracts::{
-        accounts::{AccountKey, Environment, VerifiedAccountConfig},
-    };
+    use okx_ipc_contracts::accounts::{AccountKey, Environment, VerifiedAccountConfig};
     use sha2::Digest;
     use std::sync::atomic::{AtomicU64, Ordering};
 

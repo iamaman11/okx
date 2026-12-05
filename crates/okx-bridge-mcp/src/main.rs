@@ -126,7 +126,10 @@ fn public_tool_error(error: &BridgeError) -> &'static str {
     match error {
         BridgeError::MissingGithubCredential => "authorization required",
         BridgeError::Github(_) => "GitHub transport failed",
-        BridgeError::Protocol(_) | BridgeError::Json(_) | BridgeError::UnexpectedResponse => {
+        BridgeError::Protocol(_)
+        | BridgeError::HostProtocol(_)
+        | BridgeError::Json(_)
+        | BridgeError::UnexpectedResponse => {
             "invalid owner protocol response"
         }
         BridgeError::Base64(_) | BridgeError::Crypto(_) | BridgeError::AgentIdentityInvalid => {
@@ -355,6 +358,14 @@ fn response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_protocol_errors_are_redacted_like_engine_protocol_errors() {
+        let error = BridgeError::HostProtocol(
+            okx_host_protocol::HostProtocolError::UnsupportedSchema("private-fixture".into()),
+        );
+        assert_eq!(public_tool_error(&error), "invalid owner protocol response");
+    }
     use serde_json::json;
 
     async fn body(reply: Response<Body>) -> Value {

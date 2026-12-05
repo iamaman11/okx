@@ -184,7 +184,6 @@ received_bytes={received_bytes} content_length={content_length:?}"
 
     #[error("GitHub issue cursor I/O error: {0}")]
     CursorIo(#[from] std::io::Error),
-
 }
 
 impl GitHubError {

@@ -8,8 +8,8 @@ use crate::{
     okx_credentials::{NamedAccountCredentials, load_native_account_credentials},
 };
 use okx_api::{AccountApi, Credentials, OkxEnvironment, OkxRestClient, RateBudget};
-use okx_ipc_contracts::{
-    accounts::{AccountKey, Environment, VerifiedAccountConfig, valid_reference},
+use okx_ipc_contracts::accounts::{
+    AccountKey, Environment, VerifiedAccountConfig, valid_reference,
 };
 use okx_market_runtime::{LiveWsConnector, PrivateWsCoordinator, PrivateWsHandle, WsConnector};
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;

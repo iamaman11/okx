@@ -1,8 +1,8 @@
-//! Canonical typed wire codec and read-only catalog projection.
+//! Canonical typed wire codec. Filesystem access belongs to each owner.
 //! Runtime uses one Protobuf snapshot; account finances and policy remain in SQL.
 use crate::accounts::{AccountCatalog, AccountKey, Environment, VerifiedAccountConfig};
 use prost::Message;
-use std::{fs, io, path::Path};
+use std::io;
 
 pub const CATALOG_FILE: &str = "account-catalog.pb";
 const VERSION: u32 = 1;
@@ -104,7 +104,4 @@ pub fn decode(bytes: &[u8]) -> io::Result<AccountCatalog> {
         return Err(invalid());
     }
     Ok(c)
-}
-pub fn load(root: &Path) -> io::Result<AccountCatalog> {
-    decode(&fs::read(root.join(CATALOG_FILE))?)
 }

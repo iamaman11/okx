@@ -55,7 +55,8 @@ impl AccountCatalogStore {
         }
     }
     pub fn load(&self) -> HostControlResult<AccountCatalog> {
-        Ok(account_catalog_proto::load(&self.root)?)
+        let bytes = std::fs::read(self.root.join(account_catalog_proto::CATALOG_FILE))?;
+        Ok(account_catalog_proto::decode(&bytes)?)
     }
     pub(crate) fn status(&self) -> HostControlResult<AccountCatalogStatus> {
         Ok(AccountCatalogStatus::new(
