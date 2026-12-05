@@ -1,4 +1,4 @@
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS,SUPPORTED_CANDLE_TIMEFRAMES_MS,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS,SUPPORTED_CANDLE_TIMEFRAMES_MS,isScopedResearchAction,invalidToolDiagnostic,isExecutionMutation,validTool,type InvalidToolDiagnostic} from './execution_tools.js';
 import {isGovernanceReason} from './account_governance_reasons.js';
 import {validAccount,validGovernance,type Account} from './account_governance.js';
 import {CAPTURED_GRAPH_NATIVE_WORK_MS,CONTROL_ATTEST_DEADLINE_MS,dispatchRuntime,type Env,isObject,type Json,jsonRpc,jsonRpcError,MAX_BODY_BYTES,MCP_PROTOCOL_VERSION,MCP_SERVER_VERSION,TOOL_CONTRACT_VERSION,requestId,runtimeFetch,toolResult as baseToolResult,sha256Hex,transportFailure,workerReleaseSourceTree} from './shared.js';
@@ -897,8 +897,10 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
  // Validate the actual public descriptor first. Retired generic "trade"
  // is not a hidden mutation route; trade.execute remains explicitly high-risk.
  const published=PUBLIC_TOOLS.some(tool=>publishedToolName(tool)===name);
- const scopedAction=name.startsWith('trade.')?name.slice(6):null;
- const nativeName=scopedAction===null?name:'trade';
+ const scopedOwner=name.startsWith('trade.')?'trade':
+  name.startsWith('research.')?'research':null;
+ const scopedAction=scopedOwner===null?null:name.slice(scopedOwner.length+1);
+ const nativeName=scopedOwner??name;
  const nativeArgs=scopedAction===null?args:{...args,action:scopedAction};
  if(name==='strategies'&&isObject(args)&&args.action==='start'&&
     (!('expected_revision' in args)||!('configuration_digest' in args)))
@@ -910,8 +912,12 @@ export const mcpApi={async fetch(request:Request,env:Env,ctx:McpContext):Promise
    expected:'one of the published tool names',next_action:'consult_tools_list'});
  if(scopedAction!==null&&'action' in args)
    return invalidCall(id,{reason_code:'FORBIDDEN_ACTION_SELECTOR',field_path:'arguments.action',
-     expected:'trade action is selected by the tool name',
+     expected:'action is selected by the tool name',
      next_action:'omit_action_selector'});
+ if(name==='research'&&isScopedResearchAction(args.action))
+   return invalidCall(id,{reason_code:'SCOPED_RESEARCH_TOOL_REQUIRED',field_path:'arguments.action',
+     expected:'use the published scoped Research tool',
+     next_action:'consult_tools_list'});
  if(!validTool(nativeName,nativeArgs)){
    const diagnostic:InvalidToolDiagnostic|undefined=invalidToolDiagnostic(nativeName,nativeArgs)??undefined;
    return invalidCall(id,diagnostic??{reason_code:'INVALID_TOOL_ACTION_PAYLOAD',

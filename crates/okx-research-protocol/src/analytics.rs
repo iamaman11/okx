@@ -3598,6 +3598,30 @@ mod pair_residual_study_contract_tests {
     }
 
     #[test]
+    fn rust_and_mcp_share_multivariate_wire_fixture() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        let fixture = fixtures
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == "research" && entry["action"] == "multivariate_study")
+            .expect("MCP multivariate fixture");
+        let positive: ResearchRequest = serde_json::from_value(fixture["positive"].clone()).unwrap();
+        assert!(positive.valid());
+        for negative in fixture["negative"].as_array().unwrap() {
+            if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
+                assert!(
+                    !decoded.valid(),
+                    "Rust accepted negative MCP multivariate fixture"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rust_and_mcp_share_all_versioned_pair_model_golden_inputs() {
         // MCP is deliberately a strict transport; Rust still performs the
         // authoritative semantic admission. Check the exact golden JSON

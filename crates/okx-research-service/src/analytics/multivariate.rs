@@ -21,6 +21,7 @@ const RESPONSE_BYTES: usize = 10_240;
 pub(super) fn capabilities() -> Value {
     json!({
         "action":"multivariate_study",
+        "mcp_tool":"research.multivariate_study",
         "version":MULTIVARIATE_STUDY_VERSION,
         "result_schema":SCHEMA,
         "source":"sha256_pinned_spot",

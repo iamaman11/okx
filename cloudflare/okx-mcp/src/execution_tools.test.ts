@@ -1,4 +1,4 @@
-import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
@@ -53,6 +53,20 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
     {id:'event',op:'not',input:'above'}
    ],result_steps:['event']},horizon_bars:24};
   good.dataset={...good.dataset,timeframe_ms:3600000,end_ms:120*3600000};
+ }
+ if(tool==='research'&&good.action===MULTIVARIATE_STUDY_ACTION){
+  const graph={version:'okx.market.composition/v1',
+   steps:[{id:'ret',op:'returns_series',input:'close'}],result_steps:['ret']};
+  good.study={version:'okx.research.multivariate/v1',decision_timeframe_ms:60000,
+   decision_start_ms:0,decision_end_ms:60*60000,
+   ports:['btc','eth','sol'].map((name,index)=>({
+    name,dataset:{instrument:name.toUpperCase()+'-USDT',timeframe_ms:60000,start_ms:0,end_ms:60*60000,
+     artifact_id:'sha256:'+['a','b','c'][index].repeat(64)},graph,join:{kind:'exact_closed'}
+   })),
+   graph:{version:graph.version,steps:[
+    {id:'sum',op:'add_series',input:'btc',other:'eth'},
+    {id:'net',op:'subtract_series',input:'sum',other:'sol'}
+   ],result_steps:['net']}};
  }
  if(tool==='research'&&good.action==='evaluate_graph_signal'){
   good.available_at_ms=120000;
@@ -184,6 +198,18 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  const badType={...good,action:12};
  for(const bad of [badExtra,badRequired,badType])fail(!validTool(tool,bad),`negative ${tool}.${good.action}`);
  const negative=[badExtra,badRequired,badType];
+ if(tool==='research'&&good.action===MULTIVARIATE_STUDY_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.ports[1].name=study.ports[0].name;}));
+  negative.push(badStudy(study=>{study.ports[0].dataset.end_ms+=1;}));
+  negative.push(badStudy(study=>{study.ports[0].dataset.instrument='BTC-USDT-SWAP';}));
+  negative.push(badStudy(study=>{study.graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.ports[0].graph.result_steps=['ret','other'];}));
+  negative.push(badStudy(study=>{study.ports[0].target_owner='engine';}));
+  negative.push({...good,data_mode:'historical_observed'});
+  fail(isExecutionMutation('research',good.action),'multivariate study uses durable Research job admission');
+  for(const bad of negative)fail(!validTool(tool,bad),'multivariate study rejects invalid source or graph');
+ }
  if(tool==='research'&&['named_graph_backtest','named_graph_grid','named_portfolio_backtest'].includes(good.action)){
   const badRecipe=(update:(recipe:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.recipe);return bad;};
   negative.push(badRecipe(recipe=>{recipe.engine='forbidden';}));
@@ -321,16 +347,16 @@ const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','event_study','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
  'ipc_isolation','result_views','decisions','oos','economics','source_evidence'];
 const capabilitiesBranch=ACTION_SCHEMAS.research.find((branch:any)=>
  branch.properties?.action?.const==='capabilities');
-fail(capabilitySections.length===33&&new Set(capabilitySections).size===33&&
+fail(new Set(capabilitySections).size===capabilitySections.length&&
  JSON.stringify(capabilitiesBranch?.properties?.section?.enum)===JSON.stringify(capabilitySections),
- 'Exactly 32 typed on-demand Research sections plus overview, no duplicate or unlisted names');
+ 'Exact typed on-demand Research sections plus overview, no duplicate or unlisted names');
 const deepGraphSections=['graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer'];
@@ -341,7 +367,9 @@ for(const section of deepGraphSections){
   !validTool('research',{action:'capabilities',section,idempotency_key:'frozen123'}),
   `${section} on-demand capability is read-only and cannot accept mutation arguments`);
 }
-fail(PUBLIC_TOOLS.length===13,'Research discovery cannot add public MCP tools');
+const scopedStudyTools=(PUBLIC_TOOLS as any[]).filter(tool=>tool.name.startsWith('research.'));
+fail(scopedStudyTools.length===1&&scopedStudyTools[0].name==='research.'+MULTIVARIATE_STUDY_ACTION,
+ 'One scoped public tool for the new native study, no duplicate action descriptor');
 fail(validTool('research',{action:'capabilities'}),
  'Legacy full Research capabilities remains valid');
 for(const section of capabilitySections)fail(
@@ -1846,6 +1874,21 @@ function resolvePublicSchema(node:any,defs:Record<string,any>):any{
 for(const tool of PUBLIC_TOOLS as any[]){
  if(tool.name.startsWith('trade.'))continue;
  const expanded=resolvePublicSchema(tool.inputSchema,tool.inputSchema.$defs??{});
+ if(tool.name.startsWith('research.')){
+  const action=tool.name.slice('research.'.length);
+  const native=ACTION_SCHEMAS.research.find(schema=>schema.properties.action.const===action);
+  fail(!!native&&isScopedResearchAction(action)&&expanded.type==='object'&&expanded.additionalProperties===false&&
+    !Object.hasOwn(expanded.properties,'action')&&tool.annotations?.readOnlyHint===false&&
+    tool.annotations?.destructiveHint===false&&tool.annotations?.openWorldHint===false,
+    'Scoped Research operation stays strict and non-financial');
+  const {action:_action,...properties}=native!.properties;
+  const expected={...native,type:'object',properties,required:native!.required.filter((key:string)=>key!=='action')};
+  const sorted=(value:any):any=>Array.isArray(value)?value.map(sorted):
+    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
+  fail(JSON.stringify(sorted(expanded))===JSON.stringify(sorted(expected)),
+    'Scoped Research tool schema equals its exact native action without selector');
+  continue;
+ }
  if(tool.name==='accounts'){
   fail(expanded.type==='object' && expanded.required.length===1 && expanded.required[0]==='action'
     && expanded.additionalProperties===false,'linked accounts root is strict object');
@@ -2072,11 +2115,13 @@ for(const tool of PUBLIC_TOOLS as any[]){
   const comparable=tool.name==='strategies'||tool.name==='research'?{oneOf:variants}:expanded;
   const sorted=(value:any):any=>Array.isArray(value)?value.map(sorted):
    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
-  fail(JSON.stringify(sorted(comparable))===JSON.stringify(sorted({oneOf:ACTION_SCHEMAS[tool.name]})),
+  const admitted=tool.name==='research'?ACTION_SCHEMAS.research.filter(schema=>
+    !isScopedResearchAction(schema.properties.action.const)):ACTION_SCHEMAS[tool.name];
+  fail(JSON.stringify(sorted(comparable))===JSON.stringify(sorted({oneOf:admitted})),
     `exact public schema factoring ${tool.name}`);
   for(const fixture of payloadFixtures.filter(x=>x.tool===tool.name))
    for(const input of [fixture.positive,...fixture.negative])
-    fail(matches(comparable,input)===matches({oneOf:ACTION_SCHEMAS[tool.name]},input),
+    fail(matches(comparable,input)===matches({oneOf:admitted},input),
       `factored positive/negative semantics ${tool.name}.${fixture.action}`);
  }
 }
