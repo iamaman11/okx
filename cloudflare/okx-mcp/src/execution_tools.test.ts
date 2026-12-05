@@ -1289,6 +1289,12 @@ for(const [i,bad] of [
 ].entries())fail(!validTool('research',bad),`CompareResults rejects untyped or duplicate references ${i}`);
 const eventStudyFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='event_study')!;
 const eventStudyRequest=eventStudyFixture.positive;
+const compactResearch=PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any;
+const sharedStudyBranch=compactResearch.inputSchema.oneOf.find((branch:any)=>
+ branch.properties.action.enum?.includes('graph_grid_oos_temporal_attribution'));
+fail(sharedStudyBranch?.properties.action.enum.includes('graph_grid_oos_cost_stress')&&
+ sharedStudyBranch.additionalProperties===false&&sharedStudyBranch.minProperties===3,
+ 'identical closed Research argument contracts share one discriminator union');
 fail(isExecutionMutation('research','event_study'),'independent event study uses existing durable job admission');
 for(const change of [
  {data_mode:'historical_observed'},

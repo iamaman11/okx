@@ -343,7 +343,7 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
  // Mixed Research actions: job creation and retention mutation share the
  // descriptor with harmless catalog/result reads. Never mark all as read-only.
- research:{description:'Research: pinned data, event studies, graph evaluation, historical jobs, results, decisions and retention.',readOnlyHint:false,destructiveHint:true},
+ research:{description:'Research jobs, data, results and decisions.',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
@@ -379,7 +379,13 @@ const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),
  // Large shared predicates/ports are counted as one node above. Factor their
  // repeated strict scalar children too, instead of emitting the same schema
  // strings six times inside a $defs member. This changes no accepted values.
- if('G'in used){used.x=definitions.x;used.V=definitions.V;used.Q=definitions.Q;}
+ if('G'in used){
+  // Reuse exact scalar and result-reference constraints already present in
+  // the Research catalogue, including nested $defs. No admission changes.
+  Object.assign(definitions,{E:integer(-1,1),Y:integer(2,4),
+   X:{type:'array',minItems:2,maxItems:8,items:{type:'object'}}});
+  for(const name of ['x','V','Q','E','o','Y','X'])used[name]=definitions[name];
+ }
  if('P'in used){used.a=definitions.a;used.f=definitions.f;used.i=definitions.i;used.n=definitions.n;used.s=definitions.s;}
  if('P'in used&&'B'in used)used.M=definitions.M;
  if('B'in used){used.S=definitions.S;used.H=definitions.H;used.Z=definitions.Z;used.M=definitions.M;}
@@ -528,7 +534,22 @@ function publicResearchSchema():Schema {
    // the closed discriminator or any accepted JSON value.
    return required.length?{properties,required,...rest}:{properties,...rest};
  });
- return compactResearchSchema(publicSchema({type:'object',properties:common,required:['action'],oneOf:branches}));
+ const published=compactResearchSchema(publicSchema({type:'object',properties:common,required:['action'],oneOf:branches}));
+ // Coalesce only byte-identical closed argument contracts whose sole
+ // difference is the action discriminator. Distinct actions remain native
+ // variants and keep their original validators and evidence.
+ const groups=new Map<string,Schema>();
+ const unique:Schema[]=[];
+ for(const branch of published.oneOf){
+  const {action,...properties}=branch.properties;
+  if(typeof action.const!=='string'){unique.push(branch);continue;}
+  const key=JSON.stringify({...branch,properties});
+  const first=groups.get(key);
+  if(!first){groups.set(key,branch);unique.push(branch);continue;}
+  const prior=first.properties.action;
+  first.properties.action={enum:[...(prior.enum??[prior.const]),action.const]};
+ }
+ return {...published,oneOf:unique};
 }
 export const PUBLIC_TOOLS:Json[]=[
  ...Object.entries(ACTION_SCHEMAS).filter(([name])=>name!=='trade')

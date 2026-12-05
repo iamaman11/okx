@@ -920,7 +920,7 @@
     },
     {
       "name": "research",
-      "description": "Research: pinned data, event studies, graph evaluation, historical jobs, results, decisions and retention.",
+      "description": "Research jobs, data, results and decisions.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1574,18 +1574,10 @@
           {
             "properties": {
               "action": {
-                "const": "graph_grid_oos_cost_stress"
-              },
-              "idempotency_key": {},
-              "source": {}
-            },
-            "additionalProperties": false,
-            "minProperties": 3
-          },
-          {
-            "properties": {
-              "action": {
-                "const": "graph_grid_oos_temporal_attribution"
+                "enum": [
+                  "graph_grid_oos_cost_stress",
+                  "graph_grid_oos_temporal_attribution"
+                ]
               },
               "idempotency_key": {},
               "source": {}
@@ -1600,12 +1592,7 @@
               },
               "idempotency_key": {},
               "sources": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 8,
-                "items": {
-                  "type": "object"
-                }
+                "$ref": "#/$defs/X"
               }
             },
             "additionalProperties": false,
@@ -1667,12 +1654,7 @@
                 "const": "compare_results"
               },
               "results": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 8,
-                "items": {
-                  "type": "object"
-                }
+                "$ref": "#/$defs/X"
               }
             },
             "additionalProperties": false,
@@ -1799,9 +1781,7 @@
                     "$ref": "#/$defs/F"
                   },
                   "folds": {
-                    "type": "integer",
-                    "minimum": 2,
-                    "maximum": 4
+                    "$ref": "#/$defs/Y"
                   },
                   "candidates": {
                     "type": "array",
@@ -1935,9 +1915,7 @@
                         "$ref": "#/$defs/F"
                       },
                       "folds": {
-                        "type": "integer",
-                        "minimum": 2,
-                        "maximum": 4
+                        "$ref": "#/$defs/Y"
                       }
                     },
                     "additionalProperties": false,
@@ -1963,9 +1941,7 @@
                         "maximum": 8
                       },
                       "folds_start": {
-                        "type": "integer",
-                        "minimum": 2,
-                        "maximum": 4
+                        "$ref": "#/$defs/Y"
                       },
                       "folds_count": {
                         "type": "integer",
@@ -2449,19 +2425,13 @@
             "type": "object",
             "properties": {
               "maker_fee_bps": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000
+                "$ref": "#/$defs/o"
               },
               "taker_fee_bps": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000
+                "$ref": "#/$defs/o"
               },
               "slippage_bps": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000
+                "$ref": "#/$defs/o"
               },
               "funding_mode": {
                 "enum": [
@@ -2603,14 +2573,10 @@
                 "$ref": "#/$defs/x"
               },
               "target_if_true": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
+                "$ref": "#/$defs/E"
               },
               "target_if_false": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
+                "$ref": "#/$defs/E"
               },
               "missing": {
                 "enum": [
@@ -2816,14 +2782,10 @@
                 "$ref": "#/$defs/x"
               },
               "target_if_true": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
+                "$ref": "#/$defs/E"
               },
               "target_if_false": {
-                "type": "integer",
-                "minimum": -1,
-                "maximum": 1
+                "$ref": "#/$defs/E"
               },
               "missing": {
                 "enum": [
@@ -3072,6 +3034,29 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 10000
+          },
+          "E": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 1
+          },
+          "o": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "Y": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 4
+          },
+          "X": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": {
+              "type": "object"
+            }
           }
         }
       },
