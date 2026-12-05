@@ -1923,6 +1923,42 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
         false
     );
 
+    // A portfolio consumes the same verified immutable experiment inputs,
+    // not its historical strategy result or its result hash.
+    let inputs: ExperimentInputs = result::read_bounded_evidence(
+        &service.artifacts,
+        &ArtifactId::try_from(experiment.as_str()).unwrap(),
+    )
+    .unwrap();
+    let captures =
+        experiment_sources::verify_experiment_captures(&service.artifacts, &inputs).unwrap();
+    assert!(captures.reference_capture_verified);
+    assert_eq!(
+        captures.observed_rates.as_deref(),
+        Some([Some(0.0), None, Some(-0.01), None].as_slice())
+    );
+    let (proof, bars, pinned) = experiment_sources::verify_experiment_dataset(
+        &service.artifacts,
+        &inputs,
+        None,
+        captures.observed_rates.as_deref(),
+        true,
+    )
+    .unwrap();
+    assert!(proof.verified());
+    assert_eq!(bars.unwrap().len(), 4);
+    assert!(pinned.is_none());
+    assert!(
+        experiment_sources::verify_experiment_dataset(
+            &service.artifacts,
+            &inputs,
+            Some("wrong-dataset-hash"),
+            captures.observed_rates.as_deref(),
+            false,
+        )
+        .is_err()
+    );
+
     // A malicious or buggy producer can write an internally consistent
     // dataset and result hash with the settlement applied one bar too late.
     // Both hashes pass, but the source-to-bar evidence must still fail.
@@ -1938,6 +1974,25 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
             json!(publish_experiment(&bad_dataset, Some(&capture), &alignment,));
         assert_eq!(
             verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
+            "EXPERIMENT_FUNDING_BAR_MISMATCH"
+        );
+        let bad_inputs: ExperimentInputs = result::read_bounded_evidence(
+            &service.artifacts,
+            &ArtifactId::try_from(manifest["experiment_artifact"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let bad_captures =
+            experiment_sources::verify_experiment_captures(&service.artifacts, &bad_inputs).unwrap();
+        assert_eq!(
+            experiment_sources::verify_experiment_dataset(
+                &service.artifacts,
+                &bad_inputs,
+                None,
+                bad_captures.observed_rates.as_deref(),
+                true,
+            )
+            .err()
+            .unwrap(),
             "EXPERIMENT_FUNDING_BAR_MISMATCH"
         );
     }

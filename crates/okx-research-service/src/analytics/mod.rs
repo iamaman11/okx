@@ -10,6 +10,7 @@ mod decision;
 mod economic_basis;
 mod economic_scenario;
 mod event_study;
+mod experiment_sources;
 mod graph_compare;
 mod graph_grid;
 mod graph_grid_anchor_transfer;

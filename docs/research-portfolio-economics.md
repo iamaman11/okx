@@ -99,3 +99,21 @@ The recorded funding proof explicitly reports mark price and publication
 time unverified; any candle-close funding valuation must stay a declared
 counterfactual proxy. Temporal shared-capital Linear replay and its
 public contract remain open.
+
+Seventh linked slice: #47572414599 completed all native Research owner
+suites (111 library, 15 integration portfolio oracles, 182 Core, 92 Analysis,
+104 protocol, 499 Service), including both mixed Linear mark/deficit
+oracles. Worker strict 78 schema branches and actual tool list pages
+10039/24044/23352 passed; the sole observed failure was an over-shortened
+Research description losing the required verified-capture distinction.
+Restore that wording with no change to field constraints or response limits.
+Move existing reference/funding/data-page verification and typed proof
+records out of result presentation into experiment_sources; existing
+export consumes the same functions with its mandatory result hash.
+A source-only reader can verify the exact immutable ExperimentInputs
+and underlying captured data without depending on a previous strategy
+result hash. Extend the existing funding presence witness to verify
+this read path, retain None versus observed zero, materialize the exact
+pages and reject an incorrect expected hash or shifted funding projection.
+This is source-proof reuse, not yet temporal Linear portfolio execution
+or a public Linear operation. Exact new CI remains pending.
