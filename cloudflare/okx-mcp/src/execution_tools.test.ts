@@ -1155,14 +1155,15 @@ const hundredGraphGrid={...gridSeed,variants:hundredVariants};
 fail(validTool('research',hundredGraphGrid),'100 finite typed graph variants accepted on one pinned source');
 fail(isExecutionMutation('research','graph_grid'),'GraphGrid persists a job and must be an execution mutation');
 fail(!isExecutionMutation('research','compare_results'),'comparing immutable results is strictly read-only');
-const researchPublished=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
+const researchWire=(PUBLIC_TOOLS.find((tool:any)=>tool.name==='research') as any).inputSchema;
+const researchPublished=resolvePublicSchema(researchWire,researchWire.$defs??{});
 const hasRequired=(schema:any,field:string):boolean=>schema.required?.includes(field)===true||
  (schema.additionalProperties===false&&schema.minProperties===Object.keys(schema.properties??{}).length&&
   Object.hasOwn(schema.properties,field));
 const publishedGraphGrid=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid');
 const publishedCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress');
-const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress');
-const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution');
+const publishedOosCostStress=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_cost_stress'||branch.properties.action.enum?.includes('graph_grid_oos_cost_stress'));
+const publishedOosTemporal=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_temporal_attribution'||branch.properties.action.enum?.includes('graph_grid_oos_temporal_attribution'));
 const publishedMultiOos=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_oos_multi_period_robustness');
 const publishedTransfer=researchPublished.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_anchor_transfer');
 const publishedPortfolioTransfer=researchPublished.oneOf.find((branch:any)=>
@@ -1863,11 +1864,30 @@ for(const tool of PUBLIC_TOOLS as any[]){
     properties:{action:action.properties.action,...branch.properties,...action.properties},
     required:['action',...branch.required,...action.required.filter((key:string)=>key!=='action')],
    })): [branch]):[];
+  // Expand only merged singleton-action branches, leaving the native
+  // backtest/grid discriminator union unchanged. Prove each restored action
+  // is structurally identical to its own original closed admission schema.
+  const researchBranches=tool.name==='research'?expanded.oneOf.flatMap((branch:any)=>{
+   const actions=branch.properties.action.enum;
+   if(!actions||ACTION_SCHEMAS.research.some(schema=>
+     JSON.stringify(schema.properties.action)===JSON.stringify(branch.properties.action)))return [branch];
+   return actions.map((action:string)=>({...branch,properties:{...branch.properties,action:{const:action}}}));
+  }):[];
+  if(tool.name==='research'){
+   const study=researchBranches.find((branch:any)=>branch.properties.action.const==='event_study').properties.study;
+   const shared=study.properties.graph.allOf;
+   fail(Array.isArray(shared)&&shared.length===2&&
+     JSON.stringify(shared[1])===JSON.stringify({properties:{result_steps:{maxItems:1}}}),
+     'event study public graph preserves the exactly-one projection constraint');
+   const [base,projection]=shared;
+   study.properties.graph={...base,properties:{...base.properties,
+     result_steps:{...base.properties.result_steps,...projection.properties.result_steps}}};
+  }
   const variants=tool.name==='strategies'?strategyBranches.map((branch:any)=>({
     properties:{action:branch.properties.action,account:expanded.properties.account,...branch.properties},
     required:['action','account',...branch.required.filter((key:string)=>key!=='action')],
     additionalProperties:false,
-  })):tool.name==='research'?expanded.oneOf.map((branch:any)=>({
+  })):tool.name==='research'?researchBranches.map((branch:any)=>({
     properties:Object.fromEntries(Object.entries(branch.properties).map(([field,rule])=>
       [field,field==='graph_signal'||(['input','fragment','variants'].includes(field)&&branch.properties.action.const==='graph_grid')||
        (['spec','bars'].includes(field)&&branch.properties.action.const==='evaluate_graph_signal')||
