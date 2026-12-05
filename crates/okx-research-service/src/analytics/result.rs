@@ -348,7 +348,7 @@ struct TradesPage<'a> {
 }
 
 #[derive(Serialize)]
-struct ExportPage<'a, P: Serialize, S: Serialize> {
+struct SourceExportPage<'a> {
     view: &'static str,
     schema: &'static str,
     job_id: &'a str,
@@ -356,17 +356,15 @@ struct ExportPage<'a, P: Serialize, S: Serialize> {
     leaf_id: &'a str,
     expires_at_ms: Option<u64>,
     integrity: ExportIntegrity,
-    dataset_hash: Option<&'a Value>,
-    result_hash: Option<&'a Value>,
-    economic_audit: Option<&'a Value>,
-    code_version: Option<&'a Value>,
-    producer: Option<&'a P>,
-    experiment_artifact: Option<&'a Value>,
-    batch_summary: Option<&'a S>,
+    dataset_hash: (),
+    result_hash: (),
+    economic_audit: (),
+    code_version: (),
+    producer: Option<&'a crate::producer::Producer>,
+    experiment_artifact: (),
+    batch_summary: Option<&'a BatchSummary>,
     read_data_via: &'static [&'static str],
     side_effects: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    graph_oos: Option<&'a Value>,
 }
 
 struct BatchProjection<'a> {
@@ -428,7 +426,7 @@ fn project_batch(
             })
         }
         ResearchResultView::Export => {
-            serialize_result_page(ExportPage::<crate::producer::Producer, BatchSummary> {
+            serialize_result_page(SourceExportPage {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id,
@@ -456,16 +454,16 @@ fn project_batch(
                     experiment: None,
                     reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
                 },
-                dataset_hash: None,
-                result_hash: None,
-                economic_audit: None,
-                code_version: None,
+                dataset_hash: (),
+                result_hash: (),
+                economic_audit: (),
+                code_version: (),
                 producer: batch.producer.as_ref(),
-                experiment_artifact: None,
+                experiment_artifact: (),
                 batch_summary: Some(&batch.summary),
                 read_data_via: &["summary"],
                 side_effects: "none",
-                graph_oos: None,
+
             })
         }
         _ => Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into()),
@@ -2952,7 +2950,7 @@ impl AnalyticsService {
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
-            return serialize_result_page(ExportPage::<crate::producer::Producer, Value> {
+            return serialize_result_page(SourceExportPage {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: &job_id,
@@ -2974,16 +2972,16 @@ impl AnalyticsService {
                     )?),
                     None,
                 )?,
-                dataset_hash: None,
-                result_hash: None,
-                economic_audit: None,
-                code_version: None,
+                dataset_hash: (),
+                result_hash: (),
+                economic_audit: (),
+                code_version: (),
                 producer: root.producer.as_ref(),
-                experiment_artifact: None,
+                experiment_artifact: (),
                 batch_summary: None,
                 read_data_via: &["trades"],
                 side_effects: "none",
-                graph_oos: None,
+
             });
         }
         let metadata = MarketResultMetadata {
@@ -3006,7 +3004,7 @@ impl AnalyticsService {
             return serialize_result_page(ResultPage {
                 view: "summary",
                 metadata,
-                rows: Vec::<Value>::new(),
+                rows: Vec::<()>::new(),
                 total_rows: 0,
                 returned_rows: 0,
                 next_cursor: None,
@@ -3113,13 +3111,9 @@ mod presentation_wire_tests {
     }
 
     #[test]
-    fn export_dto_keeps_existing_full_wire_and_optional_oos_omission() {
-        let manifest = json!({
-            "dataset_hash":"sha256:data", "summary":{"failed":2},
-            "graph_oos":{"policy":{"split_index":7}}
-        });
-        let render = |graph_oos: Option<&Value>| {
-            serialize_result_page(ExportPage::<Value, Value> {
+    fn source_export_dto_preserves_nulls_and_typed_batch_summary() {
+        let render = |batch_summary: Option<&BatchSummary>| {
+            serialize_result_page(SourceExportPage {
                 view: "export",
                 schema: "okx.research.export/448.1",
                 job_id: "job",
@@ -3142,21 +3136,19 @@ mod presentation_wire_tests {
                     experiment: None,
                     reexecution: result_reexecution::ReexecutionProof::missing_inputs(),
                 },
-                dataset_hash: manifest.get("dataset_hash"),
-                result_hash: None,
-                economic_audit: None,
-                code_version: None,
+                dataset_hash: (),
+                result_hash: (),
+                economic_audit: (),
+                code_version: (),
                 producer: None,
-                experiment_artifact: None,
-                batch_summary: manifest.get("summary"),
+                experiment_artifact: (),
+                batch_summary,
                 read_data_via: &["summary"],
                 side_effects: "none",
-                graph_oos,
             })
             .unwrap()
         };
-        let oos = manifest.get("graph_oos");
-        let wire = render(oos);
+        let wire = render(None);
         assert_eq!(
             wire,
             json!({
@@ -3172,14 +3164,23 @@ mod presentation_wire_tests {
                     "reexecution":{"schema":"okx.research.immutable-reexecution/v1",
                         "quality":"not_verified","reason_code":"LEGACY_EXPERIMENT_INPUTS_NOT_RETAINED"}
                 },
-                "dataset_hash":"sha256:data","result_hash":null,
+                "dataset_hash":null,"result_hash":null,
                 "economic_audit":null,"code_version":null,"producer":null,
-                "experiment_artifact":null,"batch_summary":{"failed":2},
-                "read_data_via":["summary"],"side_effects":"none",
-                "graph_oos":{"policy":{"split_index":7}}
+                "experiment_artifact":null,"batch_summary":null,
+                "read_data_via":["summary"],"side_effects":"none"
             })
         );
-        assert!(render(None).get("graph_oos").is_none());
+        let summary = BatchSummary {
+            semantics: "independent_replays".into(),
+            quality: BatchQuality::Partial,
+            completed: 0,
+            failed: 2,
+            economic_totals: BatchEconomicTotals::from_rows(&[]).unwrap(),
+        };
+        let batch = render(Some(&summary));
+        assert_eq!(batch["batch_summary"]["failed"], 2);
+        assert_eq!(batch["batch_summary"]["quality"], "partial");
+        assert!(batch.get("graph_oos").is_none());
     }
 
     #[test]
