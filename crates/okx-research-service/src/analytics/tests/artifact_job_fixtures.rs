@@ -2545,26 +2545,41 @@ async fn linear_portfolio_uses_captured_experiment_inputs_and_existing_job_repla
     let events = vec![(60_000u64, 0.0), (180_000, -0.01)];
     let end = 720_001u64;
     let hash = okx_research::canonical_sha256(&(
-        "okx.research.realized-funding-events/v1", "BTC-USDT-SWAP", 0u64, end, &events,
-    )).unwrap();
+        "okx.research.realized-funding-events/v1",
+        "BTC-USDT-SWAP",
+        0u64,
+        end,
+        &events,
+    ))
+    .unwrap();
     let captured = FundingCapture {
-        schema: FundingCaptureSchema::V1, instrument: "BTC-USDT-SWAP".into(),
-        source: FundingSource::OkxFundingHistory, start_ms: 0, end_exclusive_ms: end,
-        rate_basis: FundingRateBasis::RealizedSettlementRate, events: events.clone(),
+        schema: FundingCaptureSchema::V1,
+        instrument: "BTC-USDT-SWAP".into(),
+        source: FundingSource::OkxFundingHistory,
+        start_ms: 0,
+        end_exclusive_ms: end,
+        rate_basis: FundingRateBasis::RealizedSettlementRate,
+        events: events.clone(),
         normalized_capture_hash: hash.clone(),
     };
     let funding = service.artifacts.publish_evidence(&captured).unwrap().0;
     let opens = (0..12).map(|i| i * 60_000).collect::<Vec<_>>();
-    let allocation = okx_research::economics::allocate_funding_at_bar_close(
-        &opens, 60_000, &events,
-    ).unwrap();
-    basis.set_funding_alignment(FundingAlignment::from_allocation(&allocation, hash)).unwrap();
+    let allocation =
+        okx_research::economics::allocate_funding_at_bar_close(&opens, 60_000, &events).unwrap();
+    basis
+        .set_funding_alignment(FundingAlignment::from_allocation(&allocation, hash))
+        .unwrap();
     basis.bind_funding_capture(funding.clone()).unwrap();
-    let rates = allocation.bar_rates.into_iter().map(Some).collect::<Vec<_>>();
+    let rates = allocation
+        .bar_rates
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
     let (pages, hash) = proof_bars(&service.artifacts, &rates);
     let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 12, true);
     let experiment = proof_experiment(&dataset, basis, 12, true)
-        .publish(&service.artifacts).unwrap();
+        .publish(&service.artifacts)
+        .unwrap();
     let request: ResearchRequest = serde_json::from_value(json!({
         "action":"linear_backtest","idempotency_key":"linear-portfolio-fixture",
         "data_mode":"counterfactual","study":{"version":LINEAR_STUDY_VERSION,
@@ -2582,14 +2597,26 @@ async fn linear_portfolio_uses_captured_experiment_inputs_and_existing_job_repla
     })).unwrap();
     assert!(request.valid());
     let (job, artifact) = super::joint_graph_tests::completed(&service, request.clone()).await;
-    let output = service.research(ResearchRequest::Result {
-        job_id: job.clone(), cursor: None, limit: 2, view: ResearchResultView::Summary,
-    }).await.unwrap();
+    let output = service
+        .research(ResearchRequest::Result {
+            job_id: job.clone(),
+            cursor: None,
+            limit: 2,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
     assert_eq!(output["rows"][0]["kind"], "phase");
     assert_eq!(output["rows"][1]["kind"], "phase");
-    let export = service.research(ResearchRequest::Result {
-        job_id: job, cursor: None, limit: 1, view: ResearchResultView::Export,
-    }).await.unwrap();
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id: job,
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
     let mut reachable = std::collections::BTreeSet::new();
     service.artifact_graph(&artifact, &mut reachable).unwrap();

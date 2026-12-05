@@ -16,17 +16,25 @@ pub struct LinearLeg<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "contracts", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "contracts", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LinearTarget {
     Contracts(Vec<Decimal>),
     Hold,
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValuationPoint {
+    Open,
+    Close,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinearReplayRow {
     pub time_ms: u64,
+    pub valuation_point: ValuationPoint,
     pub signed_contracts: Vec<Decimal>,
     pub equity: Decimal,
     pub gross_exposure: Decimal,
@@ -34,6 +42,10 @@ pub struct LinearReplayRow {
     pub fees: Decimal,
     pub funding_paid: Decimal,
     pub observed_events: usize,
+    pub slippage_cost: Decimal,
+    pub initial_requirement: Decimal,
+    pub maintenance_requirement: Decimal,
+    pub maintenance_headroom: Decimal,
     pub target_rejected: bool,
     pub collateral_state: PortfolioCollateralState,
 }
@@ -44,6 +56,7 @@ pub struct LinearReplay {
     pub initial_cash: Decimal,
     pub final_equity: Decimal,
     pub gross_pnl: Decimal,
+    pub slippage_cost: Decimal,
     pub fees: Decimal,
     pub funding_paid: Decimal,
     pub stopped_at_open: Option<u64>,
@@ -165,6 +178,7 @@ pub fn replay_linear(
     )?;
     let mut cash = capital.value;
     let mut gross_pnl = Decimal::ZERO;
+    let mut slippage_cost = Decimal::ZERO;
     let mut fees = Decimal::ZERO;
     let mut funding_paid = Decimal::ZERO;
     let mut rows = Vec::with_capacity(score_end - score_start);
@@ -180,11 +194,30 @@ pub fn replay_linear(
         add_money(&mut gross_pnl, gap)?;
         let opening = mark(&capital.currency, cash, legs, &quantities, &opens)?;
         if opening.collateral_state == PortfolioCollateralState::MaintenanceRequirementDeficit {
-            stopped_at_open = Some(sources[0][index].time);
+            let time_ms = sources[0][index].time;
+            stopped_at_open = Some(time_ms);
+            rows.push(LinearReplayRow {
+                time_ms,
+                valuation_point: ValuationPoint::Open,
+                signed_contracts: quantities.clone(),
+                equity: cash,
+                gross_exposure: opening.gross_exposure,
+                net_exposure: opening.net_exposure,
+                fees: Decimal::ZERO,
+                funding_paid: Decimal::ZERO,
+                observed_events: 0,
+                slippage_cost: Decimal::ZERO,
+                initial_requirement: opening.initial_requirement,
+                maintenance_requirement: opening.maintenance_requirement,
+                maintenance_headroom: opening.maintenance_headroom,
+                target_rejected: false,
+                collateral_state: opening.collateral_state,
+            });
             break;
         }
         let mut rejected = false;
         let mut row_fees = Decimal::ZERO;
+        let mut row_slippage = Decimal::ZERO;
         if let LinearTarget::Contracts(target) = &targets[index - 1]
             && target != &quantities
         {
@@ -213,7 +246,8 @@ pub fn replay_linear(
                 quantities.clone_from(target);
                 row_fees = candidate_fees;
                 add_money(&mut fees, candidate_fees)?;
-                gross_pnl = sub_money(gross_pnl, slippage_loss)?;
+                row_slippage = slippage_loss;
+                add_money(&mut slippage_cost, slippage_loss)?;
             } else {
                 rejected = true;
             }
@@ -244,6 +278,7 @@ pub fn replay_linear(
             .ok_or("LINEAR_GRID_OVERFLOW")?;
         rows.push(LinearReplayRow {
             time_ms,
+            valuation_point: ValuationPoint::Close,
             signed_contracts: quantities.clone(),
             equity: cash,
             gross_exposure: closing.gross_exposure,
@@ -251,6 +286,10 @@ pub fn replay_linear(
             fees: row_fees,
             funding_paid: row_funding,
             observed_events,
+            slippage_cost: row_slippage,
+            initial_requirement: closing.initial_requirement,
+            maintenance_requirement: closing.maintenance_requirement,
+            maintenance_headroom: closing.maintenance_headroom,
             target_rejected: rejected,
             collateral_state: closing.collateral_state,
         });
@@ -260,17 +299,12 @@ pub fn replay_linear(
         }
         previous = closes;
     }
-    if sub_money(
-        sub_money(
-            capital
-                .value
-                .checked_add(gross_pnl)
-                .ok_or("PORTFOLIO_MONEY_OVERFLOW")?,
-            fees,
-        )?,
-        funding_paid,
-    )? != cash
-    {
+    let gross_equity = capital
+        .value
+        .checked_add(gross_pnl)
+        .ok_or("PORTFOLIO_MONEY_OVERFLOW")?;
+    let net_equity = sub_money(sub_money(gross_equity, slippage_cost)?, fees)?;
+    if sub_money(net_equity, funding_paid)? != cash {
         return Err("LINEAR_CASH_RECONCILIATION_FAILED".into());
     }
     Ok(LinearReplay {
@@ -278,6 +312,7 @@ pub fn replay_linear(
         initial_cash: capital.value,
         final_equity: cash,
         gross_pnl,
+        slippage_cost,
         fees,
         funding_paid,
         stopped_at_open,
@@ -303,6 +338,116 @@ mod tests {
             volume: 1.0,
             funding_rate: Some(rate),
         }
+    }
+
+    #[test]
+    fn maintenance_stop_records_open_or_close_without_fabricated_fill() {
+        let contract = LinearContract::from_reference(
+            "BTC-USDT-SWAP",
+            Some("linear"),
+            Some("1"),
+            Some("BTC"),
+            Some("USDT"),
+        )
+        .unwrap();
+        let capital = QuoteAmount::exact("USDT", d(100)).unwrap();
+        let margin = LinearMarginAssumption {
+            initial_bps: 2000,
+            maintenance_bps: 1000,
+        };
+        let rates = [Some(0.0), None, Some(0.0)];
+        let targets = [
+            LinearTarget::Contracts(vec![d(4)]),
+            LinearTarget::Hold,
+            LinearTarget::Hold,
+        ];
+        for (bars, boundary, equity) in [
+            (
+                [
+                    bar(0, 100.0, 100.0, 0.0),
+                    bar(1, 100.0, 100.0, 0.0),
+                    bar(2, 70.0, 80.0, 0.0),
+                ],
+                ValuationPoint::Open,
+                d(-20),
+            ),
+            (
+                [
+                    bar(0, 100.0, 100.0, 0.0),
+                    bar(1, 100.0, 70.0, 0.0),
+                    bar(2, 70.0, 80.0, 0.0),
+                ],
+                ValuationPoint::Close,
+                d(-20),
+            ),
+        ] {
+            let legs = [LinearLeg {
+                contract: &contract,
+                bars: &bars,
+                observed_funding: &rates,
+                contract_lot: d(1),
+                margin,
+            }];
+            let result = replay_linear(&capital, &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| {
+                false
+            })
+            .unwrap();
+            let last = result.rows.last().unwrap();
+            assert_eq!(last.valuation_point, boundary);
+            assert_eq!(last.equity, equity);
+            assert_eq!(last.signed_contracts, vec![d(4)]);
+            assert_eq!(last.maintenance_requirement, d(28));
+            assert_eq!(last.maintenance_headroom, d(-48));
+            assert_eq!(
+                last.collateral_state,
+                PortfolioCollateralState::MaintenanceRequirementDeficit
+            );
+            assert_eq!(result.final_equity, equity);
+            assert_eq!(result.fees, Decimal::ZERO);
+            assert_eq!(
+                result.stopped_at_open.is_some(),
+                boundary == ValuationPoint::Open
+            );
+            assert_eq!(
+                result.stopped_at_close.is_some(),
+                boundary == ValuationPoint::Close
+            );
+        }
+    }
+
+    #[test]
+    fn slippage_is_not_market_pnl() {
+        let contract = LinearContract::from_reference(
+            "BTC-USDT-SWAP",
+            Some("linear"),
+            Some("1"),
+            Some("BTC"),
+            Some("USDT"),
+        )
+        .unwrap();
+        let bars = [bar(0, 100.0, 100.0, 0.0), bar(1, 100.0, 110.0, 0.0)];
+        let rates = [None, Some(0.0)];
+        let legs = [LinearLeg {
+            contract: &contract,
+            bars: &bars,
+            observed_funding: &rates,
+            contract_lot: d(1),
+            margin: LinearMarginAssumption {
+                initial_bps: 2000,
+                maintenance_bps: 1000,
+            },
+        }];
+        let targets = [LinearTarget::Contracts(vec![d(2)]), LinearTarget::Hold];
+        let capital = QuoteAmount::exact("USDT", d(1000)).unwrap();
+        let result = replay_linear(&capital, &legs, &targets, 100.0, 100.0, 60_000, 1, 2, &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(result.gross_pnl, d(20));
+        assert_eq!(result.slippage_cost, d(2));
+        assert_eq!(result.fees, Decimal::from_str("2.02").unwrap());
+        assert_eq!(result.final_equity, Decimal::from_str("1015.98").unwrap());
+        assert_eq!(result.rows[0].slippage_cost, d(2));
     }
 
     #[test]

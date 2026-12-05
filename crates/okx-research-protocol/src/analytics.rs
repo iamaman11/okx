@@ -483,7 +483,10 @@ impl LinearStudySpec {
         let mut artifacts = std::collections::BTreeSet::new();
         let mut count = 0;
         for leg in &self.legs {
-            let pair = leg.instrument.strip_suffix("-SWAP").ok_or("LINEAR_PRODUCT_REQUIRED")?;
+            let pair = leg
+                .instrument
+                .strip_suffix("-SWAP")
+                .ok_or("LINEAR_PRODUCT_REQUIRED")?;
             // Share the existing strict pair-token, SHA and native-grid admission.
             let port = JointPinnedPort {
                 instrument: pair.into(),
@@ -493,7 +496,9 @@ impl LinearStudySpec {
                 artifact_id: leg.experiment_artifact.clone(),
             };
             count = port.validate("linear_backtest", "source")?;
-            if !pair.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+            if !pair
+                .rsplit_once('-')
+                .is_some_and(|(_, quote)| quote == self.capital.currency)
                 || !instruments.insert(&leg.instrument)
                 || !artifacts.insert(&leg.experiment_artifact)
                 || !signed(&leg.on_true_contracts)
@@ -505,9 +510,11 @@ impl LinearStudySpec {
                 || leg.graph.version != "okx.market.composition/v1"
                 || !(1..=32).contains(&leg.graph.steps.len())
                 || leg.graph.result_steps.len() != 1
-                || leg.graph.steps.iter().any(|step| {
-                    step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel
-                })
+                || leg
+                    .graph
+                    .steps
+                    .iter()
+                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
             {
                 return Err("LINEAR_STUDY_LEG_INVALID".into());
             }

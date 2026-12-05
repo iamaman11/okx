@@ -4,7 +4,10 @@ use okx_research::{
     economics::{LinearContract, QuoteAmount},
     portfolio_replay::{
         LinearMarginAssumption, MAX_PORTFOLIO_BARS,
-        linear::{LINEAR_REPLAY_VERSION, LinearLeg, LinearReplay, LinearReplayRow, LinearTarget, replay_linear},
+        linear::{
+            LINEAR_REPLAY_VERSION, LinearLeg, LinearReplay, LinearReplayRow, LinearTarget,
+            replay_linear,
+        },
     },
 };
 use okx_strategy_core::{
@@ -33,7 +36,7 @@ struct Source {
 struct Loaded {
     evidence: Source,
     contract: LinearContract,
-    bars: Vec<replay::Bar>,
+    bars: Option<Vec<replay::Bar>>,
     observed: Vec<Option<f64>>,
 }
 
@@ -47,7 +50,8 @@ fn checked_conditions(study: &LinearStudySpec) -> Result<Vec<CheckedCausalCondit
         .iter()
         .map(|leg| {
             let checked = CheckedCausalCondition::compile(&leg.graph, range)?;
-            work = work.checked_add(checked.estimated_work_units())
+            work = work
+                .checked_add(checked.estimated_work_units())
                 .filter(|&value| value <= MAX_COMPOSITION_WORK_UNITS)
                 .ok_or("LINEAR_COMBINED_WORK_LIMIT")?;
             let lot = decimal(&leg.contract_lot)?;
@@ -88,13 +92,24 @@ fn load(
     }
     let captures = experiment_sources::verify_experiment_captures(store, &inputs)?;
     let contract = inputs.economic_basis.linear_contract()?;
-    let reference_capture_artifact = inputs.economic_basis.reference_capture_id()
-        .cloned().ok_or("LINEAR_REFERENCE_CAPTURE_REQUIRED")?;
-    let (funding, _) = inputs.economic_basis.funding_evidence()?
+    let reference_capture_artifact = inputs
+        .economic_basis
+        .reference_capture_id()
+        .cloned()
+        .ok_or("LINEAR_REFERENCE_CAPTURE_REQUIRED")?;
+    let (funding, _) = inputs
+        .economic_basis
+        .funding_evidence()?
         .ok_or("LINEAR_FUNDING_CAPTURE_REQUIRED")?;
-    let observed = captures.observed_rates.ok_or("LINEAR_FUNDING_CAPTURE_REQUIRED")?;
+    let observed = captures
+        .observed_rates
+        .ok_or("LINEAR_FUNDING_CAPTURE_REQUIRED")?;
     let (_, bars, _) = experiment_sources::verify_experiment_dataset(
-        store, &inputs, None, Some(&observed), collect,
+        store,
+        &inputs,
+        None,
+        Some(&observed),
+        collect,
     )?;
     Ok(Loaded {
         evidence: Source {
@@ -105,7 +120,7 @@ fn load(
             funding_capture_artifact: funding.clone(),
         },
         contract,
-        bars: bars.unwrap_or_default(),
+        bars,
         observed,
     })
 }
@@ -130,6 +145,7 @@ struct PhaseSummary {
     initial_cash: Decimal,
     final_equity: Decimal,
     gross_pnl: Decimal,
+    slippage_cost: Decimal,
     fees: Decimal,
     funding_paid: Decimal,
     stopped_at_open: Option<u64>,
@@ -139,9 +155,18 @@ struct PhaseSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Row {
-    Phase { phase: usize, summary: PhaseSummary },
-    Target { closed_ms: u64, target: LinearTarget },
-    Equity { phase: usize, value: LinearReplayRow },
+    Phase {
+        phase: usize,
+        summary: PhaseSummary,
+    },
+    Target {
+        closed_ms: u64,
+        target: LinearTarget,
+    },
+    Equity {
+        phase: usize,
+        value: LinearReplayRow,
+    },
 }
 
 fn evaluate(
@@ -158,56 +183,94 @@ fn evaluate(
             return Err("CANCELLED".into());
         }
         let source = load(store, study, spec, true)?;
-        let closed = portfolio_backtest::checked_closed_bars(&source.bars)?;
+        let bars = source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?;
+        let closed = portfolio_backtest::checked_closed_bars(bars)?;
         signals.push(condition.evaluate(&closed, &cancel)?);
         loaded.push(source);
     }
-    let quantities = study.legs.iter().map(|leg| {
-        Ok((decimal(&leg.on_true_contracts)?, decimal(&leg.on_false_contracts)?))
-    }).collect::<Result<Vec<_>, String>>()?;
+    let quantities = study
+        .legs
+        .iter()
+        .map(|leg| {
+            Ok((
+                decimal(&leg.on_true_contracts)?,
+                decimal(&leg.on_false_contracts)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let mut targets = Vec::with_capacity(count);
     for index in 0..count {
         if cancel() {
             return Err("CANCELLED".into());
         }
-        let target = signals.iter().zip(&quantities).map(|(signal, &(yes, no))| {
-            match signal[index] {
+        let target = signals
+            .iter()
+            .zip(&quantities)
+            .map(|(signal, &(yes, no))| match signal[index] {
                 EventCondition::Triggered => Some(yes),
                 EventCondition::NotTriggered => Some(no),
                 EventCondition::Unknown => None,
-            }
-        }).collect::<Option<Vec<_>>>();
+            })
+            .collect::<Option<Vec<_>>>();
         targets.push(target.map_or(LinearTarget::Unknown, LinearTarget::Contracts));
     }
-    let legs = study.legs.iter().zip(&loaded).map(|(leg, source)| {
-        Ok(LinearLeg {
-            contract: &source.contract,
-            bars: &source.bars,
-            observed_funding: &source.observed,
-            contract_lot: decimal(&leg.contract_lot)?,
-            margin: LinearMarginAssumption {
-                initial_bps: leg.initial_margin_bps,
-                maintenance_bps: leg.maintenance_margin_bps,
-            },
+    let legs = study
+        .legs
+        .iter()
+        .zip(&loaded)
+        .map(|(leg, source)| {
+            Ok(LinearLeg {
+                contract: &source.contract,
+                bars: source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?,
+                observed_funding: &source.observed,
+                contract_lot: decimal(&leg.contract_lot)?,
+                margin: LinearMarginAssumption {
+                    initial_bps: leg.initial_margin_bps,
+                    maintenance_bps: leg.maintenance_margin_bps,
+                },
+            })
         })
-    }).collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     let capital = QuoteAmount::exact(&study.capital.currency, decimal(&study.capital.amount)?)?;
     let split = ((study.train_end_closed_ms - study.start_ms) / study.timeframe_ms) as usize;
     let mut rows = Vec::new();
     let mut equity = Vec::new();
     for (phase, (start, end)) in [(1, split), (split, count)].into_iter().enumerate() {
         let LinearReplay {
-            rows: points, initial_cash, final_equity, gross_pnl, fees, funding_paid,
-            stopped_at_open, stopped_at_close,
+            rows: points,
+            initial_cash,
+            final_equity,
+            gross_pnl,
+            slippage_cost,
+            fees,
+            funding_paid,
+            stopped_at_open,
+            stopped_at_close,
         } = replay_linear(
-            &capital, &legs, &targets, study.costs.taker_fee_bps,
-            study.costs.slippage_bps, study.timeframe_ms, start, end, &cancel,
+            &capital,
+            &legs,
+            &targets,
+            study.costs.taker_fee_bps,
+            study.costs.slippage_bps,
+            study.timeframe_ms,
+            start,
+            end,
+            &cancel,
         )?;
         rows.push(Row::Phase {
             phase,
             summary: PhaseSummary {
-                start, end, rows: points.len(), initial_cash, final_equity, gross_pnl,
-                fees, funding_paid, stopped_at_open, stopped_at_close,
+                start,
+                end,
+                rows: points.len(),
+                initial_cash,
+                final_equity,
+                gross_pnl,
+                slippage_cost,
+                fees,
+                funding_paid,
+                stopped_at_open,
+                stopped_at_close,
             },
         });
         equity.extend(points.into_iter().map(|value| Row::Equity { phase, value }));
@@ -219,7 +282,10 @@ fn evaluate(
         });
     }
     rows.extend(equity);
-    Ok((loaded.into_iter().map(|source| source.evidence).collect(), rows))
+    Ok((
+        loaded.into_iter().map(|source| source.evidence).collect(),
+        rows,
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -238,7 +304,8 @@ impl LinearRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         let count = self.study.validate()? as usize;
         checked_conditions(&self.study)?;
-        if self.kind != "linear_backtest" || self.schema != SCHEMA
+        if self.kind != "linear_backtest"
+            || self.schema != SCHEMA
             || self.code_version != LINEAR_REPLAY_VERSION
             || self.sources.len() != self.study.legs.len()
             || !(2 + count..=1 + count * 2).contains(&self.total_rows)
@@ -268,28 +335,39 @@ impl AnalyticsService {
             return Err("LINEAR_REQUEST_KIND_MISMATCH".into());
         };
         let store = self.artifacts.clone();
-        self.cpu.run(cancel, move |cancel| {
-            let cancelled = || cancel.load(Ordering::Acquire);
-            let (sources, rows) = evaluate(&store, &study, cancelled)?;
-            let mut row_pages = Vec::new();
-            for page in rows.chunks(PAGE_CAPACITY) {
+        self.cpu
+            .run(cancel, move |cancel| {
+                let cancelled = || cancel.load(Ordering::Acquire);
+                let (sources, rows) = evaluate(&store, &study, cancelled)?;
+                let mut row_pages = Vec::new();
+                for page in rows.chunks(PAGE_CAPACITY) {
+                    if cancelled() {
+                        return Err("CANCELLED".into());
+                    }
+                    let (id, _) = store
+                        .publish_evidence(&page)
+                        .map_err(|error| error.to_string())?;
+                    row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+                }
+                let root = LinearRoot {
+                    kind: "linear_backtest".into(),
+                    schema: SCHEMA.into(),
+                    code_version: LINEAR_REPLAY_VERSION.into(),
+                    study: *study,
+                    sources,
+                    row_pages,
+                    total_rows: rows.len(),
+                };
+                root.validate()?;
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                let (id, _) = store.publish_evidence(&page).map_err(|error| error.to_string())?;
-                row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
-            }
-            let root = LinearRoot {
-                kind: "linear_backtest".into(), schema: SCHEMA.into(),
-                code_version: LINEAR_REPLAY_VERSION.into(), study: *study,
-                sources, row_pages, total_rows: rows.len(),
-            };
-            root.validate()?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            Ok(store.publish_evidence(&root).map_err(|error| error.to_string())?.0)
-        }).await
+                Ok(store
+                    .publish_evidence(&root)
+                    .map_err(|error| error.to_string())?
+                    .0)
+            })
+            .await
     }
 }
 
@@ -315,9 +393,16 @@ fn recipe(root: &LinearRoot) -> Vec<Value> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project(
-    store: &ResearchArtifactStore, job_id: &str, root_id: &str, leaf_id: &str,
-    expires_at_ms: Option<u64>, root: &LinearRoot, cursor: Option<&cursor::Cursor>,
-    limit: u16, view: ResearchResultView, signing_key: &[u8],
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    root_id: &str,
+    leaf_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &LinearRoot,
+    cursor: Option<&cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    signing_key: &[u8],
 ) -> Result<Value, String> {
     let offset = cursor.map_or(0, |token| token.offset);
     if limit == 0 {
@@ -333,11 +418,18 @@ pub(super) fn project(
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             let rows: Vec<Row> = result::read_page_window(
-                store, &root.row_pages, root.total_rows, PAGE_CAPACITY,
-                offset, limit, cursor.is_some(),
+                store,
+                &root.row_pages,
+                root.total_rows,
+                PAGE_CAPACITY,
+                offset,
+                limit,
+                cursor.is_some(),
             )?;
-            let rows = rows.into_iter().map(|row| serde_json::to_value(row)
-                .map_err(|error| error.to_string())).collect::<Result<Vec<_>, _>>()?;
+            let rows = rows
+                .into_iter()
+                .map(|row| serde_json::to_value(row).map_err(|error| error.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
             (rows, root.total_rows)
         }
         ResearchResultView::Export => {
@@ -363,9 +455,26 @@ pub(super) fn project(
                 "semantic_reexecution_verified":true,"historical_publication_verified":false
             });
             let total = steps.len();
-            (steps.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                steps
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit as usize)
+                    .collect(),
+                total,
+            )
         }
         _ => return Err("LINEAR_RESULT_VIEW_UNSUPPORTED".into()),
     };
-    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
+    multivariate::bounded_page(
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
+    )
 }
