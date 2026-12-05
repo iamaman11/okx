@@ -53,7 +53,7 @@ def check_tool_pages(tools, pagination, expected_names=TOOL_ORDER):
             or pagination['cursorPrefix'] != 'v2:p'):
         return ['tools/list cursor contract missing from pagination manifest']
     pages = pagination['pages']
-    if (not isinstance(pages, list) or len(pages) != 3
+    if (not isinstance(pages, list) or not pages
             or not all(isinstance(page, list) and page for page in pages)
             or [name for page in pages for name in page] != list(expected_names)):
         return ['tools/list pagination lost, reordered, or duplicated a public tool']
@@ -185,6 +185,13 @@ if __name__=='__main__':
         tools = [{'name': name} for name in test_names]
         pagination = {'cursorPrefix': 'v2:p', 'pages': [['accounts'], ['research'], ['portfolio', 'trade.preview']]}
         assert not check_tool_pages(tools, pagination, test_names)
+        for valid_pages in (
+            [list(test_names)],
+            [['accounts', 'research'], ['portfolio', 'trade.preview']],
+            [[name] for name in test_names],
+        ):
+            assert not check_tool_pages(tools, {**pagination, 'pages': valid_pages}, test_names)
+        assert check_tool_pages(tools, {**pagination, 'pages': []}, test_names)
         assert check_tool_pages(tools, {**pagination, 'cursorPrefix': 'legacy:'}, test_names)
         assert check_tool_pages(tools[:-1], pagination, test_names)
         for invalid_pages in (
