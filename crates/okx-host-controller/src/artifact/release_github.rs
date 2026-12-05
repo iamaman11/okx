@@ -1,7 +1,9 @@
 //! CONTROL-only GitHub release admission and immutable archive retrieval.
 //! Shared GitHub transport owns only authenticated requests and transport errors.
 use crate::{HostControlError, HostControlResult};
-use okx_github::{GitHubClient, GitHubError, REPOSITORY_ID, classify_response_error, read_response_body};
+use okx_github::{
+    GitHubClient, GitHubError, REPOSITORY_ID, classify_response_error, read_response_body,
+};
 use reqwest::{RequestBuilder, Response};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
@@ -77,7 +79,10 @@ impl<'a> ReleaseGitHub<'a> {
         decode_workflow_json(response, phase).await
     }
 
-    pub(super) async fn repository_commit_tree(&self, reference: &str) -> HostControlResult<String> {
+    pub(super) async fn repository_commit_tree(
+        &self,
+        reference: &str,
+    ) -> HostControlResult<String> {
         let sha = if reference == "main" {
             self.main_sha().await?
         } else if is_commit_sha(reference) {
@@ -93,11 +98,7 @@ impl<'a> ReleaseGitHub<'a> {
 
     async fn main_sha(&self) -> HostControlResult<String> {
         let reference: RepositoryReference = self
-            .get_json(
-                &["git", "ref", "heads", "main"],
-                &[],
-                "repository_main_ref",
-            )
+            .get_json(&["git", "ref", "heads", "main"], &[], "repository_main_ref")
             .await?;
         if reference.object.kind != "commit" || !is_commit_sha(&reference.object.sha) {
             return Err(untrusted_run());
@@ -184,7 +185,9 @@ impl<'a> ReleaseGitHub<'a> {
             .artifacts
             .into_iter()
             .find(|artifact| artifact.id == artifact_id)
-            .ok_or(HostControlError::ArtifactVerification("GitHub workflow artifact is missing"))?;
+            .ok_or(HostControlError::ArtifactVerification(
+                "GitHub workflow artifact is missing",
+            ))?;
         Ok(WorkflowArtifact {
             id: artifact.id,
             name: artifact.name,
@@ -230,8 +233,12 @@ impl<'a> ReleaseGitHub<'a> {
     ) -> HostControlResult<Vec<u8>> {
         download_artifact_zip_in_parts(
             || {
-                self.client
-                    .repository_get(&["actions", "artifacts", &artifact_id.to_string(), "zip"])
+                self.client.repository_get(&[
+                    "actions",
+                    "artifacts",
+                    &artifact_id.to_string(),
+                    "zip",
+                ])
             },
             GITHUB_ARTIFACT_RANGE_BYTES,
             MAX_GITHUB_ARTIFACT_ZIP_BYTES,
@@ -241,7 +248,9 @@ impl<'a> ReleaseGitHub<'a> {
 }
 
 fn untrusted_run() -> HostControlError {
-    HostControlError::ArtifactVerification("GitHub workflow run does not satisfy trusted release policy")
+    HostControlError::ArtifactVerification(
+        "GitHub workflow run does not satisfy trusted release policy",
+    )
 }
 
 fn invalid_range() -> HostControlError {
@@ -255,7 +264,8 @@ async fn decode_workflow_json<T: DeserializeOwned>(
     phase: &'static str,
 ) -> HostControlResult<T> {
     let bytes = read_response_body(response, phase, MAX_GITHUB_WORKFLOW_JSON_BYTES).await?;
-    Ok(serde_json::from_slice(&bytes).map_err(|source| GitHubError::JsonAtPhase { phase, source })?)
+    Ok(serde_json::from_slice(&bytes)
+        .map_err(|source| GitHubError::JsonAtPhase { phase, source })?)
 }
 
 fn parse_artifact_content_range(value: &str) -> Option<(usize, usize, usize)> {
@@ -294,11 +304,11 @@ async fn download_artifact_zip_in_parts(
         let remaining = GITHUB_ARTIFACT_TOTAL_DEADLINE
             .checked_sub(started.elapsed())
             .filter(|duration| !duration.is_zero())
-            .ok_or(HostControlError::CommandTimedOut("GitHub artifact ranged download"))?;
+            .ok_or(HostControlError::CommandTimedOut(
+                "GitHub artifact ranged download",
+            ))?;
         let offset = zip.len();
-        let end = offset
-            .checked_add(part_bytes - 1)
-            .ok_or(invalid_range())?;
+        let end = offset.checked_add(part_bytes - 1).ok_or(invalid_range())?;
         let response = request()?
             .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
             .timeout(GITHUB_ARTIFACT_REQUEST_TIMEOUT.min(remaining))
@@ -928,9 +938,10 @@ mod tests {
         ];
         let (url, server) = range_responses(REPLIES);
         let http = Client::builder().no_proxy().build().expect("client");
-        let zip = download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12)
-            .await
-            .expect("complete ranged ZIP");
+        let zip =
+            download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12)
+                .await
+                .expect("complete ranged ZIP");
         assert_eq!(zip, b"ABCDEF");
         server.join().expect("server exit");
     }
@@ -942,8 +953,13 @@ mod tests {
             Duration::ZERO,
         );
         let http = Client::builder().no_proxy().build().expect("client");
-        let result = download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12).await;
-        assert!(matches!(result, Err(HostControlError::ArtifactVerification(_))));
+        let result =
+            download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12)
+                .await;
+        assert!(matches!(
+            result,
+            Err(HostControlError::ArtifactVerification(_))
+        ));
         server.join().expect("server exit");
     }
 
@@ -954,8 +970,13 @@ mod tests {
             Duration::ZERO,
         );
         let http = Client::builder().no_proxy().build().expect("client");
-        let result = download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12).await;
-        assert!(matches!(result, Err(HostControlError::Github(GitHubError::BodyTooLarge { .. }))));
+        let result =
+            download_artifact_zip_in_parts(|| Ok(http.get(&url).bearer_auth("test-only")), 3, 12)
+                .await;
+        assert!(matches!(
+            result,
+            Err(HostControlError::Github(GitHubError::BodyTooLarge { .. }))
+        ));
         server.join().expect("server exit");
     }
 
@@ -997,5 +1018,4 @@ mod tests {
         assert_eq!(failure.failure_class(), GitHubFailureClass::Decode);
         assert!(failure.to_string().contains("workflow_run"));
     }
-
 }

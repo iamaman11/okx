@@ -264,7 +264,9 @@ pub async fn stage_controller_update(
     expected_source_tree: &str,
 ) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
     let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
-    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
+    let artifact = ReleaseGitHub::new(github)
+        .workflow_artifact(run_id, artifact_id)
+        .await?;
     if artifact.name == format!("okx-host-component-{}", run.head_sha) {
         return host_component::stage(github, &run, &artifact, expected_source_tree).await;
     }
@@ -297,7 +299,9 @@ async fn verified_bundle(
     expected_source_tree: &str,
 ) -> HostControlResult<VerifiedBundle> {
     let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
-    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
+    let artifact = ReleaseGitHub::new(github)
+        .workflow_artifact(run_id, artifact_id)
+        .await?;
     verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await
 }
 
@@ -330,7 +334,9 @@ async fn verified_bundle_from_metadata(
         ));
     }
 
-    let zip_bytes = ReleaseGitHub::new(github).download_artifact_zip(artifact.id).await?;
+    let zip_bytes = ReleaseGitHub::new(github)
+        .download_artifact_zip(artifact.id)
+        .await?;
     let bundle = parse_bundle_compatible(&zip_bytes)?;
 
     if bundle.manifest.schema != BUNDLE_SCHEMA_V1

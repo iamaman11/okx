@@ -474,7 +474,9 @@ pub async fn deploy_research(
 ) -> HostControlResult<DeployResearchReceipt> {
     let started = Instant::now();
     let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
-    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
+    let artifact = ReleaseGitHub::new(github)
+        .workflow_artifact(run_id, artifact_id)
+        .await?;
     if run.name != "CI"
         || run.event != "pull_request"
         || run.status != "completed"
@@ -500,12 +502,20 @@ pub async fn deploy_research(
         .workflow_run_attempt_jobs(run_id, run.run_attempt)
         .await?;
     if !valid_hex(expected_source_tree, 40)
-        || ReleaseGitHub::new(github).repository_commit_tree(&run.head_sha).await? != expected_source_tree
-        || ReleaseGitHub::new(github).repository_commit_tree("main").await? != expected_source_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree(&run.head_sha)
+            .await?
+            != expected_source_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree("main")
+            .await?
+            != expected_source_tree
     {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
-    let zip_bytes = ReleaseGitHub::new(github).download_artifact_zip(artifact_id).await?;
+    let zip_bytes = ReleaseGitHub::new(github)
+        .download_artifact_zip(artifact_id)
+        .await?;
     let archive_ready = Instant::now();
     let (record, worker) =
         verify_research_ready_archive(&run, &artifact, &jobs, &zip_bytes, expected_source_tree)?;

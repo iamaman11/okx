@@ -212,14 +212,26 @@ pub(super) async fn stage(
         .await?;
     validate_host_ready_jobs(run, artifact, &jobs)?;
     if !valid_hex(expected_tree, 40)
-        || ReleaseGitHub::new(github).repository_commit_tree(&run.head_sha).await? != expected_tree
-        || ReleaseGitHub::new(github).repository_commit_tree("main").await? != expected_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree(&run.head_sha)
+            .await?
+            != expected_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree("main")
+            .await?
+            != expected_tree
     {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
-    let bytes = ReleaseGitHub::new(github).download_artifact_zip(artifact.id).await?;
+    let bytes = ReleaseGitHub::new(github)
+        .download_artifact_zip(artifact.id)
+        .await?;
     let (candidate, controller) = verify_archive(run, artifact, &jobs, &bytes, expected_tree)?;
-    if ReleaseGitHub::new(github).repository_commit_tree("main").await? != expected_tree {
+    if ReleaseGitHub::new(github)
+        .repository_commit_tree("main")
+        .await?
+        != expected_tree
+    {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
     controller_update::stage(candidate, &controller)
