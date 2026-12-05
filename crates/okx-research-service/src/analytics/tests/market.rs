@@ -231,7 +231,15 @@ fn t13_typed_composition_uses_a_distinct_job_namespace() {
         composed,
         market_request_schema(&fields, false, false, false)
     );
-    assert_eq!(oi_correlated, oi_composed);
+    assert_eq!(
+        oi_correlated,
+        "market/733.typed-result-composition-correlation-v5"
+    );
+    assert_ne!(oi_correlated, oi_composed);
+    assert_eq!(
+        oi_correlated,
+        market_request_schema(&oi_fields, true, false, true)
+    );
     assert_eq!(funding_composed, "market/733.typed-result-composition-v4");
     assert_eq!(
         funding_composed,
@@ -239,7 +247,7 @@ fn t13_typed_composition_uses_a_distinct_job_namespace() {
     );
     assert_eq!(
         market_request_schema(&oi_fields, false, false, false),
-        "market/733.typed-result-correlation-v3"
+        "market/733.typed-result-correlation-v4"
     );
 }
 
@@ -260,7 +268,11 @@ fn t06_typed_market_job_namespaces_do_not_reuse_prior_results() {
     );
     assert_eq!(
         market_job_schema(&correlation.fields),
-        "market/733.typed-result-correlation-v3"
+        "market/733.typed-result-correlation-v4"
+    );
+    assert_eq!(
+        market_job_schema(&combined.fields),
+        "market/733.typed-result-funding-correlation-v4"
     );
     assert_ne!(
         market_job_schema(&combined.fields),
@@ -270,6 +282,27 @@ fn t06_typed_market_job_namespaces_do_not_reuse_prior_results() {
         market_job_schema(&combined.fields),
         market_job_schema(&correlation.fields)
     );
+
+    for (query, previous_schema) in [
+        (&correlation, "market/733.typed-result-correlation-v3"),
+        (&combined, "market/733.typed-result-funding-correlation-v3"),
+    ] {
+        let previous = okx_research::canonical_sha256(&(
+            previous_schema,
+            query,
+            &Option::<Value>::None,
+            0_i64,
+        ))
+        .unwrap();
+        let current = okx_research::canonical_sha256(&(
+            market_job_schema(&query.fields),
+            query,
+            &Option::<Value>::None,
+            0_i64,
+        ))
+        .unwrap();
+        assert_ne!(previous, current);
+    }
 
     // Reproduce the exact persisted pre-T06 key for a closed historical
     // query. The new key must not replay that completed stale artifact.
@@ -378,6 +411,36 @@ fn correlation_3x3_log_returns() {
     assert_eq!(m["basis"], "aligned_closed_bar_log_returns");
     assert_eq!(m["instruments"].as_array().unwrap().len(), 3);
     assert_eq!(m["sample_counts"][1][2], 99);
+    let matrix: CorrelationMatrix = serde_json::from_value(m.clone()).unwrap();
+    assert!(matrix.valid());
+    for (row, values) in matrix.values.iter().enumerate() {
+        for (column, value) in values.iter().enumerate() {
+            assert_eq!(
+                value.map(f64::to_bits),
+                matrix.values[column][row].map(f64::to_bits)
+            );
+            assert_eq!(
+                matrix.sample_counts[row][column],
+                matrix.sample_counts[column][row]
+            );
+        }
+    }
+    let mut forged = matrix.clone();
+    forged.values[1][0] = Some(0.0);
+    assert!(!forged.valid());
+    let mut forged = matrix.clone();
+    forged.sample_counts[1][0] -= 1;
+    assert!(!forged.valid());
+    let mut forged = matrix.clone();
+    forged.source_coverage[0].usable_at_cutoff -= 1;
+    assert!(!forged.valid());
+    let mut forged = matrix;
+    if let PairDiagnostic::Aligned { matched, .. } = &mut forged.pair_diagnostics[0] {
+        *matched -= 1;
+    } else {
+        panic!("expected aligned pair");
+    }
+    assert!(!forged.valid());
     assert_eq!(m["values"][0][1], m["values"][1][0]);
     assert_eq!(m["values"][1][2], m["values"][2][1]);
     assert!(m["values"][0][0].as_f64().unwrap() > 0.99);
