@@ -117,3 +117,5 @@ this read path, retain None versus observed zero, materialize the exact
 pages and reject an incorrect expected hash or shifted funding projection.
 This is source-proof reuse, not yet temporal Linear portfolio execution
 or a public Linear operation. Exact new CI remains pending.
+
+Eighth linked native slice: Linear-only same-quote scenario replay of explicit signed contract targets using existing checked price grid, valuation, fees and funding primitives. Variation cash settlement at modeled open and close, close funding from verified event presence, atomic initial-margin admission and typed maintenance-stop boundary. No simulated venue liquidation. SPOT route unchanged. Added numerical oracle and rejected-target/cancellation witness. Source/job/MCP integration and mixed temporal execution remain open; formatting/compile/test acceptance pending. Applied the four exact formatting corrections from #47573646958.

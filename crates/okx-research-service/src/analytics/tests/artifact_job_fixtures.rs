@@ -1982,7 +1982,8 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
         )
         .unwrap();
         let bad_captures =
-            experiment_sources::verify_experiment_captures(&service.artifacts, &bad_inputs).unwrap();
+            experiment_sources::verify_experiment_captures(&service.artifacts, &bad_inputs)
+                .unwrap();
         assert_eq!(
             experiment_sources::verify_experiment_dataset(
                 &service.artifacts,

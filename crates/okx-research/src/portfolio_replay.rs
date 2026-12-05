@@ -15,6 +15,8 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
+pub mod linear;
+
 pub const PORTFOLIO_REPLAY_VERSION: &str = "okx.research.portfolio-replay/v1";
 /// Bounded so export may independently reexecute the *entire* native result.
 pub const MAX_PORTFOLIO_BARS: usize = 8_192;
@@ -605,6 +607,14 @@ fn verified_rules(rules: &BasketReplayRules, assets: usize) -> Result<VerifiedRu
 }
 
 fn checked_bars(sources: &[&[Bar]], timeframe_ms: u64) -> Result<(), String> {
+    checked_market_grid(sources, timeframe_ms, false)
+}
+
+fn checked_market_grid(
+    sources: &[&[Bar]],
+    timeframe_ms: u64,
+    linear: bool,
+) -> Result<(), String> {
     let Some(primary) = sources.first() else {
         return Err("PORTFOLIO_ROSTER_INVALID".into());
     };
@@ -639,7 +649,8 @@ fn checked_bars(sources: &[&[Bar]], timeframe_ms: u64) -> Result<(), String> {
                 || bar.low > bar.open
                 || bar.low > bar.close
                 || bar.volume < 0.0
-                || bar.funding_rate.is_some()
+                || (!linear && bar.funding_rate.is_some())
+                || bar.funding_rate.is_some_and(|rate| !rate.is_finite())
             {
                 return Err("PORTFOLIO_BAR_INVALID".into());
             }

@@ -72,8 +72,9 @@ pub(super) fn verify_experiment_captures(
         return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
     }
     if let Some(id) = reference_id {
-        let captured: ReferenceCapture = serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
-            .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
+        let captured: ReferenceCapture =
+            serde_json::from_slice(&bounded_evidence_bytes(store, id)?)
+                .map_err(|_| "EXPERIMENT_PROVENANCE_MISMATCH")?;
         basis.verify_reference_capture(&captured)?;
     }
     let (funding, observed_rates) = verify_experiment_funding(store, inputs)?;
@@ -294,4 +295,3 @@ pub(super) fn verify_experiment_dataset(
         pinned,
     ))
 }
-
