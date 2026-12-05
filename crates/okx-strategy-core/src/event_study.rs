@@ -4,8 +4,9 @@
 //! to that stream. No position, execution simulator, I/O or trading policy.
 
 use crate::{
-    query_plan::{CheckedComposition, Unit, compensated_add},
-    stream::{CausalGraphStream, ClosedBar, quantile_type7_sorted, simple_return},
+    query_plan::{CheckedComposition, Unit},
+    statistics::sample::{frequency, summarize},
+    stream::{CausalGraphStream, ClosedBar, simple_return},
     time_series::ClosedRange,
 };
 pub use okx_research_protocol::strategy_contract::{EVENT_STUDY_VERSION, EventStudySpec};
@@ -101,17 +102,9 @@ impl Cohort {
         }
     }
 
-    fn finish(mut self) -> EventDistribution {
-        self.samples.sort_by(f64::total_cmp);
-        let confirmed = self.samples.len();
-        let positive = self.samples.iter().filter(|&&v| v > 0.0).count();
-        let negative = self.samples.iter().filter(|&&v| v < 0.0).count();
-        let mut sum = 0.0;
-        let mut correction = 0.0;
-        for value in &self.samples {
-            compensated_add(&mut sum, &mut correction, value / confirmed as f64);
-        }
-        let mean = sum + correction;
+    fn finish(self) -> EventDistribution {
+        let distribution = summarize(self.samples);
+        let confirmed = distribution.count;
         EventDistribution {
             eligible: confirmed
                 + self.horizon_unconfirmed
@@ -121,24 +114,20 @@ impl Cohort {
             horizon_unconfirmed: self.horizon_unconfirmed,
             missing_endpoint: self.missing_endpoint,
             nonfinite_return: self.nonfinite_return,
-            positive,
-            negative,
-            unchanged: confirmed - positive - negative,
-            positive_frequency: frequency(positive, confirmed),
-            mean_return_ratio: (confirmed > 0 && mean.is_finite()).then_some(mean),
-            min_return_ratio: self.samples.first().copied(),
-            p05_return_ratio: quantile_type7_sorted(&self.samples, 500),
-            p25_return_ratio: quantile_type7_sorted(&self.samples, 2500),
-            median_return_ratio: quantile_type7_sorted(&self.samples, 5000),
-            p75_return_ratio: quantile_type7_sorted(&self.samples, 7500),
-            p95_return_ratio: quantile_type7_sorted(&self.samples, 9500),
-            max_return_ratio: self.samples.last().copied(),
+            positive: distribution.positive,
+            negative: distribution.negative,
+            unchanged: distribution.unchanged,
+            positive_frequency: frequency(distribution.positive, confirmed),
+            mean_return_ratio: distribution.mean,
+            min_return_ratio: distribution.min,
+            p05_return_ratio: distribution.p05,
+            p25_return_ratio: distribution.p25,
+            median_return_ratio: distribution.median,
+            p75_return_ratio: distribution.p75,
+            p95_return_ratio: distribution.p95,
+            max_return_ratio: distribution.max,
         }
     }
-}
-
-fn frequency(numerator: usize, denominator: usize) -> Option<f64> {
-    (denominator != 0).then(|| numerator as f64 / denominator as f64)
 }
 
 /// Prepared, single-use evaluation. Protocol admission precedes source I/O;

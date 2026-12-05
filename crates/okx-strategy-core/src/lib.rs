@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod event_study;
+pub mod hypothesis;
 pub mod joint_series;
 pub mod multivariate;
 pub mod named_series;
