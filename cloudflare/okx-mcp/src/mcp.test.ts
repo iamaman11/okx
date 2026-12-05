@@ -844,29 +844,37 @@ const projectedTransferBytes=new TextEncoder().encode(JSON.stringify(projectedTr
 if(compactTransferBytes>11_000||projectedTransferBytes>12_288||
  projectedTransfer.status!=='completed')throw Error(`P1-C2 four-target compact economics exceed MCP response budget ${compactTransferBytes}/${projectedTransferBytes}`);
 
-// T01/T15: the read-only on-demand typed catalogue is larger than a normal
-// decision packet. Keep every descriptor while retaining a finite bound and
-// preserving the ordinary 12 KiB limit established above.
-const catalogCall=async(padding:number):Promise<any>=>{
+// Both finite typed catalogues share the native transport's existing 64 KiB
+// ceiling; the ordinary page budget tested above remains unchanged. This
+// direct mock bypasses WSS, so the excessive reply also tests Edge's own bound.
+const catalogCall=async(name:'market'|'research',padding:string,section?:string):Promise<any>=>{
+ const schema='okx.'+name+'.capabilities/v1';
  const env:any={RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>Response.json({
   schema:'okx.agent.response/v1',...nativeMetadata,request_id:JSON.parse(String(init.body)).request_id,status:'completed',quality:'FRESH',warnings:[],
-  result:{schema:'okx.market.capabilities/v1',operators:[{name:'returns',version:1,unit:'ratio'}],
-   composition:{operations:[{op:'rolling_range',version:1,input_unit:'price'}]},details:'x'.repeat(padding)}
+  result:{schema,operators:[{name:'returns',version:1,unit:'ratio'}],
+   composition:{operations:[{op:'rolling_range',version:1,input_unit:'price'}]},details:padding}
  })})}};
  const reply:any=await(await mcpApi.fetch(new Request('https://fixture/mcp',{method:'POST',body:JSON.stringify({
-  jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'market',arguments:{action:'capabilities'}}
+  jsonrpc:'2.0',id:4,method:'tools/call',params:{name,arguments:{action:'capabilities',...(section?{section}:{})}}
  })}),env,ctx)).json();
  return reply.result.structuredContent;
 };
-const catalog=await catalogCall(25_500);
-if(catalog.status!=='completed'||catalog.data.schema!=='okx.market.capabilities/v1'||
- catalog.data.operators[0].unit!=='ratio'||catalog.data.composition.operations[0].op!=='rolling_range'||
- catalog.data.details.length!==25_500)throw Error('typed market capability descriptor lost at the public catalogue boundary');
-const oversizedCatalog=await catalogCall(34_000);
-if(oversizedCatalog.status!=='failed'||oversizedCatalog.reason_code!=='RESPONSE_TOO_LARGE'||
- oversizedCatalog.data.response_budget_bytes!==32_768||oversizedCatalog.data.response_bytes<=32_768)
- throw Error('catalogue exception must still terminate above its own finite 32 KiB bound');
-console.log('market_capabilities_32k_preserves_descriptors_and_finite_bound PASS');
+for(const name of ['market','research'] as const){
+ for(const section of name==='research'?[undefined,'graph_backtest']:[undefined]){
+  const padding='x'.repeat(40_000);
+  const catalog=await catalogCall(name,padding,section);
+  if(catalog.status!=='completed'||catalog.data.schema!=='okx.'+name+'.capabilities/v1'||
+   catalog.data.operators[0].unit!=='ratio'||catalog.data.composition.operations[0].op!=='rolling_range'||
+   catalog.data.details!==padding)throw Error('typed '+name+' capability descriptor lost at public boundary');
+  for(const excessive of ['x'.repeat(66_000),'я'.repeat(33_000)]){
+   const oversizedCatalog=await catalogCall(name,excessive,section);
+   if(oversizedCatalog.status!=='failed'||oversizedCatalog.reason_code!=='RESPONSE_TOO_LARGE'||
+    oversizedCatalog.data.response_budget_bytes!==65_536||oversizedCatalog.data.response_bytes<=65_536)
+    throw Error('catalogue must still terminate beyond the shared UTF-8 transport bound');
+  }
+ }
+}
+console.log('typed_catalogues_share_existing_transport_bound PASS');
 
 const nativeResponse=(response:unknown):any=>({RUNTIME:{idFromName:()=>0,get:()=>({fetch:async(_url:string,init:RequestInit)=>{
  if(!init?.body)return Response.json(response);

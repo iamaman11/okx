@@ -414,6 +414,24 @@ fn encode_result_response(
     }
 }
 
+/// Verify the actual serialized response frame, rather than a guessed
+/// payload quota or reserved envelope size, for finite catalogue tests.
+#[cfg(test)]
+pub(crate) fn assert_catalog_fits_transport(catalogue: &serde_json::Value) {
+    let id = "r".repeat(128);
+    let frame = OutgoingFrame::Response {
+        schema: SCHEMA.into(),
+        session_id: "s".repeat(128),
+        connection_generation: u64::MAX,
+        response: response_for(&id, Ok(catalogue.clone())),
+    };
+    let encoded = encode_frame(&frame).expect("complete catalogue fits native Edge frame");
+    assert!(encoded.len() <= FRAME_LIMIT);
+    let decoded: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded["response"]["status"], "completed");
+    assert_eq!(&decoded["response"]["result"], catalogue);
+}
+
 async fn session(
     config: &EdgeRuntimeConfig,
     producer: &Producer,

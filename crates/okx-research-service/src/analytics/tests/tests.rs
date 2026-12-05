@@ -31,6 +31,7 @@ async fn legacy_ema_signal_is_computed_by_research_cpu_with_exact_warmup() {
 fn market_capabilities_discloses_supported_operator_names_and_units() {
     let (root, service) = super::artifact_job_fixtures::service();
     let capabilities = service.market_capabilities();
+    crate::edge_runtime::assert_catalog_fits_transport(&capabilities);
     let operators = capabilities["operators"].as_array().unwrap();
     assert_eq!(operators.len(), 16);
     assert_eq!(

@@ -40,6 +40,10 @@ The deterministic definition is linear **Type-7** interpolation: sort the `N` ob
 
 Research-only pinned `graph_grid` can override an existing quantile node with a typed `{"kind":"quantile_bps","value":7500}` parameter (or its period), retaining the original graph identity and its common train-only selection policy. Quantile semantics are included in variant deduplication. Compilation and execution charge `O(period)` per evaluated bar to the existing bounded work accounting, with a hard cap of **64,000,000 declared work units**; the usual graph cell/source budgets still apply. No new MCP tool, durable job type, Worker, Engine computation, financial permissions or live strategy registration is introduced. A quantile-derived OOS metric remains descriptive and must not be upgraded to significance or trading authority.
 
+## Catalogue transport
+
+The finite read-only `market.capabilities` and `research.capabilities` catalogues (including existing Research sections) use the existing 64 KiB UTF-8 native Edge frame ceiling. There is no separate 12 KiB or 32 KiB catalogue quota. Native tests encode the complete response frame, including its session and request identifiers, and verify that the decoded catalogue is intact. Edge tests exercise both catalogues above the former limits and reject oversized ASCII and multibyte replies. Ordinary paginated results retain their existing response budget and admission rules. Neither catalogue size nor a passed frame check implies additional execution authority.
+
 ## One diagnostic chain
 
 Keep the existing `request_id → Research invocation → job_id → source/graph step → persisted result` identities. Preserve `reason_code`, `first_unproven_fact`, `quality`, `next_action`, owner and provenance where observed. A read-only explanation must not fetch market data, start a process or write financial state. Missing retained evidence stays `UNKNOWN` / `NOT_EVALUATED`, never a fabricated historical success.

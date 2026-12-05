@@ -9,12 +9,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["trading_authority"], false);
     assert_eq!(overview["section_count"], 31);
     let names = overview["sections"].as_array().unwrap();
-    let overview_bytes = serde_json::to_vec(&overview).unwrap();
-    assert!(
-        overview_bytes.len() <= 2_000,
-        "overview has {} bytes",
-        overview_bytes.len()
-    );
+    crate::edge_runtime::assert_catalog_fits_transport(&overview);
     assert!(names.iter().any(|value| value == "pin_dataset"));
     assert!(names.iter().any(|value| value == "retention"));
     assert!(
@@ -44,12 +39,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         assert_eq!(response["section"], *name);
         assert_eq!(response["trading_authority"], false);
         assert!(!response["descriptor"].is_null(), "missing section: {name}");
-        let bytes = serde_json::to_vec(&response).unwrap();
-        assert!(
-            bytes.len() <= 4_000,
-            "section {name} has {} bytes",
-            bytes.len()
-        );
+        crate::edge_runtime::assert_catalog_fits_transport(&response);
         if section == Section::NamedHistorical {
             assert!(legacy.get("named_historical").is_none());
             assert_eq!(
@@ -239,15 +229,8 @@ fn graph_grid_derived_capabilities_describe_exact_immutable_source_chains() {
 
 #[test]
 fn research_capabilities_fit_the_public_edge_response_budget() {
-    // Edge limits normal MCP responses to 12_288 bytes, including the native
-    // response envelope. Reserve 288 bytes for that envelope and request ID.
     let capabilities = research_capabilities();
-    let bytes = serde_json::to_vec(&capabilities).expect("capabilities serialize");
-    assert!(
-        bytes.len() <= 12_000,
-        "research.capabilities has {} bytes before the Edge response envelope (12_000 max)",
-        bytes.len()
-    );
+    crate::edge_runtime::assert_catalog_fits_transport(&capabilities);
     assert_eq!(
         capabilities["graph_grid"]["available_result_views"],
         json!(["summary", "variants", "export"])
@@ -294,7 +277,7 @@ fn portfolio_anchor_transfer_advertises_only_frozen_research_and_fits_mcp_budget
     assert_eq!(transfer["targets"], json!([2, 4]));
     assert_eq!(transfer["frozen"], true);
     assert_eq!(transfer["trading_authority"], false);
-    assert!(serde_json::to_vec(&capabilities).unwrap().len() <= 12_000);
+    crate::edge_runtime::assert_catalog_fits_transport(&capabilities);
 }
 
 #[test]
