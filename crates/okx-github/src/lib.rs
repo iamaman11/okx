@@ -636,8 +636,7 @@ impl GitHubClient {
             return Ok(false);
         }
 
-        let url =
-            format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/compare/{merged_sha}...{main_sha}");
+        let url = format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/compare/{merged_sha}...{main_sha}");
         let response = self
             .send_checked(
                 self.http
@@ -1756,15 +1755,15 @@ mod tests {
                 "head",
                 serde_json::json!({"sha": merge, "repo": {"id": REPOSITORY_ID}}),
             ),
-            (
-                "head",
-                serde_json::json!({"sha": head, "repo": {"id": 1}}),
-            ),
+            ("head", serde_json::json!({"sha": head, "repo": {"id": 1}})),
             (
                 "base",
                 serde_json::json!({"ref": "dev", "repo": {"id": REPOSITORY_ID}}),
             ),
-            ("base", serde_json::json!({"ref": "main", "repo": {"id": 1}})),
+            (
+                "base",
+                serde_json::json!({"ref": "main", "repo": {"id": 1}}),
+            ),
         ] {
             let mut pull = valid.clone();
             pull[field] = value;

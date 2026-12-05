@@ -96,10 +96,10 @@ and user-facing Edge acceptance remain **NOT_PROVEN**.
 ### Current Research manifest contract
 
 Owner decision 2026-12-05: do not support backward compatibility. Accept only
-the v3 Research component manifest and v3 Ready policy, with all nine current
+the v3 Research component manifest and v4 Ready policy, with all nine current
 Research-only CI gates. Old archives remain historical provenance, never
 accepted for deployment. The active Research component installed after #789
-was produced by the current v3 pipeline; its image, source tree and live MCP
+was produced by the earlier v3 Ready pipeline; its image, source tree and live MCP
 readback were confirmed. The installed-pointer schema and storage/protocol
 versions are separate contracts, not old archive readers. Historical images are not needed for compatibility. CONTROL inventories and
 prunes obsolete Research image directories at startup and after a successful
