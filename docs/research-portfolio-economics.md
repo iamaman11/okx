@@ -21,3 +21,17 @@ budget, ordinary jobs, paged evidence, retention/replay/export and strict
 MCP. Linear settlement/margin/funding is a separate remaining part of this
 same sequential slice and is not supported by this SPOT kernel. No installed
 or live acceptance, no trading authority.
+
+Second linked native slice: strict typed BasketStudySpec admits an explicit
+quote-currency capital amount, distinct SHA-pinned SPOT instrument roster,
+exact native grid, per-asset lot/minimum rules and causal Boolean/Event graph
+with bounded true/false allocation. All possible allocations together must
+fit the cash-only envelope; maker and funding inputs unsupported by the SPOT
+ledger are rejected before execution. The chronological train/holdout split
+is fixed in the recipe. CheckedBasketAllocation reuses CheckedCausalCondition
+for all ports, reserves combined work, projects one typed allocation per
+decision and retains unknown as a hold. Existing pair exposure uses the same
+conversion policy. Native tests cover wire admission, numeric source
+conditions, future-prefix invariance, missing data and cancellation.
+Public action dispatch, SHA-verified materialization and economic replay job
+integration, paging/retention/export and MCP remain to be connected.

@@ -501,7 +501,10 @@ fn replay_kernel(
         match decision {
             BasketTargetExposure::SetWeights { weights_bps }
                 if weights_bps.len() == assets
-                    && weights_bps.iter().map(|&weight| u32::from(weight)).sum::<u32>()
+                    && weights_bps
+                        .iter()
+                        .map(|&weight| u32::from(weight))
+                        .sum::<u32>()
                         <= BPS as u32 => {}
             BasketTargetExposure::SetWeights { .. } => {
                 return Err("PORTFOLIO_EXPOSURE_LIMIT".into());
@@ -550,8 +553,10 @@ fn replay_kernel(
                 // today's not-yet-known open prices.
                 for asset in 0..assets {
                     if money.base[asset] > desired[asset] {
-                        let sell =
-                            floor_to_lot(money.base[asset] - desired[asset], rules.assets[asset].lot)?;
+                        let sell = floor_to_lot(
+                            money.base[asset] - desired[asset],
+                            rules.assets[asset].lot,
+                        )?;
                         if sell > Decimal::ZERO {
                             let fill_price = checked_mul(
                                 opens[asset],
@@ -590,7 +595,8 @@ fn replay_kernel(
                     if desired[asset] <= money.base[asset] {
                         continue;
                     }
-                    let qty = floor_to_lot(desired[asset] - money.base[asset], rules.assets[asset].lot)?;
+                    let qty =
+                        floor_to_lot(desired[asset] - money.base[asset], rules.assets[asset].lot)?;
                     if qty == Decimal::ZERO {
                         continue;
                     }
@@ -685,7 +691,8 @@ fn replay_kernel(
             cash_exact: exact(money.cash),
             base_exact: money.base.iter().copied().map(exact).collect(),
             gross_exposure_quote_exact: exact(
-                nav.checked_sub(money.cash).ok_or("PORTFOLIO_MONEY_OVERFLOW")?,
+                nav.checked_sub(money.cash)
+                    .ok_or("PORTFOLIO_MONEY_OVERFLOW")?,
             ),
             nav_exact: exact(nav),
             drawdown_fraction: drawdown.to_f64().ok_or("PORTFOLIO_DECIMAL_INVALID")?,

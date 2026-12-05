@@ -542,7 +542,11 @@ fn basket_rules(capital: &str, assets: usize) -> BasketReplayRules {
 
 #[test]
 fn three_asset_custom_capital_cash_fee_and_joint_drawdown_oracle() {
-    let a = [bar(0, 100.0, 100.0), bar(1, 100.0, 110.0), bar(2, 110.0, 90.0)];
+    let a = [
+        bar(0, 100.0, 100.0),
+        bar(1, 100.0, 110.0),
+        bar(2, 110.0, 90.0),
+    ];
     let b = [bar(0, 50.0, 50.0), bar(1, 50.0, 45.0), bar(2, 45.0, 40.0)];
     let c = [bar(0, 20.0, 20.0), bar(1, 20.0, 22.0), bar(2, 22.0, 20.0)];
     let decisions = [
@@ -553,7 +557,18 @@ fn three_asset_custom_capital_cash_fee_and_joint_drawdown_oracle() {
         BasketTargetExposure::NoTrade,
     ];
     let rules = basket_rules("12000", 3);
-    let result = replay_basket(&[&a, &b, &c], &decisions, &rules, 100.0, 0.0, HOUR, 1, 3, &|| false).unwrap();
+    let result = replay_basket(
+        &[&a, &b, &c],
+        &decisions,
+        &rules,
+        100.0,
+        0.0,
+        HOUR,
+        1,
+        3,
+        &|| false,
+    )
+    .unwrap();
     // Prior close: 3600/100=36, 2400/50=48, 1200/20=60.
     // 7200 spend + 72 fee; first close holdings=7440, second=6360.
     assert_eq!(result.summary.initial_nav_exact, "12000");
@@ -566,7 +581,18 @@ fn three_asset_custom_capital_cash_fee_and_joint_drawdown_oracle() {
     assert_eq!(result.summary.net_pnl_exact, "-912");
     assert_eq!(result.trades.len(), 3);
     assert!((result.summary.max_drawdown_fraction - 1080.0 / 12168.0).abs() < 1e-12);
-    let repeated = replay_basket(&[&a, &b, &c], &decisions, &rules, 100.0, 0.0, HOUR, 1, 3, &|| false).unwrap();
+    let repeated = replay_basket(
+        &[&a, &b, &c],
+        &decisions,
+        &rules,
+        100.0,
+        0.0,
+        HOUR,
+        1,
+        3,
+        &|| false,
+    )
+    .unwrap();
     assert_eq!(result, repeated);
 }
 
@@ -577,27 +603,51 @@ fn basket_roster_budget_cash_scaling_and_cancellation() {
     let c = a.clone();
     let sources: &[&[Bar]] = &[&a, &b, &c];
     let rules = basket_rules("10000", 3);
-    let target = |weights_bps| [
-        BasketTargetExposure::SetWeights { weights_bps },
-        BasketTargetExposure::NoTrade,
-    ];
-    let replay = |sources: &[&[Bar]], decisions: &[BasketTargetExposure], rules: &BasketReplayRules| {
-        replay_basket(sources, decisions, rules, 0.0, 0.0, HOUR, 1, 2, &|| false)
+    let target = |weights_bps| {
+        [
+            BasketTargetExposure::SetWeights { weights_bps },
+            BasketTargetExposure::NoTrade,
+        ]
     };
+    let replay =
+        |sources: &[&[Bar]], decisions: &[BasketTargetExposure], rules: &BasketReplayRules| {
+            replay_basket(sources, decisions, rules, 0.0, 0.0, HOUR, 1, 2, &|| false)
+        };
     let result = replay(sources, &target(vec![2000, 3000, 5000]), &rules).unwrap();
     assert_eq!(result.summary.final_base_exact, ["10", "15", "25"]);
     assert_eq!(result.summary.final_cash_exact, "0");
     assert_eq!(result.summary.final_nav_exact, "10000");
     let swapped = replay(&[&c, &b, &a], &target(vec![5000, 3000, 2000]), &rules).unwrap();
     assert_eq!(swapped.summary.final_base_exact, ["25", "15", "10"]);
-    assert_eq!(swapped.summary.final_nav_exact, result.summary.final_nav_exact);
+    assert_eq!(
+        swapped.summary.final_nav_exact,
+        result.summary.final_nav_exact
+    );
     assert!(replay(sources, &target(vec![5000, 5000, 1]), &rules).is_err());
     assert!(replay(sources, &target(vec![1000, 2000]), &rules).is_err());
-    assert!(replay(sources, &target(vec![1000, 2000, 3000]), &basket_rules("0", 3)).is_err());
+    assert!(
+        replay(
+            sources,
+            &target(vec![1000, 2000, 3000]),
+            &basket_rules("0", 3)
+        )
+        .is_err()
+    );
     assert!(replay(&[], &target(vec![]), &basket_rules("10000", 0)).is_err());
     assert!(replay(&[&a, &b], &target(vec![1000, 2000]), &rules).is_err());
     assert_eq!(
-        replay_basket(sources, &target(vec![2000, 3000, 5000]), &rules, 0.0, 0.0, HOUR, 1, 2, &|| true).unwrap_err(),
+        replay_basket(
+            sources,
+            &target(vec![2000, 3000, 5000]),
+            &rules,
+            0.0,
+            0.0,
+            HOUR,
+            1,
+            2,
+            &|| true
+        )
+        .unwrap_err(),
         "CANCELLED"
     );
 }

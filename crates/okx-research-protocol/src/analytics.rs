@@ -439,6 +439,181 @@ impl MultivariateStudySpec {
     }
 }
 
+pub const BASKET_STUDY_VERSION: &str = "okx.research.basket/v1";
+pub const MAX_BASKET_BARS: u64 = 8_192;
+
+/// One native causal condition and one explicitly quoted SPOT allocation.
+/// The source owner independently verifies instrument identity and data SHA.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BasketAssetSpec {
+    pub dataset: JointPinnedPort,
+    pub graph: CompositionRequest,
+    pub weights: PortfolioSignalWeights,
+    pub lot_size: String,
+    pub min_notional_quote: String,
+}
+
+/// A counterfactual, fully cash-backed portfolio, with a fixed chronological
+/// train/holdout boundary. Capital and each assumption are explicit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BasketStudySpec {
+    pub version: String,
+    pub capital: EconomicAmount,
+    pub assets: Vec<BasketAssetSpec>,
+    pub costs: ResearchCosts,
+    pub train_end_closed_ms: u64,
+}
+
+impl BasketStudySpec {
+    pub fn validate(&self) -> Result<u64, String> {
+        const SCOPE: &str = "research.basket_backtest";
+        if self.version != BASKET_STUDY_VERSION {
+            return Err(format!("{SCOPE}.study.version:UNSUPPORTED"));
+        }
+        if !(1..=MAX_MULTIVARIATE_PORTS).contains(&self.assets.len()) {
+            return Err(format!("{SCOPE}.study.assets:COUNT_LIMIT"));
+        }
+        if !is_positive_decimal(&self.capital.amount) {
+            return Err(format!("{SCOPE}.study.capital.amount:INVALID_DECIMAL"));
+        }
+        let first = &self.assets[0].dataset;
+        let grid = (first.start_ms, first.end_ms, first.timeframe_ms);
+        let mut instruments = std::collections::BTreeSet::new();
+        let mut digests = std::collections::BTreeSet::new();
+        let mut max_weight = 0_u32;
+        for (index, asset) in self.assets.iter().enumerate() {
+            let path = format!("study.assets[{index}]");
+            let dataset = &asset.dataset;
+            let count = dataset.validate("basket_backtest", &path)?;
+            if !(10..=MAX_BASKET_BARS).contains(&count) || i64::try_from(dataset.end_ms).is_err() {
+                return Err(format!("{SCOPE}.{path}:RESOURCE_LIMIT"));
+            }
+            if (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms) != grid {
+                return Err(format!("{SCOPE}.{path}:EXACT_GRID_REQUIRED"));
+            }
+            if !dataset
+                .instrument
+                .rsplit_once('-')
+                .is_some_and(|(_, quote)| quote == self.capital.currency)
+            {
+                return Err(format!("{SCOPE}.{path}:QUOTE_CURRENCY_MISMATCH"));
+            }
+            if !instruments.insert(&dataset.instrument) || !digests.insert(&dataset.artifact_id) {
+                return Err(format!("{SCOPE}.{path}:DUPLICATE_SOURCE"));
+            }
+            if !is_positive_decimal(&asset.lot_size)
+                || !is_positive_decimal(&asset.min_notional_quote)
+            {
+                return Err(format!("{SCOPE}.{path}:INVALID_EXECUTION_RULE"));
+            }
+            max_weight += u32::from(asset.weights.on_true_bps.max(asset.weights.on_false_bps));
+            if asset.graph.version != "okx.market.composition/v1"
+                || !(1..=32).contains(&asset.graph.steps.len())
+                || asset.graph.result_steps.len() != 1
+                || asset
+                    .graph
+                    .steps
+                    .iter()
+                    .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+            {
+                return Err(format!("{SCOPE}.{path}.graph:INVALID_CAUSAL_SHAPE"));
+            }
+        }
+        if max_weight > 10_000 {
+            return Err(format!("{SCOPE}.study.assets:LEVERAGE_FORBIDDEN"));
+        }
+        if self.costs.funding_mode != FundingMode::ZeroAssumption
+            || self.costs.maker_fee_bps != 0.0
+            || !self.costs.taker_fee_bps.is_finite()
+            || !(0.0..=10_000.0).contains(&self.costs.taker_fee_bps)
+            || !self.costs.slippage_bps.is_finite()
+            || !(0.0..=9_999.0).contains(&self.costs.slippage_bps)
+        {
+            return Err(format!("{SCOPE}.study.costs:UNSUPPORTED_OR_INVALID"));
+        }
+        let split = self.train_end_closed_ms;
+        if split <= first.start_ms
+            || split >= first.end_ms
+            || !split.is_multiple_of(first.timeframe_ms)
+            || (split - first.start_ms) / first.timeframe_ms < 2
+        {
+            return Err(format!("{SCOPE}.study.train_end_closed_ms:INVALID_SPLIT"));
+        }
+        Ok((first.end_ms - first.start_ms) / first.timeframe_ms)
+    }
+}
+
+/// Checked closed-bar allocation; a missing signal must not create a sell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BasketTargetExposureV1 {
+    SetWeights { weights_bps: Vec<u16> },
+    Unknown { reason: String },
+}
+
+#[cfg(test)]
+mod basket_study_contract_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_capital_roster_grid_cost_and_causal_shape_are_strict() {
+        let graph = json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                {"id":"event","op":"greater_than","input":"ret","threshold":0.0}],
+            "result_steps":["event"]
+        });
+        let assets = ["BTC-USDT", "ETH-USDT", "SOL-USDT"]
+            .iter()
+            .enumerate()
+            .map(|(index, instrument)| {
+                json!({
+                    "dataset":{"instrument":instrument,"timeframe_ms":60000,
+                        "start_ms":0,"end_ms":600000,
+                        "artifact_id":format!("sha256:{}",(index+1).to_string().repeat(64))},
+                    "graph":graph,"weights":{"on_true_bps":3000,"on_false_bps":0},
+                    "lot_size":"0.001","min_notional_quote":"1"
+                })
+            })
+            .collect::<Vec<_>>();
+        let fixture = json!({
+            "version":BASKET_STUDY_VERSION,"capital":{"currency":"USDT","amount":"12000"},
+            "assets":assets,"train_end_closed_ms":420000,
+            "costs":{"maker_fee_bps":0,"taker_fee_bps":5,"slippage_bps":2,
+                "funding_mode":"zero_assumption"}
+        });
+        let decoded: BasketStudySpec = serde_json::from_value(fixture.clone()).unwrap();
+        assert_eq!(decoded.validate(), Ok(10));
+        for (pointer, value) in [
+            ("/capital/amount", json!("0")),
+            ("/capital/amount", json!("1e4")),
+            ("/capital/currency", json!("USD")),
+            ("/assets/1/dataset/instrument", json!("BTC-USDT")),
+            ("/assets/1/dataset/artifact_id", fixture["assets"][0]["dataset"]["artifact_id"].clone()),
+            ("/assets/1/dataset/end_ms", json!(660000)),
+            ("/assets/1/dataset/instrument", json!("ETH-USDT-SWAP")),
+            ("/assets/1/weights/on_false_bps", json!(5000)),
+            ("/assets/1/lot_size", json!("0")),
+            ("/assets/1/graph/result_steps", json!(["ret","event"])),
+            ("/costs/maker_fee_bps", json!(1)),
+            ("/costs/funding_mode", json!("observed")),
+            ("/train_end_closed_ms", json!(600000)),
+            ("/train_end_closed_ms", json!(60000)),
+        ] {
+            let mut invalid = fixture.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            let parsed = serde_json::from_value::<BasketStudySpec>(invalid);
+            assert!(parsed.is_err() || parsed.unwrap().validate().is_err(), "{pointer}");
+        }
+        let mut unknown = fixture;
+        unknown["assets"][0]["leverage"] = json!(2);
+        assert!(serde_json::from_value::<BasketStudySpec>(unknown).is_err());
+    }
+}
+
 pub const HYPOTHESIS_STUDY_VERSION: &str = "okx.research.hypothesis/v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
