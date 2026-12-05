@@ -88,7 +88,13 @@ fn validate_host_ready_jobs(
     artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
 ) -> HostControlResult<()> {
-    validate_component_ready_jobs(run, artifact, jobs, "okx-host-component-", &HOST_READY_GATES)?;
+    validate_component_ready_jobs(
+        run,
+        artifact,
+        jobs,
+        "okx-host-component-",
+        &HOST_READY_GATES,
+    )?;
     let skipped = |job: &WorkflowJob| {
         job.status == "completed" && job.conclusion.as_deref() == Some("skipped")
     };

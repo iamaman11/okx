@@ -200,7 +200,6 @@ impl ResearchPointerGuard {
     }
 }
 
-
 fn component_valid(c: &ComponentManifest) -> bool {
     valid_hex(&c.sha256, 64)
         && valid_hex(&c.source_head_sha, 40)
@@ -385,7 +384,6 @@ fn verify_active_control_identity() -> HostControlResult<()> {
     )
 }
 
-
 /// A green workflow by itself can be a Draft run whose required Ready checks
 /// never executed. Bind the accepted component to *this attempt's* completed
 /// required jobs, not another attempt or a similarly named Draft artifact.
@@ -422,7 +420,6 @@ fn validate_research_ready_jobs(
     }
     Ok(())
 }
-
 
 /// Single pre-activation verification path for the current Research manifest.
 /// Require the archive digest, exact three-file shape, typed schema, source

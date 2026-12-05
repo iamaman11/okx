@@ -576,6 +576,9 @@ function validate(yaml, fileNames) {
   assert.match(classify, /python3 -B scripts\/check_ci_native_scope\.py --github-plan/);
   assert.ok(classify.includes('CARGO_PROOF=ALL_TARGET_CLOSURE_CHANGED_OR_UNVERIFIED; scope=full'));
   assert.ok(classify.includes('ACCEPTED_MAIN_COMPONENT_SCOPE=edge-tools; exact first-attempt owner witness'));
+  assert.ok(classify.includes('ACCEPTED_MAIN_HOST_COMPONENT_SCOPE; exact first-attempt PR component witness'));
+  assert.ok(classify.includes('ACCEPTED_MAIN_HOST_ARTIFACT_UNPROVEN'));
+  assert.ok(classify.includes('okx-host-component-$head_sha'));
   assert.ok(classify.includes('EDGE_TOOLS_PROTECTED_CLOSURES_IDENTICAL'));
   assert.match(classify, /plan_args\+=\(--allow-dependency-candidate\)/);
   assert.match(classify,
@@ -970,10 +973,10 @@ function validate(yaml, fileNames) {
   assert.doesNotMatch(hostContracts, /cargo build --locked --release -p okx-trading-engine|trading-engine-regressions-windows/,
     'RESEARCH_POLICY_CONSUMER_WITNESS_CANNOT_RUN_ENGINE');
   assert.match(hostRelease, /cargo build --locked --release -p okx-host-launcher -p okx-host-controller/);
-  assert.match(hostRelease, /schema = 'okx\.windows\.host-component\/v1'/);
-  assert.match(hostRelease, /ci_status_policy = 'okx\.github\.actions\.host-ready\/v1'/);
+  assert.match(hostRelease, /schema = 'okx\.windows\.host-component\/v2'/);
+  assert.match(hostRelease, /ci_status_policy = 'okx\.github\.actions\.host-ready\/v2'/);
   assert.match(hostRelease, /release_is_complete = \$false/);
-  assert.match(hostRelease, /installation_allowed = \$false/);
+  assert.match(hostRelease, /activation_policy = 'accepted_main_ready'/);
   assert.match(hostRelease, /python3 -B scripts\/verify_host_component_release\.py \$dist \$head \$tree/);
   assert.match(hostRelease, /HOST_RELEASE_CHECKOUT_DIRTY_BEFORE_BUILD/);
   assert.match(hostRelease, /HOST_RELEASE_CHECKOUT_DIRTY_AFTER_BUILD/,
@@ -981,7 +984,7 @@ function validate(yaml, fileNames) {
   assert.match(hostRelease, /HOST_RUST_VERSION_NOT_EXACT_PIN/);
   assert.match(hostRelease, /name: okx-host-component-\$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
   const buildIndex = hostRelease.indexOf('      - name: Build both Windows host executables without Engine');
-  const uploadIndex = hostRelease.indexOf('      - name: Retain exact Host-only bytes');
+  const uploadIndex = hostRelease.indexOf('      - name: Retain exact Host-only candidate');
   assert.ok(buildIndex >= 0 && buildIndex < uploadIndex,
     'HOST_ARTIFACT_MUST_BE_BUILT_AND_UPLOADED_FROM_ISOLATED_PRODUCER');
   assert.match(hostRelease, /if: github\.event_name == 'pull_request' && \(needs\.component_impact\.outputs\.component_scope == 'host-controller' \|\| needs\.component_impact\.outputs\.component_scope == 'host-launcher'\)/,
@@ -2253,12 +2256,12 @@ assert.throws(() => validate(source.replace('NO_EXACT_FIRST_ATTEMPT_FULL_NATIVE_
 assert.throws(() => validate(source.replace('RESEARCH_ONLY_REAL_MCP_DO_WSS_WITNESS_NOT_EXECUTED', 'BYPASS'), workflows));
 assert.throws(() => validate(source.replace('name: okx-research-component-${{ github.event.pull_request.head.sha }}',
   'name: okx-windows-bundle-${{ github.event.pull_request.head.sha }}'), workflows));
-assert.throws(() => validate(source.replace("schema = 'okx.windows.host-component/v1'",
+assert.throws(() => validate(source.replace("schema = 'okx.windows.host-component/v2'",
   "schema = 'okx.windows.native/v1'"), workflows),
   'HOST_COMPONENT_SCHEMA_CANNOT_IMPERSONATE_NATIVE_RELEASESET');
-assert.throws(() => validate(source.replace('installation_allowed = $false',
-  'installation_allowed = $true'), workflows),
-  'HOST_COMPONENT_MUST_REMAIN_NON_INSTALLABLE');
+assert.throws(() => validate(source.replace("activation_policy = 'accepted_main_ready'",
+  "activation_policy = 'unconditional'"), workflows),
+  'HOST_COMPONENT_MUST_REQUIRE_ACCEPTED_MAIN_READY');
 assert.throws(() => validate(source.replace(
   "needs.component_impact.outputs.component_scope == 'host-launcher')\n        uses: actions/upload-artifact",
   "needs.component_impact.outputs.component_scope == 'full')\n        uses: actions/upload-artifact"), workflows),

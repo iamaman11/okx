@@ -266,7 +266,8 @@ pub async fn stage_controller_update(
     if artifact.name == format!("okx-host-component-{}", run.head_sha) {
         return host_component::stage(github, &run, &artifact, expected_source_tree).await;
     }
-    let bundle = verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await?;
+    let bundle =
+        verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await?;
 
     let declared_controller_hash = declared_hash(&bundle.manifest, "okx-host-control.exe")?;
     let actual_controller_hash = sha256_hex(&bundle.controller_bytes);
