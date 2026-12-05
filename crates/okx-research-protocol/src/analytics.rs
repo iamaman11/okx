@@ -3465,7 +3465,8 @@ mod pair_residual_study_contract_tests {
             .iter()
             .find(|entry| entry["tool"] == "research" && entry["action"] == "event_study")
             .expect("MCP event study fixture");
-        let positive: ResearchRequest = serde_json::from_value(fixture["positive"].clone()).unwrap();
+        let positive: ResearchRequest =
+            serde_json::from_value(fixture["positive"].clone()).unwrap();
         assert!(positive.valid());
         for negative in fixture["negative"].as_array().unwrap() {
             if let Ok(decoded) = serde_json::from_value::<ResearchRequest>(negative.clone()) {
