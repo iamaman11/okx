@@ -463,7 +463,6 @@ fn project_batch(
                 batch_summary: Some(&batch.summary),
                 read_data_via: &["summary"],
                 side_effects: "none",
-
             })
         }
         _ => Err("BATCH_INSTRUMENT_SELECTION_REQUIRED".into()),
@@ -2981,7 +2980,6 @@ impl AnalyticsService {
                 batch_summary: None,
                 read_data_via: &["trades"],
                 side_effects: "none",
-
             });
         }
         let metadata = MarketResultMetadata {
@@ -3057,6 +3055,7 @@ impl AnalyticsService {
 #[cfg(test)]
 mod presentation_wire_tests {
     use super::*;
+    use crate::analytics::contracts::{BatchEconomicTotals, BatchQuality};
 
     #[test]
     fn summary_dto_preserves_nulls_conditional_graph_fields_and_batch_rows() {
