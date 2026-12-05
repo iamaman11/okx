@@ -496,10 +496,9 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     use SeriesUnitRule as U;
     let input_unit = match op {
         ReturnsSeries | LogReturnsSeries => U::PriceOrContractsOrNativeVolume,
-        RollingMean | RollingSum | RollingRange | RollingQuantile | RollingZscore | RollingStddev
-        | EmaSeries | WilderSeries | ScaleSeries | GreaterThanSeries | LessThanSeries => {
-            U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
-        }
+        RollingMean | RollingSum | RollingRange | RollingQuantile | RollingZscore
+        | RollingStddev | EmaSeries | WilderSeries | ScaleSeries | GreaterThanSeries
+        | LessThanSeries => U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
         RollingMax | RollingMin => U::NumericOrBoolean,
         AddSeries | SubtractSeries | DivideSeries | MultiplySeries | AbsSeries | SignSeries => {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
@@ -1882,7 +1881,11 @@ impl CheckedComposition {
                     let mut wilder = RollingWilder::new(
                         checked.step.period.expect("validated Wilder period") as usize,
                     );
-                    input.iter().copied().map(|value| wilder.push(value)).collect()
+                    input
+                        .iter()
+                        .copied()
+                        .map(|value| wilder.push(value))
+                        .collect()
                 }
                 SeriesOp::AbsSeries
                 | SeriesOp::SignSeries

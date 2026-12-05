@@ -24,8 +24,24 @@ fn rolling_sum_and_wilder_share_causal_batch_stream_semantics() {
         &["sum", "smooth"],
     );
     let prices = [1.0, 3.0, 5.0, f64::NAN, 7.0, 9.0, 13.0];
-    let sums = [None, Some(4.0), Some(8.0), None, None, Some(16.0), Some(22.0)];
-    let smoothed = [None, Some(2.0), Some(3.5), None, None, Some(8.0), Some(10.5)];
+    let sums = [
+        None,
+        Some(4.0),
+        Some(8.0),
+        None,
+        None,
+        Some(16.0),
+        Some(22.0),
+    ];
+    let smoothed = [
+        None,
+        Some(2.0),
+        Some(3.5),
+        None,
+        None,
+        Some(8.0),
+        Some(10.5),
+    ];
     let mut streaming = CausalGraphStream::new(&plan).unwrap();
     for (index, price) in prices.into_iter().enumerate() {
         let batch = plan.evaluate_at(&prices, index);
