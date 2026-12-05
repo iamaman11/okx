@@ -43,6 +43,7 @@ pub struct CheckedMultivariate {
     ports: BTreeMap<String, CheckedPort>,
     stream: CausalGraphStream,
     output_units: BTreeMap<String, Unit>,
+    work_units: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,7 +235,12 @@ impl CheckedMultivariate {
             ports,
             stream,
             output_units,
+            work_units: work,
         })
+    }
+
+    pub fn estimated_work_units(&self) -> u64 {
+        self.work_units
     }
 
     pub fn port_units(&self) -> BTreeMap<String, Unit> {

@@ -7515,6 +7515,1321 @@
   },
   {
     "tool": "research",
+    "action": "hypothesis_study",
+    "positive": {
+      "action": "hypothesis_study",
+      "idempotency_key": "command_0001",
+      "study": {
+        "version": "okx.research.hypothesis/v1",
+        "condition": {
+          "kind": "native",
+          "dataset": {
+            "instrument": "BTC-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "graph": {
+            "version": "okx.market.composition/v1",
+            "steps": [
+              {
+                "id": "ret",
+                "op": "returns_series",
+                "input": "close"
+              },
+              {
+                "id": "event",
+                "op": "greater_than",
+                "input": "ret",
+                "threshold": 0
+              }
+            ],
+            "result_steps": [
+              "event"
+            ]
+          }
+        },
+        "outcome_dataset": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 3600000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "outcome": {
+          "version": "okx.research.hypothesis-outcome/v1",
+          "horizon_bars": 2,
+          "train_end_closed_ms": 1800000,
+          "outcome": {
+            "kind": "terminal_return"
+          }
+        }
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual",
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 120000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 0,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3660000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "forward_return_label",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "first_level_crossing",
+              "direction": "down",
+              "threshold_bps": 10000
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            },
+            "conditions": [
+              true
+            ]
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "native",
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "historical_observed"
+      }
+    ]
+  },
+  {
+    "tool": "research",
+    "action": "hypothesis_study_multivariate",
+    "positive": {
+      "action": "hypothesis_study",
+      "idempotency_key": "hypothesis_multi_fixture",
+      "study": {
+        "version": "okx.research.hypothesis/v1",
+        "condition": {
+          "kind": "multivariate",
+          "study": {
+            "version": "okx.research.multivariate/v1",
+            "decision_timeframe_ms": 60000,
+            "decision_start_ms": 0,
+            "decision_end_ms": 3600000,
+            "ports": [
+              {
+                "name": "btc",
+                "dataset": {
+                  "instrument": "BTC-USDT",
+                  "timeframe_ms": 60000,
+                  "start_ms": 0,
+                  "end_ms": 3600000,
+                  "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "join": {
+                  "kind": "exact_closed"
+                }
+              },
+              {
+                "name": "eth",
+                "dataset": {
+                  "instrument": "ETH-USDT",
+                  "timeframe_ms": 60000,
+                  "start_ms": 0,
+                  "end_ms": 3600000,
+                  "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                },
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "join": {
+                  "kind": "exact_closed"
+                }
+              }
+            ],
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "event",
+                  "op": "and",
+                  "input": "btc",
+                  "other": "eth"
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            }
+          }
+        },
+        "outcome_dataset": {
+          "instrument": "ETH-USDT",
+          "timeframe_ms": 60000,
+          "start_ms": 0,
+          "end_ms": 3600000,
+          "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "outcome": {
+          "version": "okx.research.hypothesis-outcome/v1",
+          "horizon_bars": 2,
+          "train_end_closed_ms": 1800000,
+          "outcome": {
+            "kind": "terminal_return"
+          }
+        }
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "hypothesis_multi_fixture",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "multivariate",
+            "study": {
+              "version": "okx.research.multivariate/v1",
+              "decision_timeframe_ms": 60000,
+              "decision_start_ms": 0,
+              "decision_end_ms": 3600000,
+              "ports": [
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "BTC-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                },
+                {
+                  "name": "eth",
+                  "dataset": {
+                    "instrument": "ETH-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                }
+              ],
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "event",
+                    "op": "and",
+                    "input": "btc",
+                    "other": "eth"
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              }
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual",
+        "raw_rpc": "forbidden"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "hypothesis_multi_fixture",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "multivariate",
+            "study": {
+              "version": "okx.research.multivariate/v1",
+              "decision_timeframe_ms": 60000,
+              "decision_start_ms": 0,
+              "decision_end_ms": 3600000,
+              "ports": [
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "BTC-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                },
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "ETH-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                }
+              ],
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "event",
+                    "op": "and",
+                    "input": "btc",
+                    "other": "eth"
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              }
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "hypothesis_multi_fixture",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "multivariate",
+            "study": {
+              "version": "okx.research.multivariate/v1",
+              "decision_timeframe_ms": 60000,
+              "decision_start_ms": 0,
+              "decision_end_ms": 3660000,
+              "ports": [
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "BTC-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                },
+                {
+                  "name": "eth",
+                  "dataset": {
+                    "instrument": "ETH-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                }
+              ],
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "event",
+                    "op": "and",
+                    "input": "btc",
+                    "other": "eth"
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              }
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "hypothesis_multi_fixture",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "multivariate",
+            "study": {
+              "version": "okx.research.multivariate/v1",
+              "decision_timeframe_ms": 60000,
+              "decision_start_ms": 0,
+              "decision_end_ms": 3600000,
+              "ports": [
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "BTC-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                },
+                {
+                  "name": "eth",
+                  "dataset": {
+                    "instrument": "ETH-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                }
+              ],
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "event",
+                    "op": "and",
+                    "input": "btc",
+                    "other": "eth"
+                  }
+                ],
+                "result_steps": [
+                  "event",
+                  "other"
+                ]
+              }
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "hypothesis_study",
+        "idempotency_key": "hypothesis_multi_fixture",
+        "study": {
+          "version": "okx.research.hypothesis/v1",
+          "condition": {
+            "kind": "multivariate",
+            "study": {
+              "version": "okx.research.multivariate/v1",
+              "decision_timeframe_ms": 60000,
+              "decision_start_ms": 0,
+              "decision_end_ms": 3600000,
+              "ports": [
+                {
+                  "name": "btc",
+                  "dataset": {
+                    "instrument": "BTC-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "forward_return_label",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                },
+                {
+                  "name": "eth",
+                  "dataset": {
+                    "instrument": "ETH-USDT",
+                    "timeframe_ms": 60000,
+                    "start_ms": 0,
+                    "end_ms": 3600000,
+                    "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },
+                  "graph": {
+                    "version": "okx.market.composition/v1",
+                    "steps": [
+                      {
+                        "id": "ret",
+                        "op": "returns_series",
+                        "input": "close"
+                      },
+                      {
+                        "id": "event",
+                        "op": "greater_than",
+                        "input": "ret",
+                        "threshold": 0
+                      }
+                    ],
+                    "result_steps": [
+                      "event"
+                    ]
+                  },
+                  "join": {
+                    "kind": "exact_closed"
+                  }
+                }
+              ],
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "event",
+                    "op": "and",
+                    "input": "btc",
+                    "other": "eth"
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              }
+            }
+          },
+          "outcome_dataset": {
+            "instrument": "ETH-USDT",
+            "timeframe_ms": 60000,
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "outcome": {
+            "version": "okx.research.hypothesis-outcome/v1",
+            "horizon_bars": 2,
+            "train_end_closed_ms": 1800000,
+            "outcome": {
+              "kind": "terminal_return"
+            }
+          }
+        },
+        "data_mode": "counterfactual"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "joint_analysis",
     "positive": {
       "action": "joint_analysis",

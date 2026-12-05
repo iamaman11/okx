@@ -107,6 +107,41 @@ pub struct EventStudySpec {
     pub horizon_bars: u16,
 }
 
+pub const HYPOTHESIS_OUTCOME_VERSION: &str = "okx.research.hypothesis-outcome/v1";
+
+/// A future label is deliberately not a SeriesOp: it cannot be an input
+/// to the causal feature graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThresholdDirection {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FutureOutcome {
+    TerminalReturn,
+    MaximumUpwardExcursion,
+    MaximumDownwardExcursion,
+    ClosePathDrawdown,
+    FirstLevelCrossing {
+        direction: ThresholdDirection,
+        threshold_bps: u32,
+    },
+}
+
+/// The split is a fixed closed timestamp, not a random row partition or
+/// a percentage recomputed after missing observations are discarded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisOutcomeSpec {
+    pub version: String,
+    pub horizon_bars: u16,
+    pub train_end_closed_ms: u64,
+    pub outcome: FutureOutcome,
+}
+
 pub const GRAPH_SIGNAL_VERSION: &str = "okx.graph-signal/v1";
 pub const GRAPH_FRAGMENT_VERSION: &str = "okx.graph-fragment/v1";
 pub const MAX_GRAPH_GRID_VARIANTS: usize = 100;
