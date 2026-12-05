@@ -1,8 +1,47 @@
 //! Versioned CONTROL mailbox messages. Native Engine and Research never import this crate.
-use okx_ipc_contracts::{
-    ProtocolError, accounts, validate_request_id, validate_sha256, validate_source_tree,
-};
+use okx_native_protocol::accounts;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum HostProtocolError {
+    #[error("unsupported schema '{0}'")]
+    UnsupportedSchema(String),
+    #[error("invalid request_id")]
+    InvalidRequestId,
+    #[error("invalid host-control request_id")]
+    InvalidHostControlRequestId,
+    #[error("invalid Git source tree id")]
+    InvalidSourceTree,
+    #[error("invalid SHA-256")]
+    InvalidSha256,
+    #[error("inconsistent host-control result status and payload")]
+    InvalidHostControlResult,
+}
+
+fn validate_request_id(value: &str) -> Result<(), HostProtocolError> {
+    if okx_native_protocol::valid_request_id(value) {
+        Ok(())
+    } else {
+        Err(HostProtocolError::InvalidRequestId)
+    }
+}
+
+fn validate_sha256(value: &str) -> Result<(), HostProtocolError> {
+    if okx_native_protocol::valid_sha256(value) {
+        Ok(())
+    } else {
+        Err(HostProtocolError::InvalidSha256)
+    }
+}
+
+fn validate_source_tree(value: &str) -> Result<(), HostProtocolError> {
+    if okx_native_protocol::valid_source_tree(value) {
+        Ok(())
+    } else {
+        Err(HostProtocolError::InvalidSourceTree)
+    }
+}
 
 pub const HOST_CONTROL_REQUEST_SCHEMA_V1: &str = "okx.windows.control/v1";
 pub const HOST_CONTROL_RESULT_SCHEMA_V1: &str = "okx.windows.control.result/v1";
@@ -17,9 +56,9 @@ pub struct HostControlRequest {
 }
 
 impl HostControlRequest {
-    pub fn validate(&self) -> Result<(), ProtocolError> {
+    pub fn validate(&self) -> Result<(), HostProtocolError> {
         if self.schema != HOST_CONTROL_REQUEST_SCHEMA_V1 {
-            return Err(ProtocolError::UnsupportedSchema(self.schema.clone()));
+            return Err(HostProtocolError::UnsupportedSchema(self.schema.clone()));
         }
         validate_host_control_request_id(&self.request_id)?;
         self.operation.validate()
@@ -120,7 +159,7 @@ pub enum HostControlOperation {
     TransportStatus,
 }
 impl HostControlOperation {
-    pub fn validate(&self) -> Result<(), ProtocolError> {
+    pub fn validate(&self) -> Result<(), HostProtocolError> {
         match self {
             Self::InitializeInstallation {
                 installation_id,
@@ -139,7 +178,7 @@ impl HostControlOperation {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 {
-                    return Err(ProtocolError::InvalidRequestId);
+                    return Err(HostProtocolError::InvalidRequestId);
                 }
                 validate_source_tree(expected_release)?;
                 if let Self::InitializeAccount { account_key, .. } = self {
@@ -163,7 +202,7 @@ impl HostControlOperation {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                     || !(8..=128).contains(&operation_id.len())
                 {
-                    Err(ProtocolError::InvalidRequestId)
+                    Err(HostProtocolError::InvalidRequestId)
                 } else {
                     Ok(())
                 }
@@ -195,7 +234,7 @@ impl HostControlOperation {
                 ..
             } => {
                 if *run_id == 0 || *artifact_id == 0 {
-                    return Err(ProtocolError::InvalidRequestId);
+                    return Err(HostProtocolError::InvalidRequestId);
                 }
                 validate_source_tree(expected_source_tree)?;
                 if let Self::UpgradeLauncherRoot {
@@ -223,7 +262,7 @@ impl HostControlOperation {
             } => {
                 validate_sha256(expected_active_worker_sha256)?;
                 if *expected_process_generation == 0 {
-                    Err(ProtocolError::InvalidRequestId)
+                    Err(HostProtocolError::InvalidRequestId)
                 } else {
                     Ok(())
                 }
@@ -232,10 +271,10 @@ impl HostControlOperation {
         }
     }
 }
-fn validate_account_wire(value: &str) -> Result<(), ProtocolError> {
+fn validate_account_wire(value: &str) -> Result<(), HostProtocolError> {
     let p = value.split(':').collect::<Vec<_>>();
     if p.len() != 3 || p[0] != "okx" || !matches!(p[1], "real" | "demo") {
-        return Err(ProtocolError::InvalidRequestId);
+        return Err(HostProtocolError::InvalidRequestId);
     }
     validate_sha256(p[2])
 }
@@ -285,9 +324,9 @@ pub struct ResearchRuntimeStatus {
 }
 
 impl ResearchRuntimeStatus {
-    pub fn validate(&self) -> Result<(), ProtocolError> {
+    pub fn validate(&self) -> Result<(), HostProtocolError> {
         if self.schema != HOST_RESEARCH_RUNTIME_STATUS_SCHEMA_V1 {
-            return Err(ProtocolError::UnsupportedSchema(self.schema.clone()));
+            return Err(HostProtocolError::UnsupportedSchema(self.schema.clone()));
         }
         if let Some(value) = &self.active_worker_sha256 {
             validate_sha256(value)?;
@@ -308,7 +347,7 @@ impl ResearchRuntimeStatus {
                         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
             })
         {
-            return Err(ProtocolError::InvalidRequestId);
+            return Err(HostProtocolError::InvalidRequestId);
         }
         Ok(())
     }
@@ -334,9 +373,9 @@ pub struct HostControlResult {
 }
 
 impl HostControlResult {
-    pub fn validate(&self) -> Result<(), ProtocolError> {
+    pub fn validate(&self) -> Result<(), HostProtocolError> {
         if self.schema != HOST_CONTROL_RESULT_SCHEMA_V1 {
-            return Err(ProtocolError::UnsupportedSchema(self.schema.clone()));
+            return Err(HostProtocolError::UnsupportedSchema(self.schema.clone()));
         }
         validate_host_control_request_id(&self.request_id)?;
         self.operation.validate()?;
@@ -348,17 +387,17 @@ impl HostControlResult {
             HostControlStatus::Fail => self.details.is_none() && self.failure.is_some(),
         };
         if !coherent {
-            return Err(ProtocolError::InvalidHostControlResult);
+            return Err(HostProtocolError::InvalidHostControlResult);
         }
         Ok(())
     }
 }
 
-fn validate_host_control_request_id(value: &str) -> Result<(), ProtocolError> {
+fn validate_host_control_request_id(value: &str) -> Result<(), HostProtocolError> {
     if value.starts_with("ctl_") && validate_request_id(value).is_ok() {
         Ok(())
     } else {
-        Err(ProtocolError::InvalidHostControlRequestId)
+        Err(HostProtocolError::InvalidHostControlRequestId)
     }
 }
 
@@ -479,7 +518,7 @@ mod tests {
         ] {
             assert_eq!(
                 invalid.validate(),
-                Err(ProtocolError::InvalidHostControlResult)
+                Err(HostProtocolError::InvalidHostControlResult)
             );
         }
 
@@ -492,7 +531,7 @@ mod tests {
         };
         assert_eq!(
             invalid_operation.validate(),
-            Err(ProtocolError::InvalidSha256)
+            Err(HostProtocolError::InvalidSha256)
         );
     }
 

@@ -93,6 +93,9 @@ assert.equal(verify(before, head, files('crates/okx-research-service/Cargo.toml'
   'crates/okx-research-service/src/edge_runtime.rs',
   'crates/okx-research-service/tests/edge_wss.rs'), 'research').protected_closures_identical, true);
 assert.equal(verify(before, head, host, 'host-controller').target, 'x86_64-pc-windows-msvc');
+const releasePath = 'crates/okx-host-controller/src/artifact/release_github.rs';
+assert.equal(verify(before, head, files(releasePath), 'host-controller').protected_closures_identical, true);
+assert.throws(() => verify(before, head, files(releasePath, 'crates/okx-trading-engine/src/lib.rs'), 'host-controller'));
 const readbackPath = 'crates/okx-host-controller/src/lifecycle_executor/status_readback.rs';
 const readback = files(readbackPath, 'docs/windows-installation.md');
 assert.equal(verify(before, head, readback, 'host-controller').protected_closures_identical, true);

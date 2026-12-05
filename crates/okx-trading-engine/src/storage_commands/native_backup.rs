@@ -52,7 +52,7 @@ fn known_root(root: &Path) -> AgentResult<()> {
         };
         plain(&item.path(), directory)?;
     }
-    plain(&root.join(account_catalog_proto::CATALOG_FILE), false)?;
+    plain(&root.join(account_catalog_store::CATALOG_FILE), false)?;
     plain(&root.join("installation-operation.json"), false)?;
     Ok(())
 }
@@ -68,7 +68,7 @@ fn original_initialization(root: &Path, manifest: &FinanceBackupManifest) -> Age
     Ok(())
 }
 fn accounts(root: &Path) -> AgentResult<(String, Vec<String>)> {
-    let catalog = account_catalog_proto::load(root)?;
+    let catalog = account_catalog_store::load(root)?;
     Ok((
         catalog.installation_id,
         catalog

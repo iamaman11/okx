@@ -153,7 +153,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
     let root = fixture.root.clone();
     let campaign = fixture.campaign.clone();
     let authority = fixture.authority.clone();
-    let catalog = account_catalog_proto::load(&root).unwrap();
+    let catalog = account_catalog_store::load(&root).unwrap();
     assert_eq!(catalog.accounts, vec![fixture.config.clone()]);
     let mut closed = fixture.owner.termination_signal();
     drop(source_timer);
@@ -288,7 +288,7 @@ async fn risk_book_contract_native_public_cancel_after_held_replays_and_cold_reo
         serde_json::to_value(retained).unwrap(),
         serde_json::to_value(receipt).unwrap()
     );
-    assert_eq!(account_catalog_proto::load(&root).unwrap(), catalog);
+    assert_eq!(account_catalog_store::load(&root).unwrap(), catalog);
     assert!(feed.outbound_posts.lock().unwrap().is_empty());
     assert_eq!(feed.unconsumed_reads(), 0);
     assert_eq!(feed.unconsumed_posts(), 0);

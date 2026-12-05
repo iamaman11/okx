@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::Path, time::Instant};
 use jiff::Timestamp;
 use okx_github::{
     GitHubClient, GitHubError, IssueCheckpoint, IssueComment, IssueCommentCursor, IssueCursorStore,
-    IssuePollTelemetryStore, IssueResponseSizeTelemetry, OWNER_USER_ID, REPOSITORY_ID,
+    OWNER_USER_ID, REPOSITORY_ID,
 };
 use okx_ipc_contracts::{MailboxDirection, MailboxEnvelope};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,9 @@ use crate::{
     AgentError, AgentResult, identity::AgentIdentity, once::process_once_now_with_size_telemetry,
     query::DispatchContext,
 };
+
+mod telemetry;
+use telemetry::{IssuePollTelemetryStore, IssueResponseSizeTelemetry};
 
 pub const GITHUB_MAILBOX_IDENTITY_SCHEMA_V1: &str = "okx.github-mailbox.identity/v1";
 

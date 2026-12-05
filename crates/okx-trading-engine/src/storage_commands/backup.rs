@@ -224,7 +224,7 @@ mod tests {
             connect_operation_id: "connect-operation".into(),
             configuration_digest: "b".repeat(64),
         };
-        okx_ipc_contracts::account_catalog_proto::append(&root, &config).unwrap();
+        crate::account_catalog_store::append(&root, &config).unwrap();
         let directory = account_root(&root, &key);
         fs::create_dir_all(&directory).unwrap();
         let opening = OpeningSnapshot {

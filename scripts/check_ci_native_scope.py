@@ -52,6 +52,7 @@ _ISOLATED_HOST_CONTROL_SOURCE = {
 # Readback remains statically Full. Only edits of this existing immutable
 # owner input may request the protected Windows Cargo closure proof.
 _HOST_READBACK_SOURCE = "crates/okx-host-controller/src/lifecycle_executor/status_readback.rs"
+_HOST_CLOSURE_PROOF_SOURCES = {_HOST_READBACK_SOURCE, "crates/okx-host-controller/src/artifact/release_github.rs"}
 _ISOLATED_HOST_LAUNCHER_SOURCE = {
     "crates/okx-host-launcher/src/logging.rs",
     "crates/okx-host-launcher/src/stdio_capture.rs",
@@ -355,9 +356,9 @@ def dependency_candidate(pages):
     if _edge_tool_candidate(files):
         return "edge-tools"
     if (
-        any(entry["filename"] == _HOST_READBACK_SOURCE for entry in files)
+        any(entry["filename"] in _HOST_CLOSURE_PROOF_SOURCES for entry in files)
         and all(
-            (entry["filename"] == _HOST_READBACK_SOURCE and entry["status"] == "modified")
+            (entry["filename"] in _HOST_CLOSURE_PROOF_SOURCES and entry["status"] == "modified")
             or category(entry["filename"]) == "docs"
             for entry in files
         )
@@ -659,6 +660,9 @@ def _self_test() -> None:
         mixed = files(_HOST_READBACK_SOURCE, path)
         assert classify(mixed) == "full"
         assert dependency_candidate(mixed) == "none"
+    release_source = "crates/okx-host-controller/src/artifact/release_github.rs"
+    assert dependency_candidate(files(release_source, "docs/windows-installation.md")) == "host-controller"
+    assert dependency_candidate(files(release_source, "crates/okx-trading-engine/src/lib.rs")) == "none"
     # No broad `src/*.rs` Host skip: a CONTROL or Launcher implementation
     # can deploy/restart Engine or affect its desired/installed state without
     # depending on the trading-engine Cargo crate. The classifier must fail

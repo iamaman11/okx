@@ -1,11 +1,4 @@
 use std::str::FromStr;
-pub mod telemetry;
-
-pub use telemetry::{
-    ISSUE_POLL_TELEMETRY_SCHEMA_V1, IssuePollTelemetryStatus, IssuePollTelemetryStore,
-    IssueResponseSizeTelemetry,
-};
-
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -192,17 +185,6 @@ received_bytes={received_bytes} content_length={content_length:?}"
     #[error("GitHub issue cursor I/O error: {0}")]
     CursorIo(#[from] std::io::Error),
 
-    #[error("GitHub issue poll telemetry JSON is invalid: {0}")]
-    TelemetryJson(serde_json::Error),
-
-    #[error("GitHub issue poll telemetry does not match the pinned repository/issue")]
-    TelemetryStateMismatch,
-
-    #[error("GitHub issue poll telemetry timestamp is invalid: {0}")]
-    TelemetryTimestamp(jiff::Error),
-
-    #[error("GitHub issue poll telemetry I/O error: {0}")]
-    TelemetryIo(String),
 }
 
 impl GitHubError {
@@ -221,11 +203,7 @@ impl GitHubError {
             | Self::CommentTooLarge
             | Self::CursorJson(_)
             | Self::CursorStateMismatch
-            | Self::CursorIo(_)
-            | Self::TelemetryJson(_)
-            | Self::TelemetryStateMismatch
-            | Self::TelemetryTimestamp(_)
-            | Self::TelemetryIo(_) => GitHubFailureClass::UnexpectedResponse,
+            | Self::CursorIo(_) => GitHubFailureClass::UnexpectedResponse,
         }
     }
 

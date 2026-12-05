@@ -103,8 +103,8 @@ async fn risk_book_contract_native_restored_snapshot_blocks_public_execute_until
     // The verified existing catalog is supplied separately; the snapshot
     // contains finance only and never invents account or credential metadata.
     std::fs::copy(
-        source.join(account_catalog_proto::CATALOG_FILE),
-        target.join(account_catalog_proto::CATALOG_FILE),
+        source.join(account_catalog_store::CATALOG_FILE),
+        target.join(account_catalog_store::CATALOG_FILE),
     )
     .unwrap();
     restore_stopped_finance(

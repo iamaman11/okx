@@ -113,7 +113,7 @@ async fn risk_book_contract_native_connect_two_accounts_and_reopen_one_original_
     }
     assert_eq!(account_count(&root), 2);
     assert_eq!(
-        account_catalog_proto::load(&root).unwrap().accounts,
+        account_catalog_store::load(&root).unwrap().accounts,
         configs
     );
     assert!(
@@ -186,7 +186,7 @@ async fn risk_book_contract_native_connect_wrong_uid_does_not_create_account_or_
     assert!(error.to_string().contains("ACCOUNT_IDENTITY_MISMATCH"));
     assert_eq!(account_count(&root), 0);
     assert!(
-        account_catalog_proto::load(&root)
+        account_catalog_store::load(&root)
             .unwrap()
             .accounts
             .is_empty()
@@ -223,7 +223,7 @@ async fn risk_book_contract_native_connect_recovers_committed_opening_before_cat
         .unwrap();
     assert_eq!(account_count(&root), 1);
     assert!(
-        account_catalog_proto::load(&root)
+        account_catalog_store::load(&root)
             .unwrap()
             .accounts
             .is_empty()
@@ -249,7 +249,7 @@ async fn risk_book_contract_native_connect_recovers_committed_opening_before_cat
     assert_original_opening(&root, &config.account_key.wire());
     assert_eq!(account_count(&root), 1);
     assert_eq!(
-        account_catalog_proto::load(&root).unwrap().accounts,
+        account_catalog_store::load(&root).unwrap().accounts,
         vec![config]
     );
     assert!(feed.outbound_posts.lock().unwrap().is_empty());
@@ -281,7 +281,7 @@ async fn risk_book_contract_native_connect_existing_liability_is_not_zeroed_into
     assert!(error.to_string().contains("ACCOUNT_NOT_FLAT"), "{error}");
     assert_eq!(account_count(&root), 0);
     assert!(
-        account_catalog_proto::load(&root)
+        account_catalog_store::load(&root)
             .unwrap()
             .accounts
             .is_empty()
@@ -307,7 +307,7 @@ async fn risk_book_contract_native_catalog_failure_retains_sql_and_retries_origi
             .unwrap();
     let (config, clients) = prepared("a", feed.clone(), budget);
     // A real filesystem publication obstruction, not a mocked SQL failure.
-    let canonical = root.join(account_catalog_proto::CATALOG_FILE);
+    let canonical = root.join(account_catalog_store::CATALOG_FILE);
     let saved = root.join("test-original-catalog.pb");
     std::fs::rename(&canonical, &saved).unwrap();
     std::fs::create_dir(&canonical).unwrap();
@@ -366,7 +366,7 @@ async fn risk_book_contract_native_catalog_windows_reader_lock_preserves_origina
             .await
             .unwrap();
     let (config, clients) = prepared("a", feed.clone(), budget);
-    let path = root.join(account_catalog_proto::CATALOG_FILE);
+    let path = root.join(account_catalog_store::CATALOG_FILE);
     let original_catalog = std::fs::read(&path).unwrap();
     // A real Windows reader sharing READ/WRITE but not DELETE deterministically
     // refuses atomic replacement. This is a physical boundary, not a guessed
@@ -419,7 +419,7 @@ async fn risk_book_contract_native_catalog_windows_reader_lock_preserves_origina
     assert_original_opening(&root, &config.account_key.wire());
     assert_eq!(registry.list().await, vec![config.clone()]);
     assert_eq!(
-        account_catalog_proto::load(&root).unwrap().accounts,
+        account_catalog_store::load(&root).unwrap().accounts,
         vec![config]
     );
     assert!(feed.outbound_posts.lock().unwrap().is_empty());

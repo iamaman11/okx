@@ -1,6 +1,6 @@
 //! Process lifecycle state only. No account access or financial authority.
 use crate::{HostControlError, HostControlResult};
-use okx_ipc_contracts::host_state_proto::{self, HOST_STATE_VERSION, HostStateWire};
+use crate::host_state_proto::{self, HOST_STATE_VERSION, HostStateWire};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},

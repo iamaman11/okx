@@ -7,6 +7,7 @@ pub mod background_process;
 mod control_ack;
 pub mod controller_update;
 pub mod desired;
+mod host_state_proto;
 pub mod job;
 pub mod legacy_bootstrap;
 pub mod lifecycle_executor;
@@ -22,7 +23,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum HostControlError {
     #[error("protocol error: {0}")]
-    Protocol(#[from] okx_ipc_contracts::ProtocolError),
+    Protocol(#[from] okx_host_protocol::HostProtocolError),
 
     #[error("GitHub transport error: {0}")]
     Github(#[from] okx_github::GitHubError),
