@@ -920,7 +920,7 @@
     },
     {
       "name": "research",
-      "description": "Research jobs/results; bars or verified Research capture.",
+      "description": "Jobs; bars or verified Research capture.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2184,6 +2184,7 @@
                   "multivariate_study",
                   "hypothesis_study",
                   "basket_backtest",
+                  "linear_backtest",
                   "joint_analysis",
                   "joint_graph_study",
                   "portfolio_backtest",
@@ -4331,6 +4332,304 @@
             "type": "string",
             "pattern": "^(?!\\d{29})(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
             "maxLength": 29
+          },
+          "x": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,32}$"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "research.linear_backtest",
+      "description": "Pinned same-quote Linear contracts, shared capital and funding. Creates a counterfactual Research job; use research status, result or cancel.",
+      "inputSchema": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "pattern": "^[-\\w]+$"
+          },
+          "study": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.research.linear-study/v1"
+                ]
+              },
+              "capital": {
+                "type": "object",
+                "properties": {
+                  "currency": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "amount": {
+                    "$ref": "#/$defs/d"
+                  }
+                },
+                "required": [
+                  "currency",
+                  "amount"
+                ],
+                "additionalProperties": false
+              },
+              "start_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "end_ms": {
+                "$ref": "#/$defs/n"
+              },
+              "timeframe_ms": {
+                "enum": [
+                  60000,
+                  180000,
+                  300000,
+                  900000,
+                  1800000,
+                  3600000,
+                  14400000,
+                  86400000
+                ]
+              },
+              "train_end_closed_ms": {
+                "$ref": "#/$defs/n"
+              },
+              "legs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "instrument": {
+                      "type": "string",
+                      "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}-SWAP$",
+                      "maxLength": 70
+                    },
+                    "experiment_artifact": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "graph": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "enum": [
+                            "okx.market.composition/v1"
+                          ]
+                        },
+                        "steps": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "$ref": "#/$defs/x"
+                              },
+                              "op": {
+                                "enum": [
+                                  "returns_series",
+                                  "log_returns_series",
+                                  "rolling_mean",
+                                  "rolling_sum",
+                                  "rolling_max",
+                                  "rolling_min",
+                                  "rolling_range",
+                                  "rolling_quantile",
+                                  "rolling_pearson",
+                                  "rolling_beta",
+                                  "rolling_zscore",
+                                  "rolling_stddev",
+                                  "ema_series",
+                                  "wilder_series",
+                                  "scale_series",
+                                  "add_series",
+                                  "subtract_series",
+                                  "divide_series",
+                                  "multiply_series",
+                                  "abs_series",
+                                  "sign_series",
+                                  "log_series",
+                                  "exp_series",
+                                  "sqrt_series",
+                                  "and",
+                                  "or",
+                                  "not",
+                                  "if_else",
+                                  "lag",
+                                  "greater_than",
+                                  "greater_than_series",
+                                  "less_than",
+                                  "less_than_series",
+                                  "rising_edge",
+                                  "falling_edge",
+                                  "cooldown"
+                                ]
+                              },
+                              "input": {
+                                "$ref": "#/$defs/x"
+                              },
+                              "other": {
+                                "$ref": "#/$defs/x"
+                              },
+                              "period": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 1000
+                              },
+                              "quantile_bps": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 10000
+                              },
+                              "threshold": {
+                                "type": "number"
+                              },
+                              "factor": {
+                                "type": "number"
+                              },
+                              "when": {
+                                "$ref": "#/$defs/x"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "op",
+                              "input"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 1,
+                          "maxItems": 32
+                        },
+                        "result_steps": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/$defs/x"
+                          },
+                          "minItems": 1,
+                          "maxItems": 1
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "steps",
+                        "result_steps"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "on_true_contracts": {
+                      "type": "string",
+                      "pattern": "^(?:0|-?(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?)$",
+                      "maxLength": 30
+                    },
+                    "on_false_contracts": {
+                      "type": "string",
+                      "pattern": "^(?:0|-?(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?)$",
+                      "maxLength": 30
+                    },
+                    "contract_lot": {
+                      "$ref": "#/$defs/d"
+                    },
+                    "initial_margin_bps": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10000
+                    },
+                    "maintenance_margin_bps": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 10000
+                    }
+                  },
+                  "required": [
+                    "instrument",
+                    "experiment_artifact",
+                    "graph",
+                    "on_true_contracts",
+                    "on_false_contracts",
+                    "contract_lot",
+                    "initial_margin_bps",
+                    "maintenance_margin_bps"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 8
+              },
+              "costs": {
+                "type": "object",
+                "properties": {
+                  "maker_fee_bps": {
+                    "const": 0
+                  },
+                  "taker_fee_bps": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "slippage_bps": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 9999
+                  },
+                  "funding_mode": {
+                    "const": "observed"
+                  }
+                },
+                "required": [
+                  "maker_fee_bps",
+                  "taker_fee_bps",
+                  "slippage_bps",
+                  "funding_mode"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "version",
+              "capital",
+              "start_ms",
+              "end_ms",
+              "timeframe_ms",
+              "train_end_closed_ms",
+              "legs",
+              "costs"
+            ],
+            "additionalProperties": false
+          },
+          "data_mode": {
+            "enum": [
+              "counterfactual"
+            ]
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "study",
+          "data_mode"
+        ],
+        "additionalProperties": false,
+        "type": "object",
+        "$defs": {
+          "d": {
+            "type": "string",
+            "pattern": "^(?!\\d{29})(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
+            "maxLength": 29
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "x": {
             "type": "string",

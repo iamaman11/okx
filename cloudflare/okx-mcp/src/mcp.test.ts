@@ -1,5 +1,5 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
 import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES,isObject,type Json} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
@@ -256,31 +256,36 @@ const secondPage:any=await(await call('tools/list',{cursor:firstPage.result.next
 if(secondPage.error||secondPage.result?.nextCursor!=='v2:p3')
  throw Error('tools/list must publish the fixed third-page cursor');
 const thirdPage:any=await(await call('tools/list',{cursor:secondPage.result.nextCursor})).json();
-if(thirdPage.error||thirdPage.result?.nextCursor!==undefined)
+if(thirdPage.error||thirdPage.result?.nextCursor!=='v2:p4')
+ throw Error('tools/list must publish the fourth-page cursor');
+const fourthPage:any=await(await call('tools/list',{cursor:thirdPage.result.nextCursor})).json();
+if(fourthPage.error||fourthPage.result?.nextCursor!==undefined)
  throw Error('last tools/list page must terminate without a cursor');
 const firstBytes=new TextEncoder().encode(JSON.stringify(firstPage)).byteLength;
 const secondBytes=new TextEncoder().encode(JSON.stringify(secondPage)).byteLength;
 const thirdBytes=new TextEncoder().encode(JSON.stringify(thirdPage)).byteLength;
+const fourthBytes=new TextEncoder().encode(JSON.stringify(fourthPage)).byteLength;
 const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
- thirdTools=thirdPage.result.tools;
+ thirdTools=thirdPage.result.tools,fourthTools=fourthPage.result.tools;
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
  JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
- JSON.stringify(thirdTools.slice(0,5).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'portfolio','diagnostics'])||
- thirdTools.slice(5).some((tool:any)=>!tool.name.startsWith('trade.')))
- throw Error('tools/list pagination must preserve three fixed owner partitions');
-const body:any={result:{tools:[...firstTools,...secondTools,...thirdTools]}};
+ JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
+ !Array.isArray(fourthTools)||JSON.stringify(fourthTools.slice(0,2).map((tool:any)=>tool.name))!==JSON.stringify(['portfolio','diagnostics'])||
+ fourthTools.slice(2).some((tool:any)=>!tool.name.startsWith('trade.')))
+ throw Error('tools/list pagination must preserve four fixed owner partitions');
+const body:any={result:{tools:[...firstTools,...secondTools,...thirdTools,...fourthTools]}};
 const publishedNames=PUBLIC_TOOLS.map((tool:any)=>tool.name);
 if(new Set(body.result.tools.map((tool:any)=>tool.name)).size!==publishedNames.length||
  JSON.stringify(body.result.tools.map((tool:any)=>tool.name))!==JSON.stringify(publishedNames))
  throw Error('tools/list pagination lost, reordered, or duplicated a strict public tool');
-for(const [cursor,page] of [['v2:p2',secondPage],['v2:p3',thirdPage]] as const){
+for(const [cursor,page] of [['v2:p2',secondPage],['v2:p3',thirdPage],['v2:p4',fourthPage]] as const){
  const replay:any=await(await call('tools/list',{cursor})).json();
  if(JSON.stringify(replay.result)!==JSON.stringify(page.result))
   throw Error('tools/list cursor replay must be deterministic and idempotent');
 }
 for(const params of [null,42,'invalid',{cursor:5},{cursor:''},{cursor:'unknown'},
- {cursor:'okx.mcp.tools.v1:trade'},{cursor:'v2:p1'},{cursor:'v2:p4'},
+ {cursor:'okx.mcp.tools.v1:trade'},{cursor:'v2:p1'},{cursor:'v2:p5'},
  {cursor:firstPage.result.nextCursor+'|'+firstPage.result.nextCursor},
  {cursor:firstPage.result.nextCursor,extra:true},
  {cursor:secondPage.result.nextCursor,extra:true}]){
@@ -313,8 +318,8 @@ if(!rollingStep?.properties?.op?.enum?.includes('rolling_quantile')||
  rollingStep.properties.quantile_bps?.maximum!==10000)
  throw Error('tools/list must discover bounded RollingQuantile via the existing market composition');
 
-if(body.result.tools.length!==publishedNames.length||[firstBytes,secondBytes,thirdBytes].some(size=>size>24576-512))
- throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}`);
+if(body.result.tools.length!==publishedNames.length||[firstBytes,secondBytes,thirdBytes,fourthBytes].some(size=>size>24576-512))
+ throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}, fourth=${fourthBytes}`);
 for(const fixture of payloadFixtures){
  const r:any=await(await call('tools/call',publicArgs(fixture.tool,fixture.negative[0]))).json();
  const data=r.error?.data;
@@ -381,7 +386,7 @@ if(wrongEnum.error?.code!==-32602||wrongEnum.error?.data?.reason_code!=='INVALID
  JSON.stringify(wrongEnum.error.data).length>512)
  throw Error('bounded allowed-values schema hint was missing or echoed caller input');
 console.log('mcp_safe_actionable_schema_errors_and_prototype_fail_closed PASS');
-console.log(`tools_list_actual_serialized PASS ${publishedNames.length} tools in three pages ${firstBytes}/${secondBytes}/${thirdBytes} bytes`);
+console.log(`tools_list_actual_serialized PASS ${publishedNames.length} tools in four pages ${firstBytes}/${secondBytes}/${thirdBytes}/${fourthBytes} bytes`);
 
 const fixture=payloadFixtures.find(x=>x.tool==='trade'&&x.action==='execute')!;
 let earlyRequestId='';
@@ -1002,6 +1007,7 @@ const researchRoutes:[string,any,string,boolean][]=[
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===HYPOTHESIS_STUDY_ACTION)!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===HYPOTHESIS_STUDY_ACTION+'_multivariate')!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===BASKET_BACKTEST_ACTION)!.positive,'research',true],
+ ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===LINEAR_BACKTEST_ACTION)!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='joint_graph_study')!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='pair_residual_study')!.positive,'research',true],
  ['diagnostics',{action:'explain',view:'research',reference:'job_fixture'},'diagnostics',true],
@@ -1732,12 +1738,12 @@ const namedGraphCapabilities={
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','named_historical','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
-     'event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
+     'event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:35,trading_authority:false,
+   section_count:36,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
    descriptor:{version:'okx.research.named-historical/v1',actions:[
@@ -1764,6 +1770,9 @@ for(const [section,result] of [
    descriptor:{action:BASKET_BACKTEST_ACTION,mcp_tool:'research.'+BASKET_BACKTEST_ACTION,
      version:'okx.research.basket/v1',product:'spot',max_assets:8,
      historical_publication_verified:false,trading_authority:false}}],
+ [LINEAR_BACKTEST_ACTION,{schema:'okx.research.capability-section/v1',section:LINEAR_BACKTEST_ACTION,
+   descriptor:{action:LINEAR_BACKTEST_ACTION,mcp_tool:'research.'+LINEAR_BACKTEST_ACTION,
+     version:'okx.research.linear-study/v1',product:'linear_swap',venue_margin_verified:false,trading_authority:false}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1825,7 +1834,7 @@ for(const [section,result] of [
     (projected.data.section_count!==projected.data.sections.length||!projected.data.sections.includes('named_historical')||
      !projected.data.sections.includes('event_study')||!projected.data.sections.includes(MULTIVARIATE_STUDY_ACTION)||
      !projected.data.sections.includes(HYPOTHESIS_STUDY_ACTION)||
-     !projected.data.sections.includes(BASKET_BACKTEST_ACTION)||
+     !projected.data.sections.includes(BASKET_BACKTEST_ACTION)||!projected.data.sections.includes(LINEAR_BACKTEST_ACTION)||
      derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
      JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
        JSON.stringify(capturedGraphCapability)||

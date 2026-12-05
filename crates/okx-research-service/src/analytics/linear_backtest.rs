@@ -23,6 +23,20 @@ const SCHEMA: &str = "okx.research.linear-result/v1";
 const INVALID: &str = "LINEAR_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 100;
 
+pub(super) fn capabilities() -> Value {
+    json!({
+        "action":"linear_backtest","mcp_tool":"research.linear_backtest",
+        "version":LINEAR_STUDY_VERSION,"result_schema":SCHEMA,
+        "product":"linear_swap","max_legs":MAX_MULTIVARIATE_PORTS,"max_bars":MAX_BASKET_BARS,
+        "source":"sha256_experiment_inputs_with_reference_and_funding_capture",
+        "allocation":"native_causal_signed_contracts","data_mode":"counterfactual",
+        "validation":"fixed_chronological_train_holdout_fresh_capital",
+        "funding_valuation":"candle_close_proxy","venue_margin_verified":false,
+        "historical_reference_verified":false,"historical_publication_verified":false,
+        "result_views":["summary","export"],"trading_authority":false
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {

@@ -1181,6 +1181,7 @@ pub enum ResearchCapabilitySection {
     MultivariateStudy,
     HypothesisStudy,
     BasketBacktest,
+    LinearBacktest,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -4098,6 +4099,7 @@ mod pair_residual_study_contract_tests {
             "hypothesis_study",
             "hypothesis_study_multivariate",
             "basket_backtest",
+            "linear_backtest",
         ] {
             let fixture = fixtures
                 .as_array()

@@ -207,7 +207,7 @@ const retention=action('retention',{operation:retentionOperation});
 const researchCapabilitySections=choice('overview','pin_dataset','named_historical','retention','strategy_ids',
  'graph_backtest','graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','basket_backtest','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','basket_backtest','linear_backtest','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
@@ -270,6 +270,19 @@ const basketStudy=action(BASKET_BACKTEST_ACTION,{idempotency_key:token,
   capital:object({currency:text(32),amount:money}),
   assets:{type:'array',items:basketAsset,minItems:1,maxItems:8},
   costs:portfolioCosts,train_end_closed_ms:integer(1)}),
+ data_mode:choice('counterfactual')});
+export const LINEAR_BACKTEST_ACTION='linear_backtest';
+const signedContracts={type:'string',pattern:"^(?:0|-?(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?)$",maxLength:30};
+const linearLeg=object({instrument:{type:'string',pattern:'^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}-SWAP$',maxLength:70},
+ experiment_artifact:artifactId,graph:eventStudySpec.properties.graph,
+ on_true_contracts:signedContracts,on_false_contracts:signedContracts,contract_lot:money,
+ initial_margin_bps:integer(1,10000),maintenance_margin_bps:integer(1,10000)});
+const linearStudy=action(LINEAR_BACKTEST_ACTION,{idempotency_key:token,
+ study:object({version:choice('okx.research.linear-study/v1'),
+  capital:object({currency:text(32),amount:money}),start_ms:integer(),end_ms:integer(1),
+  timeframe_ms:timeframe,train_end_closed_ms:integer(1),
+  legs:{type:'array',items:linearLeg,minItems:1,maxItems:8},
+  costs:object({...portfolioCosts.properties,funding_mode:{const:'observed'}})}),
  data_mode:choice('counterfactual')});
 // P1-C1 is opt-in: the original P1-B1 wire is byte-for-byte unchanged when
 // `validation` is omitted. Existing weights are the implicit `base` candidate.
@@ -362,7 +375,7 @@ export const ACTION_SCHEMAS:Record<string,Schema[]>={
   action('capital_assign',{account,...mutation,...instance,direction:choice('assign','release'),amount_usd:money,expected_authority_revision:integer(1)},['account','idempotency_key','instance_id','direction','amount_usd','expected_authority_revision']),
  ],
  market:[screenCompare,action('instruments',{asset:text(16),settle_currency:text(16)},['asset']),action('snapshot',{instrument:text(64)}),action('microstructure',{instrument:text(64),size_contracts:money},['instrument']),action('capabilities')],
- research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,selection_artifact:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),pinDataset,retention,researchRun,graphBacktest,graphGrid,namedGraphBacktest,namedGraphGrid,namedPortfolioBacktest,graphGridCostStress,graphGridOosCostStress,graphGridOosTemporalAttribution,graphGridOosMultiPeriodRobustness,graphGridAnchorTransfer,portfolioAnchorTransfer,compareResults,eventStudy,multivariateStudy,hypothesisStudy,basketStudy,jointAnalysis,jointGraphStudy,portfolioBacktest,jointGatePortfolioBacktest,pairResidualStudy,evaluateGraphSignal,evaluateCapturedGraphSignal,evaluateCapturedNamedGraphSignal,replayCapturedNamedGraphSignal,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities',{section:researchCapabilitySections},[]),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
+ research:[action('record_decision',{job_id:decisionJob,result_id:artifactId,expected_decision_id:artifactId,selection_artifact:artifactId,name:annotationText(128),hypothesis:annotationText(4096),status:choice('accepted','rejected','deferred'),reason:annotationText(2048)},['job_id','result_id','name','hypothesis','status','reason']),action('decision',{job_id:decisionJob,decision_id:artifactId},['job_id']),action('list',{limit:integer(1,50),cursor:decisionJob},['limit']),pinDataset,retention,researchRun,graphBacktest,graphGrid,namedGraphBacktest,namedGraphGrid,namedPortfolioBacktest,graphGridCostStress,graphGridOosCostStress,graphGridOosTemporalAttribution,graphGridOosMultiPeriodRobustness,graphGridAnchorTransfer,portfolioAnchorTransfer,compareResults,eventStudy,multivariateStudy,hypothesisStudy,basketStudy,linearStudy,jointAnalysis,jointGraphStudy,portfolioBacktest,jointGatePortfolioBacktest,pairResidualStudy,evaluateGraphSignal,evaluateCapturedGraphSignal,evaluateCapturedNamedGraphSignal,replayCapturedNamedGraphSignal,action('benchmark',{idempotency_key:token}),action('status',{job_id:text()}),action('cancel',{job_id:text(),...mutation}),action('result',{job_id:text(),cursor:text(512),limit:integer(1,50),view:choice('summary','trades','equity','variants','export')},['job_id','limit']),action('capabilities',{section:researchCapabilitySections},[]),action('economics',{cases:{type:'array',items:economicCase,minItems:1,maxItems:8},data_mode:choice('counterfactual','historical_observed')}),action('validate',{...range,range_mode:choice('strict','normalize'),instruments:{...array(text(64),8),minItems:1},strategy_id:researchStrategies,parameters:researchParameters,costs,data_mode:choice('counterfactual','historical_observed')},['instruments','timeframe_ms','start_ms','end_ms','strategy_id','parameters','costs','data_mode'])],
  trade:[action('preview',{account,...trade},['account','operation','strategy_instance','instrument','side','sizing','order']),action('execute',{account,...mutation,...trade,expires_in_ms:integer(1,30000)},['account','idempotency_key','operation','strategy_instance','instrument','side','sizing','order','expires_in_ms']),action('status',{account,reference:text()}),action('cancel',{account,...mutation,reference:text()}),action('close',{account,...mutation,reference:text(),expires_in_ms:integer(1,30000)}),action('capabilities',{account}),action('preflight',{account})],
  portfolio:[portfolioHistory,action('scenario',{equity_usd:money,positions:array(object({instrument:text(64),side:choice('long','short'),notional_usd:money,margin_usd:money,price_shock_bps:integer(-10000,10000),volatility_bps:integer(0,10000),liquidity_cost_bps:integer(0,10000)}),8),correlations:array(object({left:integer(0,7),right:integer(0,7),rho:number(-1,1)}),28)},['equity_usd','positions','correlations'])],
  diagnostics:[action('explain',{reference:text(),account,view:choice('finance','operation','research','storage'),cycle_id:integer(1),limit:integer(1,4)},[]),action('runtime')],
@@ -379,7 +392,7 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
  // Mixed Research actions: job creation and retention mutation share the
  // descriptor with harmless catalog/result reads. Never mark all as read-only.
- research:{description:'Research jobs/results; bars or verified Research capture.',readOnlyHint:false,destructiveHint:true},
+ research:{description:'Jobs; bars or verified Research capture.',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
@@ -509,7 +522,7 @@ function compactResearchSchema(schema:Schema):Schema {
 }
 // Large studies have explicit public tool names, but retain the same native
 // action registry, validators, job owner and result lifecycle.
-const SCOPED_RESEARCH_ACTIONS:ReadonlySet<string>=new Set([MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION]);
+const SCOPED_RESEARCH_ACTIONS:ReadonlySet<string>=new Set([MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION]);
 export function isScopedResearchAction(action:unknown):boolean {
  return typeof action==='string'&&SCOPED_RESEARCH_ACTIONS.has(action);
 }
@@ -605,6 +618,8 @@ function scopedResearchTools():Json[] {
        ?'Pinned causal hypothesis, future outcome and purged holdout. Creates a Research job; use research status, result or cancel.'
        :actionName===BASKET_BACKTEST_ACTION
        ?'Pinned same-quote SPOT basket with shared capital, causal weights and chronological holdout. Creates a Research job; use research status, result or cancel.'
+       :actionName===LINEAR_BACKTEST_ACTION
+       ?'Pinned same-quote Linear contracts, shared capital and funding. Creates a counterfactual Research job; use research status, result or cancel.'
        :'Pinned multi-source causal Research study. Creates a Research job; use research status, result or cancel.',
      inputSchema:publicSchema(inputSchema),
      annotations:annotation({readOnlyHint:false,destructiveHint:false})};
@@ -1101,6 +1116,39 @@ function validBasketBacktest(args:Record<string,unknown>):boolean {
  }
  return maxWeight<=10000;
 }
+function validLinearBacktest(args:Record<string,unknown>):boolean {
+ if(args.action!==LINEAR_BACKTEST_ACTION)return true;
+ const study=args.study;
+ if(!isObject(study)||!isObject(study.capital)||!Array.isArray(study.legs)||
+    study.legs.length<1||study.legs.length>8||
+    new TextEncoder().encode(JSON.stringify(args)).byteLength>60*1024)return false;
+ const positive=(value:unknown)=>normalizeDecimal(value).canonical!==null;
+ const signed=(value:unknown)=>value==='0'||normalizeDecimal(value,true).canonical!==null;
+ if(!positive(study.capital.amount))return false;
+ const tf=Number(study.timeframe_ms),start=Number(study.start_ms),end=Number(study.end_ms),
+  split=Number(study.train_end_closed_ms),bars=(end-start)/tf;
+ if(!SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(study.timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])||
+    !Number.isSafeInteger(study.start_ms)||!Number.isSafeInteger(study.end_ms)||
+    !Number.isSafeInteger(study.train_end_closed_ms)||start<0||
+    start%tf!==0||end%tf!==0||bars<10||bars>8192||split%tf!==0||split-start<2*tf||split>=end)return false;
+ const instruments=new Set<string>(),artifacts=new Set<string>();
+ for(const leg of study.legs){
+  if(!isObject(leg)||typeof leg.instrument!=='string'||typeof leg.experiment_artifact!=='string'||
+     !isObject(leg.graph)||!positive(leg.contract_lot)||!signed(leg.on_true_contracts)||
+     !signed(leg.on_false_contracts))return false;
+  const parts=leg.instrument.split('-');
+  if(parts.length!==3||parts[2]!=='SWAP'||parts[0]===parts[1]||parts[1]!==study.capital.currency||
+     instruments.has(leg.instrument)||artifacts.has(leg.experiment_artifact)||
+     !Number.isSafeInteger(leg.initial_margin_bps)||!Number.isSafeInteger(leg.maintenance_margin_bps)||
+     Number(leg.maintenance_margin_bps)<1||Number(leg.initial_margin_bps)>10000||
+     Number(leg.maintenance_margin_bps)>Number(leg.initial_margin_bps))return false;
+  instruments.add(leg.instrument);artifacts.add(leg.experiment_artifact);
+  if(!Array.isArray(leg.graph.steps)||!Array.isArray(leg.graph.result_steps)||
+     leg.graph.result_steps.length!==1||!leg.graph.steps.every(step=>
+      isObject(step)&&step.op!=='forward_return_label'&&validCompositionStep(step)))return false;
+ }
+ return true;
+}
 function validHypothesisStudy(args:Record<string,unknown>):boolean {
  if(args.action!==HYPOTHESIS_STUDY_ACTION)return true;
  const study=args.study;
@@ -1350,9 +1398,9 @@ export function validTool(name:string,args:unknown):boolean {
  if(name==='strategies'&&isObject(args)&&args.action==='restore_configuration'&&
     (args.instance_id==='manual'||typeof args.source_revision!=='number'||
      typeof args.expected_revision!=='number'||args.source_revision>=args.expected_revision))return false;
- if(name==='research'&&isObject(args)&&(!validPortfolioAnchorTransfer(args)||!validPinDataset(args)||!validEventStudy(args)||!validMultivariateStudy(args)||!validHypothesisStudy(args)||!validBasketBacktest(args)))return false;
+ if(name==='research'&&isObject(args)&&(!validPortfolioAnchorTransfer(args)||!validPinDataset(args)||!validEventStudy(args)||!validMultivariateStudy(args)||!validHypothesisStudy(args)||!validBasketBacktest(args)||!validLinearBacktest(args)))return false;
  if(name==='market'&&isObject(args)&&!validMarketOperatorRefs(args))return false;if(name==='research'&&isObject(args)&&(!validResearchStrategy(args)||!validResearchGraph(args)||!validJointPinnedPorts(args)||!validJointGraphStudy(args)||!validPortfolioBacktest(args)||!validJointGatePortfolioBacktest(args)||!validGraphGridCostStress(args)))return false;if(name==='research'&&isObject(args)&&args.action==='record_decision'){for(const [field,max]of [['name',128],['hypothesis',4096],['reason',2048]]as const){const value=args[field];if(typeof value!=='string'||!value.trim()||new TextEncoder().encode(value).byteLength>max)return false;}if(new TextEncoder().encode(JSON.stringify([args.name,args.hypothesis,args.reason])).byteLength>6144)return false;}if(name==='market'&&isObject(args)&&isObject(args.composition)){if(args.action!=='screen'||!Array.isArray(args.fields)||!Array.isArray(args.composition.result_steps)||args.fields.length+args.composition.result_steps.length>14)return false;if(Array.isArray(args.composition.steps)&&!args.composition.steps.every(validCompositionStep))return false;}if(name==='trade'&&isObject(args)&&['preview','execute'].includes(String(args.action))&&['open','add','replace'].includes(String(args.operation))&&!args.protection)return false;return !!ACTION_SCHEMAS[name]&&matches({oneOf:ACTION_SCHEMAS[name]},args)&&!(isObject(args)&&typeof args.start_ms==='number'&&typeof args.end_ms==='number'&&args.end_ms<=args.start_ms);}
-export function isExecutionMutation(type:unknown,action?:unknown):boolean{return type==='connect_account'||(type==='trade'&&['execute','cancel','close'].includes(String(action)))||(type==='strategies'&&!['list','status'].includes(String(action)))||(type==='research'&&['retention','pin_dataset','backtest','graph_backtest','graph_grid',...NAMED_HISTORICAL_ACTIONS,'graph_grid_cost_stress','graph_grid_oos_cost_stress','graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness','graph_grid_anchor_transfer','portfolio_anchor_transfer','event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','pair_residual_study','grid','benchmark','cancel','record_decision'].includes(String(action)));}
+export function isExecutionMutation(type:unknown,action?:unknown):boolean{return type==='connect_account'||(type==='trade'&&['execute','cancel','close'].includes(String(action)))||(type==='strategies'&&!['list','status'].includes(String(action)))||(type==='research'&&['retention','pin_dataset','backtest','graph_backtest','graph_grid',...NAMED_HISTORICAL_ACTIONS,'graph_grid_cost_stress','graph_grid_oos_cost_stress','graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness','graph_grid_anchor_transfer','portfolio_anchor_transfer','event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','pair_residual_study','grid','benchmark','cancel','record_decision'].includes(String(action)));}
 // One policy for both owner routing and native-profile admission. Keeping
 // independent operation allowlists in each layer risks accepting a Research
 // route that its own execution profile then rejects (or vice versa).
