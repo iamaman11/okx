@@ -155,7 +155,10 @@ impl CausalGraphStream {
                 SeriesOp::Lag => Memory::Lag(VecDeque::with_capacity(
                     step.period.expect("checked period") as usize + 1,
                 )),
-                SeriesOp::ReturnsSeries | SeriesOp::RisingEdge | SeriesOp::FallingEdge => {
+                SeriesOp::ReturnsSeries
+                | SeriesOp::LogReturnsSeries
+                | SeriesOp::RisingEdge
+                | SeriesOp::FallingEdge => {
                     Memory::Previous(None)
                 }
                 _ => Memory::Stateless,
@@ -486,6 +489,20 @@ pub(crate) fn scalar_value(
         SeriesOp::ReturnsSeries => match (previous, input) {
             (Some(a), Some(b)) if a > 0.0 && b > 0.0 => {
                 let result = b / a - 1.0;
+                result.is_finite().then_some(result)
+            }
+            _ => None,
+        },
+        SeriesOp::LogReturnsSeries => match (previous, input) {
+            (Some(a), Some(b)) if a > 0.0 && b > 0.0 && a.is_finite() && b.is_finite() => {
+                // log1p preserves tiny adjacent changes; separate logarithms
+                // avoid overflow/underflow of b/a at extreme positive levels.
+                let relative_change = (b - a) / a;
+                let result = if relative_change.abs() <= 0.5 {
+                    relative_change.ln_1p()
+                } else {
+                    b.ln() - a.ln()
+                };
                 result.is_finite().then_some(result)
             }
             _ => None,

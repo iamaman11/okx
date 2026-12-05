@@ -492,7 +492,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     use SeriesOp::*;
     use SeriesUnitRule as U;
     let input_unit = match op {
-        ReturnsSeries => U::PriceOrContractsOrNativeVolume,
+        ReturnsSeries | LogReturnsSeries => U::PriceOrContractsOrNativeVolume,
         RollingMean | RollingRange | RollingQuantile | RollingZscore | RollingStddev
         | EmaSeries | ScaleSeries | GreaterThanSeries | LessThanSeries => {
             U::PriceOrRatioOrContractsOrNativeVolumeOrCoefficient
@@ -516,7 +516,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         _ => None,
     };
     let output_unit = match op {
-        ReturnsSeries | DivideSeries => U::Ratio,
+        ReturnsSeries | LogReturnsSeries | DivideSeries => U::Ratio,
         RollingMean | RollingMax | RollingMin | RollingRange | RollingQuantile | RollingStddev
         | EmaSeries | ScaleSeries | AddSeries | SubtractSeries | Lag => U::SameAsInput,
         RollingPearson | RollingZscore => U::Coefficient,
@@ -534,7 +534,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         _ => None,
     };
     let null_policy = match op {
-        ReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
+        ReturnsSeries | LogReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
         RollingMean | RollingMax | RollingMin | RollingQuantile => {
             NullPolicy::StrictCompleteWindowNoForwardFill
         }
@@ -554,6 +554,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let cost_per_bar = match op {
         RollingMean => 3,
+        LogReturnsSeries => 6,
         // The advertised factor is multiplied by the typed period at
         // admission, not treated as a misleading constant-time operator.
         RollingQuantile => 1,
@@ -589,7 +590,10 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         },
         warmup: if period.is_some() && op != Cooldown {
             WarmupPolicy::PeriodClosedBars
-        } else if matches!(op, ReturnsSeries | RisingEdge | FallingEdge) {
+        } else if matches!(
+            op,
+            ReturnsSeries | LogReturnsSeries | RisingEdge | FallingEdge
+        ) {
             WarmupPolicy::OnePriorClosedBar
         } else {
             WarmupPolicy::None
@@ -615,7 +619,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         variance: matches!(op, RollingZscore | RollingStddev)
             .then_some(VariancePolicy::PopulationInclusiveWindow),
         minimum_pairs: (op == RollingPearson).then_some(30),
-        numeric_policy: matches!(op, SubtractSeries | DivideSeries)
+        numeric_policy: matches!(op, SubtractSeries | DivideSeries | LogReturnsSeries)
             .then_some(NumericPolicy::FiniteOnly),
         trigger: match op {
             RisingEdge => Some(EventTrigger::FalseToTrue),
@@ -640,7 +644,7 @@ mod typed_operation_catalog_tests {
     #[test]
     fn all_protocol_operations_have_unique_versioned_pure_contracts() {
         let contracts = series_operation_contracts();
-        assert_eq!(contracts.len(), 27);
+        assert_eq!(contracts.len(), 28);
         assert_eq!(contracts.len(), SeriesOp::ALL.len());
         let mut ids = BTreeSet::new();
         for contract in contracts {
@@ -675,13 +679,14 @@ mod typed_operation_catalog_tests {
                 assert!(max <= 1000);
             }
         }
-        assert_eq!(ids.len(), 27);
+        assert_eq!(ids.len(), 28);
     }
 
     #[test]
     fn typed_semantics_preserve_the_existing_version_one_capability_wire() {
         let expected_nulls = [
             ("returns_series", "propagate_missing_or_nonpositive_price"),
+            ("log_returns_series", "propagate_missing_or_nonpositive_price"),
             ("rolling_mean", "strict_complete_window_no_forward_fill"),
             ("rolling_max", "strict_complete_window_no_forward_fill"),
             ("rolling_min", "strict_complete_window_no_forward_fill"),
@@ -1330,7 +1335,7 @@ impl CheckedComposition {
                     }
                     input_unit
                 }
-                SeriesOp::ReturnsSeries => {
+                SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
                         return Err(format!(
                             "{path}.input:UNIT_MISMATCH:expected=price:actual={}",
@@ -1874,7 +1879,7 @@ impl CheckedComposition {
                         .map(|event| gate.push(event))
                         .collect()
                 }
-                SeriesOp::ReturnsSeries => {
+                SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                     let mut result = vec![None; input.len()];
                     for i in 1..input.len() {
                         result[i] =
@@ -2092,7 +2097,7 @@ impl CheckedComposition {
                 }
                 cause("NON_FINITE_RESULT")
             }
-            SeriesOp::ReturnsSeries => {
+            SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                 if at == 0 {
                     return cause("WARMUP");
                 }

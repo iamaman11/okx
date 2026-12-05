@@ -595,6 +595,7 @@
                         "op": {
                           "enum": [
                             "returns_series",
+                            "log_returns_series",
                             "rolling_mean",
                             "rolling_max",
                             "rolling_min",
@@ -2984,6 +2985,7 @@
           "O": {
             "enum": [
               "returns_series",
+              "log_returns_series",
               "rolling_mean",
               "rolling_max",
               "rolling_min",

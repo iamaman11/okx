@@ -15,6 +15,76 @@ fn graph(steps: serde_json::Value, results: &[&str]) -> CheckedComposition {
 }
 
 #[test]
+fn log_returns_compose_with_existing_windows_and_match_the_stream() {
+    let plan = graph(
+        json!([
+            {"id":"log_return","op":"log_returns_series","input":"close"},
+            {"id":"mean","op":"rolling_mean","input":"log_return","period":2},
+            {"id":"two_bar_log_return","op":"scale_series","input":"mean","factor":2.0}
+        ]),
+        &["log_return", "two_bar_log_return"],
+    );
+    let prices = [100.0, 200.0, 50.0, 50.0];
+    let expected = [None, Some(2.0_f64.ln()), Some(0.25_f64.ln()), Some(0.0)];
+    let mut streaming = CausalGraphStream::new(&plan).unwrap();
+    for (index, price) in prices.into_iter().enumerate() {
+        let batch = plan.evaluate_at(&prices, index);
+        let streamed = streaming
+            .on_closed_bar(ClosedBar {
+                timestamp_ms: index as i64 * 60_000,
+                close: Some(price),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(batch, streamed);
+        assert_eq!(batch["log_return"].1, Unit::Ratio);
+        match expected[index] {
+            Some(expected) => {
+                assert!((batch["log_return"].0.unwrap() - expected).abs() < 1e-12);
+            }
+            None => assert_eq!(batch["log_return"].0, None),
+        }
+        if index >= 2 {
+            let expected = (price / prices[index - 2]).ln();
+            assert!((batch["two_bar_log_return"].0.unwrap() - expected).abs() < 1e-12);
+        } else {
+            assert_eq!(batch["two_bar_log_return"].0, None);
+        }
+    }
+    let mut changed = prices;
+    changed[3] = 100_000.0;
+    assert_eq!(plan.evaluate_at(&prices, 2), plan.evaluate_at(&changed, 2));
+}
+
+#[test]
+fn log_returns_preserve_domain_missingness_and_extreme_finite_values() {
+    let plan = graph(
+        json!([{"id":"log_return","op":"log_returns_series","input":"close"}]),
+        &["log_return"],
+    );
+    for (prices, expected_reason) in [
+        ([100.0, 0.0], "NON_POSITIVE_RETURN_INPUT"),
+        ([100.0, -1.0], "NON_POSITIVE_RETURN_INPUT"),
+        ([f64::NAN, 100.0], "SOURCE_OBSERVATION_MISSING"),
+    ] {
+        let (values, causes) = plan.evaluate_with_diagnostics(&prices);
+        assert_eq!(values["log_return"].0, None);
+        assert_eq!(causes["log_return"].reason, expected_reason);
+    }
+    let (values, causes) = plan.evaluate_with_diagnostics(&[100.0]);
+    assert_eq!(values["log_return"].0, None);
+    assert_eq!(causes["log_return"].reason, "WARMUP");
+    let extreme = plan.evaluate(&[f64::MIN_POSITIVE, f64::MAX]);
+    let expected = f64::MAX.ln() - f64::MIN_POSITIVE.ln();
+    assert_eq!(extreme["log_return"].0, Some(expected));
+    let tiny = plan.evaluate(&[1.0, 1.0 + f64::EPSILON]);
+    assert_eq!(tiny["log_return"].0, Some(f64::EPSILON.ln_1p()));
+    let gap = [100.0, f64::NAN, 200.0, 400.0];
+    assert_eq!(plan.evaluate_at(&gap, 2)["log_return"].0, None);
+    assert!((plan.evaluate_at(&gap, 3)["log_return"].0.unwrap() - 2.0_f64.ln()).abs() < 1e-12);
+}
+
+#[test]
 fn bollinger_bands_are_composed_from_dimensional_price_series() {
     let plan = graph(
         json!([

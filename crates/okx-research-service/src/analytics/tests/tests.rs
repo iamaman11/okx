@@ -114,7 +114,7 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         capabilities["composition"]["operations"],
         serde_json::to_value(okx_analysis::query_plan::series_operation_contracts()).unwrap()
     );
-    assert_eq!(operations.len(), 27);
+    assert_eq!(operations.len(), 28);
     assert_eq!(
         operations
             .iter()
@@ -193,6 +193,19 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         assert_eq!(operation["version"], 2);
         assert_eq!(operation["numeric_policy"], "finite_only");
     }
+    let log_returns = operations
+        .iter()
+        .find(|item| item["op"] == "log_returns_series")
+        .unwrap();
+    assert_eq!(log_returns["version"], 1);
+    assert_eq!(
+        log_returns["input_unit"],
+        "price_or_contracts_or_native_volume"
+    );
+    assert_eq!(log_returns["output_unit"], "ratio");
+    assert_eq!(log_returns["warmup"], "one_prior_closed_bar");
+    assert_eq!(log_returns["causal"], true);
+    assert_eq!(log_returns["numeric_policy"], "finite_only");
     let pearson = capabilities["composition"]["operations"]
         .as_array()
         .unwrap()

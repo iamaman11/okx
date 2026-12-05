@@ -450,6 +450,7 @@ pub struct SeriesStep {
 #[serde(rename_all = "snake_case")]
 pub enum SeriesOp {
     ReturnsSeries,
+    LogReturnsSeries,
     RollingMean,
     RollingMax,
     RollingMin,
@@ -482,8 +483,9 @@ impl SeriesOp {
     /// The finite protocol catalog. Both Research capabilities and the
     /// compiled operator contracts enumerate this list; there is no worker-
     /// maintained second inventory of spellings or supported operations.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::ReturnsSeries,
+        Self::LogReturnsSeries,
         Self::RollingMean,
         Self::RollingMax,
         Self::RollingMin,
@@ -610,7 +612,7 @@ mod tests {
         assert_eq!(updated.graph.steps[0].quantile_bps, Some(9000));
         assert_eq!(graph.graph.steps[0].quantile_bps, Some(7500));
         assert_eq!(updated.graph.steps[1].quantile_bps, None);
-        assert_eq!(SeriesOp::ALL.len(), 27);
+        assert_eq!(SeriesOp::ALL.len(), 28);
 
         let mut invalid = graph.clone();
         invalid.graph.steps[0].quantile_bps = Some(10_001);
