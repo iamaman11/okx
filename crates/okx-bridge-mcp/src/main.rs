@@ -129,9 +129,7 @@ fn public_tool_error(error: &BridgeError) -> &'static str {
         BridgeError::Protocol(_)
         | BridgeError::HostProtocol(_)
         | BridgeError::Json(_)
-        | BridgeError::UnexpectedResponse => {
-            "invalid owner protocol response"
-        }
+        | BridgeError::UnexpectedResponse => "invalid owner protocol response",
         BridgeError::Base64(_) | BridgeError::Crypto(_) | BridgeError::AgentIdentityInvalid => {
             "invalid mailbox identity or encrypted response"
         }
