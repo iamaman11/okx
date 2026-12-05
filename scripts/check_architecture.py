@@ -59,6 +59,19 @@ def pure_risk_source_violations(sources: dict[str, str]) -> list[str]:
     return errors
 
 
+def github_transport_violations(source: str) -> list[str]:
+    forbidden = (
+        "native_base_on_research_only_main", "accepted_native_merge",
+        "safe_research_delta", "workflow_run_attempt_jobs",
+        "download_artifact_zip_in_parts", "struct WorkflowRun",
+        "struct WorkflowArtifact", "struct RepositoryComparison",
+    )
+    return [
+        f"CONTROL release implementation in shared GitHub transport: {symbol}"
+        for symbol in forbidden if symbol in source
+    ]
+
+
 def load_risk_sources() -> dict[str, str]:
     folder = Path(__file__).resolve().parents[1] / "crates/okx-trade-execution/src/risk"
     source_files = ("model.rs", "money.rs", "rules.rs", "settlement.rs", "money_property_tests.rs")
@@ -607,6 +620,12 @@ def self_test() -> int:
         print("self-test failed: external package runtime leak passed", file=sys.stderr)
         return 1
 
+    if github_transport_violations("pub fn repository_get() {}") or not github_transport_violations(
+        "fn native_base_on_research_only_main() {}"
+    ):
+        print("self-test failed: CONTROL release ownership", file=sys.stderr)
+        return 1
+
     print("ARCHITECTURE_SELF_TEST=PASS")
     return 0
 
@@ -638,6 +657,8 @@ def main() -> int:
 
     normal, dev = load_graph(metadata)
     errors = validate(normal, dev)
+    transport = Path(__file__).resolve().parents[1] / "crates/okx-github/src/lib.rs"
+    errors.extend(github_transport_violations(transport.read_text(encoding="utf-8")))
     errors.extend(pure_risk_source_violations(load_risk_sources()))
     graph, names = load_complete_workspace_graph(metadata)
     errors.extend(pure_dependency_violations(graph, K10_ENFORCED_PURE, names))

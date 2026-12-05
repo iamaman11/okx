@@ -1341,6 +1341,7 @@ dependencies = [
  "okx-host-launcher",
  "okx-host-protocol",
  "okx-ipc-contracts",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",

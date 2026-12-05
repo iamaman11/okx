@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use okx_github::{GitHubClient, REPOSITORY_ID, WorkflowArtifact, WorkflowJob, WorkflowRun};
+use okx_github::{GitHubClient, REPOSITORY_ID};
 use okx_host_launcher::ControllerVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,7 +23,9 @@ use crate::{
 };
 
 mod host_component;
+mod release_github;
 mod research_component;
+use release_github::{ReleaseGitHub, WorkflowArtifact, WorkflowJob, WorkflowRun};
 pub use research_component::{DeployResearchReceipt, deploy_research};
 use research_component::{parse_bundle_compatible, parse_persisted_manifest};
 pub(crate) use research_component::{
@@ -261,8 +263,8 @@ pub async fn stage_controller_update(
     artifact_id: u64,
     expected_source_tree: &str,
 ) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
-    let run = github.workflow_run(run_id).await?;
-    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
+    let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
+    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
     if artifact.name == format!("okx-host-component-{}", run.head_sha) {
         return host_component::stage(github, &run, &artifact, expected_source_tree).await;
     }
@@ -294,8 +296,8 @@ async fn verified_bundle(
     artifact_id: u64,
     expected_source_tree: &str,
 ) -> HostControlResult<VerifiedBundle> {
-    let run = github.workflow_run(run_id).await?;
-    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
+    let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
+    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
     verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await
 }
 
@@ -328,7 +330,7 @@ async fn verified_bundle_from_metadata(
         ));
     }
 
-    let zip_bytes = github.download_artifact_zip(artifact.id).await?;
+    let zip_bytes = ReleaseGitHub::new(github).download_artifact_zip(artifact.id).await?;
     let bundle = parse_bundle_compatible(&zip_bytes)?;
 
     if bundle.manifest.schema != BUNDLE_SCHEMA_V1
@@ -347,7 +349,7 @@ async fn verified_bundle_from_metadata(
     // the still-accepted Native base. All other changes fail closed and need
     // another full Windows/B1 artifact. Never attribute borrowed binaries to
     // the Research composition's own PR run.
-    if !github
+    if !ReleaseGitHub::new(github)
         .native_base_on_research_only_main(&run.head_sha, &bundle.manifest.source_tree)
         .await?
     {

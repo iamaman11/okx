@@ -19,6 +19,7 @@ okx-github = { path = "../okx-github" }
 okx-host-launcher = { path = "../okx-host-launcher" }
 okx-host-protocol = { path = "../okx-host-protocol" }
 okx-ipc-contracts = { path = "../okx-ipc-contracts" }
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

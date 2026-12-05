@@ -473,8 +473,8 @@ pub async fn deploy_research(
     expected_source_tree: &str,
 ) -> HostControlResult<DeployResearchReceipt> {
     let started = Instant::now();
-    let run = github.workflow_run(run_id).await?;
-    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
+    let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
+    let artifact = ReleaseGitHub::new(github).workflow_artifact(run_id, artifact_id).await?;
     if run.name != "CI"
         || run.event != "pull_request"
         || run.status != "completed"
@@ -496,16 +496,16 @@ pub async fn deploy_research(
     }
     // Only this exact attempt's Ready jobs can authorize a Research-only
     // installation. A Draft CI conclusion is insufficient.
-    let jobs = github
+    let jobs = ReleaseGitHub::new(github)
         .workflow_run_attempt_jobs(run_id, run.run_attempt)
         .await?;
     if !valid_hex(expected_source_tree, 40)
-        || github.repository_commit_tree(&run.head_sha).await? != expected_source_tree
-        || github.repository_commit_tree("main").await? != expected_source_tree
+        || ReleaseGitHub::new(github).repository_commit_tree(&run.head_sha).await? != expected_source_tree
+        || ReleaseGitHub::new(github).repository_commit_tree("main").await? != expected_source_tree
     {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
-    let zip_bytes = github.download_artifact_zip(artifact_id).await?;
+    let zip_bytes = ReleaseGitHub::new(github).download_artifact_zip(artifact_id).await?;
     let archive_ready = Instant::now();
     let (record, worker) =
         verify_research_ready_archive(&run, &artifact, &jobs, &zip_bytes, expected_source_tree)?;
@@ -1230,7 +1230,7 @@ mod tests {
             name: format!("okx-research-component-{}", run.head_sha),
             expired: false,
             digest: Some(format!("sha256:{}", "d".repeat(64))),
-            workflow_run: Some(okx_github::WorkflowArtifactRun {
+            workflow_run: Some(release_github::WorkflowArtifactRun {
                 id: run.id,
                 repository_id: REPOSITORY_ID,
                 head_repository_id: REPOSITORY_ID,
