@@ -207,19 +207,31 @@ pub(super) async fn stage(
     artifact: &WorkflowArtifact,
     expected_tree: &str,
 ) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
-    let jobs = github
+    let jobs = ReleaseGitHub::new(github)
         .workflow_run_attempt_jobs(run.id, run.run_attempt)
         .await?;
     validate_host_ready_jobs(run, artifact, &jobs)?;
     if !valid_hex(expected_tree, 40)
-        || github.repository_commit_tree(&run.head_sha).await? != expected_tree
-        || github.repository_commit_tree("main").await? != expected_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree(&run.head_sha)
+            .await?
+            != expected_tree
+        || ReleaseGitHub::new(github)
+            .repository_commit_tree("main")
+            .await?
+            != expected_tree
     {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
-    let bytes = github.download_artifact_zip(artifact.id).await?;
+    let bytes = ReleaseGitHub::new(github)
+        .download_artifact_zip(artifact.id)
+        .await?;
     let (candidate, controller) = verify_archive(run, artifact, &jobs, &bytes, expected_tree)?;
-    if github.repository_commit_tree("main").await? != expected_tree {
+    if ReleaseGitHub::new(github)
+        .repository_commit_tree("main")
+        .await?
+        != expected_tree
+    {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
     controller_update::stage(candidate, &controller)
@@ -281,7 +293,7 @@ mod tests {
             name: format!("okx-host-component-{}", run.head_sha),
             expired: false,
             digest: Some(format!("sha256:{}", sha256_hex(&bytes))),
-            workflow_run: Some(okx_github::WorkflowArtifactRun {
+            workflow_run: Some(release_github::WorkflowArtifactRun {
                 id: run.id,
                 repository_id: REPOSITORY_ID,
                 head_repository_id: REPOSITORY_ID,

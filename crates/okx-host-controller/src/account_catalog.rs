@@ -1,6 +1,6 @@
 //! Read-only view of the Engine's sole verified account catalog. CONTROL never edits aliases or credentials.
 use crate::{HostControlError, HostControlResult};
-use okx_ipc_contracts::{
+use okx_native_protocol::{
     account_catalog_proto,
     accounts::{AccountCatalog, VerifiedAccountConfig},
 };
@@ -55,7 +55,8 @@ impl AccountCatalogStore {
         }
     }
     pub fn load(&self) -> HostControlResult<AccountCatalog> {
-        Ok(account_catalog_proto::load(&self.root)?)
+        let bytes = std::fs::read(self.root.join(account_catalog_proto::CATALOG_FILE))?;
+        Ok(account_catalog_proto::decode(&bytes)?)
     }
     pub(crate) fn status(&self) -> HostControlResult<AccountCatalogStatus> {
         Ok(AccountCatalogStatus::new(
@@ -85,7 +86,7 @@ impl AccountCatalogStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use okx_ipc_contracts::accounts::{AccountKey, Environment};
+    use okx_native_protocol::accounts::{AccountKey, Environment};
     use serde_json::json;
 
     #[test]

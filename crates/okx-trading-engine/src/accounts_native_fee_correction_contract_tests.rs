@@ -11,7 +11,12 @@ async fn risk_book_contract_native_late_fee_rebate_and_bound_breach_use_immutabl
     phases.mark("fixture_setup");
     let (market_stop, market_task, _socket, _public) = opened_market(&mut fixture).await;
     phases.mark("market_open");
+    // Keep the original strict source/readiness producer alive through
+    // the initial admission. Market setup and the recorded HTTP boundary
+    // must not age out the previously captured five-second SQL evidence.
+    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
     let entry = create(&fixture).await;
+    stop_captured_readiness(readiness_stop, readiness_task).await;
     phases.mark("entry_execute");
     let account = fixture._account.clone();
     let timer_capture = account.recorded_capture_gate.write().await;

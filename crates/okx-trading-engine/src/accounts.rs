@@ -3,13 +3,13 @@
 use crate::{
     AgentError, AgentResult,
     account_bootstrap::AccountBootstrapper,
+    account_catalog_store,
     execution_runtime::ExecutionRuntime,
     okx_credentials::{NamedAccountCredentials, load_native_account_credentials},
 };
 use okx_api::{AccountApi, Credentials, OkxEnvironment, OkxRestClient, RateBudget};
-use okx_ipc_contracts::{
-    account_catalog_proto,
-    accounts::{AccountKey, Environment, VerifiedAccountConfig, valid_reference},
+use okx_ipc_contracts::accounts::{
+    AccountKey, Environment, VerifiedAccountConfig, valid_reference,
 };
 use okx_market_runtime::{LiveWsConnector, PrivateWsCoordinator, PrivateWsHandle, WsConnector};
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
@@ -192,7 +192,7 @@ pub fn initialize_installation(root: &Path, installation_id: &str) -> AgentResul
     if !okx_ipc_contracts::accounts::valid_installation(installation_id) {
         return Err(invalid());
     }
-    account_catalog_proto::initialize(root, installation_id)?;
+    account_catalog_store::initialize(root, installation_id)?;
     Ok(())
 }
 
@@ -213,7 +213,7 @@ impl AccountRuntimeRegistry {
                 "FINANCE_EXPECTED_CAMPAIGN_REQUIRED".into(),
             ));
         }
-        let catalog = account_catalog_proto::load(root)?;
+        let catalog = account_catalog_store::load(root)?;
         if catalog.accounts.is_empty()
             || catalog
                 .accounts
@@ -291,7 +291,7 @@ impl AccountRuntimeRegistry {
         rate_budget: RateBudget,
         campaign: &str,
     ) -> AgentResult<(Self, UnifiedFinanceHandle)> {
-        let catalog = account_catalog_proto::load(root)?;
+        let catalog = account_catalog_store::load(root)?;
         let owner = UnifiedFinanceHandle::open_native(
             root.canonicalize()?,
             catalog.installation_id.clone(),
@@ -445,7 +445,7 @@ impl AccountRuntimeRegistry {
                 "ACCOUNT_ALREADY_CONNECTED".into(),
             ));
         }
-        if let Err(source) = account_catalog_proto::append(&self.root, configuration) {
+        if let Err(source) = account_catalog_store::append(&self.root, configuration) {
             // SQL initialization is already durable. Release unpublished source
             // tasks and the account lease before the caller retries its original
             // connect identity; never reset SQL or auto-repeat publication.
@@ -6891,7 +6891,7 @@ pub(crate) mod tests {
         let root = root();
         initialize_installation(&root, "installation-first").unwrap();
         assert!(initialize_installation(&root, "installation-second").is_err());
-        let value = account_catalog_proto::load(&root).unwrap();
+        let value = account_catalog_store::load(&root).unwrap();
         assert_eq!(value.installation_id, "installation-first");
         std::fs::remove_dir_all(root).unwrap();
     }

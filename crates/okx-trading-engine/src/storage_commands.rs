@@ -2,13 +2,13 @@
 use crate::{
     AgentError, AgentResult,
     account_bootstrap::AccountBootstrapper,
+    account_catalog_store,
     accounts::{build_release, key_hash, verify_credentials},
     okx_credentials::load_native_account_credentials,
 };
 use okx_api::{OkxRestClient, RateBudget};
-use okx_ipc_contracts::{
-    account_catalog_proto,
-    accounts::{AccountKey, Environment, VerifiedAccountConfig, valid_reference},
+use okx_ipc_contracts::accounts::{
+    AccountKey, Environment, VerifiedAccountConfig, valid_reference,
 };
 use okx_trade_execution::AccountStore;
 use okx_trade_execution::account_worker::UnifiedFinanceHandle;
@@ -90,13 +90,13 @@ fn require_clean_installation_root(root: &Path, retry: bool) -> AgentResult<()> 
 }
 
 fn installation(root: &Path) -> AgentResult<String> {
-    Ok(account_catalog_proto::load(root)?.installation_id)
+    Ok(account_catalog_store::load(root)?.installation_id)
 }
 fn catalog(root: &Path, key: &AccountKey) -> AgentResult<VerifiedAccountConfig> {
     if !key.valid() {
         return Err(error("ACCOUNT_KEY_INVALID"));
     }
-    account_catalog_proto::load(root)?
+    account_catalog_store::load(root)?
         .accounts
         .into_iter()
         .find(|a| a.account_key == *key)
@@ -198,8 +198,8 @@ async fn initialize_finance(
     request_id: &str,
     source_tree: &str,
 ) -> AgentResult<okx_trade_execution::FinanceInstallationReceipt> {
-    if root.join(account_catalog_proto::CATALOG_FILE).exists() {
-        let existing = account_catalog_proto::load(root)?;
+    if root.join(account_catalog_store::CATALOG_FILE).exists() {
+        let existing = account_catalog_store::load(root)?;
         if existing.installation_id != installation_id {
             return Err(error("FINANCE_INSTALLATION_IDENTITY_MISMATCH"));
         }
@@ -264,7 +264,7 @@ pub async fn initialize_installation(
         if old != expected {
             return Err(error("INITIALIZE_OPERATION_CONFLICT"));
         }
-        if root.join(account_catalog_proto::CATALOG_FILE).exists() {
+        if root.join(account_catalog_store::CATALOG_FILE).exists() {
             if installation(root)? != installation_id {
                 return Err(error("INSTALLATION_MISMATCH"));
             }
@@ -276,7 +276,7 @@ pub async fn initialize_installation(
             initialize_finance(root, installation_id, operation_id, expected_release).await?;
         return installation_initialized(installation_id, operation_id, finance);
     }
-    if root.join(account_catalog_proto::CATALOG_FILE).exists() {
+    if root.join(account_catalog_store::CATALOG_FILE).exists() {
         return Err(error("INSTALLATION_ALREADY_EXISTS"));
     }
     // Refuse before publishing any operation state: a missing catalog does
@@ -479,7 +479,7 @@ mod tests {
         assert!(err.to_string().contains("INSTALLATION_ROOT_NOT_CLEAN"));
         assert_eq!(fs::read(&sql).unwrap(), b"original-sql-content");
         assert!(!root.join("installation-operation.json").exists());
-        assert!(!root.join(account_catalog_proto::CATALOG_FILE).exists());
+        assert!(!root.join(account_catalog_store::CATALOG_FILE).exists());
     }
     #[test]
     fn clean_installation_guard_distinguishes_new_epoch_and_retry() {
@@ -539,7 +539,7 @@ mod tests {
             connect_operation_id: "connect_native_replay_001".into(),
             configuration_digest: "b".repeat(64),
         };
-        account_catalog_proto::append(&root, &config).unwrap();
+        account_catalog_store::append(&root, &config).unwrap();
         let owner = UnifiedFinanceHandle::initialize_new(
             root.clone(),
             okx_trade_execution::NewFinanceInstallation {
@@ -733,7 +733,7 @@ mod tests {
             stopped.changed().await.unwrap();
         }
         // No account identity, credentials or exchange client was invented.
-        assert!(!root.join(account_catalog_proto::CATALOG_FILE).exists());
+        assert!(!root.join(account_catalog_store::CATALOG_FILE).exists());
         assert!(!root.join("accounts").exists());
     }
 }

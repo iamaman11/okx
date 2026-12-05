@@ -1,12 +1,15 @@
-pub mod account_catalog_proto;
 pub mod account_governance;
 pub mod accounts;
 pub mod crypto;
-pub mod host_state_proto;
-pub use okx_engine_domain::numeric;
+pub mod numeric;
 pub mod risk_authority;
-pub mod storage_receipts;
 pub mod trading;
+
+pub use okx_native_protocol::{
+    NATIVE_CHILD_CONTROL_MAX_BYTES, NATIVE_CHILD_CONTROL_PREFIX, NATIVE_CHILD_CONTROL_SCHEMA_V1,
+    NativeChildOperation, NativeChildReply, NativeChildRequest, account_catalog_proto,
+    storage_receipts,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -14,50 +17,6 @@ use thiserror::Error;
 pub const MAILBOX_ENVELOPE_SCHEMA_V1: &str = "okx.mailbox.envelope/v1";
 pub const AGENT_REQUEST_SCHEMA_V1: &str = "okx.agent.request/v1";
 pub const AGENT_RESPONSE_SCHEMA_V1: &str = "okx.agent.response/v1";
-/// Authenticated by inherited parent/child pipe handles, NOT a remote API.
-pub const NATIVE_CHILD_CONTROL_SCHEMA_V1: &str = "okx.native-child-control/v2";
-pub const NATIVE_CHILD_CONTROL_PREFIX: &str = "@okx-child-control:";
-pub const NATIVE_CHILD_CONTROL_MAX_BYTES: usize = 4096;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NativeChildOperation {
-    Shutdown { drain_timeout_ms: u64 },
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeChildRequest {
-    pub schema: String,
-    pub request_id: String,
-    pub operation: NativeChildOperation,
-}
-impl NativeChildRequest {
-    pub fn valid(&self) -> bool {
-        self.schema == NATIVE_CHILD_CONTROL_SCHEMA_V1
-            && self.request_id.len() == 64
-            && self.request_id.bytes().all(|b| b.is_ascii_hexdigit())
-            && matches!(
-                self.operation,
-                NativeChildOperation::Shutdown {
-                    drain_timeout_ms: 10000
-                }
-            )
-    }
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeChildReply {
-    pub schema: String,
-    pub request_id: String,
-    pub outcome: String,
-}
-impl NativeChildReply {
-    pub fn valid_for(&self, request_id: &str) -> bool {
-        self.schema == NATIVE_CHILD_CONTROL_SCHEMA_V1
-            && self.request_id == request_id
-            && matches!(self.outcome.as_str(), "DRAINED" | "RECOVERY_REQUIRED")
-    }
-}
-
 pub const MAILBOX_REPOSITORY: &str = "iamaman11/okx";
 pub const KDF_LABEL_CLIENT_TO_AGENT_V1: &str = "okx-mailbox-v1/client-to-agent";
 pub const KDF_LABEL_AGENT_TO_CLIENT_V1: &str = "okx-mailbox-v1/agent-to-client";
@@ -105,9 +64,6 @@ pub enum ProtocolError {
     #[error("mailbox direction mismatch")]
     DirectionMismatch,
 
-    #[error("invalid host-control request_id")]
-    InvalidHostControlRequestId,
-
     #[error("invalid Git source tree id")]
     InvalidSourceTree,
 
@@ -122,9 +78,6 @@ pub enum ProtocolError {
 
     #[error("inconsistent agent response status and payload")]
     InvalidAgentResponse,
-
-    #[error("inconsistent host-control result status and payload")]
-    InvalidHostControlResult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -825,11 +778,7 @@ fn validate_direct_token(value: &str, min: usize, max: usize) -> Result<(), Prot
 }
 
 pub fn validate_request_id(value: &str) -> Result<(), ProtocolError> {
-    if (16..=128).contains(&value.len())
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if okx_native_protocol::valid_request_id(value) {
         Ok(())
     } else {
         Err(ProtocolError::InvalidRequestId)
@@ -837,11 +786,7 @@ pub fn validate_request_id(value: &str) -> Result<(), ProtocolError> {
 }
 
 pub fn validate_sha256(value: &str) -> Result<(), ProtocolError> {
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
+    if okx_native_protocol::valid_sha256(value) {
         Ok(())
     } else {
         Err(ProtocolError::InvalidSha256)
@@ -849,11 +794,7 @@ pub fn validate_sha256(value: &str) -> Result<(), ProtocolError> {
 }
 
 pub fn validate_source_tree(value: &str) -> Result<(), ProtocolError> {
-    if value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    {
+    if okx_native_protocol::valid_source_tree(value) {
         Ok(())
     } else {
         Err(ProtocolError::InvalidSourceTree)

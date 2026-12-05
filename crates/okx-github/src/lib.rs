@@ -1,11 +1,4 @@
 use std::str::FromStr;
-pub mod telemetry;
-
-pub use telemetry::{
-    ISSUE_POLL_TELEMETRY_SCHEMA_V1, IssuePollTelemetryStatus, IssuePollTelemetryStore,
-    IssueResponseSizeTelemetry,
-};
-
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -36,16 +29,6 @@ pub const MAX_COMMENT_BODY_BYTES: usize = 64 * 1024;
 pub const ISSUE_CURSOR_SCHEMA_V1: &str = "okx.github.issue-cursor/v1";
 pub const GITHUB_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const GITHUB_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-/// The accepted 11 MB Windows ReleaseSet exceeded the generic 60s request
-/// deadline on three installations. Give only this immutable GET a bounded
-/// longer total deadline, preserving every existing provenance/hash check.
-pub const GITHUB_ARTIFACT_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
-/// Same direct GitHub transport; each exact byte range has its own deadline.
-const GITHUB_ARTIFACT_RANGE_BYTES: usize = 2 * 1024 * 1024;
-const GITHUB_ARTIFACT_TOTAL_DEADLINE: Duration = Duration::from_secs(15 * 60);
-const MAX_GITHUB_WORKFLOW_JSON_BYTES: usize = 2 * 1024 * 1024;
-const MAX_GITHUB_ARTIFACT_ZIP_BYTES: usize = 256 * 1024 * 1024;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum GitHubFailureClass {
@@ -178,11 +161,8 @@ received_bytes={received_bytes} content_length={content_length:?}"
         content_length: Option<u64>,
     },
 
-    #[error("GitHub artifact ranged download rejected inconsistent HTTP evidence")]
-    ArtifactRangeInvalid,
-
-    #[error("GitHub artifact ranged download exceeded total deadline")]
-    ArtifactDownloadDeadlineExceeded,
+    #[error("GitHub repository-relative request path is invalid")]
+    InvalidRepositoryPath,
 
     #[error("GitHub repository identity mismatch")]
     RepositoryIdentityMismatch,
@@ -196,12 +176,6 @@ received_bytes={received_bytes} content_length={content_length:?}"
     #[error("GitHub issue comment exceeds the bounded payload limit")]
     CommentTooLarge,
 
-    #[error("GitHub workflow run does not satisfy the trusted artifact policy")]
-    UntrustedWorkflowRun,
-
-    #[error("GitHub workflow artifact does not satisfy the trusted artifact policy")]
-    UntrustedArtifact,
-
     #[error("GitHub issue cursor JSON is invalid: {0}")]
     CursorJson(serde_json::Error),
 
@@ -210,18 +184,6 @@ received_bytes={received_bytes} content_length={content_length:?}"
 
     #[error("GitHub issue cursor I/O error: {0}")]
     CursorIo(#[from] std::io::Error),
-
-    #[error("GitHub issue poll telemetry JSON is invalid: {0}")]
-    TelemetryJson(serde_json::Error),
-
-    #[error("GitHub issue poll telemetry does not match the pinned repository/issue")]
-    TelemetryStateMismatch,
-
-    #[error("GitHub issue poll telemetry timestamp is invalid: {0}")]
-    TelemetryTimestamp(jiff::Error),
-
-    #[error("GitHub issue poll telemetry I/O error: {0}")]
-    TelemetryIo(String),
 }
 
 impl GitHubError {
@@ -231,23 +193,16 @@ impl GitHubError {
             Self::BodyRead(details) => classify_http_failure(details.timeout),
             Self::Response(error) => error.class,
             Self::Decode(_) | Self::JsonAtPhase { .. } => GitHubFailureClass::Decode,
-            Self::BodyTooLarge { .. } | Self::ArtifactRangeInvalid => {
+            Self::BodyTooLarge { .. } | Self::InvalidRepositoryPath => {
                 GitHubFailureClass::UnexpectedResponse
             }
-            Self::ArtifactDownloadDeadlineExceeded => GitHubFailureClass::Timeout,
             Self::RepositoryIdentityMismatch => GitHubFailureClass::UnexpectedResponse,
             Self::InvalidIssueNumber
             | Self::HistoryLimitExceeded
             | Self::CommentTooLarge
-            | Self::UntrustedWorkflowRun
-            | Self::UntrustedArtifact
             | Self::CursorJson(_)
             | Self::CursorStateMismatch
-            | Self::CursorIo(_)
-            | Self::TelemetryJson(_)
-            | Self::TelemetryStateMismatch
-            | Self::TelemetryTimestamp(_)
-            | Self::TelemetryIo(_) => GitHubFailureClass::UnexpectedResponse,
+            | Self::CursorIo(_) => GitHubFailureClass::UnexpectedResponse,
         }
     }
 
@@ -257,46 +212,6 @@ impl GitHubError {
             _ => None,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowRun {
-    pub id: u64,
-    pub name: String,
-    /// A rerun may have different check results than its previous attempt.
-    pub run_attempt: u64,
-    pub path: String,
-    pub event: String,
-    pub status: String,
-    pub conclusion: Option<String>,
-    pub head_sha: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowArtifact {
-    pub id: u64,
-    pub name: String,
-    pub expired: bool,
-    /// GitHub's artifact SHA-256 digest. Absent for old artifacts only.
-    pub digest: Option<String>,
-    pub workflow_run: Option<WorkflowArtifactRun>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowArtifactRun {
-    pub id: u64,
-    pub repository_id: u64,
-    pub head_repository_id: u64,
-    pub head_sha: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowJob {
-    pub run_id: u64,
-    pub name: String,
-    pub status: String,
-    pub conclusion: Option<String>,
-    pub head_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -510,12 +425,38 @@ impl GitHubClient {
         })
     }
 
-    async fn send_checked(&self, request: RequestBuilder) -> Result<Response, GitHubError> {
+    pub async fn send_checked(&self, request: RequestBuilder) -> Result<Response, GitHubError> {
         let response = request.send().await?;
         if response.status().is_success() {
             return Ok(response);
         }
         Err(GitHubError::Response(classify_response_error(&response)))
+    }
+
+    /// Authenticated read request within the pinned repository. The caller owns
+    /// endpoint semantics; transport never accepts a caller-provided URL.
+    pub fn repository_get(&self, segments: &[&str]) -> Result<RequestBuilder, GitHubError> {
+        if segments.is_empty()
+            || segments.iter().any(|segment| {
+                segment.is_empty()
+                    || matches!(*segment, "." | "..")
+                    || !segment.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+                    })
+            })
+        {
+            return Err(GitHubError::InvalidRepositoryPath);
+        }
+        let mut url = reqwest::Url::parse(&format!("{GITHUB_API_BASE}/repos/{REPOSITORY}"))
+            .map_err(|_| GitHubError::InvalidRepositoryPath)?;
+        url.path_segments_mut()
+            .map_err(|_| GitHubError::InvalidRepositoryPath)?
+            .extend(segments.iter().copied());
+        Ok(self
+            .http
+            .get(url)
+            .bearer_auth(self.token.as_str())
+            .header("Accept", "application/vnd.github+json"))
     }
 
     pub async fn verify_repository_identity(&self) -> Result<(), GitHubError> {
@@ -538,96 +479,6 @@ impl GitHubClient {
         }
 
         Ok(())
-    }
-
-    /// Resolve the accepted tree directly from the pinned GitHub repository.
-    /// Installed products do not need a Git checkout or a Git executable.
-    pub async fn repository_commit_tree(&self, reference: &str) -> Result<String, GitHubError> {
-        if reference != "main" && !is_commit_sha(reference) {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-        // The commits REST endpoint includes file patches. Resolve refs first,
-        // then read the small Git commit object even for a large product merge.
-        let sha = if reference == "main" {
-            let url = format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/git/ref/heads/main");
-            let response = self
-                .send_checked(
-                    self.http
-                        .get(url)
-                        .bearer_auth(self.token.as_str())
-                        .header("Accept", "application/vnd.github+json"),
-                )
-                .await?;
-            let reference: RepositoryReference =
-                decode_workflow_json(response, "repository_main_ref").await?;
-            if reference.object.kind != "commit" || !is_commit_sha(&reference.object.sha) {
-                return Err(GitHubError::UntrustedWorkflowRun);
-            }
-            reference.object.sha
-        } else {
-            reference.to_owned()
-        };
-        let url = format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/git/commits/{sha}");
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let commit: RepositoryCommit =
-            decode_workflow_json(response, "repository_commit_tree").await?;
-        validated_commit_tree(&sha, commit)
-    }
-
-    /// A full, self-origin Native PR artifact remains admissible after main
-    /// advances *only* through files outside the installed Native closure.
-    /// Compare immutable Git commits; never trust the current branch name in
-    /// a compare response or accept GitHub's truncated file listing.
-    pub async fn native_base_on_research_only_main(
-        &self,
-        accepted_head: &str,
-        accepted_tree: &str,
-    ) -> Result<bool, GitHubError> {
-        if !is_commit_sha(accepted_head) || !is_commit_sha(accepted_tree) {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-        if self.repository_commit_tree(accepted_head).await? != accepted_tree {
-            return Ok(false);
-        }
-        let url = format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/git/ref/heads/main");
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let main: RepositoryReference =
-            decode_workflow_json(response, "native_base_main_ref").await?;
-        if main.object.kind != "commit" || !is_commit_sha(&main.object.sha) {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-        let main_sha = main.object.sha;
-        if self.repository_commit_tree(&main_sha).await? == accepted_tree {
-            return Ok(true);
-        }
-
-        let url =
-            format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/compare/{accepted_head}...{main_sha}");
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let comparison: RepositoryComparison =
-            decode_workflow_json(response, "native_base_main_comparison").await?;
-        Ok(research_only_descendant(accepted_head, &comparison))
     }
 
     pub async fn issue_comments(
@@ -865,112 +716,6 @@ impl GitHubClient {
         self.conditional_state()
     }
 
-    pub async fn workflow_run(&self, run_id: u64) -> Result<WorkflowRun, GitHubError> {
-        let url = format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/actions/runs/{run_id}");
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let run: RawWorkflowRun = decode_workflow_json(response, "workflow_run").await?;
-
-        if run.id != run_id {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-
-        Ok(WorkflowRun {
-            id: run.id,
-            name: run.name,
-            run_attempt: run.run_attempt,
-            path: run.path,
-            event: run.event,
-            status: run.status,
-            conclusion: run.conclusion,
-            head_sha: run.head_sha,
-        })
-    }
-
-    pub async fn workflow_artifact(
-        &self,
-        run_id: u64,
-        artifact_id: u64,
-    ) -> Result<WorkflowArtifact, GitHubError> {
-        let url = format!(
-            "{GITHUB_API_BASE}/repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100"
-        );
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let response: RawArtifactsResponse =
-            decode_workflow_json(response, "workflow_artifact").await?;
-
-        let artifact = response
-            .artifacts
-            .into_iter()
-            .find(|artifact| artifact.id == artifact_id)
-            .ok_or(GitHubError::UntrustedArtifact)?;
-
-        Ok(WorkflowArtifact {
-            id: artifact.id,
-            name: artifact.name,
-            expired: artifact.expired,
-            digest: artifact.digest,
-            workflow_run: artifact.workflow_run.map(|run| WorkflowArtifactRun {
-                id: run.id,
-                repository_id: run.repository_id,
-                head_repository_id: run.head_repository_id,
-                head_sha: run.head_sha,
-            }),
-        })
-    }
-
-    /// Return one bounded, exact workflow *attempt* job set. Fail closed on
-    /// pagination, duplicates and malformed job identity rather than silently
-    /// accepting a successful Draft-only or previous-attempt run.
-    pub async fn workflow_run_attempt_jobs(
-        &self,
-        run_id: u64,
-        run_attempt: u64,
-    ) -> Result<Vec<WorkflowJob>, GitHubError> {
-        if run_id == 0 || run_attempt == 0 {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-        let url = format!(
-            "{GITHUB_API_BASE}/repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{run_attempt}/jobs?per_page=100"
-        );
-        let response = self
-            .send_checked(
-                self.http
-                    .get(url)
-                    .bearer_auth(self.token.as_str())
-                    .header("Accept", "application/vnd.github+json"),
-            )
-            .await?;
-        let body: RawWorkflowJobs = decode_workflow_json(response, "workflow_attempt_jobs").await?;
-        validated_workflow_jobs(body, run_id)
-    }
-
-    pub async fn download_artifact_zip(&self, artifact_id: u64) -> Result<Vec<u8>, GitHubError> {
-        let url =
-            format!("{GITHUB_API_BASE}/repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip");
-        download_artifact_zip_in_parts(
-            &self.http,
-            &url,
-            self.token.as_str(),
-            GITHUB_ARTIFACT_RANGE_BYTES,
-            MAX_GITHUB_ARTIFACT_ZIP_BYTES,
-        )
-        .await
-    }
-
     pub async fn post_issue_comment(
         &self,
         issue_number: u64,
@@ -996,16 +741,6 @@ impl GitHubClient {
     }
 }
 
-/// Only the three trusted release HTTP stages use the structured evidence.
-/// It never logs a response body, bearer token, redirected URL or signed query.
-async fn decode_workflow_json<T: DeserializeOwned>(
-    response: Response,
-    phase: &'static str,
-) -> Result<T, GitHubError> {
-    let bytes = read_response_body(response, phase, MAX_GITHUB_WORKFLOW_JSON_BYTES).await?;
-    serde_json::from_slice(&bytes).map_err(|source| GitHubError::JsonAtPhase { phase, source })
-}
-
 fn safe_response_host(url: &reqwest::Url) -> String {
     url.host_str()
         .filter(|host| host.len() <= 128)
@@ -1027,7 +762,7 @@ fn safe_metadata_header(headers: &HeaderMap, name: &'static str) -> Option<Strin
     .then(|| value.to_owned())
 }
 
-async fn read_response_body(
+pub async fn read_response_body(
     mut response: Response,
     phase: &'static str,
     max_bytes: usize,
@@ -1076,113 +811,6 @@ async fn read_response_body(
     Ok(body)
 }
 
-fn parse_artifact_content_range(value: &str) -> Option<(usize, usize, usize)> {
-    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
-    let (start, end) = span.split_once('-')?;
-    if ![start, end, total]
-        .iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return None;
-    }
-    let start = start.parse::<usize>().ok()?;
-    let end = end.parse::<usize>().ok()?;
-    let total = total.parse::<usize>().ok()?;
-    (total > 0 && start <= end && end < total).then_some((start, end, total))
-}
-
-/// One bounded immutable artifact download; never a retry of an exchange or
-/// CONTROL mutation. Existing reqwest direct-only redirects preserve Range,
-/// but strip credentials on the cross-origin signed artifact redirect.
-/// All original bundle/provenance SHA checks still run in the caller.
-async fn download_artifact_zip_in_parts(
-    http: &Client,
-    url: &str,
-    token: &str,
-    part_bytes: usize,
-    max_bytes: usize,
-) -> Result<Vec<u8>, GitHubError> {
-    if part_bytes == 0 || part_bytes > max_bytes {
-        return Err(GitHubError::ArtifactRangeInvalid);
-    }
-
-    let started = Instant::now();
-    let mut zip = Vec::new();
-    let mut total_bytes = None;
-    let mut expected_etag = None;
-    loop {
-        let remaining = GITHUB_ARTIFACT_TOTAL_DEADLINE
-            .checked_sub(started.elapsed())
-            .filter(|duration| !duration.is_zero())
-            .ok_or(GitHubError::ArtifactDownloadDeadlineExceeded)?;
-        let offset = zip.len();
-        let end = offset
-            .checked_add(part_bytes - 1)
-            .ok_or(GitHubError::ArtifactRangeInvalid)?;
-        let response = http
-            .get(url)
-            .bearer_auth(token)
-            .header("Accept", "application/vnd.github+json")
-            .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"))
-            .timeout(GITHUB_ARTIFACT_REQUEST_TIMEOUT.min(remaining))
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(GitHubError::Response(classify_response_error(&response)));
-        }
-        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT
-            || response
-                .headers()
-                .contains_key(reqwest::header::CONTENT_ENCODING)
-        {
-            return Err(GitHubError::ArtifactRangeInvalid);
-        }
-        let (start, last, total) = response
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_artifact_content_range)
-            .ok_or(GitHubError::ArtifactRangeInvalid)?;
-        if total > max_bytes {
-            return Err(GitHubError::BodyTooLarge {
-                phase: "download_artifact_zip",
-                max_bytes,
-                received_bytes: offset,
-                content_length: Some(total as u64),
-            });
-        }
-        if offset >= total {
-            return Err(GitHubError::ArtifactRangeInvalid);
-        }
-        let expected_last = offset + (total - offset).min(part_bytes) - 1;
-        if start != offset
-            || last != expected_last
-            || total_bytes.is_some_and(|previous| previous != total)
-            || response.content_length() != Some((last - start + 1) as u64)
-        {
-            return Err(GitHubError::ArtifactRangeInvalid);
-        }
-        let etag = response.headers().get(reqwest::header::ETAG).cloned();
-        if offset > 0 && etag != expected_etag {
-            return Err(GitHubError::ArtifactRangeInvalid);
-        }
-        if offset == 0 {
-            total_bytes = Some(total);
-            expected_etag = etag;
-            zip.reserve(total);
-        }
-        let part = read_response_body(response, "download_artifact_zip", part_bytes).await?;
-        if part.len() != last - start + 1 {
-            return Err(GitHubError::ArtifactRangeInvalid);
-        }
-        zip.extend_from_slice(&part);
-        if zip.len() == total {
-            return Ok(zip);
-        }
-    }
-}
-
 async fn decode_json_response<T: DeserializeOwned>(response: Response) -> Result<T, GitHubError> {
     let bytes = response.bytes().await.map_err(GitHubError::Http)?;
     decode_json_bytes(&bytes)
@@ -1200,7 +828,7 @@ const fn classify_http_failure(is_timeout: bool) -> GitHubFailureClass {
     }
 }
 
-fn classify_response_error(response: &Response) -> GitHubResponseError {
+pub fn classify_response_error(response: &Response) -> GitHubResponseError {
     let status = response.status().as_u16();
     let headers = response.headers();
     let rate_limit_limit = header_u64(headers, "x-ratelimit-limit");
@@ -1320,126 +948,6 @@ struct RepositoryIdentity {
     owner: RepositoryOwner,
 }
 
-#[derive(Deserialize)]
-struct RepositoryCommit {
-    sha: String,
-    tree: RepositoryCommitTree,
-}
-
-#[derive(Deserialize)]
-struct RepositoryReference {
-    object: RepositoryReferenceObject,
-}
-
-#[derive(Deserialize)]
-struct RepositoryReferenceObject {
-    #[serde(rename = "type")]
-    kind: String,
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct RepositoryCommitTree {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct RepositoryComparison {
-    status: String,
-    ahead_by: u64,
-    behind_by: u64,
-    total_commits: u64,
-    base_commit: RepositoryCommitRef,
-    merge_base_commit: RepositoryCommitRef,
-    commits: Vec<RepositoryCommitRef>,
-    files: Vec<RepositoryChangedFile>,
-}
-
-#[derive(Deserialize)]
-struct RepositoryCommitRef {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct RepositoryChangedFile {
-    filename: String,
-    status: String,
-    #[serde(default)]
-    previous_filename: Option<String>,
-}
-
-/// Narrower than the CI Research classifier: changes to Worker IPC, entry
-/// point, dependency manifests or shared Native contracts require a new full
-/// Native base, even if their PR selected a Research-only workflow.
-fn safe_research_delta(path: &str) -> bool {
-    if path.len() > 512
-        || path.contains('\\')
-        || path.split('/').any(|part| {
-            part.is_empty()
-                || matches!(part, "." | "..")
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-        })
-    {
-        return false;
-    }
-    if path == "README.md" || (path.starts_with("docs/") && path.ends_with(".md")) {
-        return true;
-    }
-    if !path.ends_with(".rs") {
-        return false;
-    }
-    if path.starts_with("crates/okx-research/src/")
-        || path.starts_with("crates/okx-strategy-core/src/")
-    {
-        return true;
-    }
-    path.starts_with("crates/okx-research-service/src/")
-        && path != "crates/okx-research-service/src/main.rs"
-        && path != "crates/okx-research-service/src/ipc.rs"
-        && !path.starts_with("crates/okx-research-service/src/ipc/")
-}
-
-fn research_only_descendant(head: &str, c: &RepositoryComparison) -> bool {
-    if !is_commit_sha(head)
-        || c.status != "ahead"
-        || c.base_commit.sha != head
-        || c.merge_base_commit.sha != head
-        || c.behind_by != 0
-        || !(1..=250).contains(&c.ahead_by)
-        || c.total_commits != c.ahead_by
-        || c.commits.len() != c.total_commits as usize
-        || c.files.is_empty()
-        // GitHub compare caps the *entire* changed-file list at 300 entries.
-        || c.files.len() >= 300
-        || c.commits.iter().any(|commit| !is_commit_sha(&commit.sha))
-    {
-        return false;
-    }
-    let mut paths = BTreeSet::new();
-    c.files.iter().all(|file| {
-        matches!(file.status.as_str(), "added" | "modified" | "removed")
-            && file.previous_filename.is_none()
-            && safe_research_delta(&file.filename)
-            && paths.insert(&file.filename)
-    })
-}
-
-fn is_commit_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn validated_commit_tree(reference: &str, commit: RepositoryCommit) -> Result<String, GitHubError> {
-    if !is_commit_sha(&commit.sha) || !is_commit_sha(&commit.tree.sha) || reference != commit.sha {
-        return Err(GitHubError::UntrustedWorkflowRun);
-    }
-    Ok(commit.tree.sha)
-}
-
 #[derive(Debug, Deserialize)]
 struct RepositoryOwner {
     id: u64,
@@ -1448,145 +956,6 @@ struct RepositoryOwner {
 #[derive(Debug, Deserialize)]
 struct RawIssueMetadata {
     comments: u64,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWorkflowRun {
-    id: u64,
-    name: String,
-    #[serde(default)]
-    run_attempt: u64,
-    #[serde(default)]
-    path: String,
-    event: String,
-    status: String,
-    conclusion: Option<String>,
-    head_sha: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawArtifactsResponse {
-    artifacts: Vec<RawWorkflowArtifact>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWorkflowArtifact {
-    id: u64,
-    name: String,
-    expired: bool,
-    #[serde(default)]
-    digest: Option<String>,
-    #[serde(default)]
-    workflow_run: Option<RawWorkflowArtifactRun>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWorkflowArtifactRun {
-    id: u64,
-    #[serde(default)]
-    repository_id: u64,
-    #[serde(default)]
-    head_repository_id: u64,
-    #[serde(default)]
-    head_sha: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWorkflowJobs {
-    total_count: usize,
-    jobs: Vec<RawWorkflowJob>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawWorkflowJob {
-    run_id: u64,
-    name: String,
-    status: String,
-    conclusion: Option<String>,
-    head_sha: String,
-}
-
-fn validated_workflow_jobs(
-    body: RawWorkflowJobs,
-    expected_run_id: u64,
-) -> Result<Vec<WorkflowJob>, GitHubError> {
-    if body.total_count == 0 || body.total_count > 100 || body.jobs.len() != body.total_count {
-        return Err(GitHubError::UntrustedWorkflowRun);
-    }
-    let mut names = std::collections::BTreeSet::new();
-    let mut jobs = Vec::with_capacity(body.jobs.len());
-    for job in body.jobs {
-        if job.run_id != expected_run_id
-            || job.name.trim().is_empty()
-            || job.name.len() > 256
-            || !is_commit_sha(&job.head_sha)
-            || !names.insert(job.name.clone())
-        {
-            return Err(GitHubError::UntrustedWorkflowRun);
-        }
-        jobs.push(WorkflowJob {
-            run_id: job.run_id,
-            name: job.name,
-            status: job.status,
-            conclusion: job.conclusion,
-            head_sha: job.head_sha,
-        });
-    }
-    Ok(jobs)
-}
-
-#[cfg(test)]
-mod release_attempt_jobs_tests {
-    use super::*;
-
-    #[test]
-    fn accepts_exact_typed_current_attempt_jobs() {
-        let json = serde_json::json!({
-            "total_count": 2,
-            "jobs": [
-                {"run_id":11, "name": "classify", "status": "completed", "conclusion": "success", "head_sha": "a".repeat(40)},
-                {"run_id":11, "name": "research-service-tests-windows", "status": "completed", "conclusion": "success", "head_sha": "a".repeat(40)}
-            ]
-        });
-        let jobs = validated_workflow_jobs(serde_json::from_value(json).unwrap(), 11).unwrap();
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].name, "classify");
-    }
-
-    #[test]
-    fn rejects_truncated_duplicate_and_malformed_jobs() {
-        let valid = serde_json::json!({
-            "total_count": 1,
-            "jobs": [{"run_id":11,"name":"classify", "status":"completed", "conclusion":"success", "head_sha":"a".repeat(40)}]
-        });
-        for total in [0, 2, 101] {
-            let mut candidate = valid.clone();
-            candidate["total_count"] = serde_json::json!(total);
-            assert!(
-                validated_workflow_jobs(serde_json::from_value(candidate).unwrap(), 11).is_err()
-            );
-        }
-        let mut candidate = valid.clone();
-        candidate["total_count"] = serde_json::json!(2);
-        candidate["jobs"]
-            .as_array_mut()
-            .unwrap()
-            .push(valid["jobs"][0].clone());
-        assert!(validated_workflow_jobs(serde_json::from_value(candidate).unwrap(), 11).is_err());
-        let mut candidate = valid;
-        candidate["jobs"][0]["head_sha"] = serde_json::json!("not-sha");
-        assert!(validated_workflow_jobs(serde_json::from_value(candidate).unwrap(), 11).is_err());
-        let mut candidate = serde_json::json!({
-            "total_count":1,
-            "jobs":[{"run_id":12,"name":"classify","status":"completed","conclusion":"success","head_sha":"a".repeat(40)}]
-        });
-        assert!(
-            validated_workflow_jobs(serde_json::from_value(candidate.clone()).unwrap(), 11)
-                .is_err()
-        );
-        candidate["jobs"][0]["run_id"] = serde_json::json!(11);
-        assert!(validated_workflow_jobs(serde_json::from_value(candidate).unwrap(), 11).is_ok());
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1622,137 +991,6 @@ mod tests {
         net::TcpListener,
         thread,
     };
-
-    #[test]
-    fn repository_tree_requires_exact_commit_identity_and_valid_tree() {
-        let head = "a".repeat(40);
-        let tree = "b".repeat(40);
-        let parse = |sha: &str, tree: &str| -> RepositoryCommit {
-            serde_json::from_value(serde_json::json!({
-                "sha": sha, "tree": {"sha": tree}
-            }))
-            .expect("commit response")
-        };
-        assert_eq!(
-            validated_commit_tree(&head, parse(&head, &tree)).unwrap(),
-            tree
-        );
-        assert!(validated_commit_tree("main", parse(&head, &tree)).is_err());
-        assert!(validated_commit_tree(&head, parse(&tree, &tree)).is_err());
-        assert!(validated_commit_tree(&head, parse(&head, "invalid")).is_err());
-        assert!(!is_commit_sha("main/../../other-repository"));
-    }
-
-    #[test]
-    fn research_only_native_base_descendant_accepts_exact_bounded_changes() {
-        let head = "a".repeat(40);
-        let next = "b".repeat(40);
-        let parse = |files: serde_json::Value| -> RepositoryComparison {
-            serde_json::from_value(serde_json::json!({
-                "status": "ahead", "ahead_by": 2, "behind_by": 0,
-                "total_commits": 2,
-                "base_commit": {"sha": head},
-                "merge_base_commit": {"sha": head},
-                "commits": [{"sha": next}, {"sha": "c".repeat(40)}],
-                "files": files
-            }))
-            .unwrap()
-        };
-        let accepted = parse(serde_json::json!([
-            {"filename": "crates/okx-research-service/src/analytics/source_io.rs", "status": "modified"},
-            {"filename": "crates/okx-strategy-core/src/operators.rs", "status": "added"},
-            {"filename": "docs/acceptance/537/proof.md", "status": "modified"}
-        ]));
-        assert!(research_only_descendant(&head, &accepted));
-        assert!(safe_research_delta("crates/okx-research/src/query_plan.rs"));
-        assert!(safe_research_delta(
-            "crates/okx-research-service/src/source_api.rs"
-        ));
-        assert!(safe_research_delta("README.md"));
-
-        for path in [
-            "crates/okx-trading-engine/src/main.rs",
-            "crates/okx-github/src/lib.rs",
-            "crates/okx-host-controller/src/artifact.rs",
-            "crates/okx-ipc-contracts/src/lib.rs",
-            "crates/okx-research-service/Cargo.toml",
-            "crates/okx-research-service/src/main.rs",
-            "crates/okx-research-service/src/ipc.rs",
-            "crates/okx-research-service/src/ipc/message.rs",
-            ".github/workflows/ci.yml",
-            "scripts/check_ci_native_scope.py",
-            "cloudflare/okx-mcp/src/mcp.ts",
-            "crates/okx-research-service/src/../ipc.rs",
-            "crates//okx-research-service/src/source_api.rs",
-            "crates\\okx-research-service\\src\\source_api.rs",
-        ] {
-            assert!(!safe_research_delta(path), "unsafe path accepted: {path}");
-            let candidate = parse(serde_json::json!([{"filename": path, "status": "modified"}]));
-            assert!(!research_only_descendant(&head, &candidate));
-        }
-    }
-
-    #[test]
-    fn research_only_native_base_descendant_rejects_incomplete_compare() {
-        let head = "a".repeat(40);
-        let valid = serde_json::json!({
-            "status": "ahead", "ahead_by": 1, "behind_by": 0,
-            "total_commits": 1,
-            "base_commit": {"sha": head},
-            "merge_base_commit": {"sha": head},
-            "commits": [{"sha": "b".repeat(40)}],
-            "files": [{"filename": "crates/okx-research-service/src/source_api.rs", "status": "modified"}]
-        });
-        let accepts = |value| {
-            research_only_descendant(
-                &head,
-                &serde_json::from_value::<RepositoryComparison>(value).unwrap(),
-            )
-        };
-        assert!(accepts(valid.clone()));
-        let cases = [
-            ("status", serde_json::json!("diverged")),
-            ("status", serde_json::json!("identical")),
-            ("ahead_by", serde_json::json!(251)),
-            ("behind_by", serde_json::json!(1)),
-            ("total_commits", serde_json::json!(250)),
-            ("base_commit", serde_json::json!({"sha": "b".repeat(40)})),
-            (
-                "merge_base_commit",
-                serde_json::json!({"sha": "b".repeat(40)}),
-            ),
-            ("commits", serde_json::json!([])),
-            ("files", serde_json::json!([])),
-            (
-                "files",
-                serde_json::json!([
-                    {"filename": "crates/okx-research-service/src/source_api.rs", "status": "renamed", "previous_filename": "crates/okx-trading-engine/src/main.rs"}
-                ]),
-            ),
-            (
-                "files",
-                serde_json::json!([
-                    {"filename": "crates/okx-research-service/src/source_api.rs", "status": "modified"},
-                    {"filename": "crates/okx-research-service/src/source_api.rs", "status": "modified"}
-                ]),
-            ),
-        ];
-        for (field, value) in cases {
-            let mut comparison = valid.clone();
-            comparison[field] = value;
-            assert!(!accepts(comparison), "fail-open comparison field: {field}");
-        }
-        let mut truncated = valid;
-        truncated["files"] = serde_json::json!(
-            (0..300)
-                .map(|index| serde_json::json!({
-                    "filename": format!("crates/okx-research-service/src/test_{index}.rs"),
-                    "status": "added"
-                }))
-                .collect::<Vec<_>>()
-        );
-        assert!(!accepts(truncated));
-    }
 
     /// One local HTTP response, no credentials/network dependencies or daemon.
     /// The spawned server owns a single connection and always exits.
@@ -1849,84 +1087,6 @@ mod tests {
         server.join().expect("server exit");
     }
 
-    /// Exact finite test-only server; no added daemon/scheduler.
-    fn range_responses(replies: &'static [&'static [u8]]) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral range server");
-        let address = listener.local_addr().expect("range address");
-        let join = thread::spawn(move || {
-            for (index, reply) in replies.iter().enumerate() {
-                let (mut socket, _) = listener.accept().expect("range connection");
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .expect("range read timeout");
-                let mut request = [0_u8; 2048];
-                let received = socket.read(&mut request).expect("range request");
-                let request = String::from_utf8_lossy(&request[..received]).to_ascii_lowercase();
-                let expected = format!("range: bytes={}-{}", index * 3, index * 3 + 2);
-                assert!(request.contains(&expected), "incorrect contiguous range");
-                socket.write_all(reply).expect("range response");
-                socket.flush().expect("range flush");
-            }
-        });
-        (format!("http://{address}"), join)
-    }
-
-    #[tokio::test]
-    async fn artifact_range_reads_exact_contiguous_immutable_zip() {
-        static REPLIES: &[&[u8]] = &[
-            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/6\r\nContent-Length: 3\r\nETag: \"same\"\r\nConnection: close\r\n\r\nABC",
-            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\nETag: \"same\"\r\nConnection: close\r\n\r\nDEF",
-        ];
-        let (url, server) = range_responses(REPLIES);
-        let http = Client::builder().no_proxy().build().expect("client");
-        let zip = download_artifact_zip_in_parts(&http, &url, "test-only", 3, 12)
-            .await
-            .expect("complete ranged ZIP");
-        assert_eq!(zip, b"ABCDEF");
-        server.join().expect("server exit");
-    }
-
-    #[tokio::test]
-    async fn artifact_range_refuses_server_ignoring_range() {
-        let (url, server) = one_response(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nZIP",
-            Duration::ZERO,
-        );
-        let http = Client::builder().no_proxy().build().expect("client");
-        let result = download_artifact_zip_in_parts(&http, &url, "test-only", 3, 12).await;
-        assert!(matches!(result, Err(GitHubError::ArtifactRangeInvalid)));
-        server.join().expect("server exit");
-    }
-
-    #[tokio::test]
-    async fn artifact_range_rejects_oversized_claim_before_body_read() {
-        let (url, server) = one_response(
-            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-2/1024\r\nContent-Length: 3\r\nConnection: close\r\n\r\nABC",
-            Duration::ZERO,
-        );
-        let http = Client::builder().no_proxy().build().expect("client");
-        let result = download_artifact_zip_in_parts(&http, &url, "test-only", 3, 12).await;
-        assert!(matches!(result, Err(GitHubError::BodyTooLarge { .. })));
-        server.join().expect("server exit");
-    }
-
-    #[test]
-    fn malformed_artifact_range_proof_is_never_accepted() {
-        assert_eq!(parse_artifact_content_range("bytes 0-2/6"), Some((0, 2, 6)));
-        for value in [
-            "bytes */6",
-            "bytes 2-1/6",
-            "bytes 0-6/6",
-            "bytes 0-1/*",
-            "bytes 0-1/0",
-            "bytes +0-1/6",
-            "bytes 0-1/ 6",
-            "bytes 0-1/6?sig=x",
-        ] {
-            assert_eq!(parse_artifact_content_range(value), None, "{value}");
-        }
-    }
-
     fn response_error(
         status: u16,
         remaining: Option<u64>,
@@ -1945,6 +1105,23 @@ mod tests {
     }
 
     #[test]
+    fn repository_get_is_pinned_and_rejects_path_escape() {
+        let client = GitHubClient::new(Zeroizing::new("test-only".into()), "test").unwrap();
+        let request = client
+            .repository_get(&["git", "ref", "heads", "main"])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://api.github.com/repos/iamaman11/okx/git/ref/heads/main"
+        );
+        for segment in ["..", ".", "", "a/b", "a?b", "a#b", "a%2fb", "a\\b"] {
+            assert!(client.repository_get(&[segment]).is_err());
+        }
+    }
+
+    #[test]
     fn request_timeouts_are_bounded_and_classified_transient() {
         assert_eq!(GITHUB_CONNECT_TIMEOUT, Duration::from_secs(10));
         assert_eq!(GITHUB_REQUEST_TIMEOUT, Duration::from_secs(60));
@@ -1953,17 +1130,7 @@ mod tests {
     }
 
     #[test]
-    fn artifact_get_has_independent_bounded_total_deadline() {
-        assert_eq!(GITHUB_REQUEST_TIMEOUT, Duration::from_secs(60));
-        assert_eq!(GITHUB_ARTIFACT_REQUEST_TIMEOUT, Duration::from_secs(180));
-        assert!(GITHUB_ARTIFACT_REQUEST_TIMEOUT > GITHUB_REQUEST_TIMEOUT);
-        assert_eq!(MAX_GITHUB_ARTIFACT_ZIP_BYTES, 256 * 1024 * 1024);
-        assert_eq!(GITHUB_ARTIFACT_RANGE_BYTES, 2 * 1024 * 1024);
-        assert_eq!(GITHUB_ARTIFACT_TOTAL_DEADLINE, Duration::from_secs(900));
-    }
-
-    #[test]
-    fn release_failure_evidence_never_contains_signed_redirect_query() {
+    fn transport_failure_evidence_never_contains_signed_redirect_query() {
         let signed = reqwest::Url::parse(
             "https://artifact-cache.example.net/private/file?sig=VERY_SECRET&token=HIDDEN",
         )
@@ -2023,18 +1190,6 @@ mod tests {
         assert_eq!(network.failure_class(), GitHubFailureClass::Network);
         assert!(network.to_string().contains("phase=workflow_artifact"));
         assert!(!network.to_string().contains("download_artifact_zip"));
-    }
-
-    #[test]
-    fn malformed_workflow_json_is_not_a_transport_failure() {
-        let source =
-            serde_json::from_slice::<RawWorkflowRun>(br#"{"id":"incomplete"}"#).unwrap_err();
-        let failure = GitHubError::JsonAtPhase {
-            phase: "workflow_run",
-            source,
-        };
-        assert_eq!(failure.failure_class(), GitHubFailureClass::Decode);
-        assert!(failure.to_string().contains("workflow_run"));
     }
 
     #[test]

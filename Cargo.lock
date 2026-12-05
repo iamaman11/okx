@@ -1340,7 +1340,9 @@ dependencies = [
  "okx-github",
  "okx-host-launcher",
  "okx-host-protocol",
- "okx-ipc-contracts",
+ "okx-native-protocol",
+ "prost",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -1368,9 +1370,10 @@ dependencies = [
 name = "okx-host-protocol"
 version = "0.1.0"
 dependencies = [
- "okx-ipc-contracts",
+ "okx-native-protocol",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1380,9 +1383,8 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "hkdf",
- "okx-engine-domain",
+ "okx-native-protocol",
  "proptest",
- "prost",
  "serde",
  "serde_json",
  "sha2",
@@ -1414,6 +1416,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "okx-native-protocol"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

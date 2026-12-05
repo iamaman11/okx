@@ -1,10 +1,11 @@
 use clap::{Parser, Subcommand};
 use okx_api::{OkxEnvironment, OkxPublicClient, OkxRestClient, RateBudget, Region};
-use okx_ipc_contracts::{MailboxEnvelope, account_catalog_proto, accounts::Environment};
+use okx_ipc_contracts::{MailboxEnvelope, accounts::Environment};
 use okx_market_runtime::PublicWsCoordinator;
 use okx_trading_engine::{
     AgentError, AgentResult,
     account_bootstrap::AccountBootstrapper,
+    account_catalog_store,
     cloudflare_auth::{load_native_cloudflare_token, store_native_cloudflare_token},
     cloudflare_transport::CloudflareTransportConfig,
     config::{AgentConfig, default_root},
@@ -156,7 +157,7 @@ fn input() -> AgentResult<Zeroizing<String>> {
 /// never acquires engine.lock, starts AccountRuntimeRegistry, or writes SQL.
 /// Counts are venue GET facts, not proof that local intents are clear.
 async fn inspect_venue(root: &Path, account: &str) -> AgentResult<serde_json::Value> {
-    let catalog = account_catalog_proto::load(root)?;
+    let catalog = account_catalog_store::load(root)?;
     let entry = catalog
         .accounts
         .iter()
@@ -539,10 +540,7 @@ async fn run(cli: Cli) -> AgentResult<()> {
 #[cfg(test)]
 mod native_finance_startup_tests {
     use super::*;
-    use okx_ipc_contracts::{
-        account_catalog_proto,
-        accounts::{AccountKey, Environment, VerifiedAccountConfig},
-    };
+    use okx_ipc_contracts::accounts::{AccountKey, Environment, VerifiedAccountConfig};
     use sha2::Digest;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -605,8 +603,8 @@ mod native_finance_startup_tests {
     #[tokio::test]
     async fn finance_file_without_explicit_campaign_cannot_start_legacy_run() {
         let path = root();
-        account_catalog_proto::initialize(&path, "installation-test").unwrap();
-        let catalog = path.join(account_catalog_proto::CATALOG_FILE);
+        account_catalog_store::initialize(&path, "installation-test").unwrap();
+        let catalog = path.join(account_catalog_store::CATALOG_FILE);
         let before_catalog = std::fs::read(&catalog).unwrap();
         let finance = path.join("finance").join("finance.sqlite");
         std::fs::create_dir_all(finance.parent().unwrap()).unwrap();
@@ -627,7 +625,7 @@ mod native_finance_startup_tests {
         ));
         assert!(!path.join("accounts").exists());
         assert!(!path.join("finance").exists());
-        assert!(!path.join(account_catalog_proto::CATALOG_FILE).exists());
+        assert!(!path.join(account_catalog_store::CATALOG_FILE).exists());
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -640,7 +638,7 @@ mod native_finance_startup_tests {
         ));
         assert!(!path.join("accounts").exists());
         assert!(!path.join("finance").exists());
-        assert!(!path.join(account_catalog_proto::CATALOG_FILE).exists());
+        assert!(!path.join(account_catalog_store::CATALOG_FILE).exists());
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -655,7 +653,7 @@ mod native_finance_startup_tests {
         ));
         assert!(!path.join("accounts").exists());
         assert!(!path.join("finance").exists());
-        assert!(!path.join(account_catalog_proto::CATALOG_FILE).exists());
+        assert!(!path.join(account_catalog_store::CATALOG_FILE).exists());
         std::fs::remove_dir_all(path).unwrap();
     }
 
@@ -677,7 +675,7 @@ mod native_finance_startup_tests {
     #[tokio::test]
     async fn stopped_native_run_uses_catalog_roster_and_never_opens_legacy_account_writer() {
         let path = root();
-        account_catalog_proto::initialize(&path, "installation-test").unwrap();
+        account_catalog_store::initialize(&path, "installation-test").unwrap();
         let account = VerifiedAccountConfig {
             account_key: AccountKey {
                 venue: "okx".into(),
@@ -689,14 +687,14 @@ mod native_finance_startup_tests {
             connect_operation_id: "connect_1234".into(),
             configuration_digest: "b".repeat(64),
         };
-        account_catalog_proto::append(&path, &account).unwrap();
+        account_catalog_store::append(&path, &account).unwrap();
         let finance = path.join("finance").join("finance.sqlite");
         std::fs::create_dir_all(finance.parent().unwrap()).unwrap();
         // Invalid SQL must fail at the ORIGINAL unified import checker.
         // No native mode may quietly fall back to a legacy account writer,
         // Cloudflare financial request or unauthorized empty bootstrap.
         std::fs::write(&finance, b"not-a-valid-financial-import").unwrap();
-        let catalog = path.join(account_catalog_proto::CATALOG_FILE);
+        let catalog = path.join(account_catalog_store::CATALOG_FILE);
         let before_catalog = std::fs::read(&catalog).unwrap();
         let result = select_cli(startup(path.clone(), Some("campaign-X".into()))).await;
         match result {

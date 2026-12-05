@@ -21,14 +21,15 @@ ALLOWED = {
     "okx-trade-execution": set(),
     # The financial wire must never import Research-owned definitions. A shared
     # protocol would cause a Research-only edit to compile Trading Engine.
-    "okx-ipc-contracts": {"okx-engine-domain"},
+    "okx-native-protocol": set(),
+    "okx-ipc-contracts": {"okx-native-protocol"},
     "okx-research-protocol": {"okx-research-domain"},
     "okx-github": set(),
     "okx-native-finance-check": set(),
     "okx-cli": {"okx-api"},
     "okx-host-launcher": set(),
-    "okx-host-protocol": {"okx-ipc-contracts"},
-    "okx-host-controller": {"okx-github", "okx-host-launcher", "okx-host-protocol", "okx-ipc-contracts"},
+    "okx-host-protocol": {"okx-native-protocol"},
+    "okx-host-controller": {"okx-github", "okx-host-launcher", "okx-host-protocol", "okx-native-protocol"},
     "okx-bridge-mcp": {"okx-github", "okx-host-protocol", "okx-ipc-contracts"},
     "okx-research-service": {"okx-analysis", "okx-research-domain", "okx-research-protocol", "okx-research", "okx-strategy-core"},
     "okx-trading-engine": {
@@ -59,6 +60,38 @@ def pure_risk_source_violations(sources: dict[str, str]) -> list[str]:
     return errors
 
 
+def github_transport_violations(source: str) -> list[str]:
+    forbidden = (
+        "native_base_on_research_only_main", "accepted_native_merge",
+        "safe_research_delta", "workflow_run_attempt_jobs",
+        "download_artifact_zip_in_parts", "struct WorkflowRun",
+        "struct WorkflowArtifact", "struct RepositoryComparison",
+        "IssuePollTelemetryStore", "PersistedIssuePollTelemetry",
+    )
+    return [
+        f"Owner implementation in shared GitHub transport: {symbol}"
+        for symbol in forbidden if symbol in source
+    ]
+
+
+def native_protocol_source_violations(sources: dict[str, str]) -> list[str]:
+    """The shared native crate owns only wire identities/codecs, never I/O."""
+    allowed = {"lib.rs", "accounts.rs", "account_catalog_proto.rs", "storage_receipts.rs"}
+    forbidden = re.compile(
+        r"\b(?:fs|File|OpenOptions|reqwest|tokio|rusqlite|std::(?:net|process|env|thread))\b"
+    )
+    errors = [
+        f"unreviewed shared native protocol source: {name}"
+        for name in sorted(set(sources) ^ allowed)
+    ]
+    for name, source in sorted(sources.items()):
+        for lineno, line in enumerate(source.splitlines(), 1):
+            code = line.split("//", 1)[0].strip()
+            if code and forbidden.search(code):
+                errors.append(f"owner implementation in native protocol: {name}:{lineno}")
+    return errors
+
+
 def load_risk_sources() -> dict[str, str]:
     folder = Path(__file__).resolve().parents[1] / "crates/okx-trade-execution/src/risk"
     source_files = ("model.rs", "money.rs", "rules.rs", "settlement.rs", "money_property_tests.rs")
@@ -67,6 +100,42 @@ def load_risk_sources() -> dict[str, str]:
         else "use std::fs; // required pure risk source missing"
         for name in source_files
     }
+
+
+# Shared crates are admitted only for their actual protocol/transport consumers.
+OWNER_ROOTS = {
+    "engine": {"okx-trading-engine", "okx-cli", "okx-native-finance-check"},
+    "research": {"okx-research-service"},
+    "control": {"okx-host-controller", "okx-host-launcher"},
+    "edge": {"okx-bridge-mcp"},
+}
+SHARED_CONSUMERS = {
+    "okx-github": {"engine", "control", "edge"},
+    "okx-native-protocol": {"engine", "control", "edge"},
+    "okx-ipc-contracts": {"engine", "edge"},
+    "okx-host-protocol": {"control", "edge"},
+}
+
+
+def owner_closure_violations(graph: dict[str, set[str]], dev_graph: dict[str, set[str]] | None = None) -> list[str]:
+    memberships: dict[str, set[str]] = {}
+    for owner, roots in OWNER_ROOTS.items():
+        pending = list(roots & graph.keys())
+        seen: set[str] = set()
+        while pending:
+            crate = pending.pop()
+            if crate in seen:
+                continue
+            seen.add(crate)
+            memberships.setdefault(crate, set()).add(owner)
+            pending.extend(graph.get(crate, set()))
+            if dev_graph is not None:
+                pending.extend(dev_graph.get(crate, set()))
+    return [
+        f"owner closure shared implementation: {crate} ({', '.join(sorted(owners))})"
+        for crate, owners in sorted(memberships.items())
+        if len(owners) > 1 and not owners <= SHARED_CONSUMERS.get(crate, set())
+    ]
 
 
 def validate(graph: dict[str, set[str]], dev_graph: dict[str, set[str]] | None = None) -> list[str]:
@@ -86,6 +155,7 @@ def validate(graph: dict[str, set[str]], dev_graph: dict[str, set[str]] | None =
         for crate in sorted(expected & set(dev_graph)):
             for dep in sorted(dev_graph[crate] - ALLOWED[crate]):
                 errors.append(f"forbidden test dependency: {crate} -> {dep}")
+    errors.extend(owner_closure_violations(graph, dev_graph))
     return errors
 
 
@@ -168,13 +238,13 @@ BOUNDARY_FORBIDDEN = {
         "okx-research", "okx-research-service", "okx-strategy-core", "okx-analysis",
         "okx-research-protocol", "okx-research-domain",
     },
-    "okx-research-service": {"okx-engine-domain", "okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-host-controller", "okx-bridge-mcp", "okx-ipc-contracts"},
+    "okx-research-service": {"okx-engine-domain", "okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-host-controller", "okx-bridge-mcp", "okx-ipc-contracts", "okx-native-protocol", "okx-github"},
     # Host lifecycle processes cannot acquire financial/market capabilities
     # through a direct or transitive production dependency. CONTROL may use
     # the Launcher and versioned protocol; neither may import Engine/SQL.
-    "okx-host-controller": {"okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-research-service"},
-    "okx-host-launcher": {"okx-host-controller", "okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-research-service"},
-    "okx-host-protocol": {"okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-research-service"},
+    "okx-host-controller": {"okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-engine-domain", "okx-ipc-contracts", "okx-research-service"},
+    "okx-host-launcher": {"okx-host-controller", "okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-engine-domain", "okx-ipc-contracts", "okx-research-service"},
+    "okx-host-protocol": {"okx-trading-engine", "okx-trade-execution", "okx-api", "okx-market-runtime", "okx-observation", "okx-research", "okx-engine-domain", "okx-ipc-contracts", "okx-research-service"},
 }
 
 # Independent build/test routes require both component closures to stay separate.
@@ -607,6 +677,32 @@ def self_test() -> int:
         print("self-test failed: external package runtime leak passed", file=sys.stderr)
         return 1
 
+    if github_transport_violations("pub fn repository_get() {}") or not github_transport_violations(
+        "fn native_base_on_research_only_main() {}"
+    ):
+        print("self-test failed: CONTROL release ownership", file=sys.stderr)
+        return 1
+
+    native_wire = {
+        name: "pub struct Wire;"
+        for name in ("lib.rs", "accounts.rs", "account_catalog_proto.rs", "storage_receipts.rs")
+    }
+    if native_protocol_source_violations(native_wire):
+        print("self-test failed: pure shared native wire rejected", file=sys.stderr)
+        return 1
+    native_wire["account_catalog_proto.rs"] = "use std::{fs, io};"
+    if not native_protocol_source_violations(native_wire):
+        print("self-test failed: shared native wire acquired filesystem access", file=sys.stderr)
+        return 1
+    if owner_closure_violations(ALLOWED):
+        print("self-test failed: accepted owner closures", file=sys.stderr)
+        return 1
+    leaked = {crate: set(deps) for crate, deps in ALLOWED.items()}
+    leaked["okx-host-controller"].add("okx-engine-domain")
+    if not owner_closure_violations(leaked):
+        print("self-test failed: shared Engine implementation accepted", file=sys.stderr)
+        return 1
+
     print("ARCHITECTURE_SELF_TEST=PASS")
     return 0
 
@@ -638,6 +734,14 @@ def main() -> int:
 
     normal, dev = load_graph(metadata)
     errors = validate(normal, dev)
+    crates = Path(__file__).resolve().parents[1] / "crates"
+    for transport in sorted((crates / "okx-github/src").rglob("*.rs")):
+        errors.extend(github_transport_violations(transport.read_text(encoding="utf-8")))
+    native = crates / "okx-native-protocol/src"
+    errors.extend(native_protocol_source_violations({
+        path.relative_to(native).as_posix(): path.read_text(encoding="utf-8")
+        for path in native.rglob("*.rs")
+    }))
     errors.extend(pure_risk_source_violations(load_risk_sources()))
     graph, names = load_complete_workspace_graph(metadata)
     errors.extend(pure_dependency_violations(graph, K10_ENFORCED_PURE, names))

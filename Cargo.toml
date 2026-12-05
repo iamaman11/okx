@@ -4,6 +4,7 @@ members = [
     "crates/okx-api",
     "crates/okx-cli",
     "crates/okx-ipc-contracts",
+    "crates/okx-native-protocol",
     "crates/okx-github",
     "crates/okx-trading-engine",
     "crates/okx-native-finance-check",

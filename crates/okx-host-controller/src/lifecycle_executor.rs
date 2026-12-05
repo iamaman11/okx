@@ -14,7 +14,7 @@ use std::{
 #[cfg(test)]
 use okx_host_launcher::LauncherSlotState;
 use okx_host_protocol::{HostControlOperation, ResearchRuntimeStatus};
-use okx_ipc_contracts::{
+use okx_native_protocol::{
     NATIVE_CHILD_CONTROL_MAX_BYTES, NATIVE_CHILD_CONTROL_PREFIX, NATIVE_CHILD_CONTROL_SCHEMA_V1,
     NativeChildOperation, NativeChildReply, NativeChildRequest,
     storage_receipts::{AccountBackupReceipt, AccountRestoreReceipt},

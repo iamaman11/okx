@@ -24,6 +24,17 @@ The existing CONTROL operations deploy Agent, stage/activate controller and
 upgrade Launcher from an explicitly identified GitHub run/artifact. **This is
 the full Native release path, not the Research-only release format.**
 
+### Native release acceptance after squash merge
+
+The tested Native PR HEAD and the accepted main commit may have different
+commit IDs with the same exact Git tree. When main advances through narrowly
+allowed Research changes, CONTROL resolves the unique merged same-repository
+PR targeting main, verifies the merge commit's tree equals the tested tree,
+and checks the complete bounded immutable comparison from that accepted commit
+to the observed main tip. Missing or ambiguous provenance, a different tree,
+divergence, truncated comparisons and changes outside the existing Research
+allowlist fail closed. No archive or binary digest checks are relaxed.
+
 ### Research-only component update
 
 The standalone Research artifact is **not** a four-EXE composition and does not
@@ -85,10 +96,10 @@ and user-facing Edge acceptance remain **NOT_PROVEN**.
 ### Current Research manifest contract
 
 Owner decision 2026-12-05: do not support backward compatibility. Accept only
-the v3 Research component manifest and v3 Ready policy, with all nine current
+the v3 Research component manifest and v4 Ready policy, with all nine current
 Research-only CI gates. Old archives remain historical provenance, never
 accepted for deployment. The active Research component installed after #789
-was produced by the current v3 pipeline; its image, source tree and live MCP
+was produced by the earlier v3 Ready pipeline; its image, source tree and live MCP
 readback were confirmed. The installed-pointer schema and storage/protocol
 versions are separate contracts, not old archive readers. Historical images are not needed for compatibility. CONTROL inventories and
 prunes obsolete Research image directories at startup and after a successful

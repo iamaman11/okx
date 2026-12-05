@@ -1,4 +1,5 @@
 pub mod account_bootstrap;
+pub mod account_catalog_store;
 pub(crate) mod account_opening;
 pub mod accounts;
 mod admission_failure;

@@ -81,7 +81,7 @@ async fn risk_book_contract_native_os_kill_after_create_recovers_original_unknow
         "the child must be killed, not finish its test"
     );
 
-    let catalog = account_catalog_proto::load(&root).unwrap();
+    let catalog = account_catalog_store::load(&root).unwrap();
     assert_eq!(catalog.accounts.len(), 1);
     let account = catalog.accounts[0].account_key.wire();
     let owner = UnifiedFinanceHandle::open_native(root.clone(), catalog.installation_id.clone())
@@ -414,7 +414,7 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
     assert!(child.try_wait().unwrap().is_none());
     child.kill().await.unwrap();
     assert!(!child.wait().await.unwrap().success());
-    let catalog = account_catalog_proto::load(&root).unwrap();
+    let catalog = account_catalog_store::load(&root).unwrap();
     let account = catalog.accounts[0].account_key.wire();
     let db = rusqlite::Connection::open_with_flags(
         root.join("finance/finance.sqlite"),

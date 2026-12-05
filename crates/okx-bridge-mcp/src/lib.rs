@@ -34,6 +34,8 @@ pub enum BridgeError {
     Github(#[from] okx_github::GitHubError),
     #[error("protocol validation failed: {0}")]
     Protocol(#[from] okx_ipc_contracts::ProtocolError),
+    #[error("CONTROL protocol validation failed: {0}")]
+    HostProtocol(#[from] okx_host_protocol::HostProtocolError),
     #[error("JSON failed: {0}")]
     Json(#[from] serde_json::Error),
     #[error("base64 failed: {0}")]

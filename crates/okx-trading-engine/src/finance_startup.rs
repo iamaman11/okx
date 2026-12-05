@@ -225,7 +225,7 @@ mod tests {
         );
         std::fs::create_dir(root.join("finance")).unwrap();
         std::fs::write(root.join("finance/finance.sqlite"), b"corrupt").unwrap();
-        okx_ipc_contracts::account_catalog_proto::initialize(&root, "installation_test").unwrap();
+        crate::account_catalog_store::initialize(&root, "installation_test").unwrap();
         assert_eq!(select_code(&root).await, "FINANCE_FILE_FORMAT_UNKNOWN");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -233,12 +233,11 @@ mod tests {
     async fn foreign_and_busy_owner_use_real_selection() {
         let root = root();
         let owner = initialized(&root).await;
-        okx_ipc_contracts::account_catalog_proto::initialize(&root, "installation_test").unwrap();
+        crate::account_catalog_store::initialize(&root, "installation_test").unwrap();
         assert_eq!(select_code(&root).await, "UNIFIED_FINANCE_WRITER_BUSY");
         close(owner).await;
-        std::fs::remove_file(root.join(okx_ipc_contracts::account_catalog_proto::CATALOG_FILE))
-            .unwrap();
-        okx_ipc_contracts::account_catalog_proto::initialize(&root, "installation_other").unwrap();
+        std::fs::remove_file(root.join(crate::account_catalog_store::CATALOG_FILE)).unwrap();
+        crate::account_catalog_store::initialize(&root, "installation_other").unwrap();
         assert_eq!(
             select_code(&root).await,
             "FINANCE_INSTALLATION_IDENTITY_MISMATCH"
@@ -309,7 +308,7 @@ mod tests {
             .await
             .unwrap();
         close(owner).await;
-        okx_ipc_contracts::account_catalog_proto::initialize(&root, "installation_test").unwrap();
+        crate::account_catalog_store::initialize(&root, "installation_test").unwrap();
         let result = select(
             &root,
             RateBudget::new(),

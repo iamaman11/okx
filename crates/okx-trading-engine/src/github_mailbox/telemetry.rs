@@ -1,15 +1,29 @@
+#[cfg(test)]
 use std::str::FromStr;
 use std::{
     fs::{self, File},
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{GitHubError, IssueCommentCursor, REPOSITORY_ID};
+use okx_github::{GitHubError, IssueCommentCursor, REPOSITORY_ID};
+
+#[derive(Debug, thiserror::Error)]
+pub enum TelemetryError {
+    #[error("mailbox telemetry JSON is invalid: {0}")]
+    Json(serde_json::Error),
+    #[error("mailbox telemetry repository/issue mismatch")]
+    StateMismatch,
+    #[cfg(test)]
+    #[error("mailbox telemetry timestamp is invalid: {0}")]
+    Timestamp(jiff::Error),
+    #[error("mailbox telemetry I/O error: {0}")]
+    Io(String),
+}
 
 pub const ISSUE_POLL_TELEMETRY_SCHEMA_V1: &str = "okx.github.issue-poll-telemetry/v1";
 
@@ -41,6 +55,7 @@ struct PersistedIssuePollTelemetry {
     last_terminal_request_id: Option<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IssuePollTelemetryStatus {
     pub schema: String,
@@ -75,10 +90,6 @@ impl IssuePollTelemetryStore {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn record_success(
         &self,
         fetch_latency: Duration,
@@ -87,7 +98,7 @@ impl IssuePollTelemetryStore {
         last_terminal_request_id: Option<&str>,
         last_request_latency_ms: Option<u64>,
         last_response_size: Option<IssueResponseSizeTelemetry>,
-    ) -> Result<(), GitHubError> {
+    ) -> Result<(), TelemetryError> {
         let previous = self.load_persisted()?;
         let polls_completed = previous
             .as_ref()
@@ -127,13 +138,14 @@ impl IssuePollTelemetryStore {
         self.write_atomic(&telemetry)
     }
 
-    pub fn status(&self) -> Result<Option<IssuePollTelemetryStatus>, GitHubError> {
+    #[cfg(test)]
+    pub fn status(&self) -> Result<Option<IssuePollTelemetryStatus>, TelemetryError> {
         let Some(value) = self.load_persisted()? else {
             return Ok(None);
         };
 
         let completed_at = Timestamp::from_str(&value.last_poll_completed_at)
-            .map_err(GitHubError::TelemetryTimestamp)?;
+            .map_err(TelemetryError::Timestamp)?;
         let age = Timestamp::now()
             .duration_since(completed_at)
             .as_millis()
@@ -156,44 +168,39 @@ impl IssuePollTelemetryStore {
         }))
     }
 
-    fn load_persisted(&self) -> Result<Option<PersistedIssuePollTelemetry>, GitHubError> {
+    fn load_persisted(&self) -> Result<Option<PersistedIssuePollTelemetry>, TelemetryError> {
         if !self.path.exists() {
             return Ok(None);
         }
 
-        let bytes =
-            fs::read(&self.path).map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+        let bytes = fs::read(&self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         let value: PersistedIssuePollTelemetry =
-            serde_json::from_slice(&bytes).map_err(GitHubError::TelemetryJson)?;
+            serde_json::from_slice(&bytes).map_err(TelemetryError::Json)?;
         if value.schema != ISSUE_POLL_TELEMETRY_SCHEMA_V1
             || value.repository_id != REPOSITORY_ID
             || value.issue_number != self.issue_number
         {
-            return Err(GitHubError::TelemetryStateMismatch);
+            return Err(TelemetryError::StateMismatch);
         }
         Ok(Some(value))
     }
 
-    fn write_atomic(&self, value: &PersistedIssuePollTelemetry) -> Result<(), GitHubError> {
+    fn write_atomic(&self, value: &PersistedIssuePollTelemetry) -> Result<(), TelemetryError> {
         if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+            fs::create_dir_all(parent).map_err(|error| TelemetryError::Io(error.to_string()))?;
         }
 
-        let bytes = serde_json::to_vec(value).map_err(GitHubError::TelemetryJson)?;
+        let bytes = serde_json::to_vec(value).map_err(TelemetryError::Json)?;
         let tmp = self.path.with_extension("tmp");
-        let mut file =
-            File::create(&tmp).map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+        let mut file = File::create(&tmp).map_err(|error| TelemetryError::Io(error.to_string()))?;
         file.write_all(&bytes)
-            .map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+            .map_err(|error| TelemetryError::Io(error.to_string()))?;
         file.sync_all()
-            .map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+            .map_err(|error| TelemetryError::Io(error.to_string()))?;
         if self.path.exists() {
-            fs::remove_file(&self.path)
-                .map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+            fs::remove_file(&self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         }
-        fs::rename(&tmp, &self.path)
-            .map_err(|error| GitHubError::TelemetryIo(error.to_string()))?;
+        fs::rename(&tmp, &self.path).map_err(|error| TelemetryError::Io(error.to_string()))?;
         Ok(())
     }
 }
@@ -281,10 +288,7 @@ mod tests {
             .expect("record");
 
         let other = IssuePollTelemetryStore::new(&path, 12).expect("other");
-        assert!(matches!(
-            other.status(),
-            Err(GitHubError::TelemetryStateMismatch)
-        ));
+        assert!(matches!(other.status(), Err(TelemetryError::StateMismatch)));
 
         let _ = fs::remove_file(path);
     }

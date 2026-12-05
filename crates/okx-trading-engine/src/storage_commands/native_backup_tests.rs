@@ -71,7 +71,7 @@ async fn native_whole_backup_wrapper_requires_original_metadata_catalog_and_stop
     fs::create_dir(target.join("finance-backups")).unwrap();
     fs::create_dir(target.join("finance-backups").join(id)).unwrap();
     for name in [
-        account_catalog_proto::CATALOG_FILE,
+        account_catalog_store::CATALOG_FILE,
         "installation-operation.json",
     ] {
         fs::copy(source.join(name), target.join(name)).unwrap();
