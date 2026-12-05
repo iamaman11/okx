@@ -47,9 +47,9 @@ fn market_job_schema(fields: &[String]) -> &'static str {
     let funding = fields.iter().any(|field| field == "funding_sum");
     let correlation = fields.iter().any(|field| field == "pearson_correlation");
     if funding && correlation {
-        "market/733.typed-result-funding-correlation-v3"
+        "market/733.typed-result-funding-correlation-v4"
     } else if correlation {
-        "market/733.typed-result-correlation-v3"
+        "market/733.typed-result-correlation-v4"
     } else if funding {
         "market/733.typed-result-funding-v3"
     } else {
@@ -2311,21 +2311,24 @@ fn compute_correlation_matrix(
                 .and_then(|bars| log_returns(bars, timeframe_ms))
         })
         .collect::<Vec<_>>();
-    let mut values = Vec::with_capacity(loaded.len());
-    let mut counts = Vec::with_capacity(loaded.len());
-    // Upper triangle only: source coverage already describes the diagonal,
-    // and the other half has the same timestamps with reversed ownership.
+    let mut values = vec![vec![None; series.len()]; series.len()];
+    let mut counts = vec![vec![0; series.len()]; series.len()];
+    let mut per_source = vec![None; series.len()];
+    // Calculate each unordered pair once. Reuse diagonal alignment evidence
+    // for coverage and mirror the exact value and sample count.
     let mut pair_diagnostics = Vec::new();
     let mut complete = true;
     for (left_idx, left) in series.iter().enumerate() {
-        let mut row = Vec::with_capacity(series.len());
-        let mut samples = Vec::with_capacity(series.len());
-        for (right_idx, right) in series.iter().enumerate() {
+        for (right_idx, right) in series.iter().enumerate().skip(left_idx) {
             let (correlation, n) = match (left, right) {
                 (Some(a), Some(b)) => match okx_analysis::time_series::align_exact_at(a, b, end_ms)
                 {
                     Ok((pairs, alignment)) => {
-                        let correlation = okx_analysis::operators::correlation_pairs(&pairs);
+                        let correlation = okx_analysis::operators::correlation_pairs(&pairs)
+                            .filter(|value| value.is_finite() && value.abs() <= 1.0 + 1e-12);
+                        if left_idx == right_idx {
+                            per_source[left_idx] = Some(alignment);
+                        }
                         if left_idx < right_idx {
                             pair_diagnostics.push(PairDiagnostic::Aligned {
                                 left_index: left_idx,
@@ -2379,22 +2382,12 @@ fn compute_correlation_matrix(
             if correlation.is_none() {
                 complete = false;
             }
-            row.push(correlation);
-            samples.push(n);
+            values[left_idx][right_idx] = correlation;
+            values[right_idx][left_idx] = correlation;
+            counts[left_idx][right_idx] = n;
+            counts[right_idx][left_idx] = n;
         }
-        values.push(row);
-        counts.push(samples);
     }
-    let per_source = series
-        .iter()
-        .map(|samples| {
-            samples.as_ref().and_then(|s| {
-                okx_analysis::time_series::align_exact_at(s, s, end_ms)
-                    .ok()
-                    .map(|(_, counts)| counts)
-            })
-        })
-        .collect::<Vec<_>>();
     let usable_samples = per_source
         .iter()
         .map(|counts| counts.map(|counts| counts.left_usable))

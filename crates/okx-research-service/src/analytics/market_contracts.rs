@@ -942,7 +942,7 @@ pub(in crate::analytics) struct CorrelationMatrix {
 }
 
 impl CorrelationMatrix {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let n = self.instruments.len();
         (1..=8).contains(&n)
             && self.join_semantics == JoinSemantics::EventTime
@@ -969,8 +969,117 @@ impl CorrelationMatrix {
                 .iter()
                 .map(PairDiagnostic::indices)
                 .eq((0..n).flat_map(|left| ((left + 1)..n).map(move |right| (left, right))))
+            && self.coverage_consistent()
+            && self.pairs_consistent()
             && (self.quality == MarketQuality::Complete)
                 == self.values.iter().flatten().all(Option::is_some)
+    }
+
+    fn coverage_consistent(&self) -> bool {
+        self.source_coverage.iter().enumerate().all(|(i, source)| {
+            let count = self.sample_counts[i][i];
+            let diagonal = self.values[i][i];
+            let usable = self.usable_samples[i];
+            match source.source_state {
+                CorrelationSourceState::ValidClosedReturnSeries => {
+                    usable == Some(count)
+                        && count == source.usable_at_cutoff
+                        && source
+                            .usable_at_cutoff
+                            .checked_add(source.not_available_at_cutoff)
+                            .and_then(|n| n.checked_add(source.nonfinite_observations))
+                            == Some(source.return_observations)
+                        && source.return_observations > 0
+                        && matches!(
+                            (source.first_return_event_ms, source.last_return_event_ms),
+                            (Some(first), Some(last)) if first <= last
+                        )
+                        && diagonal.is_none_or(|value| {
+                            count >= 30 && (value - 1.0).abs() <= 1e-12
+                        })
+                }
+                CorrelationSourceState::SourceUnavailable
+                | CorrelationSourceState::InvalidOrGappedClosedCandles => {
+                    usable.is_none()
+                        && count == 0
+                        && diagonal.is_none()
+                        && source.return_observations == 0
+                        && source.usable_at_cutoff == 0
+                        && source.not_available_at_cutoff == 0
+                        && source.nonfinite_observations == 0
+                        && source.first_return_event_ms.is_none()
+                        && source.last_return_event_ms.is_none()
+                }
+            }
+        })
+    }
+
+    fn pairs_consistent(&self) -> bool {
+        self.pair_diagnostics.iter().all(|diagnostic| {
+            let (left, right) = diagnostic.indices();
+            let count = self.sample_counts[left][right];
+            let value = self.values[left][right];
+            let symmetric = match (value, self.values[right][left]) {
+                (Some(a), Some(b)) => (a - b).abs() <= 1e-12,
+                (None, None) => true,
+                _ => false,
+            };
+            if !symmetric || count != self.sample_counts[right][left] {
+                return false;
+            }
+            match diagnostic {
+                PairDiagnostic::Aligned {
+                    matched,
+                    left_unmatched,
+                    right_unmatched,
+                    first_unmatched_ms,
+                    left_unavailable_at_cutoff,
+                    right_unavailable_at_cutoff,
+                    first_unavailable_ms,
+                    reason,
+                    ..
+                } => {
+                    let a = &self.source_coverage[left];
+                    let b = &self.source_coverage[right];
+                    *matched == count
+                        && count.checked_add(*left_unmatched) == self.usable_samples[left]
+                        && count.checked_add(*right_unmatched) == self.usable_samples[right]
+                        && self.usable_samples[left].is_some()
+                        && self.usable_samples[right].is_some()
+                        && *left_unavailable_at_cutoff == a.not_available_at_cutoff
+                        && *right_unavailable_at_cutoff == b.not_available_at_cutoff
+                        && first_unmatched_ms.is_some()
+                            == (*left_unmatched > 0 || *right_unmatched > 0)
+                        && first_unavailable_ms.is_some()
+                            == (*left_unavailable_at_cutoff > 0 || *right_unavailable_at_cutoff > 0)
+                        && match reason {
+                            CorrelationReason::Available => count >= 30 && value.is_some(),
+                            CorrelationReason::InsufficientCommonPairs => {
+                                count < 30 && value.is_none()
+                            }
+                            CorrelationReason::ZeroVarianceOrNonfiniteCorrelation => {
+                                count >= 30 && value.is_none()
+                            }
+                            _ => false,
+                        }
+                }
+                PairDiagnostic::Unavailable {
+                    matched, reason, ..
+                } => {
+                    *matched == 0
+                        && count == 0
+                        && value.is_none()
+                        && (self.usable_samples[left].is_none()
+                            || self.usable_samples[right].is_none())
+                        && matches!(
+                            reason,
+                            CorrelationReason::SourceSeriesUnavailableOrGapped
+                                | CorrelationReason::AlignmentDuplicateOrUnorderedTime
+                                | CorrelationReason::AlignmentInvalidAvailability
+                        )
+                }
+            }
+        })
     }
 }
 
