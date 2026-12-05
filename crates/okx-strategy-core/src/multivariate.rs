@@ -440,8 +440,8 @@ mod tests {
         let column = &result.columns["spread"];
         assert_eq!(column.unit, Unit::Ratio);
         assert_eq!(&column.values[..3], &[None, None, None]);
-        for i in 3..6 {
-            let j = (i + 1) / 2 - 1;
+        for i in 3usize..6 {
+            let j = i.div_ceil(2) - 1;
             let expected = a[i] / a[i - 1] - 1.0 + b[j] / b[j - 1] - 1.0 - (c[i] / c[i - 1] - 1.0);
             assert!((column.values[i].unwrap() - expected).abs() < 1e-12);
         }
