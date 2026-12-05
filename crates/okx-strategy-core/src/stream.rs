@@ -57,6 +57,7 @@ enum Memory {
     Previous(Option<f64>),
     Mean(RollingMean),
     Ema(RollingEma),
+    Wilder(RollingWilder),
     Cooldown(CooldownGate),
     Extremum(MonotoneWindow),
     Range(MonotoneWindow, MonotoneWindow),
@@ -129,11 +130,14 @@ impl CausalGraphStream {
                         step.op == SeriesOp::RollingZscore,
                     ))
                 }
-                SeriesOp::RollingMean => Memory::Mean(RollingMean::new(
+                SeriesOp::RollingMean | SeriesOp::RollingSum => Memory::Mean(RollingMean::new(
                     step.period.expect("checked period") as usize,
                 )),
                 SeriesOp::EmaSeries => Memory::Ema(RollingEma::new(
                     step.period.expect("checked EMA period") as usize,
+                )),
+                SeriesOp::WilderSeries => Memory::Wilder(RollingWilder::new(
+                    step.period.expect("checked Wilder period") as usize,
                 )),
                 SeriesOp::Cooldown => Memory::Cooldown(CooldownGate::new(
                     step.period.expect("checked cooldown period") as usize,
@@ -218,8 +222,16 @@ impl CausalGraphStream {
             let other = node.other.and_then(|binding| binding.value(bar, &columns));
             let when = node.when.and_then(|binding| binding.value(bar, &columns));
             columns[index] = match &mut node.memory {
-                Memory::Mean(window) => window.push(input),
+                Memory::Mean(window) => {
+                    let mean = window.push(input);
+                    if step.op == SeriesOp::RollingSum {
+                        scale_value(mean, window.period as f64)
+                    } else {
+                        mean
+                    }
+                }
                 Memory::Ema(window) => window.push(input),
+                Memory::Wilder(window) => window.push(input),
                 Memory::Cooldown(gate) => gate.push(input),
                 Memory::Dispersion(window) => window.push(input),
                 Memory::Bivariate(window) => window.push(input, other),
@@ -477,6 +489,60 @@ impl RollingEma {
     }
 }
 
+/// Wilder smoothing seeds with a complete SMA, then uses alpha = 1/period.
+/// Keep only the seed accumulator and last smoothed value. A missing or
+/// nonfinite observation resets the seed rather than bridging a data gap.
+#[derive(Debug)]
+pub(crate) struct RollingWilder {
+    period: usize,
+    consecutive: usize,
+    seed: f64,
+    correction: f64,
+    previous: Option<f64>,
+}
+
+impl RollingWilder {
+    pub(crate) fn new(period: usize) -> Self {
+        Self {
+            period,
+            consecutive: 0,
+            seed: 0.0,
+            correction: 0.0,
+            previous: None,
+        }
+    }
+
+    pub(crate) fn push(&mut self, input: Option<f64>) -> Option<f64> {
+        let Some(value) = input.filter(|value| value.is_finite()) else {
+            *self = Self::new(self.period);
+            return None;
+        };
+        let divisor = self.period as f64;
+        let next = if let Some(previous) = self.previous {
+            // Convex weights avoid overflowing the subtraction of opposite
+            // finite extremes in the usual recurrence.
+            previous * (1.0 - 1.0 / divisor) + value / divisor
+        } else {
+            crate::query_plan::compensated_add(
+                &mut self.seed,
+                &mut self.correction,
+                value / divisor,
+            );
+            self.consecutive += 1;
+            if self.consecutive < self.period {
+                return None;
+            }
+            self.seed + self.correction
+        };
+        if !next.is_finite() {
+            *self = Self::new(self.period);
+            return None;
+        }
+        self.previous = Some(next);
+        Some(next)
+    }
+}
+
 /// One pointwise oracle shared by the batch and streaming interpreters.
 /// Windowed functions use the state machines below in both paths.
 pub(crate) fn scalar_value(
@@ -528,9 +594,28 @@ pub(crate) fn scalar_value(
             Some(0.0) => Some(1.0),
             _ => None,
         },
+        SeriesOp::AbsSeries
+        | SeriesOp::SignSeries
+        | SeriesOp::LogSeries
+        | SeriesOp::ExpSeries
+        | SeriesOp::SqrtSeries => {
+            let input = input.filter(|value| value.is_finite())?;
+            let result = match op {
+                SeriesOp::AbsSeries => input.abs(),
+                SeriesOp::SignSeries if input == 0.0 => 0.0,
+                SeriesOp::SignSeries => input.signum(),
+                SeriesOp::LogSeries if input > 0.0 => input.ln(),
+                SeriesOp::SqrtSeries if input >= 0.0 => input.sqrt(),
+                SeriesOp::ExpSeries => input.exp(),
+                SeriesOp::LogSeries | SeriesOp::SqrtSeries => return None,
+                _ => unreachable!("pointwise unary"),
+            };
+            result.is_finite().then_some(result)
+        }
         SeriesOp::AddSeries
         | SeriesOp::SubtractSeries
         | SeriesOp::DivideSeries
+        | SeriesOp::MultiplySeries
         | SeriesOp::GreaterThanSeries
         | SeriesOp::LessThanSeries
         | SeriesOp::And
@@ -539,6 +624,7 @@ pub(crate) fn scalar_value(
                 let result = match op {
                     SeriesOp::AddSeries => a + b,
                     SeriesOp::SubtractSeries => a - b,
+                    SeriesOp::MultiplySeries => a * b,
                     SeriesOp::DivideSeries if b != 0.0 => a / b,
                     SeriesOp::DivideSeries => return None,
                     SeriesOp::GreaterThanSeries => f64::from(a > b),
