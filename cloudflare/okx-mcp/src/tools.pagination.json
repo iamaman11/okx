@@ -16,6 +16,7 @@
       "research.linear_backtest"
     ],
     [
+      "research.mixed_backtest",
       "portfolio",
       "diagnostics",
       "trade.preview",

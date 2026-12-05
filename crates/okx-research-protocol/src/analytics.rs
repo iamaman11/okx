@@ -4213,6 +4213,7 @@ mod pair_residual_study_contract_tests {
             "hypothesis_study_multivariate",
             "basket_backtest",
             "linear_backtest",
+            "mixed_backtest",
         ] {
             let fixture = fixtures
                 .as_array()

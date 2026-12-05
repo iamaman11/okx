@@ -12985,6 +12985,1766 @@
   },
   {
     "tool": "research",
+    "action": "mixed_backtest",
+    "positive": {
+      "action": "mixed_backtest",
+      "idempotency_key": "command_0001",
+      "study": {
+        "version": "okx.research.mixed-study/v1",
+        "linear": {
+          "version": "okx.research.linear-study/v1",
+          "capital": {
+            "currency": "USDT",
+            "amount": "1000"
+          },
+          "start_ms": 0,
+          "end_ms": 3600000,
+          "timeframe_ms": 60000,
+          "train_end_closed_ms": 1800000,
+          "legs": [
+            {
+              "instrument": "BTC-USDT-SWAP",
+              "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_contracts": "2",
+              "on_false_contracts": "0",
+              "contract_lot": "1",
+              "initial_margin_bps": 2000,
+              "maintenance_margin_bps": 1000
+            },
+            {
+              "instrument": "ETH-USDT-SWAP",
+              "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_contracts": "-3",
+              "on_false_contracts": "0",
+              "contract_lot": "1",
+              "initial_margin_bps": 2000,
+              "maintenance_margin_bps": 1000
+            }
+          ],
+          "costs": {
+            "maker_fee_bps": 0,
+            "taker_fee_bps": 5,
+            "slippage_bps": 2,
+            "funding_mode": "observed"
+          }
+        },
+        "spot_legs": [
+          {
+            "dataset": {
+              "instrument": "BTC-USDT",
+              "timeframe_ms": 60000,
+              "start_ms": 0,
+              "end_ms": 3600000,
+              "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "graph": {
+              "version": "okx.market.composition/v1",
+              "steps": [
+                {
+                  "id": "ret",
+                  "op": "returns_series",
+                  "input": "close"
+                },
+                {
+                  "id": "event",
+                  "op": "greater_than",
+                  "input": "ret",
+                  "threshold": 0
+                }
+              ],
+              "result_steps": [
+                "event"
+              ]
+            },
+            "on_true_base": "1",
+            "on_false_base": "0",
+            "base_lot": "1",
+            "min_notional_quote": "1"
+          }
+        ]
+      },
+      "data_mode": "counterfactual"
+    },
+    "negative": [
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual",
+        "raw_rpc": "forbidden"
+      },
+      {
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": 12,
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": []
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            },
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3660000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USD",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "-1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "0",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "forward_return_label",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 3000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "zero_assumption"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "counterfactual"
+      },
+      {
+        "action": "mixed_backtest",
+        "idempotency_key": "command_0001",
+        "study": {
+          "version": "okx.research.mixed-study/v1",
+          "linear": {
+            "version": "okx.research.linear-study/v1",
+            "capital": {
+              "currency": "USDT",
+              "amount": "1000"
+            },
+            "start_ms": 0,
+            "end_ms": 3600000,
+            "timeframe_ms": 60000,
+            "train_end_closed_ms": 1800000,
+            "legs": [
+              {
+                "instrument": "BTC-USDT-SWAP",
+                "experiment_artifact": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "2",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              },
+              {
+                "instrument": "ETH-USDT-SWAP",
+                "experiment_artifact": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "graph": {
+                  "version": "okx.market.composition/v1",
+                  "steps": [
+                    {
+                      "id": "ret",
+                      "op": "returns_series",
+                      "input": "close"
+                    },
+                    {
+                      "id": "event",
+                      "op": "greater_than",
+                      "input": "ret",
+                      "threshold": 0
+                    }
+                  ],
+                  "result_steps": [
+                    "event"
+                  ]
+                },
+                "on_true_contracts": "-3",
+                "on_false_contracts": "0",
+                "contract_lot": "1",
+                "initial_margin_bps": 2000,
+                "maintenance_margin_bps": 1000
+              }
+            ],
+            "costs": {
+              "maker_fee_bps": 0,
+              "taker_fee_bps": 5,
+              "slippage_bps": 2,
+              "funding_mode": "observed"
+            }
+          },
+          "spot_legs": [
+            {
+              "dataset": {
+                "instrument": "BTC-USDT",
+                "timeframe_ms": 60000,
+                "start_ms": 0,
+                "end_ms": 3600000,
+                "artifact_id": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "graph": {
+                "version": "okx.market.composition/v1",
+                "steps": [
+                  {
+                    "id": "ret",
+                    "op": "returns_series",
+                    "input": "close"
+                  },
+                  {
+                    "id": "event",
+                    "op": "greater_than",
+                    "input": "ret",
+                    "threshold": 0
+                  }
+                ],
+                "result_steps": [
+                  "event"
+                ]
+              },
+              "on_true_base": "1",
+              "on_false_base": "0",
+              "base_lot": "1",
+              "min_notional_quote": "1"
+            }
+          ]
+        },
+        "data_mode": "historical_observed"
+      }
+    ]
+  },
+  {
+    "tool": "research",
     "action": "joint_analysis",
     "positive": {
       "action": "joint_analysis",

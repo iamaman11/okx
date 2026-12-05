@@ -532,7 +532,7 @@ const MIXED_INVALID: &str = "MIXED_RESULT_MANIFEST_INVALID";
 
 pub(super) fn mixed_capabilities() -> Value {
     json!({
-        "action":"mixed_backtest","version":MIXED_STUDY_VERSION,"result_schema":MIXED_SCHEMA,
+        "action":"mixed_backtest","mcp_tool":"research.mixed_backtest","version":MIXED_STUDY_VERSION,"result_schema":MIXED_SCHEMA,
         "products":["spot","linear_swap"],"max_legs":MAX_MULTIVARIATE_PORTS,"max_bars":MAX_BASKET_BARS,
         "data_mode":"counterfactual","allocation":"native_causal_absolute_quantities",
         "validation":"fixed_chronological_train_holdout_fresh_capital",
