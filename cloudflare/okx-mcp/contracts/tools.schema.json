@@ -4690,13 +4690,24 @@
                     "additionalProperties": false
                   },
                   "start_ms": {
-                    "$ref": "#/$defs/i"
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
                   },
                   "end_ms": {
                     "$ref": "#/$defs/n"
                   },
                   "timeframe_ms": {
-                    "$ref": "#/$defs/f"
+                    "enum": [
+                      60000,
+                      180000,
+                      300000,
+                      900000,
+                      1800000,
+                      3600000,
+                      14400000,
+                      86400000
+                    ]
                   },
                   "train_end_closed_ms": {
                     "$ref": "#/$defs/n"
@@ -4712,7 +4723,8 @@
                           "maxLength": 70
                         },
                         "experiment_artifact": {
-                          "$ref": "#/$defs/a"
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
                         },
                         "graph": {
                           "type": "object",
@@ -4875,16 +4887,28 @@
                           "maxLength": 65
                         },
                         "timeframe_ms": {
-                          "$ref": "#/$defs/f"
+                          "enum": [
+                            60000,
+                            180000,
+                            300000,
+                            900000,
+                            1800000,
+                            3600000,
+                            14400000,
+                            86400000
+                          ]
                         },
                         "start_ms": {
-                          "$ref": "#/$defs/i"
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
                         },
                         "end_ms": {
                           "$ref": "#/$defs/n"
                         },
                         "artifact_id": {
-                          "$ref": "#/$defs/a"
+                          "type": "string",
+                          "pattern": "^sha256:[0-9a-f]{64}$"
                         }
                       },
                       "required": [
@@ -5020,31 +5044,10 @@
             "pattern": "^(?!\\d{29})(?!0(?:\\.0+)?$)(?:0|[1-9]\\d*)(?:\\.\\d+)?$",
             "maxLength": 29
           },
-          "a": {
-            "type": "string",
-            "pattern": "^sha256:[0-9a-f]{64}$"
-          },
-          "i": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
           "n": {
             "type": "integer",
             "minimum": 1,
             "maximum": 9007199254740991
-          },
-          "f": {
-            "enum": [
-              60000,
-              180000,
-              300000,
-              900000,
-              1800000,
-              3600000,
-              14400000,
-              86400000
-            ]
           },
           "y": {
             "type": "integer",
