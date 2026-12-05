@@ -1,6 +1,6 @@
 # Native CI ownership and build boundaries (#537)
 
-Branch protection requires only `ci`. `select-checks` classifies changed
+Branch protection requires only `ci`. `plan` classifies changed
 owners; `ci` directly verifies every applicable owner job and dependency,
 architecture, portable Rust and Edge check, including expected `skipped`
 results on routes that must not build Engine. There are no separate
@@ -18,20 +18,20 @@ jobs were removed from the main workflow.
 
 | Changed files (complete GitHub diff) | Direct owner and consumers | Ready CI | Native release artifact |
 | --- | --- | --- | --- |
-| Only audited Launcher diagnostics source (`logging.rs`, `stdio_capture.rs`) or Launcher tests (+ docs) | Launcher and CONTROL consumer | Parallel `host-windows` and `host-contracts-windows`; no Trading Engine/SQL compilation | Strict, **non-installable** four-file `okx-host-component-<PR_HEAD_SHA>` proof; not a Native ReleaseSet |
-| Only audited CONTROL read-only attestor (`attestor.rs`), Host protocol/controller tests, optional audited Launcher source (+ docs/Edge) | Host Controller, Launcher and relevant Edge consumers | Parallel `host-windows` and `host-contracts-windows` (+ `cloudflare-mcp` for Edge changes); no Trading Engine/SQL compilation | Strict, **non-installable** four-file `okx-host-component-<PR_HEAD_SHA>` proof; no accepted-main Host publisher or installer |
+| Only audited Launcher diagnostics source (`logging.rs`, `stdio_capture.rs`) or Launcher tests (+ docs) | Launcher and CONTROL consumer | Parallel `control-build` and `control-tests`; no Trading Engine/SQL compilation | Strict four-file CONTROL candidate `okx-host-component-<PR_HEAD_SHA>` proof; not a Native ReleaseSet |
+| Only audited CONTROL read-only attestor (`attestor.rs`), Host protocol/controller tests, optional audited Launcher source (+ docs/Edge) | Host Controller, Launcher and relevant Edge consumers | Parallel `control-build` and `control-tests` (+ `cloudflare-mcp` for Edge changes); no Trading Engine/SQL compilation | Strict four-file CONTROL candidate `okx-host-component-<PR_HEAD_SHA>` proof; existing accepted-main CONTROL stage only |
 | CONTROL/Launcher entrypoints, Engine install/desired state/lifecycle, shared Host protocol implementation, unknown Host implementation | Engine lifecycle and all possibly affected consumers | Full Native matrix (fail closed) | Full bundle only after accepted finance and lifecycle checks |
-| Trading Engine/TradeService, `okx-trade-execution` or financial SQL | Trading Engine, RiskBook, SQL and trade-side consumers | Mandatory financial `engine-windows`, independent `trading-engine-regressions-windows`, parallel `trading-engine-build-windows` and portable Rust checks | Full verified Windows bundle on qualifying PR |
+| Trading Engine/TradeService, `okx-trade-execution` or financial SQL | Trading Engine, RiskBook, SQL and trade-side consumers | Mandatory financial `engine-finance`, independent `windows-tests`, parallel `windows-build` and portable Rust checks | Full verified Windows bundle on qualifying PR |
 | Shared `okx-api`, `okx-market-runtime`, `okx-ipc-contracts`, root Cargo files, build scripts, installer/packaging scripts or CI workflow | All affected consumers | Full Native matrix (fail closed) | Full only after acceptance |
 | Narrow Research/Host `Cargo.toml` with optional `Cargo.lock` | Only that owner and its actual consumers | Scoped **only after exact before/after Windows Cargo closure proof**, including versions/features/dev dependencies; otherwise full Native | Research-only standalone three-file component when its exact owner scope qualifies; host-only nondeployable evidence otherwise |
-| Research-only owner changes; unchanged Engine/Host release closure | Research/IPC consumers | `research-windows` and independently verified Cargo closure, exact Ready PR attempt and `ci` | Raw `okx-research-component-<PR_HEAD_SHA>` CI artifact: only `Cargo.lock`, `manifest.json` (`okx.windows.research-component/v3`), `okx-research-service.exe`; append-only `research-component-<MERGE_SHA>` after verified merge, no Engine files |
+| Research-only owner changes; unchanged Engine/Host release closure | Research/IPC consumers | `research-tests` and independently verified Cargo closure, exact Ready PR attempt and `ci` | Raw `okx-research-component-<PR_HEAD_SHA>` CI artifact: only `Cargo.lock`, `manifest.json` (`okx.windows.research-component/v3`), `okx-research-service.exe`; append-only `research-component-<MERGE_SHA>` after verified merge, no Engine files |
 | Documentation only / Cloudflare-only | Documentation / MCP | Existing scoped gates | No fresh Native build |
-| Mixed Research + explicitly isolated Host source with proven unchanged Engine dependency/lifecycle | Research and Host consumers | `research-windows`, `host-windows` and `host-contracts-windows`, no Engine compilation | Separate Research/Host evidence; not a replacement Native base |
+| Mixed Research + explicitly isolated Host source with proven unchanged Engine dependency/lifecycle | Research and Host consumers | `research-tests`, `control-build` and `control-tests`, no Engine compilation | Separate Research/Host evidence; not a replacement Native base |
 | Unknown/shared impact, unsafe mixed changes, renames, incomplete diff | All potentially affected consumers | Full Native matrix (fail closed) | Only if accepted |
 
 Research coverage is monotonic across owner combinations: adding Host source
 changes to an otherwise Research-only PR still requires `cloudflare-mcp` and
-the live Research MCP/DO/WSS loopback witness in `research-windows`. It does
+the live Research MCP/DO/WSS loopback witness in `research-tests`. It does
 **not** authorize creation of a Research-only standalone release artifact from
 mixed-owner changes. Negative routing mutations cover both requirements.
 
@@ -45,7 +45,7 @@ Research manifest change takes the corresponding scoped route **only if a
 separate resolver proof establishes** that all protected Windows dependency
 closures are identical. Unverified dependency changes and installation
 contracts stay full. The
-`select-checks` verifies the complete comparison of the immutable event
+`plan` verifies the complete comparison of the immutable event
 base and head. A failed, capped or ambiguous comparison selects full impact.
 Draft executes the checks emitted by this same job without fetching Git
 history or classifying the diff again. Ready can narrow a manifest candidate
@@ -89,9 +89,9 @@ checks; these timings diagnose slow setup, entry, settlement, release or cold
 reopen, but are not independent proof of financial correctness.
 
 Two independent Windows jobs execute in parallel on the same immutable PR
-HEAD. `host-contracts-windows` runs the existing installation-root safety
+HEAD. `control-tests` runs the existing installation-root safety
 fixture, architecture guard, formatting, Clippy and typed consumer Rust tests.
-The separate `host-windows` producer compiles CONTROL and Launcher release
+The separate `control-build` producer compiles CONTROL and Launcher release
 executables from a clean checkout, retaining exact HEAD, tree, component scope
 and binary hashes as **non-deployable** evidence. For a Host-only PR it also
 uploads the actual CONTROL and Launcher executables, `Cargo.lock`, and strict
@@ -121,9 +121,9 @@ expires with the configured Actions retention and is not an accepted release.
 
 **Next mandatory gate, before any Host-only deployment:** add an independent
 publisher in the protected `main` CI that resolves the *exact* first-attempt
-Ready PR run for the accepted tree, checks `select-checks`,
-`architecture-contracts`, `dependency-audit`, `host-windows`,
-`host-contracts-windows`, `ci` and all
+Ready PR run for the accepted tree, checks `plan`,
+`architecture-checks`, `dependency-audit`, `control-build`,
+`control-tests`, `ci` and all
 applicable consumer checks against the versioned Host roster, and verifies
 the original Actions artifact ID, SHA-256 digest and all four files. Require
 immutable accepted-main origin plus a complete, compatible installed Native
@@ -135,7 +135,7 @@ publication or installation; exercise negative and Windows rollback tests.
 Do not accept this producer's current CI evidence as completing those steps.
 
 The Host job itself never publishes a new Native base;
-`publish-accepted-windows-release` inside the **same** protected
+`publish-native` inside the **same** protected
 `.github/workflows/ci.yml` runs after successful main checks and continues
 to require fresh financial acceptance, all four regression suites (including
 Host Clippy) and a complete four-component Windows artifact. It publishes a
@@ -151,8 +151,8 @@ Both publishers require this explicit skipped result, successful `ci` and
 the same exact Ready provenance before releasing any accepted bytes.
 
 Both Host runners restore **trusted-main Cargo caches read-only**, using
-distinct profiles. `host-contracts-windows` restores the shared Engine/Host
-test cache (`v2-rust`); `host-windows` restores the release cache
+distinct profiles. `control-tests` restores the shared Engine/Host
+test cache (`v2-rust`); `control-build` restores the release cache
 (`v1-rust`) with the same profile fingerprint as the trusted-main release
 seed. Both set `save-if: false`, preventing PR cache poisoning.
 The producer builds only two Host release binaries from the changed source
@@ -168,7 +168,7 @@ with `prime_windows_cargo_cache=true` starts cache warming. The
 runner for an individual profile, or two Engine runners for `both` (default);
 each compiles only on a cache miss. The independent `research` profile seeds
 Research-only Clippy, test and release outputs with the same Cargo debug and
-cache fingerprint as the `research-windows` PR runner. That PR runner is
+cache fingerprint as the `research-tests` PR runner. That PR runner is
 read-only for the reusable cache; GitHub PR merge-ref caches do not warm sibling
 PRs. Cache-prime results sit outside the protected acceptance and publication
 gates. Test builds omit debug
@@ -188,8 +188,8 @@ Acceptance controls:
    they compile their own Host owner/consumer crates, never Agent/Execution.
 2. A shared IPC, Cargo manifest, SQL or Engine diff selects full financial CI.
 3. A mixed host and non-host diff cannot inherit the cheap host path.
-4. `ci` directly requires successful `host-windows` **and**
-   `host-contracts-windows` when Host is affected; otherwise both must be
+4. `ci` directly requires successful `control-build` **and**
+   `control-tests` when Host is affected; otherwise both must be
    explicitly skipped. Failed, neutral, cancelled or unexpectedly skipped
    results cannot satisfy the sole protected status. No extra aggregator.
 5. Changes to these classifier/workflow/architecture rules themselves select
@@ -234,7 +234,7 @@ all Windows binaries. An unavailable push diff is also explicitly unverified.
 **The inventory is diagnostic-only, not a skip authorization.** The existing
 fail-closed classifier and immutable-release checks still select tests and
 builds. Narrow manifest candidates pass through a *separate* pre/post resolver
-in the existing `select-checks` job: both Cargo versions use the same pinned toolchain,
+in the existing `plan` job: both Cargo versions use the same pinned toolchain,
 `--locked`, and `--filter-platform x86_64-pc-windows-msvc`. The proof compares
 the resolved package identities, checksums, enabled and declared features,
 dependency aliases/kinds/targets and crate target definitions across complete

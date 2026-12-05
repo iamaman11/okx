@@ -23,7 +23,7 @@ BOUNDS = {"Cargo.lock": 4 * 1024 * 1024,
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 RESEARCH_COMPONENT_SCHEMA = "okx.windows.research-component/v3"
-RESEARCH_READY_POLICY = "okx.github.actions.research-ready/v3"
+RESEARCH_READY_POLICY = "okx.github.actions.research-ready/v4"
 
 
 def fail(code):

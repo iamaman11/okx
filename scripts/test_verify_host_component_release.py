@@ -141,6 +141,7 @@ def run():
         ({**good_manifest, "artifact_scope": "native_full"}, "HOST_MANIFEST_FALSLY_INSTALLABLE"),
         ({**good_manifest, "schema": "okx.windows.native/v1"}, "HOST_MANIFEST_SCHEMA_UNSUPPORTED"),
         ({**good_manifest, "ci_status_policy": "okx.github.actions.host-ready/v1"}, "HOST_MANIFEST_PROVENANCE_INVALID"),
+        ({**good_manifest, "ci_status_policy": "okx.github.actions.host-ready/v2"}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "repository_id": 99}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "source_head_sha": TREE}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "source_tree": HEAD}, "HOST_MANIFEST_PROVENANCE_INVALID"),

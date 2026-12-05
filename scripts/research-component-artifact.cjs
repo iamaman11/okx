@@ -12,7 +12,7 @@ const FILES = Object.freeze(['Cargo.lock', 'manifest.json', 'okx-research-servic
 const SHA40 = /^[0-9a-f]{40}$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 const COMPONENT_SCHEMA = 'okx.windows.research-component/v3';
-const READY_POLICY = 'okx.github.actions.research-ready/v3';
+const READY_POLICY = 'okx.github.actions.research-ready/v4';
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 function exactKeys(value, keys, cause) {

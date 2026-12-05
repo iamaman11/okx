@@ -1,22 +1,22 @@
 use super::*;
 
 const HOST_READY_GATES: [&str; 6] = [
-    "select-checks",
+    "plan",
     "dependency-audit",
-    "architecture-contracts",
-    "host-windows",
-    "host-contracts-windows",
+    "architecture-checks",
+    "control-build",
+    "control-tests",
     "ci",
 ];
 const HOST_SKIPPED_GATES: [&str; 8] = [
-    "draft-owner-feedback",
-    "engine-windows",
-    "engine-isolation-windows",
-    "trading-engine-build-windows",
-    "research-windows",
-    "research-ipc-windows",
-    "research-clippy-windows",
-    "research-component-windows",
+    "draft-checks",
+    "engine-finance",
+    "engine-isolation",
+    "windows-build",
+    "research-tests",
+    "research-ipc",
+    "research-lint",
+    "research-build",
 ];
 const RUST_VERSION: &str = "rustc 1.100.0 (0ef1bc386 2026-11-09)";
 const MAX_LOCK_BYTES: u64 = 4 * 1024 * 1024;
@@ -31,8 +31,8 @@ enum HostSchema {
 
 #[derive(Deserialize)]
 enum HostReadyPolicy {
-    #[serde(rename = "okx.github.actions.host-ready/v2")]
-    V2,
+    #[serde(rename = "okx.github.actions.host-ready/v3")]
+    V3,
 }
 
 #[derive(Deserialize)]
@@ -107,7 +107,7 @@ fn validate_host_ready_jobs(
     }
     let mut regressions = jobs
         .iter()
-        .filter(|job| job.name.starts_with("trading-engine-regressions-windows"))
+        .filter(|job| job.name.starts_with("windows-tests"))
         .peekable();
     if regressions.peek().is_none() || !regressions.all(skipped) {
         return Err(HostControlError::ArtifactVerification(
@@ -248,7 +248,7 @@ mod tests {
         let lock = b"# fixture";
         let manifest = serde_json::to_vec(&json!({
             "schema": "okx.windows.host-component/v2",
-            "ci_status_policy": "okx.github.actions.host-ready/v2",
+            "ci_status_policy": "okx.github.actions.host-ready/v3",
             "repository_id": REPOSITORY_ID,
             "source_head_sha": run.head_sha,
             "source_tree": "b".repeat(40),
@@ -292,7 +292,7 @@ mod tests {
             .into_iter()
             .map(|name| (name, "success"))
             .chain(HOST_SKIPPED_GATES.into_iter().map(|name| (name, "skipped")))
-            .chain([("trading-engine-regressions-windows", "skipped")])
+            .chain([("windows-tests", "skipped")])
             .map(|(name, conclusion)| WorkflowJob {
                 run_id: run.id,
                 name: name.into(),
@@ -332,7 +332,7 @@ mod tests {
         assert!(validate_host_ready_jobs(&rerun, &artifact, &jobs).is_err());
         let mut full = jobs.clone();
         full.iter_mut()
-            .find(|job| job.name == "engine-windows")
+            .find(|job| job.name == "engine-finance")
             .unwrap()
             .conclusion = Some("success".into());
         assert!(validate_host_ready_jobs(&run, &artifact, &full).is_err());

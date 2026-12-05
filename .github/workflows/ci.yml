@@ -21,11 +21,6 @@ on:
         type: choice
         options: [tests, release, research, both]
         default: both
-      recover_research_660:
-        description: 'One-time verified #660 Research artifact publication only (no build or install)'
-        required: false
-        type: boolean
-        default: false
 
 concurrency:
   # The release step is part of this main CI run. A later main commit must not
@@ -123,7 +118,7 @@ jobs:
 
   component_impact:
     # Single immutable changed-owner selector, not another required status.
-    name: select-checks
+    name: plan
     runs-on: ubuntu-latest
     outputs:
       build_required: ${{ steps.classify.outputs.build_required }}
@@ -365,9 +360,9 @@ jobs:
                     (.[0].total_count == ($jobs | length)) and
                     all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
                     ([$jobs[] | select(.name == "ci")] | length == 1) and
-                    ([$jobs[] | select(.name == "select-checks")] | length == 1) and
+                    ([$jobs[] | select(.name == "plan")] | length == 1) and
                     ([$jobs[] | select(.name == "ci" and .conclusion == "success")] | length == 1) and
-                    ([$jobs[] | select(.name == "select-checks" and .conclusion == "success")] | length == 1)
+                    ([$jobs[] | select(.name == "plan" and .conclusion == "success")] | length == 1)
                   ' <<<"$jobs" >/dev/null; then
                     successful_pr_ci=1
                     break
@@ -390,9 +385,9 @@ jobs:
                        jq -e --argjson run "$run" --arg head "$head_sha" '
                          [.[].jobs[]] as $jobs |
                          all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
-                         all(["architecture-contracts", "dependency-audit", "cloudflare-mcp",
-                              "research-windows", "research-clippy-windows",
-                              "research-ipc-windows", "research-component-windows"][];
+                         all(["architecture-checks", "dependency-audit", "cloudflare-mcp",
+                              "research-tests", "research-lint",
+                              "research-ipc", "research-build"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1)
                        ' <<<"$jobs" >/dev/null; then
                       # Host has a separate verified consumer obligation only
@@ -402,7 +397,7 @@ jobs:
                          ! jq -e --argjson run "$run" --arg head "$head_sha" '
                            [.[].jobs[]] as $jobs |
                            all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
-                           ([$jobs[] | select(.name == "host-contracts-windows" and .conclusion == "success")] | length) == 1
+                           ([$jobs[] | select(.name == "control-tests" and .conclusion == "success")] | length) == 1
                          ' <<<"$jobs" >/dev/null; then
                         echo "ACCEPTED_MAIN_RESEARCH_POLICY_HOST_UNPROVEN; retry=$lookup_attempt" >&2
                         continue
@@ -425,13 +420,13 @@ jobs:
                        jq -e --argjson run "$run" --arg head "$head_sha" '
                          [.[].jobs[]] as $jobs |
                          all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
-                         all(["architecture-contracts", "dependency-audit", "host-windows", "host-contracts-windows"][];
+                         all(["architecture-checks", "dependency-audit", "control-build", "control-tests"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1) and
-                         all(["engine-windows", "engine-isolation-windows", "trading-engine-build-windows",
-                              "research-windows", "research-component-windows", "research-ipc-windows", "research-clippy-windows", "draft-owner-feedback"][];
+                         all(["engine-finance", "engine-isolation", "windows-build",
+                              "research-tests", "research-build", "research-ipc", "research-lint", "draft-checks"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "skipped")] | length) == 1) and
-                         ([$jobs[] | select(.name | startswith("trading-engine-regressions-windows"))] | length) > 0 and
-                         all($jobs[] | select(.name | startswith("trading-engine-regressions-windows")); .conclusion == "skipped")
+                         ([$jobs[] | select(.name | startswith("windows-tests"))] | length) > 0 and
+                         all($jobs[] | select(.name | startswith("windows-tests")); .conclusion == "skipped")
                        ' <<<"$jobs" >/dev/null; then
                       if artifacts="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100")" &&
                          jq -e --arg name "okx-host-component-$head_sha" --arg head "$head_sha" --argjson run "$run" '
@@ -454,9 +449,9 @@ jobs:
                        jq -e --argjson run "$run" --arg head "$head_sha" '
                          [.[].jobs[]] as $jobs |
                          all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
-                         all(["architecture-contracts", "dependency-audit", "cloudflare-mcp", "rust-tests-linux"][];
+                         all(["architecture-checks", "dependency-audit", "cloudflare-mcp", "portable-tests"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1) and
-                         all(["engine-windows", "engine-isolation-windows", "trading-engine-build-windows"][];
+                         all(["engine-finance", "engine-isolation", "windows-build"][];
                            . as $name | ([$jobs[] | select(.name == $name and .conclusion == "skipped")] | length) == 1)
                        ' <<<"$jobs" >/dev/null; then
                       echo "component_scope=edge-tools" >> "$GITHUB_OUTPUT"
@@ -527,7 +522,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   draft-component-tests:
-    name: draft-owner-feedback
+    name: draft-checks
     needs: component_impact
     if: github.event_name == 'pull_request' && github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -579,7 +574,7 @@ jobs:
           python3 -B scripts/check_p0.py --checks "$DRAFT_CHECKS"
 
   architecture_contracts:
-    name: architecture-contracts
+    name: architecture-checks
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && !contains(fromJSON('["docs","cloudflare"]'), needs.component_impact.outputs.component_scope)
     runs-on: ubuntu-latest
@@ -591,9 +586,8 @@ jobs:
       - name: Draft feedback selector and missing-test controls
         run: python3 -B scripts/test_check_p0.py
 
-      - name: Reject unsafe component CI shortcuts
+      - name: Verify Research release contracts
         run: |
-          python3 -B scripts/check_ci_native_scope.py --self-test
           node scripts/test-research-release-scope.cjs
           node scripts/test-compose-verified-research-v2.cjs
           node scripts/test-research-component-artifact.cjs
@@ -647,7 +641,7 @@ jobs:
 
 
   rust_tests_linux:
-    name: rust-tests-linux
+    name: portable-tests
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && ((needs.component_impact.outputs.native_required == 'true' && needs.component_impact.outputs.research_only != 'true') || needs.component_impact.outputs.component_scope == 'edge-tools')
     runs-on: ubuntu-latest
@@ -734,7 +728,7 @@ jobs:
       - name: Typecheck
         run: npm run check
       - name: Enforce public Engine and MCP product contract for Edge-only changes
-        # architecture-contracts is intentionally skipped on an Edge-only
+        # architecture-checks is intentionally skipped on an Edge-only
         # scope. Its public tool/risk/schema guard must not be skipped too.
         run: python3 ../../scripts/check_product_contract.py
       - name: Accept authenticated RuntimeSession transport without financial authority
@@ -753,7 +747,7 @@ jobs:
     # Independent Host producer. Release bytes are compiled from a clean,
     # exact-HEAD checkout in their own runner, never from the checkout used
     # by untrusted PR-owned tests. This is NOT a complete Native ReleaseSet.
-    name: host-windows
+    name: control-build
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && (needs.component_impact.outputs.component_scope == 'host-controller' || needs.component_impact.outputs.component_scope == 'host-launcher' || needs.component_impact.outputs.component_scope == 'research-host')
     runs-on: windows-latest
@@ -828,7 +822,7 @@ jobs:
           if ($rustVersion -cne 'rustc 1.100.0 (0ef1bc386 2026-11-09)') { throw 'HOST_RUST_VERSION_NOT_EXACT_PIN' }
           [ordered]@{
             schema = 'okx.windows.host-component/v2'
-            ci_status_policy = 'okx.github.actions.host-ready/v2'
+            ci_status_policy = 'okx.github.actions.host-ready/v3'
             repository_id = 1388071566
             source_head_sha = $head
             source_tree = $tree
@@ -874,7 +868,7 @@ jobs:
   host_controller_launcher_checks:
     # Independent typed consumer acceptance. This job cannot mutate release
     # bytes in the separate producer runner, and neither job can bypass `ci`.
-    name: host-contracts-windows
+    name: control-tests
     needs: component_impact
     # A Research supervisor/memory policy edit also needs independent Windows
     # CONTROL consumer proofs, but never a Trading Engine build or matrix.
@@ -946,7 +940,7 @@ jobs:
 
   trading_engine_acceptance_windows:
     # Finance proof runs independently of process isolation witnesses.
-    name: engine-windows
+    name: engine-finance
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required != 'false' && needs.component_impact.outputs.research_only != 'true'
     runs-on: windows-latest
@@ -1019,7 +1013,7 @@ jobs:
 
       # The reviewed finance collector remains mandatory and complete.
       # Independent process/SQLite/MCP isolation witnesses run concurrently
-      # on engine-isolation-windows; CONTROL tests and physical acceptance
+      # on engine-isolation; CONTROL tests and physical acceptance
       # retain their separate owners. No financial witness is skipped.
       - name: Current Rust collector negative controls
         shell: pwsh
@@ -1143,7 +1137,7 @@ jobs:
     # Parallel Full/Engine proof: real Windows process, SQLite and MCP
     # isolation tests are independent from the financial property collector.
     # Two isolated runners preserve their clock/resource observations.
-    name: engine-isolation-windows
+    name: engine-isolation
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required != 'false' && needs.component_impact.outputs.research_only != 'true'
     runs-on: windows-latest
@@ -1339,7 +1333,7 @@ jobs:
   trading_engine_regressions_windows:
     # The Windows aggregate requires every suite in this matrix. Clippy runs
     # after Host tests on its existing runner, without extra Engine jobs.
-    name: trading-engine-regressions-windows (${{ matrix.suite }})
+    name: windows-tests (${{ matrix.suite }})
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required != 'false' && needs.component_impact.outputs.research_only != 'true'
     strategy:
@@ -1681,7 +1675,7 @@ jobs:
     # witness run in parallel with the Research owner unit tests and release.
     # Research+Host retains the original single owner runner for accepted v3
     # mixed-component evidence; this job is only for a strict Research-only diff.
-    name: research-ipc-windows
+    name: research-ipc
     needs: component_impact
     if: github.event_name == 'pull_request' && needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.research_only == 'true'
     runs-on: windows-latest
@@ -1807,10 +1801,10 @@ jobs:
 
   research_clippy_windows:
     # Separate only standalone Research's Clippy from its 233 Worker tests.
-    # CONTROL Ready-v3 requires one *exact* research-windows check name, so
+    # CONTROL Ready-v4 requires one *exact* research-tests check name, so
     # unlike a matrix this job has a distinct non-Ready check name and the
     # required ci job explicitly verifies BOTH owner results.
-    name: research-clippy-windows
+    name: research-lint
     needs: component_impact
     if: github.event_name == 'pull_request' && needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.research_only == 'true'
     runs-on: windows-latest
@@ -1909,10 +1903,10 @@ jobs:
           $stats | Where-Object { [string]$_ -match '^\s*(Compile requests|Cache hits|Cache misses|Cache read errors|Cache write errors|Non-cacheable compilations)' } | Out-Host
 
   research_service_tests_windows:
-    name: research-windows
+    name: research-tests
     needs: component_impact
     # A successful, identical PR tree is already accepted; main must reuse it.
-    # This name is an exact Ready-v3 artifact provenance gate in CONTROL.
+    # This name is an exact Ready-v4 artifact provenance gate in CONTROL.
     # Research-only Clippy runs in a separate required parallel Windows job;
     # mixed Research+Host keeps its Clippy and provenance on this one runner.
     if: github.event_name == 'pull_request' && needs.component_impact.outputs.build_required == 'true' && (needs.component_impact.outputs.research_only == 'true' || needs.component_impact.outputs.component_scope == 'research-host')
@@ -2033,7 +2027,7 @@ jobs:
             Tee-Object -FilePath $ownerLog -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Mixed Research+Host retains all ten Windows IPC witnesses here;
-          # Research-only runs the exact command in research-ipc-windows.
+          # Research-only runs the exact command in research-ipc.
           if ('${{ needs.component_impact.outputs.component_scope }}' -eq 'research-host') {
             $ipcOutput = & cargo test --locked -p okx-research-service --test ipc_process -- --nocapture --test-threads 1 2>&1
             $code = $LASTEXITCODE
@@ -2139,8 +2133,8 @@ jobs:
   research_component_release_windows:
     # Windows release compilation uses a different Cargo profile from owner
     # tests. Running on another runner removes its serial 60+ second wait
-    # without weakening the existing Research Ready v3 status roster.
-    name: research-component-windows
+    # without weakening the existing Research Ready v4 status roster.
+    name: research-build
     needs: component_impact
     if: github.event_name == 'pull_request' && needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.research_only == 'true'
     runs-on: windows-latest
@@ -2262,7 +2256,7 @@ jobs:
             source_tree = $sourceTree
             rust_version = (rustc --version).Trim()
             cargo_lock_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'Cargo.lock')).Hash.ToLowerInvariant()
-            ci_status_policy = 'okx.github.actions.research-ready/v3'
+            ci_status_policy = 'okx.github.actions.research-ready/v4'
             worker = [ordered]@{
               sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'okx-research-service.exe')).Hash.ToLowerInvariant()
               size = (Get-Item -LiteralPath (Join-Path $dist 'okx-research-service.exe')).Length
@@ -2276,8 +2270,8 @@ jobs:
           $component = $proof | ConvertFrom-Json
           if ($component.research_component_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'RESEARCH_COMPONENT_SHA_UNVERIFIED' }
           "research_component_sha256=$($component.research_component_sha256)" >> $env:GITHUB_OUTPUT
-          "RESEARCH_READY_STATUS_POLICY=okx.github.actions.research-ready/v3" >> $env:GITHUB_STEP_SUMMARY
-          "RESEARCH_READY_STATUS_NAMES=select-checks,architecture-contracts,dependency-audit,cloudflare-mcp,research-windows,ci" >> $env:GITHUB_STEP_SUMMARY
+          "RESEARCH_READY_STATUS_POLICY=okx.github.actions.research-ready/v4" >> $env:GITHUB_STEP_SUMMARY
+          "RESEARCH_READY_STATUS_NAMES=plan,architecture-checks,dependency-audit,cloudflare-mcp,research-tests,ci" >> $env:GITHUB_STEP_SUMMARY
           "RESEARCH_COMPONENT_MANIFEST_SCHEMA=okx.windows.research-component/v3" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload isolated Research release evidence
@@ -2364,8 +2358,8 @@ jobs:
             *) check_result "${{ needs['dependency-audit'].result }}" success dependency-audit ;;
           esac
           case "$scope" in
-            docs|cloudflare) check_result "${{ needs.architecture_contracts.result }}" skipped architecture-contracts ;;
-            *) check_result "${{ needs.architecture_contracts.result }}" success architecture-contracts ;;
+            docs|cloudflare) check_result "${{ needs.architecture_contracts.result }}" skipped architecture-checks ;;
+            *) check_result "${{ needs.architecture_contracts.result }}" success architecture-checks ;;
           esac
           if [[ '${{ needs.component_impact.outputs.edge_required }}' == true ]]; then
             check_result '${{ needs.cloudflare_mcp_contracts.result }}' success cloudflare-mcp
@@ -2382,71 +2376,71 @@ jobs:
                 test '${{ needs.component_impact.outputs.native_proof }}' = COMPONENT_SCOPED_UNCHANGED_NATIVE
                 check_result '${{ needs.rust_tests_linux.result }}' skipped portable-rust
               fi
-              check_result '${{ needs.host_component_release_windows.result }}' skipped host-windows
-              check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
-              check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows
-              check_result '${{ needs.research_clippy_windows.result }}' skipped research-clippy-windows
-              check_result '${{ needs.research_service_tests_windows.result }}' skipped research-windows
-              check_result '${{ needs.research_component_release_windows.result }}' skipped research-component-windows
-              check_result '${{ needs.trading_engine_acceptance_windows.result }}' skipped engine-windows
-              check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation-windows
+              check_result '${{ needs.host_component_release_windows.result }}' skipped control-build
+              check_result '${{ needs.host_controller_launcher_checks.result }}' skipped control-tests
+              check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc
+              check_result '${{ needs.research_clippy_windows.result }}' skipped research-lint
+              check_result '${{ needs.research_service_tests_windows.result }}' skipped research-tests
+              check_result '${{ needs.research_component_release_windows.result }}' skipped research-build
+              check_result '${{ needs.trading_engine_acceptance_windows.result }}' skipped engine-finance
+              check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation
               check_result '${{ needs.trading_engine_regressions_windows.result }}' skipped engine-regressions
               check_result '${{ needs.trading_engine_build_windows.result }}' skipped engine-build
               ;;
             research|research-host|host-controller|host-launcher)
               check_result '${{ needs.rust_tests_linux.result }}' skipped portable-rust
-              check_result '${{ needs.trading_engine_acceptance_windows.result }}' skipped engine-windows
-              check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation-windows
+              check_result '${{ needs.trading_engine_acceptance_windows.result }}' skipped engine-finance
+              check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation
               check_result '${{ needs.trading_engine_regressions_windows.result }}' skipped engine-regressions
               check_result '${{ needs.trading_engine_build_windows.result }}' skipped engine-build
               case "$scope" in
                 research)
                   test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_OWNER_ONLY
                   [[ '${{ needs.research_component_release_windows.outputs.research_component_sha256 }}' =~ ^[0-9a-f]{64}$ ]]
-                  check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows
-                  check_result '${{ needs.research_clippy_windows.result }}' success research-clippy-windows
-                  check_result '${{ needs.research_service_tests_windows.result }}' success research-windows
-                  check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows
-                  check_result '${{ needs.host_component_release_windows.result }}' skipped host-windows
+                  check_result '${{ needs.research_ipc_windows.result }}' success research-ipc
+                  check_result '${{ needs.research_clippy_windows.result }}' success research-lint
+                  check_result '${{ needs.research_service_tests_windows.result }}' success research-tests
+                  check_result '${{ needs.research_component_release_windows.result }}' success research-build
+                  check_result '${{ needs.host_component_release_windows.result }}' skipped control-build
                   if [[ "$research_policy_sensitive" == true ]]; then
                     check_result '${{ needs.host_controller_launcher_checks.result }}' success research-policy-host-contracts-windows
                   else
-                    check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
+                    check_result '${{ needs.host_controller_launcher_checks.result }}' skipped control-tests
                   fi
                   ;;
                 research-host)
                   test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_HOST_OWNER_CHECKS
                   [[ '${{ needs.research_service_tests_windows.outputs.mixed_base_head }}' =~ ^[0-9a-f]{40}$ ]]
-                  check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows
-                  check_result '${{ needs.research_clippy_windows.result }}' skipped research-clippy-windows
-                  check_result '${{ needs.research_service_tests_windows.result }}' success research-windows
-                  check_result '${{ needs.research_component_release_windows.result }}' skipped research-component-windows
-                  check_result '${{ needs.host_component_release_windows.result }}' success host-windows
-                  check_result '${{ needs.host_controller_launcher_checks.result }}' success host-contracts-windows
+                  check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc
+                  check_result '${{ needs.research_clippy_windows.result }}' skipped research-lint
+                  check_result '${{ needs.research_service_tests_windows.result }}' success research-tests
+                  check_result '${{ needs.research_component_release_windows.result }}' skipped research-build
+                  check_result '${{ needs.host_component_release_windows.result }}' success control-build
+                  check_result '${{ needs.host_controller_launcher_checks.result }}' success control-tests
                   ;;
                 *)
                   test '${{ needs.component_impact.outputs.native_proof }}' = HOST_WINDOWS_OWNER_AND_CONSUMER
-                  check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows
-                  check_result '${{ needs.research_clippy_windows.result }}' skipped research-clippy-windows
-                  check_result '${{ needs.research_service_tests_windows.result }}' skipped research-windows
-                  check_result '${{ needs.research_component_release_windows.result }}' skipped research-component-windows
-                  check_result '${{ needs.host_component_release_windows.result }}' success host-windows
-                  check_result '${{ needs.host_controller_launcher_checks.result }}' success host-contracts-windows
+                  check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc
+                  check_result '${{ needs.research_clippy_windows.result }}' skipped research-lint
+                  check_result '${{ needs.research_service_tests_windows.result }}' skipped research-tests
+                  check_result '${{ needs.research_component_release_windows.result }}' skipped research-build
+                  check_result '${{ needs.host_component_release_windows.result }}' success control-build
+                  check_result '${{ needs.host_controller_launcher_checks.result }}' success control-tests
                   ;;
               esac
               ;;
             engine|full)
               check_result '${{ needs.rust_tests_linux.result }}' success portable-rust
-              check_result '${{ needs.trading_engine_acceptance_windows.result }}' success engine-windows
-              check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation-windows
+              check_result '${{ needs.trading_engine_acceptance_windows.result }}' success engine-finance
+              check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation
               check_result '${{ needs.trading_engine_regressions_windows.result }}' success engine-regressions
               check_result '${{ needs.trading_engine_build_windows.result }}' success engine-build
-              check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows
-              check_result '${{ needs.research_clippy_windows.result }}' skipped research-clippy-windows
-              check_result '${{ needs.research_service_tests_windows.result }}' skipped research-windows
-              check_result '${{ needs.research_component_release_windows.result }}' skipped research-component-windows
-              check_result '${{ needs.host_component_release_windows.result }}' skipped host-windows
-              check_result '${{ needs.host_controller_launcher_checks.result }}' skipped host-contracts-windows
+              check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc
+              check_result '${{ needs.research_clippy_windows.result }}' skipped research-lint
+              check_result '${{ needs.research_service_tests_windows.result }}' skipped research-tests
+              check_result '${{ needs.research_component_release_windows.result }}' skipped research-build
+              check_result '${{ needs.host_component_release_windows.result }}' skipped control-build
+              check_result '${{ needs.host_controller_launcher_checks.result }}' skipped control-tests
               case "$scope" in
                 engine) test '${{ needs.component_impact.outputs.native_proof }}' = ENGINE_OWNER_ONLY ;;
                 full) test '${{ needs.component_impact.outputs.native_proof }}' = NONE ;;
@@ -2457,7 +2451,7 @@ jobs:
 
   # Build the four-component Windows artifact in parallel with acceptance.
   trading_engine_build_windows:
-    name: trading-engine-build-windows
+    name: windows-build
     needs: component_impact
     if: needs.component_impact.outputs.build_required == 'true' && needs.component_impact.outputs.native_required != 'false' && needs.component_impact.outputs.research_only != 'true'
     runs-on: windows-latest
@@ -2695,14 +2689,13 @@ jobs:
   # are immutable. An existing exact hit cannot refresh outputs for later main
   # trees; another explicit generation is required when a new seed is desired.
   trusted_main_cache_prime:
-    name: warm-windows-cargo-cache (${{ matrix.profile }})
+    name: cache-prime (${{ matrix.profile }})
     needs: component_impact
     if: >-
       ${{
         github.ref == 'refs/heads/main' &&
         github.event_name == 'workflow_dispatch' &&
         inputs.prime_windows_cargo_cache == true &&
-        inputs.recover_research_660 != true &&
         needs.component_impact.outputs.build_required == 'false' &&
         needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree'
       }}
@@ -2966,7 +2959,7 @@ jobs:
 
   # Successful protected main checks publish the verified PR artifact here.
   publish_accepted_windows_release:
-    name: publish-accepted-windows-release
+    name: publish-native
     needs: [dependency-audit, component_impact, required_ci]
     permissions:
       contents: write
@@ -3038,12 +3031,12 @@ jobs:
               ([.jobs[].name] | unique | length) == .total_count and
               all(.jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
               ([.jobs[] | select(.conclusion == "success") | .name] as $ok |
-                all(["select-checks", "dependency-audit", "architecture-contracts",
-                     "cloudflare-mcp", "rust-tests-linux",
-                     "engine-windows", "trading-engine-regressions-windows (engine)",
-                     "trading-engine-regressions-windows (host)", "trading-engine-regressions-windows (execution)",
-                     "trading-engine-regressions-windows (research)",
-                     "trading-engine-build-windows", "ci"][];
+                all(["plan", "dependency-audit", "architecture-checks",
+                     "cloudflare-mcp", "portable-tests",
+                     "engine-finance", "engine-isolation", "windows-tests (engine)",
+                     "windows-tests (host)", "windows-tests (execution)",
+                     "windows-tests (research)",
+                     "windows-build", "ci"][];
                     . as $name | $ok | index($name) != null))
             ' <<<"$jobs" >/dev/null; then
               continue
@@ -3162,7 +3155,7 @@ jobs:
   # This is publication, not an installation or Engine release. No recompile,
   # native-base lookup, or ZIP repack is permitted on main.
   publish_accepted_research_component:
-    name: publish-accepted-research-component
+    name: publish-research
     needs: [dependency-audit, component_impact, required_ci]
     permissions:
       contents: write
@@ -3175,25 +3168,18 @@ jobs:
       ${{
         always() &&
         github.ref == 'refs/heads/main' &&
-        (
-          (github.event_name == 'workflow_dispatch' && inputs.recover_research_660 == true) ||
-          (github.event_name == 'push' &&
-           needs.component_impact.outputs.component_scope == 'research' &&
-           needs.component_impact.outputs.build_required == 'false' &&
-           needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree' &&
-           needs['dependency-audit'].result == 'skipped' &&
-           needs.component_impact.result == 'success' &&
-           needs.required_ci.result == 'success')
-        )
+        github.event_name == 'push' &&
+        needs.component_impact.outputs.component_scope == 'research' &&
+        needs.component_impact.outputs.build_required == 'false' &&
+        needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree' &&
+        needs['dependency-audit'].result == 'skipped' &&
+        needs.component_impact.result == 'success' &&
+        needs.required_ci.result == 'success'
       }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      # Historical backfill is intentionally NOT an arbitrary SHA/run selector.
-      # Existing successful PR Ready proof remains mandatory below.
-      ACCEPTED_MAIN: ${{ inputs.recover_research_660 == true && '1203a329a29d964743cdcf4a1a972ff70d1f3325' || github.sha }}
-      PUBLISH_TIP: ${{ github.sha }}
-      RECOVER_660: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_research_660 == true }}
+      ACCEPTED_MAIN: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3205,27 +3191,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$PUBLISH_TIP"
+          test "$(git rev-parse HEAD)" = "$ACCEPTED_MAIN"
           current="$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
-          if [[ "$current" != "$PUBLISH_TIP" ]]; then
-            [[ "$RECOVER_660" != true ]] || { echo 'RESEARCH_RECOVERY_MAIN_ADVANCED' >&2; exit 1; }
+          if [[ "$current" != "$ACCEPTED_MAIN" ]]; then
             echo 'Main advanced; the newer accepted run owns publication.'
             exit 0
-          fi
-          if [[ "$RECOVER_660" == true ]]; then
-            # Recovery can only publish the already merged #660 source tree.
-            # Reject a detached/stale dispatch or a non-ancestor commit.
-            test "$ACCEPTED_MAIN" = 1203a329a29d964743cdcf4a1a972ff70d1f3325
-            compare="$(gh api "/repos/$GITHUB_REPOSITORY/compare/$ACCEPTED_MAIN...$PUBLISH_TIP")"
-            jq -e --arg base "$ACCEPTED_MAIN" --arg tip "$PUBLISH_TIP" '
-              (.status == "ahead" or .status == "identical") and
-              .base_commit.sha == $base and .merge_base_commit.sha == $base and
-              .total_commits == .ahead_by and .total_commits > 0 and
-              .total_commits < 250 and (.commits | length) == .total_commits and
-              .commits[-1].sha == $tip
-            ' <<<"$compare" >/dev/null
-          else
-            test "$PUBLISH_TIP" = "$ACCEPTED_MAIN"
           fi
           prs="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$ACCEPTED_MAIN/pulls")"
           test "$(jq -r --arg main "$ACCEPTED_MAIN" '[.[] | select(.merged_at != null and .merge_commit_sha == $main and .base.ref == "main")] | length' <<<"$prs")" = 1
@@ -3235,10 +3205,6 @@ jobs:
           head_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)"
           [[ "$main_tree" =~ ^[0-9a-f]{40}$ ]]
           test "$main_tree" = "$head_tree"
-          if [[ "$RECOVER_660" == true ]]; then
-            test "$head" = 8f912fa5e4ab69ee968ed77965b02f679cb1bda2
-            test "$head_tree" = 9652f03674790ade9f1d3f6dfffc71d4b9fa31cb
-          fi
           runs="$(gh api --method GET "/repos/$GITHUB_REPOSITORY/actions/runs" \
             -f head_sha="$head" -f event=pull_request -f per_page=100)"
           run_id=''; run_attempt=''; artifact_id=''; artifact_digest=''
@@ -3247,15 +3213,16 @@ jobs:
             jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$candidate/attempts/$attempt/jobs?per_page=100")"
             # The same Ready attempt must contain every authentic required
             # owner/gate success. Draft composition cannot satisfy this. The
-            # Research Ready v3 is the only roster for new publications;
+            # Research Ready v4 is the only roster for new publications;
             # no legacy display aliases or green placeholders are accepted.
             if ! jq -e --arg head "$head" --argjson run "$candidate" '
               .total_count == (.jobs | length) and .total_count < 100 and
               ([.jobs[].name] | unique | length) == .total_count and
               all(.jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
               ([.jobs[] | select(.conclusion == "success") | .name] as $ok |
-                all(["select-checks", "dependency-audit", "architecture-contracts",
-                     "research-windows", "cloudflare-mcp", "ci"][];
+                all(["plan", "dependency-audit", "architecture-checks",
+                     "research-tests", "research-ipc", "research-lint",
+                     "research-build", "cloudflare-mcp", "ci"][];
                     . as $needed | $ok | index($needed) != null))
             ' <<<"$jobs" >/dev/null; then
               continue
@@ -3285,12 +3252,6 @@ jobs:
           [[ "$run_id" =~ ^[1-9][0-9]*$ && "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
             echo 'NO_EXACT_SUCCESSFUL_RESEARCH_READY_PR_ARTIFACT' >&2; exit 1;
           }
-          if [[ "$RECOVER_660" == true ]]; then
-            test "$run_id" = 46089314806
-            test "$run_attempt" = 1
-            test "$artifact_id" = 15239933703
-            test "$artifact_digest" = sha256:f00fb3116e476d94cecab8ba11502f143f9e604c6a9710f9d88f82402ba1c0ac
-          fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "tree=$head_tree" >> "$GITHUB_OUTPUT"
@@ -3332,7 +3293,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$PUBLISH_TIP"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
           tag="research-component-$ACCEPTED_MAIN"
           # target_commitish is ignored if the tag already exists. Bind the
           # actual Git ref (including peeled annotated tags) to accepted main.
@@ -3475,7 +3436,7 @@ jobs:
               [[ "$asset_id" =~ ^[1-9][0-9]*$ ]]
             done
             verify_tag_target optional
-            test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$PUBLISH_TIP"
+            test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
             if ! gh api --method PATCH "/repos/$GITHUB_REPOSITORY/releases/$release_id" \
               -F draft=false > "$RUNNER_TEMP/research-release-publish.json"; then
               echo 'RESEARCH_DRAFT_PUBLISH_AMBIGUOUS_VERIFY_RELEASE' >&2
@@ -3509,6 +3470,6 @@ jobs:
           [[ -n "$published" ]] || { echo 'RESEARCH_PUBLISHED_TAG_READBACK_NOT_VISIBLE' >&2; exit 1; }
           test "$(jq -r .id <<<"$published")" = "$release_id"
           verify_tag_target required
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$PUBLISH_TIP"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
           echo 'RESEARCH_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY' >> "$GITHUB_STEP_SUMMARY"
           echo 'RESEARCH_RELEASE_PROVENANCE=IMMUTABLE' >> "$GITHUB_STEP_SUMMARY"

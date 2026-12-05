@@ -53,19 +53,19 @@ enum ResearchComponentSchema {
 
 #[derive(Debug, Deserialize, Serialize)]
 enum ResearchReadyPolicy {
-    #[serde(rename = "okx.github.actions.research-ready/v3")]
-    V3,
+    #[serde(rename = "okx.github.actions.research-ready/v4")]
+    V4,
 }
 
 const RESEARCH_READY_GATES: [&str; 9] = [
-    "select-checks",
-    "architecture-contracts",
+    "plan",
+    "architecture-checks",
     "dependency-audit",
     "cloudflare-mcp",
-    "research-windows",
-    "research-ipc-windows",
-    "research-clippy-windows",
-    "research-component-windows",
+    "research-tests",
+    "research-ipc",
+    "research-lint",
+    "research-build",
     "ci",
 ];
 
@@ -407,11 +407,11 @@ fn validate_research_ready_jobs(
         let is_native_owner = matches!(
             job.name.as_str(),
             "trading-engine-acceptance-windows"
-                | "trading-engine-build-windows"
+                | "windows-build"
                 | "host-controller-launcher-checks"
-                | "engine-windows"
-                | "host-windows"
-        ) || job.name.starts_with("trading-engine-regressions-windows");
+                | "engine-finance"
+                | "control-build"
+        ) || job.name.starts_with("windows-tests");
         if is_native_owner && job.conclusion.as_deref() != Some("skipped") {
             return Err(HostControlError::ArtifactVerification(
                 "research-only release unexpectedly executed Native Engine/Host CI",
@@ -1124,7 +1124,7 @@ mod tests {
         if manifest.is_null() {
             manifest = json!({
                 "schema": "okx.windows.research-component/v3",
-                "ci_status_policy": "okx.github.actions.research-ready/v3",
+                "ci_status_policy": "okx.github.actions.research-ready/v4",
                 "repository_id": REPOSITORY_ID,
                 "source_head_sha": "a".repeat(40),
                 "source_tree": "b".repeat(40),
@@ -1326,7 +1326,7 @@ mod tests {
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&bad_policy_zip)));
         assert!(verify_ready_fixture(&run, &artifact, &jobs, &bad_policy_zip).is_err());
 
-        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v3");
+        manifest["ci_status_policy"] = json!("okx.github.actions.research-ready/v4");
         let extra_native_zip =
             standalone_fixture_zip(manifest, &[("okx-agent.exe", b"native")], None);
         artifact.digest = Some(format!("sha256:{}", sha256_hex(&extra_native_zip)));
@@ -1337,17 +1337,17 @@ mod tests {
     fn research_only_ready_rejects_successful_legacy_and_current_native_jobs() {
         let native_names = [
             "trading-engine-acceptance-windows",
-            "trading-engine-build-windows",
+            "windows-build",
             "host-controller-launcher-checks",
-            "engine-windows",
-            "host-windows",
-            "trading-engine-regressions-windows (engine)",
-            "trading-engine-regressions-windows (host)",
-            "trading-engine-regressions-windows (execution)",
-            "trading-engine-regressions-windows (research)",
+            "engine-finance",
+            "control-build",
+            "windows-tests (engine)",
+            "windows-tests (host)",
+            "windows-tests (execution)",
+            "windows-tests (research)",
             // GitHub exposes this unexpanded matrix label when its parent is
             // skipped, so ensure it cannot be accepted if it later succeeds.
-            "trading-engine-regressions-windows (${{ matrix.suite }})",
+            "windows-tests (${{ matrix.suite }})",
         ];
         {
             let (run, artifact, jobs, zip) = ready_archive_fixture();
@@ -1436,6 +1436,7 @@ mod tests {
             json!(null),
             json!("okx.github.actions.research-ready/v1"),
             json!("okx.github.actions.research-ready/v2"),
+            json!("okx.github.actions.research-ready/v3"),
             json!(""),
         ] {
             let mut bad = manifest.clone();
@@ -1448,7 +1449,7 @@ mod tests {
 
         let original = serde_json::to_string(&manifest).unwrap();
         for field in [
-            "\"ci_status_policy\":\"okx.github.actions.research-ready/v3\"",
+            "\"ci_status_policy\":\"okx.github.actions.research-ready/v4\"",
             "\"schema\":\"okx.windows.research-component/v3\"",
         ] {
             assert!(original.contains(field));

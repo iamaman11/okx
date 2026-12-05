@@ -1,6 +1,6 @@
 'use strict';
 
-// One required status (`ci`) checks scoped owners directly. Research Ready v3
+// One required status (`ci`) checks scoped owners directly. Research Ready v4
 // preserves exact provenance after the separately staged CONTROL migration.
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
@@ -33,9 +33,9 @@ const selectedCacheMatrix = "        profile: ${{ fromJSON(inputs.cache_profile 
 // separately accepted matrix result, but it remains a required -D warnings
 // command inside the host cell.
 const regressionSuites = ['engine', 'host', 'execution', 'research'];
-const releaseGates = ['engine-windows',
-  ...regressionSuites.map(suite => `trading-engine-regressions-windows (${suite})`),
-  'trading-engine-build-windows'];
+const releaseGates = ['engine-finance',
+  ...regressionSuites.map(suite => `windows-tests (${suite})`),
+  'windows-build'];
 // Invoke the real Python GitHub diff planner. A Research resource-policy edit
 // needs the existing Host *contract tests*, never the financial Engine jobs;
 // incomplete provenance, shared wire and manifest changes still fail closed.
@@ -165,7 +165,7 @@ function checkAcceptedMainJqFixtures(yaml) {
   assert.equal(jq(runFilter,{workflow_runs:wrongRuns}),'','RACE_AND_RERUN_NEVER_AUTHORIZE_READY');
   const acceptedJobs = [
     {name:'ci',run_id:runId,head_sha:head,run_attempt:1,conclusion:'success'},
-    {name:'select-checks',run_id:runId,head_sha:head,run_attempt:1,conclusion:'success'}
+    {name:'plan',run_id:runId,head_sha:head,run_attempt:1,conclusion:'success'}
   ];
   function checkJobs(list,totalCount=list.length) {
     return jq(jobs[1],[{total_count:totalCount,jobs:list}],
@@ -187,9 +187,9 @@ function checkAcceptedMainJqFixtures(yaml) {
   // A green aggregate alone does NOT narrow a Research dependency candidate
   // on main. Require the real Windows Research component job and its exact
   // immutable first-attempt archive; otherwise retain the full scope.
-  const researchNames = ['architecture-contracts', 'dependency-audit', 'cloudflare-mcp',
-    'research-windows', 'research-clippy-windows', 'research-ipc-windows',
-    'research-component-windows'];
+  const researchNames = ['architecture-checks', 'dependency-audit', 'cloudflare-mcp',
+    'research-tests', 'research-lint', 'research-ipc',
+    'research-build'];
   const researchReady = [...acceptedJobs, ...researchNames.map(name => ({
     name,run_id:runId,head_sha:head,run_attempt:1,conclusion:'success'
   }))];
@@ -199,8 +199,8 @@ function checkAcceptedMainJqFixtures(yaml) {
   }
   assert.equal(checkResearchJobs(researchReady),'true','EXACT_RESEARCH_READY_JOBS_ACCEPTED');
   for (const invalid of [
-    researchReady.filter(x => x.name !== 'research-component-windows'),
-    researchReady.map(x => x.name === 'research-component-windows' ?
+    researchReady.filter(x => x.name !== 'research-build'),
+    researchReady.map(x => x.name === 'research-build' ?
       {...x,conclusion:'skipped'} : x),
     [...researchReady, {...researchReady.at(-1)}],
     researchReady.map(x => ({...x,run_attempt:2})),
@@ -213,7 +213,7 @@ function checkAcceptedMainJqFixtures(yaml) {
     return jq(researchPolicyHostJobs[1], [{total_count:list.length,jobs:list}],
       '--argjson','run',String(runId),'--arg','head',head);
   }
-  const hostProof = {name:'host-contracts-windows',run_id:runId,head_sha:head,
+  const hostProof = {name:'control-tests',run_id:runId,head_sha:head,
     run_attempt:1,conclusion:'success'};
   assert.equal(checkResearchPolicyHostJobs([...researchReady,hostProof]),'true',
     'RESEARCH_POLICY_EXACT_PR_HOST_CONSUMER_ACCEPTED');
@@ -289,8 +289,8 @@ function validate(yaml, fileNames) {
   assert.match(header, /^        default: true$/m);
   assert.match(header, /^      cache_profile:\n        description: 'Select which trusted main Windows Cargo cache to warm'\n        required: true\n        type: choice\n        options: \[tests, release, research, both\]\n        default: both$/m,
     'MANUAL_CACHE_MUST_EXPOSE_ALL_PROFILES_WITH_SAFE_BOTH_DEFAULT');
-  assert.match(header, /^      recover_research_660:\n        description: 'One-time verified #660 Research artifact publication only \(no build or install\)'\n        required: false\n        type: boolean\n        default: false$/m,
-    'HISTORICAL_RESEARCH_RECOVERY_MUST_BE_EXPLICIT_AND_OFF_BY_DEFAULT');
+  assert.doesNotMatch(header, /recover_research_660|RECOVER_660/,
+    'COMPLETED_HISTORICAL_RECOVERY_MUST_NOT_RETURN');
   assert.doesNotMatch(header, /^  contents: write$/m);
   assert.match(header, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
 
@@ -553,9 +553,11 @@ function validate(yaml, fileNames) {
       `TRUSTED_SCCACHE_STATISTICS_MUST_BE_OBSERVABLE:${name}`);
   }
 
-  // Short stable job display names are the only accepted Ready-v3 status roster.
+  // Short stable job display names are the only accepted Ready-v4 status roster.
   const classify = job('component_impact');
-  assert.match(classify, /^    name: select-checks$/m);
+  assert.match(classify, /^    name: plan$/m);
+  assert.equal((source.match(/python3 -B scripts\/check_ci_native_scope\.py --self-test/g) || []).length, 1,
+    'CI_CLASSIFIER_SELF_TEST_MUST_RUN_ONCE');
   assert.match(classify, /python3 -B scripts\/test_verify_host_component_release\.py/,
     'HOST_COMPONENT_STRICT_BYTE_NEGATIVE_TESTS_MUST_RUN_ON_FULL_BOOTSTRAP');
   assert.match(classify, /component_scope: \$\{\{ steps.classify.outputs.component_scope \|\| steps.proven_scope.outputs.scope \}\}/);
@@ -571,7 +573,7 @@ function validate(yaml, fileNames) {
   assert.match(classify, /ACCEPTED_MAIN_RESEARCH_POLICY_HOST_UNPROVEN/,
     'ACCEPTED_MAIN_CANNOT_REUSE_RESEARCH_POLICY_WITHOUT_HOST_WITNESS');
   assert.match(classify,
-    /select\(\.name == "host-contracts-windows" and \.conclusion == "success"\)\] \| length\) == 1/,
+    /select\(\.name == "control-tests" and \.conclusion == "success"\)\] \| length\) == 1/,
     'RESEARCH_MAIN_REUSE_HOST_WITNESS_MUST_BE_UNIQUE_AND_SUCCESSFUL');
   assert.match(classify, /python3 -B scripts\/check_ci_native_scope\.py --github-plan/);
   assert.ok(classify.includes('CARGO_PROOF=ALL_TARGET_CLOSURE_CHANGED_OR_UNVERIFIED; scope=full'));
@@ -607,7 +609,7 @@ function validate(yaml, fileNames) {
     'MAIN_REUSE_JOB_PAGINATION_MUST_BE_COMPLETE');
   assert.match(classify, /all\(\$jobs\[\]; \.run_id == \$run and \.head_sha == \$head and \.run_attempt == 1\)/,
     'MAIN_REUSE_JOBS_MUST_MATCH_FIRST_ATTEMPT_HEAD');
-  for (const name of ['ci', 'select-checks']) {
+  for (const name of ['ci', 'plan']) {
     assert.ok(classify.includes('select(.name == "' + name + '")] | length == 1'),
       'MAIN_REUSE_UNIQUE_REQUIRED_JOB:' + name);
     assert.ok(classify.includes('select(.name == "' + name + '" and .conclusion == "success")] | length == 1'),
@@ -627,7 +629,7 @@ function validate(yaml, fileNames) {
   assert.match(classify, /"research_only=true" >> "\$GITHUB_OUTPUT"/);
   assert.match(classify, /native_proof=RESEARCH_OWNER_ONLY/);
   const draft = job('draft-component-tests');
-  assert.match(draft, /^    name: draft-owner-feedback$/m);
+  assert.match(draft, /^    name: draft-checks$/m);
   assert.match(draft, /needs: component_impact/);
   assert.match(draft, /DRAFT_CHECKS: \$\{\{ needs\.component_impact\.outputs\.draft_checks \}\}/);
   assert.match(draft, /check_p0\.py --checks "\$DRAFT_CHECKS"/);
@@ -784,16 +786,16 @@ function validate(yaml, fileNames) {
   assert.match(research, /shared-key: research-service-windows/);
   assert.match(research, /save-if: false/,
     'PR_RESEARCH_CANNOT_WRITE_REUSABLE_ACCEPTED_MAIN_CACHE');
-  // CONTROL's Ready-v3 verifier requires an exact job.name 'research-windows'.
+  // CONTROL's Ready-v4 verifier requires an exact job.name 'research-tests'.
   // Matrix jobs get suffixes at GitHub's REST boundary, so leave that owner
   // unmapped. A separately named Research-only Clippy job runs in parallel;
   // ci must explicitly validate both and preserve the mixed single-runner
   // Engine-origin producer without changing the accepted artifact policy.
-  assert.match(research, /^    name: research-windows$/m,
+  assert.match(research, /^    name: research-tests$/m,
     'RESEARCH_READY_V3_UNMATRICED_NAME_REQUIRED');
   assert.doesNotMatch(research, /^    strategy:|matrix\.owner_check/m,
     'READY_V3_OWNER_MUST_NEVER_EXPAND_MATRIX_CHECK_NAMES');
-  assert.match(researchClippy, /^    name: research-clippy-windows$/m);
+  assert.match(researchClippy, /^    name: research-lint$/m);
   assert.match(researchClippy, /needs\.component_impact\.outputs\.research_only == 'true'/,
     'RESEARCH_CLIPPY_MUST_NEVER_TRIGGER_ON_OTHER_OWNERS');
   assert.match(researchClippy, /RESEARCH_CLIPPY_NOT_EXACT_PR_HEAD/,
@@ -832,15 +834,15 @@ function validate(yaml, fileNames) {
   assert.match(researchIpc, /save-if: false/);
   assert.match(researchIpc, /shared-key: research-service-windows/);
   assert.match(researchComponent, /research_component_sha256: \$\{\{ steps\.package\.outputs\.research_component_sha256 \}\}/);
-  assert.match(researchComponent, /RESEARCH_READY_STATUS_POLICY=okx\.github\.actions\.research-ready\/v3/,
+  assert.match(researchComponent, /RESEARCH_READY_STATUS_POLICY=okx\.github\.actions\.research-ready\/v4/,
     'RESEARCH_READY_V3_POLICY_REQUIRED_AFTER_CONTROL_MIGRATION');
-  assert.doesNotMatch(researchComponent, /RESEARCH_READY_STATUS_POLICY=okx\.github\.actions\.research-ready\/v[12]/,
+  assert.doesNotMatch(researchComponent, /RESEARCH_READY_STATUS_POLICY=okx\.github\.actions\.research-ready\/v[123]/,
     'LEGACY_RESEARCH_STATUS_POLICY_CANNOT_REPLACE_V3');
   assert.doesNotMatch(researchComponent, /prepare-research-release\.ps1 -Dist/,
     'RESEARCH_ONLY_MUST_NOT_DOWNLOAD_NATIVE_BASE_OR_COPY_ENGINE_BYTES');
   assert.match(researchComponent, /Build self-contained Research-only Windows component/);
   assert.match(researchComponent, /schema = 'okx\.windows\.research-component\/v3'/);
-  assert.match(researchComponent, /ci_status_policy = 'okx\.github\.actions\.research-ready\/v3'/);
+  assert.match(researchComponent, /ci_status_policy = 'okx\.github\.actions\.research-ready\/v4'/);
   assert.match(researchComponent, /cargo_lock_sha256 = \(Get-FileHash/);
   assert.match(researchComponent, /node scripts\/research-component-artifact\.cjs \$dist \$sourceHead \$sourceTree/);
   assert.match(researchComponent, /RESEARCH_COMPONENT_EXACT_THREE_FILE_PROOF_FAILED/);
@@ -970,11 +972,11 @@ function validate(yaml, fileNames) {
     'RESEARCH_RUNTIME_POLICY_MUST_NOT_TRIGGER_HOST_RELEASE');
   assert.ok(hostContracts.includes('    ' + researchSensitiveHostConsumerIf + '\n'),
     'ONLY_EXACT_RESEARCH_POLICY_EDITS_REQUIRE_HOST_CONTRACTS');
-  assert.doesNotMatch(hostContracts, /cargo build --locked --release -p okx-trading-engine|trading-engine-regressions-windows/,
+  assert.doesNotMatch(hostContracts, /cargo build --locked --release -p okx-trading-engine|windows-tests/,
     'RESEARCH_POLICY_CONSUMER_WITNESS_CANNOT_RUN_ENGINE');
   assert.match(hostRelease, /cargo build --locked --release -p okx-host-launcher -p okx-host-controller/);
   assert.match(hostRelease, /schema = 'okx\.windows\.host-component\/v2'/);
-  assert.match(hostRelease, /ci_status_policy = 'okx\.github\.actions\.host-ready\/v2'/);
+  assert.match(hostRelease, /ci_status_policy = 'okx\.github\.actions\.host-ready\/v3'/);
   assert.match(hostRelease, /release_is_complete = \$false/);
   assert.match(hostRelease, /activation_policy = 'accepted_main_ready'/);
   assert.match(hostRelease, /python3 -B scripts\/verify_host_component_release\.py \$dist \$head \$tree/);
@@ -992,15 +994,15 @@ function validate(yaml, fileNames) {
   assert.doesNotMatch(hostRelease, /gh release create|gh release upload|gh api .*\/releases/,
     'UNPROVEN_HOST_BYTES_MUST_NOT_BECOME_AN_ACCEPTED_RELEASE');
   const names = {
-    rust_tests_linux: 'rust-tests-linux',
-    trading_engine_acceptance_windows: 'engine-windows',
-    trading_engine_isolation_windows: 'engine-isolation-windows',
-    trading_engine_build_windows: 'trading-engine-build-windows',
-    research_service_tests_windows: 'research-windows',
-    research_ipc_windows: 'research-ipc-windows',
-    research_component_release_windows: 'research-component-windows',
-    host_component_release_windows: 'host-windows',
-    host_controller_launcher_checks: 'host-contracts-windows',
+    rust_tests_linux: 'portable-tests',
+    trading_engine_acceptance_windows: 'engine-finance',
+    trading_engine_isolation_windows: 'engine-isolation',
+    trading_engine_build_windows: 'windows-build',
+    research_service_tests_windows: 'research-tests',
+    research_ipc_windows: 'research-ipc',
+    research_component_release_windows: 'research-build',
+    host_component_release_windows: 'control-build',
+    host_controller_launcher_checks: 'control-tests',
     cloudflare_mcp_contracts: 'cloudflare-mcp',
   };
   for (const [id, display] of Object.entries(names)) {
@@ -1093,7 +1095,7 @@ function validate(yaml, fileNames) {
   const regression = job('trading_engine_regressions_windows');
   assert.match(regression, /needs: component_impact/);
   assert.match(regression, /if: needs\.component_impact\.outputs\.build_required == 'true' && needs\.component_impact\.outputs\.native_required != 'false' && needs\.component_impact\.outputs\.research_only != 'true'/);
-  assert.ok(regression.includes('    name: trading-engine-regressions-windows (${{ matrix.suite }})'));
+  assert.ok(regression.includes('    name: windows-tests (${{ matrix.suite }})'));
   assert.ok(regression.includes(`      fail-fast: false\n      matrix:\n        suite: [${regressionSuites.join(', ')}]`));
   for (const [name, scope] of [
     ['Clippy native Windows crates', "matrix.suite == 'host'"],
@@ -1312,7 +1314,7 @@ function validate(yaml, fileNames) {
   assert.match(build, /source_head_sha = \$sourceHead/);
   assert.doesNotMatch(build, /gh release|cargo run|cargo test --locked .* -- --nocapture/);
   const prime = job('trusted_main_cache_prime');
-  assert.ok(prime.includes("name: warm-windows-cargo-cache (${{ matrix.profile }})"));
+  assert.ok(prime.includes("name: cache-prime (${{ matrix.profile }})"));
   assert.ok(prime.includes(selectedCacheMatrix), 'CACHE_MATRIX_MUST_CREATE_ONLY_REQUESTED_TRUSTED_MAIN_RUNNERS');
   assert.doesNotMatch(prime, /^        profile: \[tests, release\]$/m);
   assert.match(prime, /github.event_name == 'workflow_dispatch' &&\n        inputs.prime_windows_cargo_cache == true &&/);
@@ -1366,7 +1368,7 @@ function validate(yaml, fileNames) {
   assert.ok(requiredCi.includes('case "$research_policy_sensitive" in true|false) ;; *) exit 1 ;; esac'),
     'RESEARCH_RUNTIME_POLICY_MISSING_OR_UNKNOWN_MUST_FAIL_CLOSED');
   assert.match(requiredCi,
-    /research\)\n[\s\S]*?if \[\[ "\$research_policy_sensitive" == true \]\]; then\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' success research-policy-host-contracts-windows\n\s+else\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' skipped host-contracts-windows\n\s+fi\n\s+;;/,
+    /research\)\n[\s\S]*?if \[\[ "\$research_policy_sensitive" == true \]\]; then\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' success research-policy-host-contracts-windows\n\s+else\n\s+check_result '\$\{\{ needs\.host_controller_launcher_checks\.result \}\}' skipped control-tests\n\s+fi\n\s+;;/,
     'RESEARCH_POLICY_CONSUMER_RESULT_MUST_BE_CONDITIONAL_AND_EXACT');
   for (const owner of directOwners.filter(id => id !== 'component_impact' && id !== 'dependency-audit')) {
     assert.ok(requiredCi.includes('needs.' + owner + '.result'),
@@ -1377,19 +1379,19 @@ function validate(yaml, fileNames) {
     '*) check_result "${{ needs[\'dependency-audit\'].result }}" success dependency-audit',
     "check_result '${{ needs.trading_engine_regressions_windows.result }}' success engine-regressions",
     "check_result '${{ needs.trading_engine_regressions_windows.result }}' skipped engine-regressions",
-    "check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation-windows",
-    "check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation-windows",
+    "check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation",
+    "check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation",
     "check_result '${{ needs.trading_engine_build_windows.result }}' success engine-build",
     "check_result '${{ needs.trading_engine_build_windows.result }}' skipped engine-build",
-    "check_result '${{ needs.research_service_tests_windows.result }}' success research-windows",
-    "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows",
-    "check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows",
-    "check_result '${{ needs.research_clippy_windows.result }}' success research-clippy-windows",
-    "check_result '${{ needs.research_clippy_windows.result }}' skipped research-clippy-windows",
-    "check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows",
-    "check_result '${{ needs.research_component_release_windows.result }}' skipped research-component-windows",
-    "check_result '${{ needs.host_component_release_windows.result }}' success host-windows",
-    "check_result '${{ needs.host_controller_launcher_checks.result }}' success host-contracts-windows",
+    "check_result '${{ needs.research_service_tests_windows.result }}' success research-tests",
+    "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc",
+    "check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc",
+    "check_result '${{ needs.research_clippy_windows.result }}' success research-lint",
+    "check_result '${{ needs.research_clippy_windows.result }}' skipped research-lint",
+    "check_result '${{ needs.research_component_release_windows.result }}' success research-build",
+    "check_result '${{ needs.research_component_release_windows.result }}' skipped research-build",
+    "check_result '${{ needs.host_component_release_windows.result }}' success control-build",
+    "check_result '${{ needs.host_controller_launcher_checks.result }}' success control-tests",
     'test \'${{ needs.component_impact.outputs.reason }}\' = \'merged tree exactly matches successful PR head tree\'',
     "test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_OWNER_ONLY",
     "test '${{ needs.component_impact.outputs.native_proof }}' = RESEARCH_HOST_OWNER_CHECKS",
@@ -1433,7 +1435,7 @@ function validate(yaml, fileNames) {
   assert.match(requiredCi, /needs\.research_component_release_windows\.outputs\.research_component_sha256/);
   assert.match(requiredCi, /mixed_base_head.*\^\[0-9a-f\]\{40\}\$/);
   const publish = job('publish_accepted_windows_release');
-  assert.match(publish, /^    name: publish-accepted-windows-release$/m);
+  assert.match(publish, /^    name: publish-native$/m);
   assert.match(publish,
     /needs: \[dependency-audit, component_impact, required_ci\]/);
   assert.match(publish, /if: >-\n\s+\$\{\{\n\s+always\(\)/,
@@ -1470,12 +1472,12 @@ function validate(yaml, fileNames) {
   assert.match(publish, /\.workflow_run\.head_repository_id == 1388071566/);
   assert.match(publish, /\.workflow_run\.head_sha == \$head/);
   assert.match(publish, /NO_EXACT_FIRST_ATTEMPT_FULL_NATIVE_READY_PR_ARTIFACT/);
-  for (const name of [...releaseGates, 'ci', 'select-checks', 'dependency-audit',
-    'architecture-contracts', 'cloudflare-mcp', 'rust-tests-linux'])
+  for (const name of [...releaseGates, 'ci', 'plan', 'dependency-audit',
+    'architecture-checks', 'cloudflare-mcp', 'portable-tests'])
     assert.ok(publish.includes(`"${name}"`), `NATIVE_PUBLICATION_MISSING_READY_GATE:${name}`);
 
   const researchPublish = job('publish_accepted_research_component');
-  assert.match(researchPublish, /^    name: publish-accepted-research-component$/m);
+  assert.match(researchPublish, /^    name: publish-research$/m);
   assert.match(researchPublish, /group: research-component-publication/);
   assert.match(researchPublish, /^      contents: write$/m);
   assert.match(researchPublish, /-f head_sha="\$head" -f event=pull_request -f per_page=100/,
@@ -1491,32 +1493,18 @@ function validate(yaml, fileNames) {
   assert.match(researchPublish, /needs\['dependency-audit'\]\.result == 'skipped' &&/,
     'RESEARCH_MAIN_PUBLISH_REUSES_READY_AUDIT_ONLY');
   assert.match(researchPublish, /needs.required_ci.result == 'success'/);
-  // This is a one-off repair of the #660 publication misclassification, not
-  // generic manual artifact promotion. Every immutable identifier is pinned;
-  // the original PR Ready and release-asset checks remain below unchanged.
   assert.match(researchPublish, /github.ref == 'refs\/heads\/main' &&/);
-  assert.match(researchPublish, /\(github.event_name == 'workflow_dispatch' && inputs.recover_research_660 == true\)/);
-  assert.match(researchPublish, /RECOVER_660: \$\{\{ github.event_name == 'workflow_dispatch' && inputs.recover_research_660 == true \}\}/);
-  assert.match(researchPublish, /ACCEPTED_MAIN: \$\{\{ inputs.recover_research_660 == true && '1203a329a29d964743cdcf4a1a972ff70d1f3325' \|\| github.sha \}\}/);
-  assert.match(researchPublish, /test "\$\(git rev-parse HEAD\)" = "\$PUBLISH_TIP"/);
-  assert.match(researchPublish, /RESEARCH_RECOVERY_MAIN_ADVANCED/);
-  assert.match(researchPublish, /compare="\$\(gh api "\/repos\/\$GITHUB_REPOSITORY\/compare\/\$ACCEPTED_MAIN\.\.\.\$PUBLISH_TIP"\)"/);
-  assert.match(researchPublish, /\.merge_base_commit.sha == \$base/);
-  assert.match(researchPublish, /\.total_commits < 250 and \(\.commits \| length\) == \.total_commits/);
-  assert.match(researchPublish, /test "\$head" = 8f912fa5e4ab69ee968ed77965b02f679cb1bda2/);
-  assert.match(researchPublish, /test "\$head_tree" = 9652f03674790ade9f1d3f6dfffc71d4b9fa31cb/);
-  assert.match(researchPublish, /test "\$run_id" = 46089314806/);
-  assert.match(researchPublish, /test "\$run_attempt" = 1/);
-  assert.match(researchPublish, /test "\$artifact_id" = 15239933703/);
-  assert.match(researchPublish, /test "\$artifact_digest" = sha256:f00fb3116e476d94cecab8ba11502f143f9e604c6a9710f9d88f82402ba1c0ac/);
-  assert.equal(researchPublish.split('branches/main" --jq .commit.sha)" = "$PUBLISH_TIP"').length - 1, 3,
-    'RECOVERY_MUST_STOP_IF_MAIN_ADVANCES_BEFORE_ASSET_PUBLISH_OR_FINAL_READBACK');
-  assert.match(job('trusted_main_cache_prime'), /inputs.recover_research_660 != true &&/,
-    'RECOVERY_MUST_NOT_LAUNCH_OPTIONAL_CACHE_WARMERS');
+  assert.doesNotMatch(researchPublish, /workflow_dispatch|RECOVER_660|recover_research_660/,
+    'RESEARCH_PUBLICATION_MUST_BE_ACCEPTED_MAIN_PUSH_ONLY');
+  assert.match(researchPublish, /ACCEPTED_MAIN: \$\{\{ github.sha \}\}/);
+  assert.match(researchPublish, /test "\$\((git rev-parse HEAD)\)" = "\$ACCEPTED_MAIN"/);
+  assert.equal(researchPublish.split('branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"').length - 1, 3,
+    'RESEARCH_PUBLISH_MUST_STOP_IF_MAIN_ADVANCES_BEFORE_ASSET_PUBLISH_OR_FINAL_READBACK');
   assert.match(researchPublish, /\.merge_commit_sha == \$main and \.base.ref == "main"/);
   assert.match(researchPublish, /test "\$main_tree" = "\$head_tree"/);
-  for (const name of ['select-checks', 'dependency-audit', 'architecture-contracts',
-    'research-windows', 'cloudflare-mcp', 'ci'])
+  for (const name of ['plan', 'dependency-audit', 'architecture-checks',
+    'research-tests', 'research-ipc', 'research-lint',
+    'research-build', 'cloudflare-mcp', 'ci'])
     assert.ok(researchPublish.includes(`"${name}"`), `RESEARCH_PUBLICATION_MISSING_READY_GATE:${name}`);
   assert.match(researchPublish, /runs\/\$candidate\/attempts\/\$attempt\/jobs\?per_page=100/);
   assert.match(researchPublish, /"\$attempt" == 1/);
@@ -1731,23 +1719,23 @@ for (const [old, replacement, reason] of [
     'true', 'RELEASE_BUILD'],
   ["check_result '${{ needs.trading_engine_regressions_windows.result }}' skipped engine-regressions",
     'true', 'SKIPPED_REGRESSIONS'],
-  ["check_result '${{ needs.research_service_tests_windows.result }}' success research-windows",
+  ["check_result '${{ needs.research_service_tests_windows.result }}' success research-tests",
     'true', 'RESEARCH_OWNER'],
-  ["check_result '${{ needs.research_clippy_windows.result }}' success research-clippy-windows",
+  ["check_result '${{ needs.research_clippy_windows.result }}' success research-lint",
     'true', 'RESEARCH_CLIPPY_OWNER'],
-  ["check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows",
+  ["check_result '${{ needs.research_ipc_windows.result }}' success research-ipc",
     'true', 'RESEARCH_IPC_OWNER'],
-  ["check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows",
+  ["check_result '${{ needs.research_component_release_windows.result }}' success research-build",
     'true', 'RESEARCH_RELEASE_OWNER'],
-  ["check_result '${{ needs.host_component_release_windows.result }}' success host-windows",
+  ["check_result '${{ needs.host_component_release_windows.result }}' success control-build",
     'true', 'HOST_RELEASE_OWNER'],
-  ["check_result '${{ needs.host_controller_launcher_checks.result }}' success host-contracts-windows",
+  ["check_result '${{ needs.host_controller_launcher_checks.result }}' success control-tests",
     'true', 'HOST_CONTRACTS_OWNER'],
 ]) {
   assert.throws(() => validate(changeJobInput(source, 'required_ci', old, replacement), workflows),
     'SINGLE_CI_CANNOT_IGNORE_' + reason);
 }
-assert.throws(() => validate(source.replace('name: select-checks', 'name: impact-only'), workflows));
+assert.throws(() => validate(source.replace('name: plan', 'name: impact-only'), workflows));
 assert.throws(() => validate(source.replace("if [[ \"${{ github.ref }}\" == 'refs/heads/main' ]]; then",
   "if [[ \"${{ github.ref }}\" == 'refs/heads/other' ]]; then"), workflows),
   'MAIN_PUSH_CANDIDATE_GUARD_CANNOT_BE_REMOVED');
@@ -1781,15 +1769,15 @@ assert.throws(() => validate(changeJobInput(source, 'required_ci',
   "if [[ \"$research_policy_sensitive\" == false ]]; then"), workflows),
 'REQUIRED_CI_MUST_TREAT_SENSITIVE_RESEARCH_AS_HOST_CONSUMER_REQUIRED');
 assert.throws(() => validate(changeJobInput(source, 'component_impact',
-  'select(.name == "host-contracts-windows" and .conclusion == "success")',
-  'select(.name == "host-contracts-windows" and .conclusion == "skipped")'), workflows),
+  'select(.name == "control-tests" and .conclusion == "success")',
+  'select(.name == "control-tests" and .conclusion == "skipped")'), workflows),
 'ACCEPTED_MAIN_RESEARCH_POLICY_CANNOT_SKIP_HOST_CONSUMER');
 assert.throws(() => validate(source.replace('if [[ -n \'${{ steps.cargo_closure.outputs.scope }}\' ]]; then',
   'if [[ -n \'${{ steps.file_scope.outputs.scope }}\' ]]; then'), workflows));
 assert.throws(() => validate(source.replace('git fetch --no-tags --depth=1 origin "$BASE_SHA"',
   'git fetch --no-tags --depth=1 origin main'), workflows));
-assert.throws(() => validate(source.replace('name: rust-tests-linux', 'name: linux-trader'), workflows));
-assert.throws(() => validate(source.replace('name: research-windows',
+assert.throws(() => validate(source.replace('name: portable-tests', 'name: linux-trader'), workflows));
+assert.throws(() => validate(source.replace('name: research-tests',
   'name: research-owner-v3-windows'), workflows),
   'RESEARCH_V3_DISPLAY_RENAME_CANNOT_REPLACE_ACCEPTED_JOB');
 assert.throws(() => validate(source.replace('      - name: Format\n        run: cargo fmt --all -- --check',
@@ -1813,7 +1801,7 @@ assert.throws(() => validate(source.replace('options: [tests, release, research,
 assert.throws(() => validate(source.replace('        default: both', '        default: tests'), workflows),
   'MANUAL_CACHE_PROFILE_DEFAULT_MUST_WARM_BOTH');
 for (const [id, before, after, reason] of [
-  ['research_clippy_windows', 'name: research-clippy-windows', 'name: research-windows',
+  ['research_clippy_windows', 'name: research-lint', 'name: research-tests',
     'CLIPPY_JOB_CANNOT_IMPERSONATE_READY_V3_OWNER'],
   ['research_clippy_windows', "needs.component_impact.outputs.research_only == 'true'", 'false',
     'SCOPED_CLIPPY_CANNOT_BE_UNREACHABLE'],
@@ -2135,11 +2123,11 @@ for (const owner of ['research_ipc_windows', 'research_service_tests_windows',
   'CARGO_OFFLINE_PROBE_MISS_CANNOT_FAIL_GITHUB_PWSH_WRAPPER:' + owner);
 }
 assert.throws(() => validate(changeJobInput(source, 'required_ci',
-  "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows",
+  "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc",
   'true'), workflows),
   'SINGLE_CI_CANNOT_IGNORE_ACTUAL_RESEARCH_IPC_RESULT');
 assert.throws(() => validate(changeJobInput(source, 'required_ci',
-  "check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows",
+  "check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc",
   'true'), workflows),
   'SINGLE_CI_MUST_REQUIRE_IPC_SKIP_ON_OTHER_SCOPES');
 assert.throws(() => validate(changeJobInput(source, 'trusted_main_cache_prime',
@@ -2230,12 +2218,12 @@ assert.throws(() => validate(changeJobInput(source, 'publish_accepted_research_c
   'all(.jobs[]; .run_id == $run and .head_sha == $head)'), workflows),
   'RESEARCH_PUBLISHER_REJECTS_MIXED_FIRST_AND_RERUN_JOB_EVIDENCE');
 assert.throws(() => validate(changeJobInput(source, 'publish_accepted_research_component',
-  '"research-windows"', '"research-owner-v3-windows"'), workflows),
+  '"research-tests"', '"research-owner-v3-windows"'), workflows),
   'RESEARCH_PUBLISHER_CANNOT_ACCEPT_UNPROVEN_V3_JOB_ALIAS');
 assert.throws(() => validate(source.replace(
-  'RESEARCH_READY_STATUS_POLICY=okx.github.actions.research-ready/v3',
+  'RESEARCH_READY_STATUS_POLICY=okx.github.actions.research-ready/v4',
   'RESEARCH_READY_STATUS_POLICY=okx.github.actions.research-ready/v1'), workflows),
-  'RESEARCH_V3_READY_POLICY_CANNOT_REVERT_TO_V1_PROTECTED_NAMES');
+  'RESEARCH_V4_READY_POLICY_CANNOT_REVERT_TO_V1_PROTECTED_NAMES');
 assert.throws(() => validate(source.replace('"$attempt" == 1', '"$attempt" =~ ^[1-9]'), workflows),
   'NATIVE_PUBLISHER_MUST_REJECT_SECOND_ATTEMPT');
 assert.throws(() => validate(source.replace('runs/$candidate/attempts/$attempt/jobs?per_page=100',
@@ -2245,10 +2233,10 @@ assert.throws(() => validate(changeJobInput(source, 'publish_accepted_windows_re
   '.head_sha == $head and .run_attempt == 1 and', '.head_sha == $head and .run_attempt > 0 and'),
   workflows), 'NATIVE_PUBLISHER_REQUIRES_FIRST_ATTEMPT_RUN');
 assert.throws(() => validate(changeJobInput(source, 'publish_accepted_windows_release',
-  '"engine-windows"', '"engine-windows-SKIPPED"'),
+  '"engine-finance"', '"engine-windows-SKIPPED"'),
   workflows), 'NATIVE_PUBLISHER_MUST_REQUIRE_REAL_FINANCIAL_ACCEPTANCE');
-assert.throws(() => validate(source.replace('.workflow_run.head_repository_id == 1388071566 and',
-  'true and'), workflows),
+assert.throws(() => validate(changeJobInput(source, 'publish_accepted_windows_release',
+  '.workflow_run.head_repository_id == 1388071566 and', 'true and'), workflows),
   'NATIVE_PUBLISHER_MUST_MATCH_ARTIFACT_ORIGIN');
 assert.throws(() => validate(source.replace('NO_EXACT_FIRST_ATTEMPT_FULL_NATIVE_READY_PR_ARTIFACT',
   'No fresh bundle, skipping publication'), workflows),
@@ -2374,11 +2362,11 @@ assert.throws(() => validate(changeJobInput(source, 'trading_engine_isolation_wi
   '$env:OKX_RESEARCH_LOAD_FIXTURE_EXE = $null'), workflows),
   'ENGINE_RESEARCH_T10_TESTS_MUST_HAVE_TWO_REAL_FIXTURE_PATHS');
 for (const [before, after, reason] of [
-  ["check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation-windows",
-    "check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation-windows",
+  ["check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation",
+    "check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation",
     'FULL_ENGINE_CANNOT_SKIP_ISOLATION'],
-  ["check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation-windows",
-    "check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation-windows",
+  ["check_result '${{ needs.trading_engine_isolation_windows.result }}' skipped engine-isolation",
+    "check_result '${{ needs.trading_engine_isolation_windows.result }}' success engine-isolation",
     'SCOPED_OWNERS_CANNOT_INVOKE_ENGINE_ISOLATION'],
 ]) {
   const mutated = changeJobInput(source, 'required_ci', before, after);
@@ -2463,7 +2451,7 @@ assert.throws(() => validate(changeJobInput(source, 'required_ci',
   'trading_engine_acceptance_windows, trading_engine_isolation_windows, trading_engine_regressions_windows,',
   'trading_engine_acceptance_windows, trading_engine_regressions_windows,'), workflows),
   'SINGLE_CI_MUST_WAIT_FOR_ALL_FOUR_REGRESSION_CELLS');
-assert.throws(() => validate(source.replace('"trading-engine-regressions-windows (engine)",', ''), workflows));
+assert.throws(() => validate(source.replace('"windows-tests (engine)",', ''), workflows));
 assert.throws(() => validate(source.replace('suite: [engine, host, execution, research]', 'suite: [engine, host, execution]'), workflows),
   'RESEARCH_REGRESSION_MATRIX_CANNOT_BE_DROPPED');
 assert.throws(() => validate(changeJobInput(source, 'trading_engine_regressions_windows',
@@ -2504,25 +2492,10 @@ function changeNamedStepInput(yaml, id, name, before, after) {
   return yaml.slice(0, start + first) + step.replace(before, after) +
     yaml.slice(start + first + step.length);
 }
-// This recovery input is intentionally narrower than a generic manual
-// publisher: any mismatch in the accepted merge, Ready run, artifact or
-// ancestry proof must prevent the publishing job from being considered safe.
-for (const [before, after, reason] of [
-  ['inputs.recover_research_660 == true)', 'true)', 'DISPATCH_GATE'],
-  ['.merge_base_commit.sha == $base', '.merge_base_commit.sha != $base', 'ANCESTRY'],
-  ['test "$head" = 8f912fa5e4ab69ee968ed77965b02f679cb1bda2',
-    'test -n "$head"', 'HEAD'],
-  ['test "$head_tree" = 9652f03674790ade9f1d3f6dfffc71d4b9fa31cb',
-    'test -n "$head_tree"', 'TREE'],
-  ['test "$run_id" = 46089314806', 'test -n "$run_id"', 'READY_RUN'],
-  ['test "$artifact_id" = 15239933703', 'test -n "$artifact_id"', 'ARTIFACT_ID'],
-  ['test "$artifact_digest" = sha256:f00fb3116e476d94cecab8ba11502f143f9e604c6a9710f9d88f82402ba1c0ac',
-    'test -n "$artifact_digest"', 'ARTIFACT_DIGEST'],
-  ['RESEARCH_RECOVERY_MAIN_ADVANCED', 'RECOVERY_STALE_MAIN_IGNORED', 'MAIN_ADVANCE'],
-]) assert.throws(() => validate(changeJobInput(source, 'publish_accepted_research_component', before, after), workflows),
-  `RESEARCH_660_RECOVERY_MUST_PRESERVE_${reason}`);
-assert.throws(() => validate(source.replace('inputs.recover_research_660 != true &&', 'true &&'), workflows),
-  'RESEARCH_RECOVERY_MUST_NOT_SPEND_WINDOWS_CACHE_SEED');
+// Completed #660 backfill must never reappear as a general manual publisher.
+assert.throws(() => validate(changeJobInput(source, 'publish_accepted_research_component',
+  "github.event_name == 'push' &&", "github.event_name == 'workflow_dispatch' &&"), workflows),
+  'RESEARCH_PUBLISHER_MUST_REJECT_MANUAL_PUBLICATION');
 // The two Host jobs must stay independent, preserve identical conservative
 // owner routing, and remain separately mandatory in the one required ci.
 for (const id of ['host_component_release_windows', 'host_controller_launcher_checks']) {
@@ -2549,8 +2522,8 @@ assert.throws(() => validate(changeJobInput(source, 'host_controller_launcher_ch
   'Write-Host skipped-host-contracts'), workflows),
   'HOST_TYPED_CONTRACTS_MUST_EXECUTE');
 for (const [owner, name] of [
-  ['host_component_release_windows', 'host-windows'],
-  ['host_controller_launcher_checks', 'host-contracts-windows'],
+  ['host_component_release_windows', 'control-build'],
+  ['host_controller_launcher_checks', 'control-tests'],
 ]) {
   const scopedSkip = "check_result '${{ needs." + owner + ".result }}' skipped " + name;
   assert.throws(() => validate(changeJobInput(source, 'required_ci', scopedSkip, 'true'), workflows),

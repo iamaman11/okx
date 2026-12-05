@@ -39,7 +39,7 @@ exactly these three root files:
 The strict v3 manifest binds repository ID `1388071566`, exact tested head/tree,
 Rust 1.100.0, complete Cargo.lock SHA-256, Research executable SHA-256 and
 length, protocol version 1, storage version 1 and the explicit
-`ci_status_policy: okx.github.actions.research-ready/v3`. Extra entries, absent files,
+`ci_status_policy: okx.github.actions.research-ready/v4`. Extra entries, absent files,
 unbounded bytes and unknown manifest fields fail closed. **No Agent, Engine,
 CONTROL or Launcher executable belongs in this component artifact.**
 

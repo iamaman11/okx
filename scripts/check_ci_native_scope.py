@@ -464,15 +464,15 @@ def _self_test() -> None:
     assert "--filter-platform x86_64-pc-windows-msvc" in workflow
     protected = workflow.split("\n  required_ci:\n", 1)[1].split("\n  trading_engine_build_windows:\n", 1)[0]
     assert "needs: [component_impact, dependency-audit, architecture_contracts, rust_tests_linux, cloudflare_mcp_contracts, host_component_release_windows, host_controller_launcher_checks, trading_engine_acceptance_windows, trading_engine_isolation_windows, trading_engine_regressions_windows, trading_engine_build_windows, research_ipc_windows, research_clippy_windows, research_service_tests_windows, research_component_release_windows]" in protected
-    assert "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows" in protected
-    assert protected.count("check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows") == 4
+    assert "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc" in protected
+    assert protected.count("check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc") == 4
     for owner in ("trading_engine_acceptance_windows", "trading_engine_isolation_windows",
                   "trading_engine_regressions_windows", "trading_engine_build_windows"):
         assert f"check_result '${{{{ needs.{owner}.result }}}}' success" in protected, f"CI_FINANCE_GATE_MISSING:{owner}"
         assert protected.count(f"check_result '${{{{ needs.{owner}.result }}}}' skipped") == 2, f"CI_SCOPE_EXCLUSION_MISSING:{owner}"
     isolation = workflow.split("\n  trading_engine_isolation_windows:\n", 1)[1].split("\n  trading_engine_regressions_windows:\n", 1)[0]
     finance = workflow.split("\n  trading_engine_acceptance_windows:\n", 1)[1].split("\n  trading_engine_isolation_windows:\n", 1)[0]
-    assert "name: engine-isolation-windows" in isolation, "ENGINE_ISOLATION_OWNER_NAME_REQUIRED"
+    assert "name: engine-isolation" in isolation, "ENGINE_ISOLATION_OWNER_NAME_REQUIRED"
     assert "native_required != 'false'" in isolation, "FULL_ENGINE_ISOLATION_MUST_RUN"
     for witness in ("STANDALONE_RESEARCH_MCP_WITNESS_NOT_RUN",
                     "PROTECTION_CLEANUP_EXACT_SEVEN_TESTS_MISSING",
@@ -487,8 +487,8 @@ def _self_test() -> None:
         for scope in ("host-controller", "host-launcher", "research-host"):
             assert f"needs.component_impact.outputs.component_scope == '{scope}'" in block, f"HOST_SCOPE_NOT_IN_BOTH:{scope}"
         assert "cargo build --locked --release -p okx-trading-engine" not in block, "HOST_MUST_NOT_RECOMPILE_ENGINE"
-    assert "name: host-windows" in host_release, "HOST_RELEASE_OWNER_NAME_REQUIRED"
-    assert "name: host-contracts-windows" in host_contracts, "HOST_CONTRACTS_OWNER_NAME_REQUIRED"
+    assert "name: control-build" in host_release, "HOST_RELEASE_OWNER_NAME_REQUIRED"
+    assert "name: control-tests" in host_contracts, "HOST_CONTRACTS_OWNER_NAME_REQUIRED"
     assert "cargo build --locked --release -p okx-host-launcher -p okx-host-controller" in host_release
     assert "cargo build --locked --release" not in host_contracts, "HOST_TESTS_MUST_NOT_BUILD_RELEASE"
     assert "cargo test --locked" not in host_release and "cargo clippy --locked" not in host_release, "HOST_PRODUCER_ISOLATION_REQUIRED"
@@ -515,8 +515,8 @@ def _self_test() -> None:
     ):
         assert witness in host_contracts, f"HOST_CONTRACT_WITNESS_NOT_RUN:{witness}"
     for owner, display in (
-        ("host_component_release_windows", "host-windows"),
-        ("host_controller_launcher_checks", "host-contracts-windows"),
+        ("host_component_release_windows", "control-build"),
+        ("host_controller_launcher_checks", "control-tests"),
     ):
         result = f"needs.{owner}.result"
         assert protected.count(f"check_result '${{{{ {result} }}}}' success {display}") == 2, f"CI_HOST_SUCCESS_BRANCHES_MISSING:{owner}"
@@ -536,11 +536,11 @@ def _self_test() -> None:
     assert "RESEARCH_IPC_ALL_TEN_TESTS_REQUIRED" in research
     assert "if: needs.component_impact.outputs.component_scope == 'research-host'" in research
     assert "cargo build --locked --release -p okx-research-service --bin okx-research-service" in research_release
-    assert "name: research-component-windows" in research_release
+    assert "name: research-build" in research_release
     assert "needs.component_impact.outputs.research_only == 'true'" in research_release
     assert "schema = 'okx.windows.research-component/v3'" in research_release
     assert "name: okx-research-component-${{ github.event.pull_request.head.sha }}" in research_release
-    assert "check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows" in protected
+    assert "check_result '${{ needs.research_component_release_windows.result }}' success research-build" in protected
     assert "needs.research_component_release_windows.outputs.research_component_sha256" in protected
     for witness in (
         "research_token_validation_is_bounded_and_ascii_only",
@@ -551,21 +551,21 @@ def _self_test() -> None:
     ):
         assert witness in research, f"RESEARCH_WINDOWS_SECRET_WITNESS_REQUIRED:{witness}"
     assert "cargo fmt --all -- --check" in research, "SCOPED_RESEARCH_MUST_VERIFY_RUST_FORMATTING"
-    # The separate Research-only Clippy and exact-name Ready-v3 owner tests,
+    # The separate Research-only Clippy and exact-name Ready-v4 owner tests,
     # plus component release, restore the same read-only Cargo cache into
     # their own isolated Windows target directories. Mixed Research+Host
-    # retains Clippy and provenance on the single exact research-windows job.
+    # retains Clippy and provenance on the single exact research-tests job.
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research_clippy
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research_release
     assert research.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 2
-    assert "name: research-windows" in research
+    assert "name: research-tests" in research
     assert "matrix.owner_check" not in research and "    strategy:" not in research
-    assert "name: research-clippy-windows" in research_clippy
+    assert "name: research-lint" in research_clippy
     assert "RESEARCH_CLIPPY_NOT_EXACT_PR_HEAD" in research_clippy
     assert "needs.component_impact.outputs.research_only == 'true'" in research_clippy
     assert "if: needs.component_impact.outputs.component_scope == 'research-host'" in research
-    assert "check_result '${{ needs.research_clippy_windows.result }}' success research-clippy-windows" in protected
+    assert "check_result '${{ needs.research_clippy_windows.result }}' success research-lint" in protected
     assert "research_clippy_windows, research_service_tests_windows" in protected
     assert research_clippy.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 1
     assert research_release.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 1

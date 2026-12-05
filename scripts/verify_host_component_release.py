@@ -31,7 +31,7 @@ MAX_ARCHIVE = 300 * 1024 * 1024
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
 SCHEMA = "okx.windows.host-component/v2"
-POLICY = "okx.github.actions.host-ready/v2"
+POLICY = "okx.github.actions.host-ready/v3"
 RUST_VERSION = "rustc 1.100.0 (0ef1bc386 2026-11-09)"
 
 

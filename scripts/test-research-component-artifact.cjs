@@ -9,7 +9,7 @@ const head = 'a'.repeat(40), tree = 'b'.repeat(40);
 const lock = Buffer.from('version = 4\n'), worker = Buffer.from('synthetic Research Worker bytes');
 const manifest = () => ({
   schema: 'okx.windows.research-component/v3', repository_id: 1388071566,
-  ci_status_policy: 'okx.github.actions.research-ready/v3',
+  ci_status_policy: 'okx.github.actions.research-ready/v4',
   source_head_sha: head, source_tree: tree,
   rust_version: 'rustc 1.100.0 (fakehash 2026-09-01)',
   cargo_lock_sha256: sha256(lock),
@@ -27,7 +27,7 @@ for (const version of [1, 2]) {
   assert.throws(() => validateManifest(obsolete, lock, worker, head, tree), /SCHEMA_UNSUPPORTED/);
 }
 for (const policy of [null, '', 'okx.github.actions.research-ready/v1',
-  'okx.github.actions.research-ready/v2']) {
+  'okx.github.actions.research-ready/v2', 'okx.github.actions.research-ready/v3']) {
   assert.throws(() => validateManifest({...valid, ci_status_policy: policy},
     lock, worker, head, tree), /READY_POLICY_MISMATCH/);
 }
