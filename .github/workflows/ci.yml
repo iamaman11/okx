@@ -420,6 +420,34 @@ jobs:
                         echo "ACCEPTED_MAIN_COMPONENT_SCOPE=research; exact first-attempt PR component witness"
                       fi
                     fi
+                    # Host-only proof must not trigger the Native publisher.
+                    if [[ "$scope" == full && ( '${{ steps.file_scope.outputs.manifest_candidate }}' == host-controller || '${{ steps.file_scope.outputs.manifest_candidate }}' == host-launcher ) ]] &&
+                       jq -e --argjson run "$run" --arg head "$head_sha" '
+                         [.[].jobs[]] as $jobs |
+                         all($jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
+                         all(["architecture-contracts", "dependency-audit", "host-windows", "host-contracts-windows"][];
+                           . as $name | ([$jobs[] | select(.name == $name and .conclusion == "success")] | length) == 1) and
+                         all(["engine-windows", "engine-isolation-windows", "trading-engine-build-windows",
+                              "research-windows", "research-component-windows", "research-ipc-windows", "research-clippy-windows", "draft-owner-feedback"][];
+                           . as $name | ([$jobs[] | select(.name == $name and .conclusion == "skipped")] | length) == 1) and
+                         ([$jobs[] | select(.name | startswith("trading-engine-regressions-windows"))] | length) > 0 and
+                         all($jobs[] | select(.name | startswith("trading-engine-regressions-windows")); .conclusion == "skipped")
+                       ' <<<"$jobs" >/dev/null; then
+                      if artifacts="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100")" &&
+                         jq -e --arg name "okx-host-component-$head_sha" --arg head "$head_sha" --argjson run "$run" '
+                           .total_count == (.artifacts | length) and .total_count < 100 and
+                           ([.artifacts[] | select(.name == $name and .expired == false and
+                              .id > 0 and .size_in_bytes > 0 and (.digest | test("^sha256:[0-9a-f]{64}$")) and
+                              .workflow_run.id == $run and .workflow_run.repository_id == 1388071566 and
+                              .workflow_run.head_repository_id == 1388071566 and .workflow_run.head_sha == $head)] | length) == 1
+                         ' <<<"$artifacts" >/dev/null; then
+                        echo "component_scope=${{ steps.file_scope.outputs.manifest_candidate }}" >> "$GITHUB_OUTPUT"
+                        echo "ACCEPTED_MAIN_HOST_COMPONENT_SCOPE; exact first-attempt PR component witness"
+                      else
+                        echo 'ACCEPTED_MAIN_HOST_ARTIFACT_UNPROVEN' >&2
+                        continue
+                      fi
+                    fi
                     # A tools-only PR produces no Native archive. Inherit
                     # that route only from exact first-attempt Ready evidence.
                     if [[ "$scope" == full && '${{ steps.file_scope.outputs.manifest_candidate }}' == edge-tools ]] &&
@@ -756,8 +784,8 @@ jobs:
           "Host release Cargo cache exact hit: ${{ steps.host-release-cache.outputs.cache-hit }}" >> $env:GITHUB_STEP_SUMMARY
           "Host release cache is read-only on PR: true" >> $env:GITHUB_STEP_SUMMARY
       # This producer never invokes Host tests or runs code from their runner.
-      # The artifact remains non-installable until independent contracts and
-      # all other affected owners have passed the required `ci` gate.
+      # The candidate cannot authorize installation until independent contracts
+      # and the required `ci` gate pass and exact main is verified by CONTROL.
       - name: Build both Windows host executables without Engine
         shell: pwsh
         run: |
@@ -780,8 +808,8 @@ jobs:
           }
           $proof | Set-Content -LiteralPath "$env:RUNNER_TEMP/host-component-proof.txt" -Encoding utf8NoBOM
           # Retain real Host-only bytes and a fail-closed, explicitly
-          # NON-INSTALLABLE provenance manifest. Existing CONTROL and Launcher
-          # cannot consume this schema. No Engine or Research image is copied.
+          # candidate manifest. Only the existing CONTROL stage operation may
+          # authorize its own image after accepted-main Ready attestation.
           $dist = Join-Path $env:RUNNER_TEMP 'okx-host-component'
           New-Item -ItemType Directory -Path $dist -Force | Out-Null
           $components = [ordered]@{}
@@ -799,8 +827,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'HOST_RUST_VERSION_UNAVAILABLE' }
           if ($rustVersion -cne 'rustc 1.100.0 (0ef1bc386 2026-11-09)') { throw 'HOST_RUST_VERSION_NOT_EXACT_PIN' }
           [ordered]@{
-            schema = 'okx.windows.host-component/v1'
-            ci_status_policy = 'okx.github.actions.host-ready/v1'
+            schema = 'okx.windows.host-component/v2'
+            ci_status_policy = 'okx.github.actions.host-ready/v2'
             repository_id = 1388071566
             source_head_sha = $head
             source_tree = $tree
@@ -808,12 +836,12 @@ jobs:
             cargo_lock_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'Cargo.lock')).Hash.ToLowerInvariant()
             artifact_scope = 'host_only'
             release_is_complete = $false
-            installation_allowed = $false
+            activation_policy = 'accepted_main_ready'
             components = $components
           } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding utf8NoBOM
           python3 -B scripts/verify_host_component_release.py $dist $head $tree
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Retain exact Host-only bytes (NOT a deployable Native ReleaseSet)
+      - name: Retain exact Host-only candidate (not a financial ReleaseSet)
         if: github.event_name == 'pull_request' && (needs.component_impact.outputs.component_scope == 'host-controller' || needs.component_impact.outputs.component_scope == 'host-launcher')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

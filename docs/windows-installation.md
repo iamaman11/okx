@@ -130,9 +130,13 @@ readback source (optionally with documentation changes) may request the
 existing protected Windows Cargo closure proof for Host-only CI. A changed
 protected closure, added/removed source, mixed lifecycle/finance source or
 unverified diff cannot narrow the scope. Host-only CI builds Launcher and
-CONTROL and runs their contracts; its artifact remains non-installable
-until the independent deployment contract is accepted. Do not equate
-successful owner build with permission to deploy a partial ReleaseSet.
+CONTROL and runs their contracts. The current Host component v2 is a
+candidate, not a financial ReleaseSet. The existing StageControllerUpdate
+operation may stage only CONTROL after verifying the first-attempt Ready job
+roster, GitHub artifact digest, four exact root files, both executable hashes,
+and exact accepted main tree. The Launcher bytes are evidence, not installed
+by this route. Activation still uses the existing quiescent handoff. No
+Host-only artifact can authorize Engine initialization, restore or deployment.
 
 ## Migration from the legacy three-root installation
 

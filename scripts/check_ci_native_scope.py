@@ -494,7 +494,8 @@ def _self_test() -> None:
     assert "cargo test --locked" not in host_release and "cargo clippy --locked" not in host_release, "HOST_PRODUCER_ISOLATION_REQUIRED"
     assert "shared-key: trading-engine-release-windows" in host_release, "HOST_RELEASE_TRUSTED_CACHE_REQUIRED"
     assert "save-if: false" in host_release and "save-if: false" in host_contracts, "HOST_PR_CACHE_WRITE_FORBIDDEN"
-    assert "installation_allowed = $false" in host_release, "HOST_COMPONENT_MUST_REMAIN_NONINSTALLABLE"
+    assert "activation_policy = 'accepted_main_ready'" in host_release, "HOST_COMPONENT_MUST_REQUIRE_ACCEPTED_MAIN_READY"
+    assert "release_is_complete = $false" in host_release, "HOST_COMPONENT_MUST_NOT_BE_A_FINANCIAL_RELEASE_SET"
     for witness in (
         "one_process_job_can_be_terminated_without_touching_the_other",
         "nested_job_assignment_waits_for_parent_ready_receipt",

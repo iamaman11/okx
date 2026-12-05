@@ -1,6 +1,5 @@
 use super::*;
 use crate::research_supervisor::ResearchSupervisor;
-use okx_github::{WorkflowArtifact, WorkflowJob, WorkflowRun};
 use std::{path::PathBuf, time::Instant};
 
 // A composition has its own accepted source identity. Each component records
@@ -201,12 +200,6 @@ impl ResearchPointerGuard {
     }
 }
 
-fn valid_hex(value: &str, len: usize) -> bool {
-    value.len() == len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 
 fn component_valid(c: &ComponentManifest) -> bool {
     valid_hex(&c.sha256, 64)
@@ -392,24 +385,6 @@ fn verify_active_control_identity() -> HostControlResult<()> {
     )
 }
 
-fn is_canonical_ci_workflow_path(path: &str) -> bool {
-    // Live workflow-run REST data uses the plain path; documented examples
-    // may include an @ref suffix. Bind the exact canonical filename in either
-    // representation without accepting a broader workflow-path prefix.
-    if path == ".github/workflows/ci.yml" {
-        return true;
-    }
-    let Some(reference) = path.strip_prefix(".github/workflows/ci.yml@") else {
-        return false;
-    };
-    !reference.is_empty()
-        && reference.len() <= 256
-        && !reference.contains("..")
-        && !reference.contains("//")
-        && reference
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_/.".contains(&byte))
-}
 
 /// A green workflow by itself can be a Draft run whose required Ready checks
 /// never executed. Bind the accepted component to *this attempt's* completed
@@ -419,54 +394,13 @@ fn validate_research_ready_jobs(
     artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
 ) -> HostControlResult<()> {
-    if run.name != "CI"
-        || !is_canonical_ci_workflow_path(&run.path)
-        || run.event != "pull_request"
-        || run.status != "completed"
-        || run.conclusion.as_deref() != Some("success")
-        // GitHub's artifact API does not attest the producing attempt. A
-        // successful rerun could otherwise reuse an artifact from an earlier
-        // failed attempt of the same run. Only first attempts are accepted.
-        || run.run_attempt != 1
-        || !valid_hex(&run.head_sha, 40)
-        || artifact.expired
-        || artifact.name != format!("okx-research-component-{}", run.head_sha)
-        || artifact
-            .digest
-            .as_deref()
-            .is_none_or(|digest| !digest.starts_with("sha256:") || !valid_hex(&digest[7..], 64))
-        || artifact.workflow_run.as_ref().is_none_or(|source| {
-            source.id != run.id
-                || source.repository_id != REPOSITORY_ID
-                || source.head_repository_id != REPOSITORY_ID
-                || source.head_sha != run.head_sha
-        })
-    {
-        return Err(HostControlError::ArtifactVerification(
-            "research release provenance is not an accepted Ready PR CI artifact",
-        ));
-    }
-    // The API method rejects duplicate/truncated lists. The local verification
-    // also detects duplicate names to keep direct mock/fixture calls fail-closed.
-    let mut seen = std::collections::BTreeSet::new();
-    for job in jobs {
-        if !seen.insert(job.name.as_str()) || job.run_id != run.id || job.head_sha != run.head_sha {
-            return Err(HostControlError::ArtifactVerification(
-                "research release job identity mismatch",
-            ));
-        }
-    }
-    for name in RESEARCH_READY_GATES {
-        if !jobs.iter().any(|job| {
-            job.name == name
-                && job.status == "completed"
-                && job.conclusion.as_deref() == Some("success")
-        }) {
-            return Err(HostControlError::ArtifactVerification(
-                "research release missing successful Ready CI gate",
-            ));
-        }
-    }
+    validate_component_ready_jobs(
+        run,
+        artifact,
+        jobs,
+        "okx-research-component-",
+        &RESEARCH_READY_GATES,
+    )?;
     // Research-only Ready must not borrow a successful Engine/Host owner or
     // regression job. Include retired legacy names for older accepted runs.
     // GitHub may report an unexpanded matrix job name when the entire matrix
@@ -489,12 +423,6 @@ fn validate_research_ready_jobs(
     Ok(())
 }
 
-fn verify_research_zip_digest(artifact: &WorkflowArtifact, bytes: &[u8]) -> HostControlResult<()> {
-    if artifact.digest.as_deref() != Some(format!("sha256:{}", sha256_hex(bytes)).as_str()) {
-        return Err(HostControlError::ArtifactHashMismatch);
-    }
-    Ok(())
-}
 
 /// Single pre-activation verification path for the current Research manifest.
 /// Require the archive digest, exact three-file shape, typed schema, source
@@ -508,7 +436,7 @@ fn verify_research_ready_archive(
     zip_bytes: &[u8],
     expected_source_tree: &str,
 ) -> HostControlResult<(InstalledResearch, Vec<u8>)> {
-    verify_research_zip_digest(artifact, zip_bytes)?;
+    verify_component_zip_digest(artifact, zip_bytes)?;
     let (record, worker) = parse_research_component_archive(
         zip_bytes,
         &run.head_sha,
@@ -1539,10 +1467,10 @@ mod tests {
         let (_, zip) = standalone_fixture();
         let mut with_real_digest = artifact.clone();
         with_real_digest.digest = Some(format!("sha256:{}", sha256_hex(&zip)));
-        verify_research_zip_digest(&with_real_digest, &zip).unwrap();
+        verify_component_zip_digest(&with_real_digest, &zip).unwrap();
         let mut tampered = zip;
         tampered[0] ^= 1;
-        assert!(verify_research_zip_digest(&with_real_digest, &tampered).is_err());
+        assert!(verify_component_zip_digest(&with_real_digest, &tampered).is_err());
         assert!(is_canonical_ci_workflow_path(".github/workflows/ci.yml"));
         assert!(is_canonical_ci_workflow_path(
             ".github/workflows/ci.yml@main"

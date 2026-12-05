@@ -42,7 +42,7 @@ def manifest(files):
         "cargo_lock_sha256": sha256(files["Cargo.lock"]),
         "artifact_scope": "host_only",
         "release_is_complete": False,
-        "installation_allowed": False,
+        "activation_policy": "accepted_main_ready",
         "components": {
             exe: {"sha256": sha256(files[exe]), "size": len(files[exe])}
             for exe in EXECUTABLES
@@ -135,10 +135,12 @@ def run():
 
     for mutated, code in [
         ({**good_manifest, "release_is_complete": True}, "HOST_MANIFEST_FALSLY_INSTALLABLE"),
-        ({**good_manifest, "installation_allowed": True}, "HOST_MANIFEST_FALSLY_INSTALLABLE"),
+        ({**good_manifest, "activation_policy": "unconditional"}, "HOST_MANIFEST_FALSLY_INSTALLABLE"),
+        ({**good_manifest, "installation_allowed": True}, "HOST_MANIFEST_UNKNOWN_OR_MISSING_FIELDS"),
+        ({**good_manifest, "schema": "okx.windows.host-component/v1"}, "HOST_MANIFEST_SCHEMA_UNSUPPORTED"),
         ({**good_manifest, "artifact_scope": "native_full"}, "HOST_MANIFEST_FALSLY_INSTALLABLE"),
         ({**good_manifest, "schema": "okx.windows.native/v1"}, "HOST_MANIFEST_SCHEMA_UNSUPPORTED"),
-        ({**good_manifest, "ci_status_policy": "okx.github.actions.host-ready/v2"}, "HOST_MANIFEST_PROVENANCE_INVALID"),
+        ({**good_manifest, "ci_status_policy": "okx.github.actions.host-ready/v1"}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "repository_id": 99}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "source_head_sha": TREE}, "HOST_MANIFEST_PROVENANCE_INVALID"),
         ({**good_manifest, "source_tree": HEAD}, "HOST_MANIFEST_PROVENANCE_INVALID"),

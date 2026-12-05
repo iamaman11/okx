@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Strict *non-installable* Host-only Actions artifact byte verifier.
+"""Strict Host-only Actions candidate byte verifier.
 
-The future publisher must independently verify a first-attempt Ready PR,
-the accepted-main tree and the GitHub artifact digest. This verifier only
-examines local bytes. No existing Native ReleaseSet or CONTROL installer
-accepts this schema; never reinterpret it as a four-EXE release.
+CONTROL independently verifies a first-attempt Ready PR, the accepted-main
+tree and GitHub artifact digest before staging its own image. This verifier
+only examines bytes; it never authorizes installation or a Native ReleaseSet.
 """
 
 import argparse
@@ -26,13 +25,13 @@ BOUNDS = {
     "Cargo.lock": 4 * 1024 * 1024,
     "manifest.json": 64 * 1024,
     "okx-host-control.exe": 128 * 1024 * 1024,
-    "okx-host-launcher.exe": 128 * 1024 * 1024,
+    "okx-host-launcher.exe": 32 * 1024 * 1024,
 }
 MAX_ARCHIVE = 300 * 1024 * 1024
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 SHA64 = re.compile(r"[0-9a-f]{64}\Z")
-SCHEMA = "okx.windows.host-component/v1"
-POLICY = "okx.github.actions.host-ready/v1"
+SCHEMA = "okx.windows.host-component/v2"
+POLICY = "okx.github.actions.host-ready/v2"
 RUST_VERSION = "rustc 1.100.0 (0ef1bc386 2026-11-09)"
 
 
@@ -76,7 +75,7 @@ def verified_payloads(contents, head, tree):
     required = {
         "schema", "ci_status_policy", "repository_id", "source_head_sha", "source_tree",
         "rust_version", "cargo_lock_sha256", "artifact_scope", "release_is_complete",
-        "installation_allowed", "components",
+        "activation_policy", "components",
     }
     if set(manifest) != required:
         fail("HOST_MANIFEST_UNKNOWN_OR_MISSING_FIELDS")
@@ -92,7 +91,7 @@ def verified_payloads(contents, head, tree):
         fail("HOST_MANIFEST_PROVENANCE_INVALID")
     if (manifest["artifact_scope"] != "host_only" or
             manifest["release_is_complete"] is not False or
-            manifest["installation_allowed"] is not False):
+            manifest["activation_policy"] != "accepted_main_ready"):
         fail("HOST_MANIFEST_FALSLY_INSTALLABLE")
 
     components = manifest["components"]
