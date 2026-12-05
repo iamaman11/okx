@@ -6,6 +6,7 @@
     [
       "research.multivariate_study",
       "research.hypothesis_study",
+      "research.basket_backtest",
       "portfolio",
       "diagnostics",
       "trade.preview",

@@ -1,7 +1,7 @@
 //! Native Research result presentation: artifact integrity, export verification,
 //! bounded paging, and signed cursors. No SQL mutation or research execution.
 use super::{
-    AnalyticsService,
+    AnalyticsService, basket_backtest,
     contracts::{
         BatchInstrument, BatchManifest, BatchProduct, BatchSummary, ExperimentInputs,
         GRAPH_GRID_PAGE_CAPACITY, GraphGridManifest, ReplayManifest,
@@ -10,7 +10,7 @@ use super::{
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     event_study, graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    basket_backtest, graph_grid_oos_temporal_attribution, hypothesis, jobs,
+    graph_grid_oos_temporal_attribution, hypothesis, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result,
     market::{MarketPages, MarketRow},

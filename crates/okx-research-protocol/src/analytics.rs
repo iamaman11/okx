@@ -2211,7 +2211,9 @@ impl ResearchRequest {
             return Err("research.basket_backtest.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.basket_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.basket_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         study.validate().map(|_| ())
     }
@@ -3963,7 +3965,11 @@ mod pair_residual_study_contract_tests {
             "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
         ))
         .unwrap();
-        for action in ["hypothesis_study", "hypothesis_study_multivariate"] {
+        for action in [
+            "hypothesis_study",
+            "hypothesis_study_multivariate",
+            "basket_backtest",
+        ] {
             let fixture = fixtures
                 .as_array()
                 .unwrap()

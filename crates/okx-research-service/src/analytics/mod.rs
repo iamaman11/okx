@@ -1,6 +1,7 @@
 mod benchmark;
 mod budget;
 pub const RESEARCH_MEMORY_ADMISSION_MIB: u32 = budget::MEMORY_TOTAL_MIB;
+mod basket_backtest;
 pub mod cache;
 pub mod candidate_progress;
 pub mod cpu_executor;
@@ -21,7 +22,6 @@ mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
-mod basket_backtest;
 mod hypothesis;
 mod multivariate;
 pub use graph_signal::CapturedGraphRequest;

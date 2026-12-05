@@ -16,7 +16,7 @@ const PAGE_CAPACITY: usize = 100;
 
 pub(super) fn capabilities() -> Value {
     json!({
-        "action":"basket_backtest",
+        "action":"basket_backtest","mcp_tool":"research.basket_backtest",
         "version":BASKET_STUDY_VERSION,"result_schema":SCHEMA,
         "product":"spot","max_assets":MAX_MULTIVARIATE_PORTS,"max_bars":MAX_BASKET_BARS,
         "data_mode":"counterfactual","validation":"fixed_chronological_train_holdout_fresh_capital",
@@ -81,7 +81,9 @@ struct PhaseSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Row {
-    PhaseSummary { value: Box<PhaseSummary> },
+    PhaseSummary {
+        value: Box<PhaseSummary>,
+    },
     Decision {
         closed_ms: u64,
         target: BasketTargetExposureV1,
@@ -141,7 +143,9 @@ fn evaluate(
             return Err("BASKET_PINNED_SOURCE_MISMATCH".into());
         }
         sources.push(PinnedPortEvidence::new(port, &dataset)?);
-        closed.push(super::portfolio_backtest::checked_closed_bars(&dataset.bars)?);
+        closed.push(super::portfolio_backtest::checked_closed_bars(
+            &dataset.bars,
+        )?);
         datasets.push(dataset);
     }
     let closed_refs = closed.iter().map(Vec::as_slice).collect::<Vec<_>>();
@@ -222,7 +226,11 @@ fn evaluate(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    Ok(Evaluation { sources, phases, rows })
+    Ok(Evaluation {
+        sources,
+        phases,
+        rows,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -270,10 +278,11 @@ impl BasketRoot {
             }
         }
         let mut total = 2 + count;
-        for (phase, (expected, start, end)) in self.phases.iter().zip([
-            (Phase::Train, 1, split),
-            (Phase::Holdout, split, count),
-        ]) {
+        for (phase, (expected, start, end)) in self
+            .phases
+            .iter()
+            .zip([(Phase::Train, 1, split), (Phase::Holdout, split, count)])
+        {
             if phase.phase != expected
                 || phase.score_start != start
                 || phase.score_end != end
@@ -366,7 +375,9 @@ fn recipe(root: &BasketRoot) -> Vec<Value> {
             "graph_version":asset.graph.version,"result_steps":asset.graph.result_steps
         }));
         for (step_index, step) in asset.graph.steps.iter().enumerate() {
-            rows.push(json!({"kind":"step","asset_index":index,"step_index":step_index,"step":step}));
+            rows.push(
+                json!({"kind":"step","asset_index":index,"step_index":step_index,"step":step}),
+            );
         }
     }
     rows
@@ -441,12 +452,27 @@ pub(super) fn project(
                 "semantic_reexecution_verified":true,"historical_publication_verified":false,
             });
             let total = steps.len();
-            (steps.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                steps
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit as usize)
+                    .collect(),
+                total,
+            )
         }
         _ => return Err("BASKET_RESULT_VIEW_UNSUPPORTED".into()),
     };
     multivariate::bounded_page(
-        header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key,
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
     )
 }
 
@@ -473,10 +499,15 @@ mod tests {
                 super::super::joint_graph_tests::publish(&service, instrument, 60_000, &bars).0
             })
             .collect::<Vec<_>>();
-        let assets = ports.iter().map(|port| json!({
-            "dataset":port,"graph":graph,"weights":{"on_true_bps":3000,"on_false_bps":0},
-            "lot_size":"1","min_notional_quote":"1"
-        })).collect::<Vec<_>>();
+        let assets = ports
+            .iter()
+            .map(|port| {
+                json!({
+                    "dataset":port,"graph":graph,"weights":{"on_true_bps":3000,"on_false_bps":0},
+                    "lot_size":"1","min_notional_quote":"1"
+                })
+            })
+            .collect::<Vec<_>>();
         let decoded: ResearchRequest = serde_json::from_value(json!({
             "action":"basket_backtest","idempotency_key":"basket-native-fixture",
             "data_mode":"counterfactual","study":{"version":BASKET_STUDY_VERSION,
@@ -484,7 +515,8 @@ mod tests {
                 "train_end_closed_ms":1800000,
                 "costs":{"maker_fee_bps":0,"taker_fee_bps":0,"slippage_bps":0,
                     "funding_mode":"zero_assumption"}}
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(decoded.valid());
         let (job, artifact) =
             super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
@@ -499,8 +531,14 @@ mod tests {
             .unwrap();
         assert_eq!(first["rows"][0]["value"]["phase"], "train");
         assert_eq!(first["rows"][1]["value"]["phase"], "holdout");
-        assert_eq!(first["rows"][0]["value"]["summary"]["initial_nav_exact"], "12000");
-        assert_eq!(first["rows"][1]["value"]["summary"]["initial_nav_exact"], "12000");
+        assert_eq!(
+            first["rows"][0]["value"]["summary"]["initial_nav_exact"],
+            "12000"
+        );
+        assert_eq!(
+            first["rows"][1]["value"]["summary"]["initial_nav_exact"],
+            "12000"
+        );
         let mut count = 2;
         let mut cursor = first["next_cursor"].as_str().map(str::to_owned);
         while let Some(token) = cursor {

@@ -1,5 +1,5 @@
 import {mcpApi,operationTrace,projectNativeResponse} from './mcp.js';
-import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,isScopedResearchAction,PUBLIC_TOOLS} from './execution_tools.js';
+import {EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS} from './execution_tools.js';
 import {payloadFixtures} from './execution_tools.test.js';
 import {CONTROL_ATTEST_DEADLINE_MS,MAX_BODY_BYTES,isObject,type Json} from './shared.js';
 const ctx={auth:{scope:['mcp:use']}};
@@ -266,8 +266,8 @@ const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
  JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
- JSON.stringify(thirdTools.slice(0,4).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'portfolio','diagnostics'])||
- thirdTools.slice(4).some((tool:any)=>!tool.name.startsWith('trade.')))
+ JSON.stringify(thirdTools.slice(0,5).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'portfolio','diagnostics'])||
+ thirdTools.slice(5).some((tool:any)=>!tool.name.startsWith('trade.')))
  throw Error('tools/list pagination must preserve three fixed owner partitions');
 const body:any={result:{tools:[...firstTools,...secondTools,...thirdTools]}};
 const publishedNames=PUBLIC_TOOLS.map((tool:any)=>tool.name);
@@ -1001,6 +1001,7 @@ const researchRoutes:[string,any,string,boolean][]=[
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===MULTIVARIATE_STUDY_ACTION)!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===HYPOTHESIS_STUDY_ACTION)!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===HYPOTHESIS_STUDY_ACTION+'_multivariate')!.positive,'research',true],
+ ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action===BASKET_BACKTEST_ACTION)!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='joint_graph_study')!.positive,'research',true],
  ['research',payloadFixtures.find(f=>f.tool==='research'&&f.action==='pair_residual_study')!.positive,'research',true],
  ['diagnostics',{action:'explain',view:'research',reference:'job_fixture'},'diagnostics',true],
@@ -1731,12 +1732,12 @@ const namedGraphCapabilities={
 for(const [section,result] of [
  ['overview',{schema:'okx.research.capabilities.overview/v1',quality:'fresh',
    sections:['pin_dataset','named_historical','retention','strategy_ids','graph_backtest','graph_grid','compare_results',
-     'event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
+     'event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,'joint_analysis','joint_graph_study','portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer',
      'pair_residual_study','strategy_compositions','strategy_definitions',
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:34,trading_authority:false,
+   section_count:35,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
    descriptor:{version:'okx.research.named-historical/v1',actions:[
@@ -1759,6 +1760,10 @@ for(const [section,result] of [
    descriptor:{action:HYPOTHESIS_STUDY_ACTION,mcp_tool:'research.'+HYPOTHESIS_STUDY_ACTION,
      version:'okx.research.hypothesis/v1',independent_samples_assumed:false,
      statistical_significance_verified:false,trading_authority:false}}],
+ [BASKET_BACKTEST_ACTION,{schema:'okx.research.capability-section/v1',section:BASKET_BACKTEST_ACTION,
+   descriptor:{action:BASKET_BACKTEST_ACTION,mcp_tool:'research.'+BASKET_BACKTEST_ACTION,
+     version:'okx.research.basket/v1',product:'spot',max_assets:8,
+     historical_publication_verified:false,trading_authority:false}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
      products:['spot'],closed_candles_only:true,trading_authority:false}}],
@@ -1820,6 +1825,7 @@ for(const [section,result] of [
     (projected.data.section_count!==projected.data.sections.length||!projected.data.sections.includes('named_historical')||
      !projected.data.sections.includes('event_study')||!projected.data.sections.includes(MULTIVARIATE_STUDY_ACTION)||
      !projected.data.sections.includes(HYPOTHESIS_STUDY_ACTION)||
+     !projected.data.sections.includes(BASKET_BACKTEST_ACTION)||
      derivedGraphCapabilitySections.some(([name])=>!projected.data.sections.includes(name))||
      JSON.stringify(projected.data.synchronous_reads?.[EVALUATE_CAPTURED_GRAPH_SIGNAL])!==
        JSON.stringify(capturedGraphCapability)||
