@@ -49,6 +49,9 @@ _EDGE_WIRE_SHARED_HOST_SOURCE = "crates/okx-host-controller/src/attestor.rs"
 _ISOLATED_HOST_CONTROL_SOURCE = {
     _EDGE_WIRE_SHARED_HOST_SOURCE,
 }
+# Readback remains statically Full. Only edits of this existing immutable
+# owner input may request the protected Windows Cargo closure proof.
+_HOST_READBACK_SOURCE = "crates/okx-host-controller/src/lifecycle_executor/status_readback.rs"
 _ISOLATED_HOST_LAUNCHER_SOURCE = {
     "crates/okx-host-launcher/src/logging.rs",
     "crates/okx-host-launcher/src/stdio_capture.rs",
@@ -351,6 +354,15 @@ def dependency_candidate(pages):
         return "none"
     if _edge_tool_candidate(files):
         return "edge-tools"
+    if (
+        any(entry["filename"] == _HOST_READBACK_SOURCE for entry in files)
+        and all(
+            (entry["filename"] == _HOST_READBACK_SOURCE and entry["status"] == "modified")
+            or category(entry["filename"]) == "docs"
+            for entry in files
+        )
+    ):
+        return "host-controller"
     manifests = [entry["filename"] for entry in files
                  if entry["filename"] in _RESEARCH_MANIFESTS | _HOST_MANIFESTS]
     protected_sources = [entry["filename"] for entry in files
@@ -452,15 +464,15 @@ def _self_test() -> None:
     assert "--filter-platform x86_64-pc-windows-msvc" in workflow
     protected = workflow.split("\n  required_ci:\n", 1)[1].split("\n  trading_engine_build_windows:\n", 1)[0]
     assert "needs: [component_impact, dependency-audit, architecture_contracts, rust_tests_linux, cloudflare_mcp_contracts, host_component_release_windows, host_controller_launcher_checks, trading_engine_acceptance_windows, trading_engine_isolation_windows, trading_engine_regressions_windows, trading_engine_build_windows, research_ipc_windows, research_clippy_windows, research_service_tests_windows, research_component_release_windows]" in protected
-    assert "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc-windows" in protected
-    assert protected.count("check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc-windows") == 4
+    assert "check_result '${{ needs.research_ipc_windows.result }}' success research-ipc" in protected
+    assert protected.count("check_result '${{ needs.research_ipc_windows.result }}' skipped research-ipc") == 4
     for owner in ("trading_engine_acceptance_windows", "trading_engine_isolation_windows",
                   "trading_engine_regressions_windows", "trading_engine_build_windows"):
         assert f"check_result '${{{{ needs.{owner}.result }}}}' success" in protected, f"CI_FINANCE_GATE_MISSING:{owner}"
         assert protected.count(f"check_result '${{{{ needs.{owner}.result }}}}' skipped") == 2, f"CI_SCOPE_EXCLUSION_MISSING:{owner}"
     isolation = workflow.split("\n  trading_engine_isolation_windows:\n", 1)[1].split("\n  trading_engine_regressions_windows:\n", 1)[0]
     finance = workflow.split("\n  trading_engine_acceptance_windows:\n", 1)[1].split("\n  trading_engine_isolation_windows:\n", 1)[0]
-    assert "name: engine-isolation-windows" in isolation, "ENGINE_ISOLATION_OWNER_NAME_REQUIRED"
+    assert "name: engine-isolation" in isolation, "ENGINE_ISOLATION_OWNER_NAME_REQUIRED"
     assert "native_required != 'false'" in isolation, "FULL_ENGINE_ISOLATION_MUST_RUN"
     for witness in ("STANDALONE_RESEARCH_MCP_WITNESS_NOT_RUN",
                     "PROTECTION_CLEANUP_EXACT_SEVEN_TESTS_MISSING",
@@ -475,14 +487,15 @@ def _self_test() -> None:
         for scope in ("host-controller", "host-launcher", "research-host"):
             assert f"needs.component_impact.outputs.component_scope == '{scope}'" in block, f"HOST_SCOPE_NOT_IN_BOTH:{scope}"
         assert "cargo build --locked --release -p okx-trading-engine" not in block, "HOST_MUST_NOT_RECOMPILE_ENGINE"
-    assert "name: host-windows" in host_release, "HOST_RELEASE_OWNER_NAME_REQUIRED"
-    assert "name: host-contracts-windows" in host_contracts, "HOST_CONTRACTS_OWNER_NAME_REQUIRED"
+    assert "name: control-build" in host_release, "HOST_RELEASE_OWNER_NAME_REQUIRED"
+    assert "name: control-tests" in host_contracts, "HOST_CONTRACTS_OWNER_NAME_REQUIRED"
     assert "cargo build --locked --release -p okx-host-launcher -p okx-host-controller" in host_release
     assert "cargo build --locked --release" not in host_contracts, "HOST_TESTS_MUST_NOT_BUILD_RELEASE"
     assert "cargo test --locked" not in host_release and "cargo clippy --locked" not in host_release, "HOST_PRODUCER_ISOLATION_REQUIRED"
     assert "shared-key: trading-engine-release-windows" in host_release, "HOST_RELEASE_TRUSTED_CACHE_REQUIRED"
     assert "save-if: false" in host_release and "save-if: false" in host_contracts, "HOST_PR_CACHE_WRITE_FORBIDDEN"
-    assert "installation_allowed = $false" in host_release, "HOST_COMPONENT_MUST_REMAIN_NONINSTALLABLE"
+    assert "activation_policy = 'accepted_main_ready'" in host_release, "HOST_COMPONENT_MUST_REQUIRE_ACCEPTED_MAIN_READY"
+    assert "release_is_complete = $false" in host_release, "HOST_COMPONENT_MUST_NOT_BE_A_FINANCIAL_RELEASE_SET"
     for witness in (
         "one_process_job_can_be_terminated_without_touching_the_other",
         "nested_job_assignment_waits_for_parent_ready_receipt",
@@ -502,8 +515,8 @@ def _self_test() -> None:
     ):
         assert witness in host_contracts, f"HOST_CONTRACT_WITNESS_NOT_RUN:{witness}"
     for owner, display in (
-        ("host_component_release_windows", "host-windows"),
-        ("host_controller_launcher_checks", "host-contracts-windows"),
+        ("host_component_release_windows", "control-build"),
+        ("host_controller_launcher_checks", "control-tests"),
     ):
         result = f"needs.{owner}.result"
         assert protected.count(f"check_result '${{{{ {result} }}}}' success {display}") == 2, f"CI_HOST_SUCCESS_BRANCHES_MISSING:{owner}"
@@ -523,11 +536,11 @@ def _self_test() -> None:
     assert "RESEARCH_IPC_ALL_TEN_TESTS_REQUIRED" in research
     assert "if: needs.component_impact.outputs.component_scope == 'research-host'" in research
     assert "cargo build --locked --release -p okx-research-service --bin okx-research-service" in research_release
-    assert "name: research-component-windows" in research_release
+    assert "name: research-build" in research_release
     assert "needs.component_impact.outputs.research_only == 'true'" in research_release
     assert "schema = 'okx.windows.research-component/v3'" in research_release
     assert "name: okx-research-component-${{ github.event.pull_request.head.sha }}" in research_release
-    assert "check_result '${{ needs.research_component_release_windows.result }}' success research-component-windows" in protected
+    assert "check_result '${{ needs.research_component_release_windows.result }}' success research-build" in protected
     assert "needs.research_component_release_windows.outputs.research_component_sha256" in protected
     for witness in (
         "research_token_validation_is_bounded_and_ascii_only",
@@ -538,21 +551,21 @@ def _self_test() -> None:
     ):
         assert witness in research, f"RESEARCH_WINDOWS_SECRET_WITNESS_REQUIRED:{witness}"
     assert "cargo fmt --all -- --check" in research, "SCOPED_RESEARCH_MUST_VERIFY_RUST_FORMATTING"
-    # The separate Research-only Clippy and exact-name Ready-v3 owner tests,
+    # The separate Research-only Clippy and exact-name Ready-v4 owner tests,
     # plus component release, restore the same read-only Cargo cache into
     # their own isolated Windows target directories. Mixed Research+Host
-    # retains Clippy and provenance on the single exact research-windows job.
+    # retains Clippy and provenance on the single exact research-tests job.
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research_clippy
     assert "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6" in research_release
     assert research.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 2
-    assert "name: research-windows" in research
+    assert "name: research-tests" in research
     assert "matrix.owner_check" not in research and "    strategy:" not in research
-    assert "name: research-clippy-windows" in research_clippy
+    assert "name: research-lint" in research_clippy
     assert "RESEARCH_CLIPPY_NOT_EXACT_PR_HEAD" in research_clippy
     assert "needs.component_impact.outputs.research_only == 'true'" in research_clippy
     assert "if: needs.component_impact.outputs.component_scope == 'research-host'" in research
-    assert "check_result '${{ needs.research_clippy_windows.result }}' success research-clippy-windows" in protected
+    assert "check_result '${{ needs.research_clippy_windows.result }}' success research-lint" in protected
     assert "research_clippy_windows, research_service_tests_windows" in protected
     assert research_clippy.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 1
     assert research_release.count("Join-Path $env:GITHUB_WORKSPACE 'target'") == 1
@@ -623,6 +636,29 @@ def _self_test() -> None:
     assert not edge_changed(files("crates/okx-host-controller/tests/research_supervisor.rs", "README.md"))
     assert not edge_changed(files("crates/okx-host-launcher/src/logging.rs", "README.md"))
     assert not edge_changed(files("crates/okx-trading-engine/src/query.rs", "README.md"))
+    # A status-only edit can request, but cannot itself authorize, a
+    # narrower Host build. Deletion, introduction, mixed finance/lifecycle,
+    # altered manifests and unreviewed sources cannot use this candidate.
+    readback = files(_HOST_READBACK_SOURCE, "docs/windows-installation.md")
+    assert classify(readback) == "full"
+    assert dependency_candidate(readback) == "host-controller"
+    assert github_plan(readback, allow_dependency_candidate=False)["manifest_candidate"] == "none"
+    assert github_plan(readback, allow_dependency_candidate=True)["manifest_candidate"] == "host-controller"
+    for status in ("added", "removed", "renamed"):
+        assert dependency_candidate([[{"filename": _HOST_READBACK_SOURCE, "status": status}]]) == "none"
+    for path in (
+        "crates/okx-host-controller/src/lifecycle_executor.rs",
+        "crates/okx-host-controller/src/lifecycle_executor/finance_release.rs",
+        "crates/okx-host-controller/src/owner_diagnostics.rs",
+        "crates/okx-host-controller/src/research_supervisor.rs",
+        "crates/okx-host-controller/Cargo.toml",
+        "Cargo.lock",
+        "crates/okx-trading-engine/src/query.rs",
+        "scripts/check_ci_native_scope.py",
+    ):
+        mixed = files(_HOST_READBACK_SOURCE, path)
+        assert classify(mixed) == "full"
+        assert dependency_candidate(mixed) == "none"
     # No broad `src/*.rs` Host skip: a CONTROL or Launcher implementation
     # can deploy/restart Engine or affect its desired/installed state without
     # depending on the trading-engine Cargo crate. The classifier must fail

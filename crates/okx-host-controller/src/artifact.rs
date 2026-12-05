@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use okx_github::{GitHubClient, REPOSITORY_ID};
+use okx_github::{GitHubClient, REPOSITORY_ID, WorkflowArtifact, WorkflowJob, WorkflowRun};
 use okx_host_launcher::ControllerVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +22,7 @@ use crate::{
     root_migration,
 };
 
+mod host_component;
 mod research_component;
 pub use research_component::{DeployResearchReceipt, deploy_research};
 use research_component::{parse_bundle_compatible, parse_persisted_manifest};
@@ -260,7 +261,13 @@ pub async fn stage_controller_update(
     artifact_id: u64,
     expected_source_tree: &str,
 ) -> HostControlResult<okx_host_launcher::StageUpdateReceipt> {
-    let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
+    let run = github.workflow_run(run_id).await?;
+    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
+    if artifact.name == format!("okx-host-component-{}", run.head_sha) {
+        return host_component::stage(github, &run, &artifact, expected_source_tree).await;
+    }
+    let bundle =
+        verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await?;
 
     let declared_controller_hash = declared_hash(&bundle.manifest, "okx-host-control.exe")?;
     let actual_controller_hash = sha256_hex(&bundle.controller_bytes);
@@ -288,6 +295,16 @@ async fn verified_bundle(
     expected_source_tree: &str,
 ) -> HostControlResult<VerifiedBundle> {
     let run = github.workflow_run(run_id).await?;
+    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
+    verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await
+}
+
+async fn verified_bundle_from_metadata(
+    github: &GitHubClient,
+    run: &WorkflowRun,
+    artifact: &WorkflowArtifact,
+    expected_source_tree: &str,
+) -> HostControlResult<VerifiedBundle> {
     if run.name != "CI"
         || run.event != "pull_request"
         || run.status != "completed"
@@ -298,7 +315,6 @@ async fn verified_bundle(
         ));
     }
 
-    let artifact = github.workflow_artifact(run_id, artifact_id).await?;
     if artifact.expired {
         return Err(HostControlError::ArtifactVerification(
             "workflow artifact is expired",
@@ -312,7 +328,7 @@ async fn verified_bundle(
         ));
     }
 
-    let zip_bytes = github.download_artifact_zip(artifact_id).await?;
+    let zip_bytes = github.download_artifact_zip(artifact.id).await?;
     let bundle = parse_bundle_compatible(&zip_bytes)?;
 
     if bundle.manifest.schema != BUNDLE_SCHEMA_V1
@@ -517,6 +533,99 @@ fn read_optional_entry(
     };
     let size = entry.size();
     read_bounded(entry, size, max_bytes).map(Some)
+}
+
+fn valid_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_canonical_ci_workflow_path(path: &str) -> bool {
+    // Live workflow-run REST data uses the plain path; documented examples
+    // may include an @ref suffix. Bind the exact canonical filename in either
+    // representation without accepting a broader workflow-path prefix.
+    if path == ".github/workflows/ci.yml" {
+        return true;
+    }
+    let Some(reference) = path.strip_prefix(".github/workflows/ci.yml@") else {
+        return false;
+    };
+    !reference.is_empty()
+        && reference.len() <= 256
+        && !reference.contains("..")
+        && !reference.contains("//")
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_/.".contains(&byte))
+}
+
+fn verify_component_zip_digest(artifact: &WorkflowArtifact, bytes: &[u8]) -> HostControlResult<()> {
+    if artifact.digest.as_deref() != Some(format!("sha256:{}", sha256_hex(bytes)).as_str()) {
+        return Err(HostControlError::ArtifactHashMismatch);
+    }
+    Ok(())
+}
+
+fn validate_component_ready_jobs(
+    run: &WorkflowRun,
+    artifact: &WorkflowArtifact,
+    jobs: &[WorkflowJob],
+    artifact_prefix: &str,
+    required_gates: &[&str],
+) -> HostControlResult<()> {
+    if run.name != "CI"
+        || !is_canonical_ci_workflow_path(&run.path)
+        || run.event != "pull_request"
+        || run.status != "completed"
+        || run.conclusion.as_deref() != Some("success")
+        // GitHub's artifact API does not attest the producing attempt. A
+        // successful rerun could otherwise reuse an artifact from an earlier
+        // failed attempt of the same run. Only first attempts are accepted.
+        || run.run_attempt != 1
+        || run.id == 0
+        || artifact.id == 0
+        || !valid_hex(&run.head_sha, 40)
+        || artifact.expired
+        || artifact.name != format!("{artifact_prefix}{}", run.head_sha)
+        || artifact
+            .digest
+            .as_deref()
+            .is_none_or(|digest| !digest.starts_with("sha256:") || !valid_hex(&digest[7..], 64))
+        || artifact.workflow_run.as_ref().is_none_or(|source| {
+            source.id != run.id
+                || source.repository_id != REPOSITORY_ID
+                || source.head_repository_id != REPOSITORY_ID
+                || source.head_sha != run.head_sha
+        })
+    {
+        return Err(HostControlError::ArtifactVerification(
+            "component release provenance is not an accepted Ready PR CI artifact",
+        ));
+    }
+    // The API method rejects duplicate/truncated lists. The local verification
+    // also detects duplicate names to keep direct mock/fixture calls fail-closed.
+    let mut seen = std::collections::BTreeSet::new();
+    for job in jobs {
+        if !seen.insert(job.name.as_str()) || job.run_id != run.id || job.head_sha != run.head_sha {
+            return Err(HostControlError::ArtifactVerification(
+                "component release job identity mismatch",
+            ));
+        }
+    }
+    for &name in required_gates {
+        if !jobs.iter().any(|job| {
+            job.name == name
+                && job.status == "completed"
+                && job.conclusion.as_deref() == Some("success")
+        }) {
+            return Err(HostControlError::ArtifactVerification(
+                "component release missing successful Ready CI gate",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

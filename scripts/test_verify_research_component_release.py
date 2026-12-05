@@ -19,7 +19,7 @@ digest = lambda raw: hashlib.sha256(raw).hexdigest()
 def manifest():
     return {
         "schema": "okx.windows.research-component/v3",
-        "ci_status_policy": "okx.github.actions.research-ready/v3",
+        "ci_status_policy": "okx.github.actions.research-ready/v4",
         "repository_id": 1388071566,
         "source_head_sha": HEAD, "source_tree": TREE,
         "rust_version": "rustc 1.100.0 (fakehash 2026-09-01)",
@@ -64,7 +64,8 @@ class ResearchComponentReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SCHEMA_UNSUPPORTED"):
                 verify(archive(entries(obsolete)))
         for value in (None, "okx.github.actions.research-ready/v1",
-                      "okx.github.actions.research-ready/v2", ""):
+                      "okx.github.actions.research-ready/v2",
+                      "okx.github.actions.research-ready/v3", ""):
             wrong = manifest()
             wrong["ci_status_policy"] = value
             with self.assertRaisesRegex(ValueError, "READY_POLICY_MISMATCH"):

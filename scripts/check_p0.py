@@ -587,7 +587,7 @@ def execute(scopes):
         # three-file Research release and rollback with Engine entirely absent.
         # These are CONTROL-owned install proofs, not retired Engine test shims.
         tests("okx-host-controller", required=(
-            "artifact::research_component::tests::standalone_research_stages_and_rolls_back_with_engine_entirely_absent",
+            "artifact::research_component::tests::standalone_research_updates_forward_with_engine_entirely_absent",
         ), exact=True)
         tests("okx-host-controller", required=(
             "artifact::research_component::tests::research_staging_publishes_only_verified_version_and_preserves_agent_state",

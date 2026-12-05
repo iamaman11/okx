@@ -39,7 +39,7 @@ exactly these three root files:
 The strict v3 manifest binds repository ID `1388071566`, exact tested head/tree,
 Rust 1.100.0, complete Cargo.lock SHA-256, Research executable SHA-256 and
 length, protocol version 1, storage version 1 and the explicit
-`ci_status_policy: okx.github.actions.research-ready/v3`. Extra entries, absent files,
+`ci_status_policy: okx.github.actions.research-ready/v4`. Extra entries, absent files,
 unbounded bytes and unknown manifest fields fail closed. **No Agent, Engine,
 CONTROL or Launcher executable belongs in this component artifact.**
 
@@ -115,6 +115,28 @@ as a general readiness check or relax it to authorize finance mutations.
 The Research handoff verifier requires current owner diagnostics and a
 matching authenticated Research result producer, not an Engine-owned
 Research handshake or equal CONTROL/Engine source trees.
+
+### Read-only CONTROL CI scope
+
+The read-only status projector and bounded log observation live in
+`lifecycle_executor/status_readback.rs`. They consume immutable typed facts,
+not the Engine lifecycle owner. Exact financial ReleaseSet admission is
+separate in `finance_release.rs`; it never reads the diagnostic projection,
+Research state or retained logs. The caller still enforces the stopped
+Engine / empty Job constraints for financial storage operations.
+
+The new readback module is statically Full. Only an existing modified
+readback source (optionally with documentation changes) may request the
+existing protected Windows Cargo closure proof for Host-only CI. A changed
+protected closure, added/removed source, mixed lifecycle/finance source or
+unverified diff cannot narrow the scope. Host-only CI builds Launcher and
+CONTROL and runs their contracts. The current Host component v2 is a
+candidate, not a financial ReleaseSet. The existing StageControllerUpdate
+operation may stage only CONTROL after verifying the first-attempt Ready job
+roster, GitHub artifact digest, four exact root files, both executable hashes,
+and exact accepted main tree. The Launcher bytes are evidence, not installed
+by this route. Activation still uses the existing quiescent handoff. No
+Host-only artifact can authorize Engine initialization, restore or deployment.
 
 ## Migration from the legacy three-root installation
 
