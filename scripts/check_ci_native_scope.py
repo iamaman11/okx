@@ -267,7 +267,7 @@ def draft_checks(path, kind):
             return {"strategy", "research", "worker", "analysis"}
         if path.startswith("crates/okx-analysis/src/"):
             return {"analysis", "kernel"}
-        if path.startswith("crates/okx-research/src/"):
+        if path.startswith(("crates/okx-research/src/", "crates/okx-research/tests/")):
             return {"research", "worker"}
         if path.startswith(("crates/okx-research-service/src/ipc/", "crates/okx-research-service/tests/")) or (
             path == "crates/okx-research-service/src/ipc.rs"
@@ -617,6 +617,30 @@ def _self_test() -> None:
         assert github_plan(None, allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
     assert github_plan(files("crates/okx-research-service/src/edge_runtime.rs"),
                        allow_dependency_candidate=True)["research_policy_sensitive"] == "false"
+    # Integration oracles are owned by the Research crate just like its
+    # library tests. Do not select the expanded Engine/Host matrix merely
+    # because Cargo puts an independent numerical oracle under tests/.
+    for status in ("added", "modified", "removed"):
+        change = [[{"filename": "crates/okx-research/tests/portfolio_oracle.rs",
+                    "status": status}]]
+        plan = github_plan(change, allow_dependency_candidate=False)
+        assert plan["scope"] == "research"
+        assert plan["draft_checks"] == "research,worker"
+        assert plan["diff_verified"] == "true"
+        assert plan["draft_mcp"] == "false"
+    basket = files("crates/okx-research/tests/portfolio_oracle.rs",
+                   "crates/okx-research-protocol/src/analytics.rs",
+                   "crates/okx-strategy-core/src/target_exposure.rs",
+                   "crates/okx-research-service/src/analytics/basket_backtest.rs",
+                   "cloudflare/okx-mcp/contracts/tools.schema.json")
+    draft_basket = github_plan(basket, allow_dependency_candidate=False)
+    assert draft_basket["draft_checks"] == "analysis,mcp,research,research-wire,strategy,wire,worker,worker-ipc"
+    assert draft_basket["draft_mcp"] == "true"
+    assert dependency_candidate(basket) == "research"
+    # Changes to the classifier itself still require independent full
+    # acceptance. The regression above is for subsequent owner-only edits.
+    assert github_plan(files("scripts/check_ci_native_scope.py"),
+                       allow_dependency_candidate=True)["draft_checks"] == "expanded"
     host_and_edge = files("crates/okx-host-controller/src/attestor.rs", "cloudflare/okx-mcp/src/mcp.ts")
     assert classify(host_and_edge) == "host-controller"
     assert classify(files("crates/okx-host-protocol/tests/research_wire.rs", "cloudflare/okx-mcp/src/mcp.ts")) == "host-controller"

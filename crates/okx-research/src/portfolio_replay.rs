@@ -265,9 +265,8 @@ pub fn mark_portfolio(
                 )?;
                 let exposure = checked_mul(pnl.base_quantity, mark_quote_per_base)?;
                 let gross = exposure.abs();
-                let requirement = |bps| {
-                    checked_div(checked_mul(gross, Decimal::from(bps))?, Decimal::from(BPS))
-                };
+                let requirement =
+                    |bps| checked_div(checked_mul(gross, Decimal::from(bps))?, Decimal::from(BPS));
                 add_money(&mut initial_requirement, requirement(margin.initial_bps)?)?;
                 add_money(
                     &mut maintenance_requirement,
@@ -1179,7 +1178,10 @@ mod portfolio_mark_tests {
         assert_eq!(result.maintenance_requirement, d("32"));
         assert_eq!(result.available_initial_collateral, d("6998.8"));
         assert_eq!(result.maintenance_headroom, d("7090.8"));
-        assert_eq!(result.collateral_state, PortfolioCollateralState::Sufficient);
+        assert_eq!(
+            result.collateral_state,
+            PortfolioCollateralState::Sufficient
+        );
         let mut reordered = positions;
         reordered.reverse();
         assert_eq!(mark_portfolio(&cash, &reordered).unwrap(), result);
@@ -1189,7 +1191,10 @@ mod portfolio_mark_tests {
             mark_portfolio(&usd, &positions).unwrap_err(),
             "CURRENCY_MISMATCH_FX_REQUIRED"
         );
-        assert!(btc.funding_at_mark(d("10"), Decimal::ZERO, d("0.01")).is_err());
+        assert!(
+            btc.funding_at_mark(d("10"), Decimal::ZERO, d("0.01"))
+                .is_err()
+        );
     }
 
     #[test]

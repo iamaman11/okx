@@ -75,3 +75,27 @@ is a native valuation building block, not yet a Linear historical replay
 or public operation. The existing pinned loader is deliberately SPOT-only:
 a Linear source requires verified linked contract-reference and funding
 capture evidence rather than changing the accepted SPOT admission.
+
+Sixth linked correction: the previous scoped Draft (#47570634955,
+86f6ced) was cancelled by the next push after successful native tests
+(Strategy Core 182, Analysis 92, Research lib 109, protocol 104, Service
+499, IPC 9, all zero failures in those completed suites). The integrated
+three-pinned-asset job, causal allocation and cross-language Rust wire
+fixture witnesses passed. The log also exposed an unnecessary Engine
+build: the Research integration test path was categorized correctly but
+mapped to expanded Draft checks, and ordinary Research Draft tests
+selected only --lib. Classify native Research integration paths with
+their owner, and exercise --tests for that crate, with added/modified/
+removed and mixed Research/Edge regression cases. A change to the shared
+CI policy itself remains subject to full acceptance; do not broaden the
+protected closure bypass. Applied all three rustfmt hunks from #47571068569.
+The current exact mixed Linear valuation tests, the integration oracle
+and Worker generation/routing still require a completed exact-HEAD run.
+
+Linear source integration must reuse the existing experiment input,
+reference-capture, funding alignment and dataset-page verification in
+result.rs (rather than weaken the deliberately SPOT-only pinned loader).
+The recorded funding proof explicitly reports mark price and publication
+time unverified; any candle-close funding valuation must stay a declared
+counterfactual proxy. Temporal shared-capital Linear replay and its
+public contract remain open.
