@@ -351,16 +351,46 @@ async fn risk_book_contract_native_os_kill_pending_fill_projects_once() {
                     "slTriggerPx":"900","slTriggerPxType":"mark","slOrdPx":"-1"}]}),
             raw_response:envelope(json!([{"ordId":OPEN_ORDER,"clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}]))});
         fixture.feed.arm_lost_next_create_ack();
+        // Refresh the original captured campaign receipt after market setup,
+        // exactly as the lost-ACK Execute witness does. A stale receipt must
+        // still refuse execution; this fixture does not test stale admission.
+        fixture
+            .trade
+            .install_captured_empty_campaign_opening(
+                &fixture.authority,
+                Instant::now() + Duration::from_secs(4),
+            )
+            .await
+            .expect("original captured campaign readiness before pending-fill crash Execute");
+        // Account/source setup and the refresh are asynchronous. Supply one
+        // explicitly budgeted public observation through the real parser
+        // before Execute, in addition to the two finite inventory events.
+        fixture
+            .market_boundary
+            .market_updates_expected
+            .store(3, Ordering::SeqCst);
+        fixture
+            .market_boundary
+            .publish_market_observation(Instant::now() + Duration::from_secs(3))
+            .await;
         let mut request = execute();
         if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
             *expires_in_ms = 10_000;
         }
+        let execute_started = Instant::now();
         let result = fixture
             .trade
             .trade(&fixture.config.alias, &request, Some(&fixture.authority))
             .await
-            .unwrap();
-        assert_eq!(result["reason_code"], "EXCHANGE_POST_OUTCOME_UNKNOWN");
+            .unwrap_or_else(|reason| {
+                panic!(
+                    "Native pending-fill crash Execute: elapsed_ms={} reason={reason}",
+                    execute_started.elapsed().as_millis(),
+                )
+            });
+        fixture
+            .expect_trade_reason(&result, "EXCHANGE_POST_OUTCOME_UNKNOWN")
+            .await;
         assert_eq!(fixture.feed.unconsumed_public_clock(), 0);
         assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
         let _gate = fixture._account.recorded_capture_gate.write().await;
