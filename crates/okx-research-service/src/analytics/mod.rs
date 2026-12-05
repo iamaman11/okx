@@ -1302,8 +1302,12 @@ impl AnalyticsService {
         }
         if value["kind"] == "mixed_backtest" {
             let mut total = 0;
-            for (product, field) in [("linear", "experiment_artifact"), ("spot", "dataset_artifact")] {
-                let sources = value["sources"][product].as_array()
+            for (product, field) in [
+                ("linear", "experiment_artifact"),
+                ("spot", "dataset_artifact"),
+            ] {
+                let sources = value["sources"][product]
+                    .as_array()
                     .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
                     .ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
                 total += sources.len();
@@ -1311,7 +1315,9 @@ impl AnalyticsService {
                     return Err("MIXED_RESULT_MANIFEST_INVALID".into());
                 }
                 for source in sources {
-                    let child = source[field].as_str().ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
+                    let child = source[field]
+                        .as_str()
+                        .ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
                     self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
                 }
             }

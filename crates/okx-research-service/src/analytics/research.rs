@@ -288,9 +288,11 @@ impl AnalyticsService {
         if let ResearchRequest::MixedBacktest { study, .. } = &request {
             let study = study.clone();
             let store = self.artifacts.clone();
-            self.cpu.run(Default::default(), move |_| {
-                linear_backtest::mixed_preflight(&store, &study)
-            }).await?;
+            self.cpu
+                .run(Default::default(), move |_| {
+                    linear_backtest::mixed_preflight(&store, &study)
+                })
+                .await?;
         }
         if let ResearchRequest::LinearBacktest { study, .. } = &request {
             let study = study.clone();

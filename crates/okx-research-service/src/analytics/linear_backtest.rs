@@ -1,13 +1,16 @@
 //! Native Linear portfolio jobs, using immutable experiment input evidence.
-use super::{cursor, experiment_sources, multivariate, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use super::{
+    cursor, experiment_sources, multivariate, pair_sources::PinnedPortEvidence, pinned_dataset,
+    result, *,
+};
 use okx_research::{
     economics::{LinearContract, QuoteAmount, SpotPair},
     portfolio_replay::{
         LinearMarginAssumption, MAX_PORTFOLIO_BARS,
         linear::{
             LINEAR_REPLAY_VERSION, LinearLeg, LinearReplay, LinearReplayRow, LinearTarget,
-            MIXED_REPLAY_VERSION, MixedReplay, MixedReplayRow, MixedTarget, SpotLeg,
-            replay_linear, replay_mixed,
+            MIXED_REPLAY_VERSION, MixedReplay, MixedReplayRow, MixedTarget, SpotLeg, replay_linear,
+            replay_mixed,
         },
     },
 };
@@ -346,21 +349,28 @@ impl LinearRoot {
 }
 
 fn publish_rows<T: Serialize>(
-    store: &ResearchArtifactStore, rows: &[T], cancelled: impl Fn() -> bool,
+    store: &ResearchArtifactStore,
+    rows: &[T],
+    cancelled: impl Fn() -> bool,
 ) -> Result<Vec<ArtifactId>, String> {
     let mut row_pages = Vec::new();
     for page in rows.chunks(PAGE_CAPACITY) {
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let (id, _) = store.publish_evidence(&page).map_err(|error| error.to_string())?;
+        let (id, _) = store
+            .publish_evidence(&page)
+            .map_err(|error| error.to_string())?;
         row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
     }
     Ok(row_pages)
 }
 
 fn verify_replayed_rows<T: serde::de::DeserializeOwned + PartialEq>(
-    store: &ResearchArtifactStore, pages: &[ArtifactId], replayed: &[T], error: &str,
+    store: &ResearchArtifactStore,
+    pages: &[ArtifactId],
+    replayed: &[T],
+    error: &str,
 ) -> Result<(), String> {
     for (index, id) in pages.iter().enumerate() {
         let page: Vec<T> = result::read_bounded_evidence(store, id)?;
@@ -481,7 +491,12 @@ pub(super) fn project(
             if sources != root.sources || replayed.len() != root.total_rows {
                 return Err("LINEAR_REEXECUTION_MISMATCH".into());
             }
-            verify_replayed_rows(store, &root.row_pages, &replayed, "LINEAR_REEXECUTION_MISMATCH")?;
+            verify_replayed_rows(
+                store,
+                &root.row_pages,
+                &replayed,
+                "LINEAR_REEXECUTION_MISMATCH",
+            )?;
             header["schema"] = json!("okx.research.linear-export/v1");
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
@@ -533,27 +548,37 @@ fn mixed_conditions(
 ) -> Result<(Vec<CheckedCausalCondition>, Vec<CheckedCausalCondition>), String> {
     let count = study.validate()?;
     let linear = checked_conditions(&study.linear)?;
-    let range = ClosedRange::strict(study.linear.start_ms, study.linear.end_ms, study.linear.timeframe_ms)
-        .map_err(str::to_owned)?;
+    let range = ClosedRange::strict(
+        study.linear.start_ms,
+        study.linear.end_ms,
+        study.linear.timeframe_ms,
+    )
+    .map_err(str::to_owned)?;
     let mut work = count * (study.linear.legs.len() + study.spot_legs.len()) as u64 * 32;
     for condition in &linear {
-        work = work.checked_add(condition.estimated_work_units())
+        work = work
+            .checked_add(condition.estimated_work_units())
             .filter(|&value| value <= MAX_COMPOSITION_WORK_UNITS)
             .ok_or("MIXED_COMBINED_WORK_LIMIT")?;
     }
-    let spot = study.spot_legs.iter().map(|leg| {
-        let checked = CheckedCausalCondition::compile(&leg.graph, range)?;
-        work = work.checked_add(checked.estimated_work_units())
-            .filter(|&value| value <= MAX_COMPOSITION_WORK_UNITS)
-            .ok_or("MIXED_COMBINED_WORK_LIMIT")?;
-        let lot = decimal(&leg.base_lot)?;
-        for value in [&leg.on_true_base, &leg.on_false_base] {
-            if decimal(value)?.checked_rem(lot) != Some(Decimal::ZERO) {
-                return Err("MIXED_SPOT_TARGET_LOT_INVALID".into());
+    let spot = study
+        .spot_legs
+        .iter()
+        .map(|leg| {
+            let checked = CheckedCausalCondition::compile(&leg.graph, range)?;
+            work = work
+                .checked_add(checked.estimated_work_units())
+                .filter(|&value| value <= MAX_COMPOSITION_WORK_UNITS)
+                .ok_or("MIXED_COMBINED_WORK_LIMIT")?;
+            let lot = decimal(&leg.base_lot)?;
+            for value in [&leg.on_true_base, &leg.on_false_base] {
+                if decimal(value)?.checked_rem(lot) != Some(Decimal::ZERO) {
+                    return Err("MIXED_SPOT_TARGET_LOT_INVALID".into());
+                }
             }
-        }
-        Ok(checked)
-    }).collect::<Result<Vec<_>, String>>()?;
+            Ok(checked)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     Ok((linear, spot))
 }
 
@@ -577,7 +602,10 @@ pub(super) fn mixed_preflight(
     for leg in &study.spot_legs {
         let port = &leg.dataset;
         let metadata = pinned_dataset::verify_pinned_graph_dataset(
-            store, &port.artifact_id, &spot_expected(port), MAX_PORTFOLIO_BARS,
+            store,
+            &port.artifact_id,
+            &spot_expected(port),
+            MAX_PORTFOLIO_BARS,
         )?;
         if metadata.economic_basis.quote_currency() != study.linear.capital.currency
             || metadata.bar_count as u64 != study.validate()?
@@ -617,7 +645,10 @@ fn evaluate_mixed(
             return Err("CANCELLED".into());
         }
         let source = load(store, &study.linear, spec, true)?;
-        let bars = source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?;
+        let bars = source
+            .bars
+            .as_deref()
+            .ok_or("LINEAR_SOURCE_BARS_REQUIRED")?;
         let closed = portfolio_backtest::checked_closed_bars(bars)?;
         linear_signals.push(condition.evaluate(&closed, &cancel)?);
         loaded.push(source);
@@ -632,7 +663,10 @@ fn evaluate_mixed(
         }
         let port = &leg.dataset;
         let dataset = pinned_dataset::load_pinned_graph_dataset(
-            store, &port.artifact_id, &spot_expected(port), MAX_PORTFOLIO_BARS,
+            store,
+            &port.artifact_id,
+            &spot_expected(port),
+            MAX_PORTFOLIO_BARS,
         )?;
         if dataset.bars.len() != count
             || dataset.metadata.economic_basis.quote_currency() != study.linear.capital.currency
@@ -645,52 +679,86 @@ fn evaluate_mixed(
         spot_pairs.push(SpotPair::from_instrument(&port.instrument)?);
         spot_datasets.push(dataset);
     }
-    let linear_values = study.linear.legs.iter().map(|leg| {
-        Ok((decimal(&leg.on_true_contracts)?, decimal(&leg.on_false_contracts)?))
-    }).collect::<Result<Vec<_>, String>>()?;
-    let spot_values = study.spot_legs.iter().map(|leg| {
-        Ok((decimal(&leg.on_true_base)?, decimal(&leg.on_false_base)?))
-    }).collect::<Result<Vec<_>, String>>()?;
-    let target_at = |signals: &[Vec<EventCondition>], values: &[(Decimal, Decimal)], index: usize| {
-        signals.iter().zip(values).map(|(signal, &(yes, no))| match signal[index] {
-            EventCondition::Triggered => Some(yes),
-            EventCondition::NotTriggered => Some(no),
-            EventCondition::Unknown => None,
-        }).collect::<Option<Vec<_>>>()
-    };
+    let linear_values = study
+        .linear
+        .legs
+        .iter()
+        .map(|leg| {
+            Ok((
+                decimal(&leg.on_true_contracts)?,
+                decimal(&leg.on_false_contracts)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let spot_values = study
+        .spot_legs
+        .iter()
+        .map(|leg| Ok((decimal(&leg.on_true_base)?, decimal(&leg.on_false_base)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let target_at =
+        |signals: &[Vec<EventCondition>], values: &[(Decimal, Decimal)], index: usize| {
+            signals
+                .iter()
+                .zip(values)
+                .map(|(signal, &(yes, no))| match signal[index] {
+                    EventCondition::Triggered => Some(yes),
+                    EventCondition::NotTriggered => Some(no),
+                    EventCondition::Unknown => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        };
     let mut targets = Vec::with_capacity(count);
     for index in 0..count {
         if cancel() {
             return Err("CANCELLED".into());
         }
-        let target = match (target_at(&spot_signals, &spot_values, index),
-                            target_at(&linear_signals, &linear_values, index)) {
-            (Some(spot_base), Some(signed_contracts)) =>
-                MixedTarget::Positions { spot_base, signed_contracts },
+        let target = match (
+            target_at(&spot_signals, &spot_values, index),
+            target_at(&linear_signals, &linear_values, index),
+        ) {
+            (Some(spot_base), Some(signed_contracts)) => MixedTarget::Positions {
+                spot_base,
+                signed_contracts,
+            },
             _ => MixedTarget::Unknown,
         };
         targets.push(target);
     }
-    let linear = study.linear.legs.iter().zip(&loaded).map(|(leg, source)| {
-        Ok(LinearLeg {
-            contract: &source.contract,
-            bars: source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?,
-            observed_funding: &source.observed,
-            contract_lot: decimal(&leg.contract_lot)?,
-            margin: LinearMarginAssumption {
-                initial_bps: leg.initial_margin_bps,
-                maintenance_bps: leg.maintenance_margin_bps,
-            },
+    let linear = study
+        .linear
+        .legs
+        .iter()
+        .zip(&loaded)
+        .map(|(leg, source)| {
+            Ok(LinearLeg {
+                contract: &source.contract,
+                bars: source
+                    .bars
+                    .as_deref()
+                    .ok_or("LINEAR_SOURCE_BARS_REQUIRED")?,
+                observed_funding: &source.observed,
+                contract_lot: decimal(&leg.contract_lot)?,
+                margin: LinearMarginAssumption {
+                    initial_bps: leg.initial_margin_bps,
+                    maintenance_bps: leg.maintenance_margin_bps,
+                },
+            })
         })
-    }).collect::<Result<Vec<_>, String>>()?;
-    let spot = study.spot_legs.iter().zip(&spot_pairs).zip(&spot_datasets)
+        .collect::<Result<Vec<_>, String>>()?;
+    let spot = study
+        .spot_legs
+        .iter()
+        .zip(&spot_pairs)
+        .zip(&spot_datasets)
         .map(|((leg, pair), dataset)| {
             Ok(SpotLeg {
-                pair, bars: &dataset.bars,
+                pair,
+                bars: &dataset.bars,
                 base_lot: decimal(&leg.base_lot)?,
                 min_notional: decimal(&leg.min_notional_quote)?,
             })
-        }).collect::<Result<Vec<_>, String>>()?;
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     let recipe = &study.linear;
     let capital = QuoteAmount::exact(&recipe.capital.currency, decimal(&recipe.capital.amount)?)?;
     let split = ((recipe.train_end_closed_ms - recipe.start_ms) / recipe.timeframe_ms) as usize;
@@ -698,18 +766,48 @@ fn evaluate_mixed(
     let mut equity = Vec::new();
     for (phase, (start, end)) in [(1, split), (split, count)].into_iter().enumerate() {
         let MixedReplay {
-            rows: points, initial_cash, final_equity, gross_pnl, slippage_cost,
-            fees, funding_paid, stopped_at_open, stopped_at_close,
-        } = replay_mixed(&capital, &spot, &linear, &targets, recipe.costs.taker_fee_bps,
-                         recipe.costs.slippage_bps, recipe.timeframe_ms, start, end, &cancel)?;
+            rows: points,
+            initial_cash,
+            final_equity,
+            gross_pnl,
+            slippage_cost,
+            fees,
+            funding_paid,
+            stopped_at_open,
+            stopped_at_close,
+        } = replay_mixed(
+            &capital,
+            &spot,
+            &linear,
+            &targets,
+            recipe.costs.taker_fee_bps,
+            recipe.costs.slippage_bps,
+            recipe.timeframe_ms,
+            start,
+            end,
+            &cancel,
+        )?;
         rows.push(MixedRow::Phase {
             phase,
             summary: PhaseSummary {
-                start, end, rows: points.len(), initial_cash, final_equity,
-                gross_pnl, slippage_cost, fees, funding_paid, stopped_at_open, stopped_at_close,
+                start,
+                end,
+                rows: points.len(),
+                initial_cash,
+                final_equity,
+                gross_pnl,
+                slippage_cost,
+                fees,
+                funding_paid,
+                stopped_at_open,
+                stopped_at_close,
             },
         });
-        equity.extend(points.into_iter().map(|value| MixedRow::Equity { phase, value }));
+        equity.extend(
+            points
+                .into_iter()
+                .map(|value| MixedRow::Equity { phase, value }),
+        );
     }
     for (index, target) in targets.into_iter().enumerate() {
         rows.push(MixedRow::Target {
@@ -718,10 +816,13 @@ fn evaluate_mixed(
         });
     }
     rows.extend(equity);
-    Ok((MixedSources {
-        linear: loaded.into_iter().map(|source| source.evidence).collect(),
-        spot: spot_evidence,
-    }, rows))
+    Ok((
+        MixedSources {
+            linear: loaded.into_iter().map(|source| source.evidence).collect(),
+            spot: spot_evidence,
+        },
+        rows,
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -740,7 +841,8 @@ impl MixedRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         let count = self.study.validate()? as usize;
         mixed_conditions(&self.study)?;
-        if self.kind != "mixed_backtest" || self.schema != MIXED_SCHEMA
+        if self.kind != "mixed_backtest"
+            || self.schema != MIXED_SCHEMA
             || self.code_version != MIXED_REPLAY_VERSION
             || self.sources.linear.len() != self.study.linear.legs.len()
             || self.sources.spot.len() != self.study.spot_legs.len()
@@ -750,13 +852,16 @@ impl MixedRoot {
             return Err(MIXED_INVALID.into());
         }
         for (source, leg) in self.sources.linear.iter().zip(&self.study.linear.legs) {
-            if source.instrument != leg.instrument || source.experiment_artifact.as_str() != leg.experiment_artifact {
+            if source.instrument != leg.instrument
+                || source.experiment_artifact.as_str() != leg.experiment_artifact
+            {
                 return Err(MIXED_INVALID.into());
             }
         }
         for (source, leg) in self.sources.spot.iter().zip(&self.study.spot_legs) {
             let port = &leg.dataset;
-            if source.instrument != port.instrument || source.dataset_artifact.as_str() != port.artifact_id
+            if source.instrument != port.instrument
+                || source.dataset_artifact.as_str() != port.artifact_id
                 || (source.start_ms, source.end_ms, source.timeframe_ms)
                     != (port.start_ms, port.end_ms, port.timeframe_ms)
                 || source.economic_basis.quote_currency() != self.study.linear.capital.currency
@@ -770,28 +875,39 @@ impl MixedRoot {
 
 impl AnalyticsService {
     pub(super) async fn execute_mixed_backtest(
-        &self, request: ResearchRequest, cancel: Arc<cpu_executor::Cancel>,
+        &self,
+        request: ResearchRequest,
+        cancel: Arc<cpu_executor::Cancel>,
     ) -> Result<String, String> {
         request.validate_mixed_backtest()?;
         let ResearchRequest::MixedBacktest { study, .. } = request else {
             return Err("MIXED_REQUEST_KIND_MISMATCH".into());
         };
         let store = self.artifacts.clone();
-        self.cpu.run(cancel, move |cancel| {
-            let cancelled = || cancel.load(Ordering::Acquire);
-            let (sources, rows) = evaluate_mixed(&store, &study, cancelled)?;
-            let row_pages = publish_rows(&store, &rows, cancelled)?;
-            let root = MixedRoot {
-                kind: "mixed_backtest".into(), schema: MIXED_SCHEMA.into(),
-                code_version: MIXED_REPLAY_VERSION.into(), study: *study,
-                sources, row_pages, total_rows: rows.len(),
-            };
-            root.validate()?;
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            Ok(store.publish_evidence(&root).map_err(|error| error.to_string())?.0)
-        }).await
+        self.cpu
+            .run(cancel, move |cancel| {
+                let cancelled = || cancel.load(Ordering::Acquire);
+                let (sources, rows) = evaluate_mixed(&store, &study, cancelled)?;
+                let row_pages = publish_rows(&store, &rows, cancelled)?;
+                let root = MixedRoot {
+                    kind: "mixed_backtest".into(),
+                    schema: MIXED_SCHEMA.into(),
+                    code_version: MIXED_REPLAY_VERSION.into(),
+                    study: *study,
+                    sources,
+                    row_pages,
+                    total_rows: rows.len(),
+                };
+                root.validate()?;
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
+                Ok(store
+                    .publish_evidence(&root)
+                    .map_err(|error| error.to_string())?
+                    .0)
+            })
+            .await
     }
 }
 
@@ -815,7 +931,13 @@ fn mixed_recipe(root: &MixedRoot) -> Vec<Value> {
             rows.push(json!({"kind":"step","product":"linear_swap","index":index,"step_index":step_index,"step":step}));
         }
     }
-    for (index, (leg, source)) in root.study.spot_legs.iter().zip(&root.sources.spot).enumerate() {
+    for (index, (leg, source)) in root
+        .study
+        .spot_legs
+        .iter()
+        .zip(&root.sources.spot)
+        .enumerate()
+    {
         rows.push(json!({
             "kind":"leg","product":"spot","index":index,"source":source,
             "base_lot":leg.base_lot,"min_notional_quote":leg.min_notional_quote,
@@ -831,9 +953,16 @@ fn mixed_recipe(root: &MixedRoot) -> Vec<Value> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn project_mixed(
-    store: &ResearchArtifactStore, job_id: &str, root_id: &str, leaf_id: &str,
-    expires_at_ms: Option<u64>, root: &MixedRoot, cursor: Option<&cursor::Cursor>,
-    limit: u16, view: ResearchResultView, signing_key: &[u8],
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    root_id: &str,
+    leaf_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &MixedRoot,
+    cursor: Option<&cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    signing_key: &[u8],
 ) -> Result<Value, String> {
     let offset = cursor.map_or(0, |token| token.offset);
     if limit == 0 {
@@ -850,10 +979,16 @@ pub(super) fn project_mixed(
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             let rows: Vec<MixedRow> = result::read_page_window(
-                store, &root.row_pages, root.total_rows, PAGE_CAPACITY,
-                offset, limit, cursor.is_some(),
+                store,
+                &root.row_pages,
+                root.total_rows,
+                PAGE_CAPACITY,
+                offset,
+                limit,
+                cursor.is_some(),
             )?;
-            let rows = rows.into_iter()
+            let rows = rows
+                .into_iter()
                 .map(|row| serde_json::to_value(row).map_err(|error| error.to_string()))
                 .collect::<Result<Vec<_>, _>>()?;
             (rows, root.total_rows)
@@ -867,16 +1002,38 @@ pub(super) fn project_mixed(
             if sources != root.sources || replayed.len() != root.total_rows {
                 return Err("MIXED_REEXECUTION_MISMATCH".into());
             }
-            verify_replayed_rows(store, &root.row_pages, &replayed, "MIXED_REEXECUTION_MISMATCH")?;
+            verify_replayed_rows(
+                store,
+                &root.row_pages,
+                &replayed,
+                "MIXED_REEXECUTION_MISMATCH",
+            )?;
             header["schema"] = json!("okx.research.mixed-export/v1");
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
                 "semantic_reexecution_verified":true,"historical_publication_verified":false
             });
             let total = steps.len();
-            (steps.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                steps
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit as usize)
+                    .collect(),
+                total,
+            )
         }
         _ => return Err("MIXED_RESULT_VIEW_UNSUPPORTED".into()),
     };
-    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
+    multivariate::bounded_page(
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
+    )
 }

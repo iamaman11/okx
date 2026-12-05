@@ -570,29 +570,45 @@ impl MixedStudySpec {
         {
             return Err("MIXED_STUDY_VERSION_OR_ROSTER_INVALID".into());
         }
-        let mut instruments = self.linear.legs.iter()
+        let mut instruments = self
+            .linear
+            .legs
+            .iter()
             .map(|leg| leg.instrument.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        let mut artifacts = self.linear.legs.iter()
+        let mut artifacts = self
+            .linear
+            .legs
+            .iter()
             .map(|leg| leg.experiment_artifact.as_str())
             .collect::<std::collections::BTreeSet<_>>();
         for leg in &self.spot_legs {
             let port = &leg.dataset;
             if port.validate("mixed_backtest", "spot_source")? != count
                 || (port.start_ms, port.end_ms, port.timeframe_ms)
-                    != (self.linear.start_ms, self.linear.end_ms, self.linear.timeframe_ms)
-                || !port.instrument.rsplit_once('-')
+                    != (
+                        self.linear.start_ms,
+                        self.linear.end_ms,
+                        self.linear.timeframe_ms,
+                    )
+                || !port
+                    .instrument
+                    .rsplit_once('-')
                     .is_some_and(|(_, quote)| quote == self.linear.capital.currency)
                 || !instruments.insert(port.instrument.as_str())
                 || !artifacts.insert(port.artifact_id.as_str())
-                || ![&leg.on_true_base, &leg.on_false_base].iter()
+                || ![&leg.on_true_base, &leg.on_false_base]
+                    .iter()
                     .all(|value| value.as_str() == "0" || is_positive_decimal(value))
                 || !is_positive_decimal(&leg.base_lot)
                 || !is_positive_decimal(&leg.min_notional_quote)
                 || leg.graph.version != "okx.market.composition/v1"
                 || !(1..=32).contains(&leg.graph.steps.len())
                 || leg.graph.result_steps.len() != 1
-                || leg.graph.steps.iter()
+                || leg
+                    .graph
+                    .steps
+                    .iter()
                     .any(|step| step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel)
             {
                 return Err("MIXED_SPOT_LEG_INVALID".into());
