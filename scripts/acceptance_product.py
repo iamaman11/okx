@@ -107,12 +107,14 @@ def checked_schema_negative(route,arguments,response,proof,executed_tests,tool_c
         or selected[0].get("additionalProperties") is not False):
         return False
     if route=="research.capabilities" and "section" in allowed_fields:
-        # Optional discovery section is still an exact, finite discriminator.
-        # Do not relax this historical schema-only negative to arbitrary text.
+        # The generated enum is the finite discovery catalogue. Its size is
+        # enforced by the MCP serialized-page budget and Rust/Worker parity,
+        # not a second, stale capability-count ceiling in this evidence guard.
+        # Continue rejecting arbitrary text, malformed and duplicate names.
         section=selected[0]["properties"]["section"]
         names=section.get("enum") if isinstance(section,dict) else None
-        if (set(section)!={"enum"} or not isinstance(names,list)
-            or not 2<=len(names)<=32
+        if (not isinstance(section,dict) or set(section)!={"enum"}
+            or not isinstance(names,list) or len(names)<2
             or any(not isinstance(name,str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",name)
                    for name in names)
             or len(names)!=len(set(names)) or "overview" not in names
@@ -736,6 +738,29 @@ def self_test():
                 capabilities["properties"]["section"]={"type":"string"}
                 self.assertFalse(checked_schema_negative(
                     "research.capabilities",args,response,proof,{"strict_action_fixtures"},altered))
+        def test_research_discovery_enum_can_grow_without_weakening_evidence(self):
+            contract=json.loads((ROOT/"cloudflare/okx-mcp/contracts/tools.schema.json").read_text(encoding="utf-8-sig"))
+            research=next(t for t in contract["tools"] if t["name"]=="research")
+            capabilities=next(v for v in research["inputSchema"]["oneOf"]
+                              if v.get("properties",{}).get("action",{}).get("const")=="capabilities")
+            args={"action":"capabilities","raw_rpc":"forbidden"}
+            proof={"transport":"live_mcp","rejection_stage":"tool_schema",
+                   "worker_test_name":"strict_action_fixtures"}
+            response={"tool_error":repr(args)+" is not valid under any of the given schemas\n"
+                      "Failed validating 'oneOf' in schema:\n"
+                      " {'additionalProperties': False}\nOn instance:\n"+repr(args)}
+            def accepted(section):
+                capabilities["properties"]["section"]=section
+                return checked_schema_negative(
+                    "research.capabilities",args,response,proof,{"strict_action_fixtures"},contract)
+            names=["overview","pin_dataset"]+[f"section_{i}" for i in range(38)]
+            self.assertTrue(accepted({"enum":names}))
+            for invalid in ({"enum":names+["overview"]},{"enum":names+["BAD-NAME"]},
+                            {"enum":names[2:]},{"enum":["overview"]},
+                            {"enum":names+[None]},{"enum":names,"type":"string"},
+                            {"type":"string"},None,["overview","pin_dataset"]):
+                with self.subTest(section=invalid):
+                    self.assertFalse(accepted(invalid))
         def test_schema_negative_rejects_relaxed_contract_and_spoofed_result(self):
             contract=json.loads((ROOT/"cloudflare/okx-mcp/contracts/tools.schema.json").read_text(encoding="utf-8-sig"))
             contract=json.loads(json.dumps(contract))
