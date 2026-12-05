@@ -66,7 +66,11 @@ fn market_request_schema(
     funding_composition: bool,
 ) -> &'static str {
     if has_composition || oi_composition || funding_composition {
-        "market/733.typed-result-composition-v4"
+        if fields.iter().any(|field| field == "pearson_correlation") {
+            "market/733.typed-result-composition-correlation-v5"
+        } else {
+            "market/733.typed-result-composition-v4"
+        }
     } else {
         market_job_schema(fields)
     }
@@ -2294,7 +2298,9 @@ fn log_returns(
 }
 #[cfg(test)]
 fn pairwise_matrix(loaded: &[Loaded], timeframe_ms: u64, end_ms: u64) -> Value {
-    serde_json::to_value(compute_correlation_matrix(loaded, timeframe_ms, end_ms)).unwrap()
+    let matrix = compute_correlation_matrix(loaded, timeframe_ms, end_ms);
+    assert!(matrix.valid());
+    serde_json::to_value(matrix).unwrap()
 }
 
 fn compute_correlation_matrix(
