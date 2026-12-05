@@ -31,9 +31,7 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         let native_bars: u64 = study
             .ports
             .iter()
-            .map(|port| {
-                (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms
-            })
+            .map(|port| (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms)
             .sum();
         let decision_bars =
             (study.decision_end_ms - study.decision_start_ms) / study.decision_timeframe_ms;

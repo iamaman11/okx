@@ -370,7 +370,10 @@ impl AnalyticsService {
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
-                Ok(store.publish_evidence(&root).map_err(|error| error.to_string())?.0)
+                Ok(store
+                    .publish_evidence(&root)
+                    .map_err(|error| error.to_string())?
+                    .0)
             })
             .await
     }
@@ -393,12 +396,16 @@ fn recipe_steps(study: &MultivariateStudySpec) -> Vec<RecipeStep<'_>> {
         .map(|port| (Some(port.name.as_str()), &port.graph))
         .chain(std::iter::once((None, &study.graph)))
         .flat_map(|(port, graph)| {
-            graph.steps.iter().enumerate().map(move |(step_index, step)| RecipeStep {
-                port,
-                step_index,
-                step,
-                result_ordinal: graph.result_steps.iter().position(|name| name == &step.id),
-            })
+            graph
+                .steps
+                .iter()
+                .enumerate()
+                .map(move |(step_index, step)| RecipeStep {
+                    port,
+                    step_index,
+                    step,
+                    result_ordinal: graph.result_steps.iter().position(|name| name == &step.id),
+                })
         })
         .collect()
 }
@@ -428,7 +435,11 @@ fn bounded_page<T: Serialize>(
         header["returned_rows"] = json!(rows.len());
         header["total_rows"] = json!(total);
         header["next_cursor"] = json!(next);
-        if serde_json::to_vec(&header).map_err(|error| error.to_string())?.len() <= RESPONSE_BYTES {
+        if serde_json::to_vec(&header)
+            .map_err(|error| error.to_string())?
+            .len()
+            <= RESPONSE_BYTES
+        {
             return Ok(header);
         }
         if rows.len() <= 1 {
@@ -482,7 +493,15 @@ pub(super) fn project(
             }
             header["view"] = json!("summary");
             bounded_page(
-                header, rows, root.total_rows, offset, job_id, root_id, leaf_id, view, signing_key,
+                header,
+                rows,
+                root.total_rows,
+                offset,
+                job_id,
+                root_id,
+                leaf_id,
+                view,
+                signing_key,
             )
         }
         ResearchResultView::Export => {
@@ -510,8 +529,13 @@ pub(super) fn project(
             header["view"] = json!("export");
             header["version"] = json!(root.study.version);
             header["composition_version"] = json!(root.study.graph.version);
-            header["joins"] = json!(root.study.ports.iter().map(|port| (&port.name, port.join))
-                .collect::<BTreeMap<_, _>>());
+            header["joins"] = json!(
+                root.study
+                    .ports
+                    .iter()
+                    .map(|port| (&port.name, port.join))
+                    .collect::<BTreeMap<_, _>>()
+            );
             header["integrity"] = json!({
                 "source_checksums_verified":true,
                 "row_checksums_verified":true,
@@ -520,9 +544,21 @@ pub(super) fn project(
             });
             header["total_observations"] = json!(root.total_rows);
             let total = steps.len();
-            let rows = steps.into_iter().skip(offset).take(limit as usize).collect();
+            let rows = steps
+                .into_iter()
+                .skip(offset)
+                .take(limit as usize)
+                .collect();
             bounded_page(
-                header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key,
+                header,
+                rows,
+                total,
+                offset,
+                job_id,
+                root_id,
+                leaf_id,
+                view,
+                signing_key,
             )
         }
         _ => Err("MULTIVARIATE_RESULT_VIEW_UNSUPPORTED".into()),
@@ -570,13 +606,20 @@ mod tests {
                     {"id":"net","op":"subtract_series","input":"sum","other":"sol"}
                 ],"result_steps":["net"]}
             }
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(request.valid());
         let (job, artifact) =
             super::super::joint_graph_tests::completed(&service, request.clone()).await;
-        let page = service.research(ResearchRequest::Result {
-            job_id: job.clone(), cursor: None, limit: 50, view: ResearchResultView::Summary,
-        }).await.unwrap();
+        let page = service
+            .research(ResearchRequest::Result {
+                job_id: job.clone(),
+                cursor: None,
+                limit: 50,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap();
         assert_eq!(page["total_rows"], 60);
         assert!(page["rows"][0]["outputs"]["net"].is_null());
         let actual = page["rows"][1]["outputs"]["net"].as_f64().unwrap();
@@ -584,23 +627,39 @@ mod tests {
         let mut count = page["returned_rows"].as_u64().unwrap();
         let mut cursor = page["next_cursor"].as_str().map(str::to_owned);
         while let Some(token) = cursor {
-            let next = service.research(ResearchRequest::Result {
-                job_id: job.clone(), cursor: Some(token), limit: 50,
-                view: ResearchResultView::Summary,
-            }).await.unwrap();
+            let next = service
+                .research(ResearchRequest::Result {
+                    job_id: job.clone(),
+                    cursor: Some(token),
+                    limit: 50,
+                    view: ResearchResultView::Summary,
+                })
+                .await
+                .unwrap();
             count += next["returned_rows"].as_u64().unwrap();
             cursor = next["next_cursor"].as_str().map(str::to_owned);
         }
         assert_eq!(count, 60);
-        let export = service.research(ResearchRequest::Result {
-            job_id: job.clone(), cursor: None, limit: 1, view: ResearchResultView::Export,
-        }).await.unwrap();
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job.clone(),
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
         assert_eq!(export["total_rows"], 5);
-        let second = service.research(ResearchRequest::Result {
-            job_id: job, cursor: Some(export["next_cursor"].as_str().unwrap().into()),
-            limit: 50, view: ResearchResultView::Export,
-        }).await.unwrap();
+        let second = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: Some(export["next_cursor"].as_str().unwrap().into()),
+                limit: 50,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
         assert_eq!(second["returned_rows"], 4);
         assert!(second["next_cursor"].is_null());
         let mut referenced = std::collections::BTreeSet::new();

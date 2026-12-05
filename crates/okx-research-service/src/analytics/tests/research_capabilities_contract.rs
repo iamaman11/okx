@@ -7,11 +7,17 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(overview["schema"], "okx.research.capabilities.overview/v1");
     assert_eq!(overview["quality"], "fresh");
     assert_eq!(overview["trading_authority"], false);
-    assert_eq!(overview["section_count"], 32);
     let names = overview["sections"].as_array().unwrap();
+    assert_eq!(overview["section_count"], names.len());
+    let unique = names
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(unique.len(), names.len());
     crate::edge_runtime::assert_catalog_fits_transport(&overview);
     assert!(names.iter().any(|value| value == "pin_dataset"));
     assert!(names.iter().any(|value| value == "event_study"));
+    assert!(names.iter().any(|value| value == "multivariate_study"));
     assert!(names.iter().any(|value| value == "retention"));
     assert!(
         names
@@ -94,6 +100,15 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             assert_eq!(
                 response["descriptor"]["orphan_reclamation"],
                 "startup_only_bounded_evidence_sha"
+            );
+            assert_eq!(response["descriptor"]["trading_authority"], false);
+        } else if section == Section::MultivariateStudy {
+            assert!(legacy.get("multivariate_study").is_none());
+            assert_eq!(response["descriptor"]["action"], "multivariate_study");
+            assert_eq!(response["descriptor"]["max_ports"], MAX_MULTIVARIATE_PORTS);
+            assert_eq!(
+                response["descriptor"]["historical_publication_verified"],
+                false
             );
             assert_eq!(response["descriptor"]["trading_authority"], false);
         } else if section == Section::JointGatePortfolioBacktest {

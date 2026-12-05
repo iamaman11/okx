@@ -405,9 +405,10 @@ impl MultivariateStudySpec {
             graph.version == "okx.market.composition/v1"
                 && (1..=32).contains(&graph.steps.len())
                 && (1..=projections).contains(&graph.result_steps.len())
-                && graph.steps.iter().all(|step| {
-                    step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel
-                })
+                && graph
+                    .steps
+                    .iter()
+                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
         };
         if !valid_graph(&self.graph, 14) {
             return Err("research.multivariate_study.study.graph:INVALID_SHAPE".into());
@@ -415,7 +416,9 @@ impl MultivariateStudySpec {
         let mut names = std::collections::BTreeSet::new();
         for port in &self.ports {
             if !crate::named_graph::valid_identifier(&port.name) || !names.insert(&port.name) {
-                return Err("research.multivariate_study.study.ports:INVALID_OR_DUPLICATE_NAME".into());
+                return Err(
+                    "research.multivariate_study.study.ports:INVALID_OR_DUPLICATE_NAME".into(),
+                );
             }
             if port.dataset.validate("multivariate_study", &port.name)? > MAX_MULTIVARIATE_BARS
                 || i64::try_from(port.dataset.end_ms).is_err()
@@ -1897,7 +1900,9 @@ impl ResearchRequest {
             return Err("research.multivariate_study.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.multivariate_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.multivariate_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         study.validate()
     }
