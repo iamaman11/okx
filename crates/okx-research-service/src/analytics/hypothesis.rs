@@ -1,0 +1,539 @@
+//! Pinned causal condition and independent outcome on the same decision grid.
+//! All computation belongs to existing Strategy Core and Research CPU owner.
+use super::{cursor, multivariate, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use okx_strategy_core::{
+    event_study::{CheckedCausalCondition, EventCondition},
+    hypothesis::{
+        CheckedOutcomeStudy, DecisionPartition, HypothesisObservation, HypothesisResult,
+        HypothesisSummary, OutcomeValue,
+    },
+    joint_series::ClosedJoinCoverage,
+    multivariate::CheckedMultivariate,
+    query_plan::{MAX_COMPOSITION_WORK_UNITS, Unit},
+    stream::ClosedBar,
+    time_series::ClosedRange,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const SCHEMA: &str = "okx.research.hypothesis-result/v1";
+const CODE_VERSION: &str = "hypothesis/1.purged-conditional-outcomes";
+const QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
+const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
+const PAGE_CAPACITY: usize = 50;
+const COHORT_ROWS: usize = 4;
+
+pub(super) fn capabilities() -> Value {
+    json!({
+        "action":"hypothesis_study",
+        "mcp_tool":"research.hypothesis_study",
+        "version":HYPOTHESIS_STUDY_VERSION,
+        "result_schema":SCHEMA,
+        "condition":["native","multivariate"],
+        "outcome_source":"independent_sha256_pinned_spot_exact_decision_grid",
+        "outcomes":["terminal_return","maximum_upward_excursion","maximum_downward_excursion",
+            "close_path_drawdown","first_level_crossing"],
+        "validation":"fixed_closed_time_split_full_horizon_purge",
+        "cohorts":["train","holdout","train_disjoint_horizons","holdout_disjoint_horizons"],
+        "result_views":["summary","export"],
+        "max_bars":MAX_MULTIVARIATE_BARS,
+        "data_mode":"counterfactual",
+        "independent_samples_assumed":false,
+        "statistical_significance_verified":false,
+        "historical_publication_verified":false,
+        "trading_authority":false,
+    })
+}
+
+fn range(port: &JointPinnedPort) -> Result<ClosedRange, String> {
+    ClosedRange::strict(port.start_ms, port.end_ms, port.timeframe_ms).map_err(str::to_owned)
+}
+
+fn expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
+    pinned_dataset::PinnedExpected {
+        instrument: &port.instrument,
+        timeframe_ms: port.timeframe_ms,
+        start_ms: port.start_ms,
+        end_ms: port.end_ms,
+    }
+}
+
+fn verify(store: &ResearchArtifactStore, port: &JointPinnedPort) -> Result<(), String> {
+    let metadata = pinned_dataset::verify_pinned_graph_dataset(
+        store,
+        &port.artifact_id,
+        &expected(port),
+        MAX_MULTIVARIATE_BARS as usize,
+    )?;
+    if metadata.bar_count as u64 != range(port)?.expected_bars {
+        return Err("PINNED_DATASET_MISMATCH".into());
+    }
+    Ok(())
+}
+
+fn load(
+    store: &ResearchArtifactStore,
+    port: &JointPinnedPort,
+) -> Result<(PinnedPortEvidence, Vec<ClosedBar>), String> {
+    let dataset = pinned_dataset::load_pinned_graph_dataset(
+        store,
+        &port.artifact_id,
+        &expected(port),
+        MAX_MULTIVARIATE_BARS as usize,
+    )?;
+    let evidence = PinnedPortEvidence::new(port, &dataset)?;
+    let bars = dataset.bars.iter().map(|bar| {
+        Ok(ClosedBar {
+            timestamp_ms: i64::try_from(bar.time).map_err(|_| "HYPOTHESIS_TIMESTAMP_OVERFLOW")?,
+            open: Some(bar.open),
+            high: Some(bar.high),
+            low: Some(bar.low),
+            close: Some(bar.close),
+            volume: Some(bar.volume),
+        })
+    }).collect::<Result<Vec<_>, String>>()?;
+    Ok((evidence, bars))
+}
+
+enum CheckedCondition {
+    Native(CheckedCausalCondition),
+    Multivariate(CheckedMultivariate),
+}
+
+fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutcomeStudy), String> {
+    study.validate()?;
+    let range = range(&study.outcome_dataset)?;
+    let outcome = CheckedOutcomeStudy::compile(study.outcome.clone(), range)?;
+    let (condition, work) = match &study.condition {
+        HypothesisConditionSpec::Native { graph, .. } => {
+            let checked = CheckedCausalCondition::compile(graph, range)?;
+            let work = checked.estimated_work_units();
+            (CheckedCondition::Native(checked), work)
+        }
+        HypothesisConditionSpec::Multivariate { study } => {
+            let checked = multivariate::compile(study)?;
+            if checked.output_units().len() != 1
+                || !checked.output_units().values().all(|unit| matches!(unit, Unit::Boolean | Unit::Event))
+            {
+                return Err("hypothesis.condition:BOOLEAN_OR_EVENT_REQUIRED".into());
+            }
+            let work = checked.estimated_work_units();
+            (CheckedCondition::Multivariate(checked), work)
+        }
+    };
+    if work.checked_add(outcome.estimated_work_units()).is_none_or(|total| total > MAX_COMPOSITION_WORK_UNITS) {
+        return Err("hypothesis:COMBINED_WORK_LIMIT".into());
+    }
+    Ok((condition, outcome))
+}
+
+pub(super) fn preflight(
+    store: &ResearchArtifactStore,
+    study: &HypothesisStudySpec,
+) -> Result<(), String> {
+    compile(study)?;
+    match &study.condition {
+        HypothesisConditionSpec::Native { dataset, .. } => verify(store, dataset)?,
+        HypothesisConditionSpec::Multivariate { study } => multivariate::verify_sources(store, study)?,
+    }
+    verify(store, &study.outcome_dataset)
+}
+
+#[derive(Debug, PartialEq)]
+struct Evaluation {
+    condition_sources: BTreeMap<String, PinnedPortEvidence>,
+    alignment: BTreeMap<String, ClosedJoinCoverage>,
+    outcome_source: PinnedPortEvidence,
+    result: HypothesisResult,
+}
+
+fn evaluate(
+    store: &ResearchArtifactStore,
+    study: &HypothesisStudySpec,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Evaluation, String> {
+    let (checked, outcome) = compile(study)?;
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    let (conditions, condition_sources, alignment) = match (&study.condition, checked) {
+        (HypothesisConditionSpec::Native { dataset, .. }, CheckedCondition::Native(checked)) => {
+            let (source, bars) = load(store, dataset)?;
+            (
+                checked.evaluate(&bars, &mut cancelled)?,
+                BTreeMap::from([("native".into(), source)]),
+                BTreeMap::new(),
+            )
+        }
+        (HypothesisConditionSpec::Multivariate { study }, CheckedCondition::Multivariate(checked)) => {
+            let evaluated = multivariate::evaluate_checked(store, study, checked, &mut cancelled)?;
+            let step = &study.graph.result_steps[0];
+            let conditions = evaluated.rows.iter().map(|row| {
+                EventCondition::from_projection(row.outputs[step])
+            }).collect::<Result<Vec<_>, _>>()?;
+            let alignment = evaluated.sources.iter().map(|(name, source)| {
+                (name.clone(), source.coverage)
+            }).collect();
+            let sources = evaluated.sources.into_iter().map(|(name, source)| {
+                (name, source.source)
+            }).collect();
+            (conditions, sources, alignment)
+        }
+        _ => return Err("HYPOTHESIS_CHECKED_CONDITION_MISMATCH".into()),
+    };
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    let (outcome_source, bars) = load(store, &study.outcome_dataset)?;
+    let result = outcome.evaluate(&conditions, &bars, cancelled)?;
+    Ok(Evaluation {
+        condition_sources,
+        alignment,
+        outcome_source,
+        result,
+    })
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct HypothesisRoot {
+    kind: String,
+    schema: String,
+    code_version: String,
+    quality: String,
+    study: HypothesisStudySpec,
+    condition_sources: BTreeMap<String, PinnedPortEvidence>,
+    alignment: BTreeMap<String, ClosedJoinCoverage>,
+    outcome_source: PinnedPortEvidence,
+    summary: HypothesisSummary,
+    row_pages: Vec<ArtifactId>,
+    total_rows: usize,
+}
+
+fn source_matches(source: &PinnedPortEvidence, port: &JointPinnedPort) -> bool {
+    source.instrument == port.instrument
+        && source.timeframe_ms == port.timeframe_ms
+        && source.start_ms == port.start_ms
+        && source.end_ms == port.end_ms
+        && source.dataset_artifact.as_str() == port.artifact_id
+}
+
+impl HypothesisRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        compile(&self.study)?;
+        let range = range(&self.study.outcome_dataset)?;
+        let horizon = usize::from(self.study.outcome.horizon_bars);
+        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms) as usize;
+        if self.kind != "hypothesis_study" || self.schema != SCHEMA || self.code_version != CODE_VERSION
+            || self.quality != QUALITY || self.total_rows != range.expected_bars as usize
+            || self.row_pages.len() != self.total_rows.div_ceil(PAGE_CAPACITY)
+            || self.summary.range != range || self.summary.spec != self.study.outcome
+            || self.summary.independent_samples_assumed || self.summary.statistical_significance_verified
+            || self.summary.disjoint_stride_bars != self.study.outcome.horizon_bars
+            || self.summary.purged_decisions != horizon || self.summary.unconfirmed_tail_decisions != horizon
+            || self.summary.train.all.decisions != split - horizon
+            || self.summary.holdout.all.decisions != self.total_rows - split - horizon
+            || self.summary.train.disjoint_horizons.decisions != (split - horizon).div_ceil(horizon)
+            || self.summary.holdout.disjoint_horizons.decisions != (self.total_rows - split - horizon).div_ceil(horizon)
+            || !source_matches(&self.outcome_source, &self.study.outcome_dataset)
+        {
+            return Err(INVALID.into());
+        }
+        match &self.study.condition {
+            HypothesisConditionSpec::Native { dataset, .. } => {
+                if self.condition_sources.len() != 1 || !self.alignment.is_empty()
+                    || !self.condition_sources.get("native").is_some_and(|source| source_matches(source, dataset))
+                {
+                    return Err(INVALID.into());
+                }
+            }
+            HypothesisConditionSpec::Multivariate { study } => {
+                if self.condition_sources.len() != study.ports.len() || self.alignment.len() != study.ports.len() {
+                    return Err(INVALID.into());
+                }
+                for port in &study.ports {
+                    if !self.condition_sources.get(&port.name).is_some_and(|source| source_matches(source, &port.dataset))
+                        || !self.alignment.get(&port.name).is_some_and(|coverage| coverage.decisions == self.total_rows)
+                    {
+                        return Err(INVALID.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_row(&self, index: usize, row: &HypothesisObservation) -> Result<(), String> {
+        let range = self.summary.range;
+        let horizon = usize::from(self.study.outcome.horizon_bars);
+        let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms) as usize;
+        let end = index + horizon;
+        let expected = if index < split {
+            if end < split { DecisionPartition::Train } else { DecisionPartition::Purged }
+        } else if end < self.total_rows {
+            DecisionPartition::Holdout
+        } else {
+            DecisionPartition::UnconfirmedTail
+        };
+        let origin = if expected == DecisionPartition::Train { 0 } else { split };
+        let selected = matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout)
+            && (index - origin).is_multiple_of(horizon);
+        let value_valid = match row.outcome {
+            OutcomeValue::Purged => expected == DecisionPartition::Purged,
+            OutcomeValue::HorizonUnconfirmed => expected == DecisionPartition::UnconfirmedTail,
+            OutcomeValue::Observed { value } => value.is_finite()
+                && matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout),
+            _ => matches!(expected, DecisionPartition::Train | DecisionPartition::Holdout),
+        };
+        if row.decision_closed_ms != range.start_ms + (index as u64 + 1) * range.timeframe_ms
+            || row.horizon_closed_ms != (end < self.total_rows).then(|| range.start_ms + (end as u64 + 1) * range.timeframe_ms)
+            || row.partition != expected || row.disjoint_horizon_sample != selected || !value_valid
+        {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+}
+
+impl AnalyticsService {
+    pub(super) async fn execute_hypothesis_study(
+        &self,
+        request: ResearchRequest,
+        cancel: Arc<cpu_executor::Cancel>,
+    ) -> Result<String, String> {
+        request.validate_hypothesis_study()?;
+        let ResearchRequest::HypothesisStudy { study, .. } = request else {
+            return Err("HYPOTHESIS_REQUEST_KIND_MISMATCH".into());
+        };
+        let store = self.artifacts.clone();
+        self.cpu.run(cancel, move |cancel| {
+            let cancelled = || cancel.load(Ordering::Acquire);
+            let evaluated = evaluate(&store, &study, cancelled)?;
+            let mut row_pages = Vec::new();
+            for page in evaluated.result.rows.chunks(PAGE_CAPACITY) {
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
+                let (id, _) = store.publish_evidence(&page).map_err(|error| error.to_string())?;
+                row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+            }
+            let root = HypothesisRoot {
+                kind: "hypothesis_study".into(),
+                schema: SCHEMA.into(),
+                code_version: CODE_VERSION.into(),
+                quality: QUALITY.into(),
+                study: *study,
+                condition_sources: evaluated.condition_sources,
+                alignment: evaluated.alignment,
+                outcome_source: evaluated.outcome_source,
+                summary: evaluated.result.summary,
+                row_pages,
+                total_rows: evaluated.result.rows.len(),
+            };
+            root.validate()?;
+            if cancelled() {
+                return Err("CANCELLED".into());
+            }
+            Ok(store.publish_evidence(&root).map_err(|error| error.to_string())?.0)
+        }).await
+    }
+}
+
+fn recipe(study: &HypothesisStudySpec) -> Result<Vec<Value>, String> {
+    match &study.condition {
+        HypothesisConditionSpec::Native { graph, .. } => Ok(graph.steps.iter().enumerate().map(|(index, step)| {
+            json!({"port":null,"step_index":index,"step":step,
+                "result_ordinal":graph.result_steps.iter().position(|name| name == &step.id)})
+        }).collect()),
+        HypothesisConditionSpec::Multivariate { study } => multivariate::recipe_steps(study)
+            .into_iter().map(|step| serde_json::to_value(step).map_err(|error| error.to_string())).collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project(
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    root_id: &str,
+    leaf_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &HypothesisRoot,
+    cursor: Option<&cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    signing_key: &[u8],
+) -> Result<Value, String> {
+    let offset = cursor.map_or(0, |token| token.offset);
+    if limit == 0 {
+        return Err("INVALID_RESULT_LIMIT".into());
+    }
+    let mut header = json!({
+        "schema":SCHEMA,"job_id":job_id,"result_id":root_id,"expires_at_ms":expires_at_ms,
+        "quality":root.quality,"condition_sources":root.condition_sources,"alignment":root.alignment,
+        "outcome_source":root.outcome_source,"outcome":root.study.outcome,"unit":root.summary.unit,
+        "decision_range":root.summary.range,"purged_decisions":root.summary.purged_decisions,
+        "unconfirmed_tail_decisions":root.summary.unconfirmed_tail_decisions,
+        "disjoint_stride_bars":root.summary.disjoint_stride_bars,
+        "independent_samples_assumed":false,"statistical_significance_verified":false,
+        "trading_authority":false,
+    });
+    let (rows, total) = match view {
+        ResearchResultView::Summary => {
+            let total = root.total_rows + COHORT_ROWS;
+            if offset >= total {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            let cohorts = [
+                ("train", &root.summary.train.all),
+                ("holdout", &root.summary.holdout.all),
+                ("train_disjoint_horizons", &root.summary.train.disjoint_horizons),
+                ("holdout_disjoint_horizons", &root.summary.holdout.disjoint_horizons),
+            ];
+            let mut rows = cohorts.into_iter().skip(offset).take(limit as usize)
+                .map(|(partition, summary)| json!({"kind":"cohort","partition":partition,"summary":summary}))
+                .collect::<Vec<_>>();
+            let row_offset = (offset + rows.len()).saturating_sub(COHORT_ROWS);
+            let remaining = limit as usize - rows.len();
+            if remaining > 0 && row_offset < root.total_rows {
+                let observed: Vec<HypothesisObservation> = result::read_page_window(
+                    store, &root.row_pages, root.total_rows, PAGE_CAPACITY, row_offset,
+                    remaining as u16, row_offset > 0,
+                )?;
+                for (index, row) in observed.iter().enumerate() {
+                    root.validate_row(row_offset + index, row)?;
+                    rows.push(json!({"kind":"observation","observation":row}));
+                }
+            }
+            header["view"] = json!("summary");
+            header["total_observations"] = json!(root.total_rows);
+            (rows, total)
+        }
+        ResearchResultView::Export => {
+            let steps = recipe(&root.study)?;
+            if offset >= steps.len() {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            let replayed = evaluate(store, &root.study, || false)?;
+            if replayed.condition_sources != root.condition_sources || replayed.alignment != root.alignment
+                || replayed.outcome_source != root.outcome_source || replayed.result.summary != root.summary
+                || replayed.result.rows.len() != root.total_rows
+            {
+                return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
+            }
+            for (index, page) in root.row_pages.iter().enumerate() {
+                let rows: Vec<HypothesisObservation> = result::read_bounded_evidence(store, page)?;
+                let start = index * PAGE_CAPACITY;
+                let end = (start + PAGE_CAPACITY).min(replayed.result.rows.len());
+                if rows.as_slice() != &replayed.result.rows[start..end] {
+                    return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
+                }
+            }
+            header["view"] = json!("export");
+            header["schema"] = json!("okx.research.hypothesis-export/v1");
+            header["version"] = json!(root.study.version);
+            header["condition"] = match &root.study.condition {
+                HypothesisConditionSpec::Native { graph, .. } => json!({"kind":"native","composition_version":graph.version}),
+                HypothesisConditionSpec::Multivariate { study } => json!({
+                    "kind":"multivariate","version":study.version,"composition_version":study.graph.version,
+                    "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>()
+                }),
+            };
+            header["integrity"] = json!({
+                "source_checksums_verified":true,"row_checksums_verified":true,
+                "semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "statistical_significance_verified":false,
+            });
+            header["total_observations"] = json!(root.total_rows);
+            let total = steps.len();
+            (steps.into_iter().skip(offset).take(limit as usize).collect(), total)
+        }
+        _ => return Err("HYPOTHESIS_RESULT_VIEW_UNSUPPORTED".into()),
+    };
+    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn independent_pinned_outcome_and_condition_use_durable_job_and_replay() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..60).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let source = super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
+        let target = super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
+        let graph = json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                {"id":"event","op":"greater_than","input":"ret","threshold":0.0}],
+            "result_steps":["event"]
+        });
+        let mut request = json!({
+            "action":"hypothesis_study","idempotency_key":"hypothesis-native-fixture",
+            "data_mode":"counterfactual",
+            "study":{"version":HYPOTHESIS_STUDY_VERSION,
+                "condition":{"kind":"native","dataset":source,"graph":graph},
+                "outcome_dataset":target,
+                "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
+                    "train_end_closed_ms":1800000,"outcome":{"kind":"terminal_return"}}}
+        });
+        for kind in ["native","multivariate"] {
+            if kind == "multivariate" {
+                request["idempotency_key"] = json!("hypothesis-multi-fixture");
+                request["study"]["condition"] = json!({"kind":"multivariate","study":{
+                    "version":MULTIVARIATE_STUDY_VERSION,"decision_timeframe_ms":60000,
+                    "decision_start_ms":0,"decision_end_ms":3600000,
+                    "ports":[{"name":"btc","dataset":source,"graph":graph,"join":{"kind":"exact_closed"}},
+                        {"name":"eth","dataset":target,"graph":graph,"join":{"kind":"exact_closed"}}],
+                    "graph":{"version":"okx.market.composition/v1",
+                        "steps":[{"id":"event","op":"and","input":"btc","other":"eth"}],"result_steps":["event"]}
+                }});
+            }
+            let decoded: ResearchRequest = serde_json::from_value(request.clone()).unwrap();
+            assert!(decoded.valid());
+            let (job, artifact) = super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
+            let first = service.research(ResearchRequest::Result {
+                job_id:job.clone(),cursor:None,limit:1,view:ResearchResultView::Summary,
+            }).await.unwrap();
+            assert_eq!(first["total_rows"], 64);
+            assert_eq!(first["rows"][0]["summary"]["decisions"], 28);
+            assert_eq!(first["purged_decisions"], 2);
+            let mut count = 1;
+            let mut cursor = first["next_cursor"].as_str().map(str::to_owned);
+            let mut saw_oracle = false;
+            while let Some(token) = cursor {
+                let page = service.research(ResearchRequest::Result {
+                    job_id:job.clone(),cursor:Some(token),limit:50,view:ResearchResultView::Summary,
+                }).await.unwrap();
+                for row in page["rows"].as_array().unwrap() {
+                    if row["observation"]["decision_closed_ms"] == 120000 {
+                        let value = row["observation"]["outcome"]["value"].as_f64().unwrap();
+                        assert!((value - (103.0 / 101.0 - 1.0)).abs() < 1e-12);
+                        saw_oracle = true;
+                    }
+                }
+                count += page["returned_rows"].as_u64().unwrap();
+                cursor = page["next_cursor"].as_str().map(str::to_owned);
+            }
+            assert_eq!(count, 64);
+            assert!(saw_oracle);
+            let export = service.research(ResearchRequest::Result {
+                job_id:job,cursor:None,limit:1,view:ResearchResultView::Export,
+            }).await.unwrap();
+            assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+            assert!(export["next_cursor"].is_string());
+            let mut referenced = std::collections::BTreeSet::new();
+            service.artifact_graph(&artifact, &mut referenced).unwrap();
+            assert!(referenced.contains(&source.artifact_id));
+            assert!(referenced.contains(&target.artifact_id));
+            let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
+            assert_eq!(artifact, repeated);
+        }
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

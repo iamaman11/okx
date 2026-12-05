@@ -133,21 +133,15 @@ impl Cohort {
 /// Prepared, single-use evaluation. Protocol admission precedes source I/O;
 /// the existing checked composition owns units, causality and compute work.
 #[derive(Debug)]
-pub struct CheckedEventStudy {
+pub struct CheckedCausalCondition {
     range: ClosedRange,
-    horizon_bars: u16,
     condition_step: String,
     stream: CausalGraphStream,
+    work_units: u64,
 }
 
-impl CheckedEventStudy {
-    pub fn compile(spec: &EventStudySpec, range: ClosedRange) -> Result<Self, String> {
-        if spec.version != EVENT_STUDY_VERSION {
-            return Err("event_study.version:UNSUPPORTED".into());
-        }
-        if !(1..=1000).contains(&spec.horizon_bars) {
-            return Err("event_study.horizon_bars:INVALID".into());
-        }
+impl CheckedCausalCondition {
+    pub fn compile(graph: &crate::query_plan::CompositionRequest, range: ClosedRange) -> Result<Self, String> {
         let checked_range = ClosedRange::strict(range.start_ms, range.end_ms, range.timeframe_ms)
             .map_err(|reason| format!("event_study.range:{reason}"))?;
         if checked_range != range
@@ -156,10 +150,10 @@ impl CheckedEventStudy {
         {
             return Err("event_study.range:INVALID_PINNED_GRID".into());
         }
-        if spec.graph.result_steps.len() != 1 {
+        if graph.result_steps.len() != 1 {
             return Err("event_study.graph:SINGLE_CONDITION_REQUIRED".into());
         }
-        let checked = CheckedComposition::compile(spec.graph.clone(), range.expected_bars)?;
+        let checked = CheckedComposition::compile(graph.clone(), range.expected_bars)?;
         let condition_step = checked.result_steps()[0].clone();
         let unit = checked
             .steps()
@@ -170,12 +164,72 @@ impl CheckedEventStudy {
         if !matches!(unit, Unit::Boolean | Unit::Event) {
             return Err("event_study.graph:BOOLEAN_OR_EVENT_REQUIRED".into());
         }
+        let work_units = checked.estimated_work_units(range.expected_bars)?;
         let stream = CausalGraphStream::new(&checked)?;
         Ok(Self {
             range,
-            horizon_bars: spec.horizon_bars,
             condition_step,
             stream,
+            work_units,
+        })
+    }
+
+    pub fn estimated_work_units(&self) -> u64 {
+        self.work_units
+    }
+
+    pub fn evaluate(
+        mut self,
+        bars: &[ClosedBar],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<EventCondition>, String> {
+        validate_grid(self.range, bars, &mut cancelled)?;
+        let mut conditions = Vec::with_capacity(bars.len());
+        for &bar in bars {
+            if cancelled() {
+                return Err("CANCELLED".into());
+            }
+            conditions.push(self.observe(bar)?);
+        }
+        Ok(conditions)
+    }
+
+    fn observe(&mut self, bar: ClosedBar) -> Result<EventCondition, String> {
+        let values = self.stream.on_closed_bar(bar)?;
+        EventCondition::from_projection(values[&self.condition_step].0)
+    }
+}
+
+impl EventCondition {
+    pub fn from_projection(value: Option<f64>) -> Result<Self, String> {
+        match value {
+            Some(1.0) => Ok(Self::Triggered),
+            Some(0.0) => Ok(Self::NotTriggered),
+            None => Ok(Self::Unknown),
+            _ => Err("event_study.graph:INVALID_CONDITION_VALUE".into()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CheckedEventStudy {
+    range: ClosedRange,
+    horizon_bars: u16,
+    condition: CheckedCausalCondition,
+}
+
+impl CheckedEventStudy {
+    pub fn compile(spec: &EventStudySpec, range: ClosedRange) -> Result<Self, String> {
+        if spec.version != EVENT_STUDY_VERSION {
+            return Err("event_study.version:UNSUPPORTED".into());
+        }
+        if !(1..=1000).contains(&spec.horizon_bars) {
+            return Err("event_study.horizon_bars:INVALID".into());
+        }
+        Ok(Self {
+            range,
+            horizon_bars: spec.horizon_bars,
+            condition: CheckedCausalCondition::compile(&spec.graph, range)?,
         })
     }
 
@@ -187,28 +241,7 @@ impl CheckedEventStudy {
         bars: &[ClosedBar],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<EventStudyResult, String> {
-        if bars.len() as u64 != self.range.expected_bars {
-            return Err("event_study.source:GRID_MISMATCH".into());
-        }
-        for (index, bar) in bars.iter().enumerate() {
-            if cancelled() {
-                return Err("CANCELLED".into());
-            }
-            let open_ms = self.range.start_ms + index as u64 * self.range.timeframe_ms;
-            if i64::try_from(open_ms).ok() != Some(bar.timestamp_ms) {
-                return Err("event_study.source:GRID_MISMATCH".into());
-            }
-            if [bar.open, bar.high, bar.low, bar.close]
-                .into_iter()
-                .flatten()
-                .any(|value| !value.is_finite() || value <= 0.0)
-                || bar
-                    .volume
-                    .is_some_and(|value| !value.is_finite() || value < 0.0)
-            {
-                return Err("event_study.source:INVALID_OHLCV".into());
-            }
-        }
+        validate_grid(self.range, bars, &mut cancelled)?;
         let mut rows = Vec::with_capacity(bars.len());
         let mut events = Cohort::default();
         let mut non_events = Cohort::default();
@@ -218,13 +251,7 @@ impl CheckedEventStudy {
             if cancelled() {
                 return Err("CANCELLED".into());
             }
-            let values = self.stream.on_closed_bar(bar)?;
-            let condition = match values[&self.condition_step].0 {
-                Some(1.0) => EventCondition::Triggered,
-                Some(0.0) => EventCondition::NotTriggered,
-                None => EventCondition::Unknown,
-                _ => return Err("event_study.graph:INVALID_CONDITION_VALUE".into()),
-            };
+            let condition = self.condition.observe(bar)?;
             let decision_closed_ms =
                 self.range.start_ms + (index as u64 + 1) * self.range.timeframe_ms;
             let outcome = match bars.get(index + usize::from(self.horizon_bars)) {
@@ -278,6 +305,36 @@ impl CheckedEventStudy {
             rows,
         })
     }
+}
+
+fn validate_grid(
+    range: ClosedRange,
+    bars: &[ClosedBar],
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), String> {
+    if bars.len() as u64 != range.expected_bars {
+        return Err("event_study.source:GRID_MISMATCH".into());
+    }
+    for (index, bar) in bars.iter().enumerate() {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        let open_ms = range.start_ms + index as u64 * range.timeframe_ms;
+        if i64::try_from(open_ms).ok() != Some(bar.timestamp_ms) {
+            return Err("event_study.source:GRID_MISMATCH".into());
+        }
+        if [bar.open, bar.high, bar.low, bar.close]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_finite() || value <= 0.0)
+            || bar
+                .volume
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
+            return Err("event_study.source:INVALID_OHLCV".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -24,3 +24,11 @@ EventStudy and hypothesis summaries share compensated means and type-7
 quantiles through one finite-sample primitive; historical EventStudy wire
 fields are unchanged. The new native code requires actual CI and is not
 a public operation yet.
+
+Second linked slice: native/ multivariate checked condition graph admission,
+separate exact-grid SHA-pinned outcome dataset, combined work and existing
+memory leases, ordinary durable job, typed result root, authenticated cohort
+and observation pages, paged formula export with full semantic replay and
+source reachability. Native single-condition execution shares EventStudy's
+compiler and stream. No caller-supplied feature values. The public Edge
+schema and complete CI remain open in this PR.

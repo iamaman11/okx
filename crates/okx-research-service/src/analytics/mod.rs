@@ -21,6 +21,7 @@ mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
+mod hypothesis;
 mod multivariate;
 pub use graph_signal::CapturedGraphRequest;
 mod contracts;
@@ -367,6 +368,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
+            request.validate_hypothesis_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
             request.validate_joint_analysis()?;
         } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
@@ -1288,6 +1291,18 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "hypothesis_study" {
+            let sources = value["condition_sources"]
+                .as_object()
+                .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
+            for source in sources.values().chain(std::iter::once(&value["outcome_source"])) {
+                let child = source["dataset_artifact"]
+                    .as_str()
+                    .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
@@ -1802,6 +1817,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::CompareResults,
         Section::EventStudy,
         Section::MultivariateStudy,
+        Section::HypothesisStudy,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1873,6 +1889,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         })
     } else if section == Section::MultivariateStudy {
         multivariate::capabilities()
+    } else if section == Section::HypothesisStudy {
+        hypothesis::capabilities()
     } else if section == Section::JointGatePortfolioBacktest {
         // Discovery is opt-in: the legacy no-section manifest is already
         // close to Edge's size envelope and MUST stay byte-for-byte stable.

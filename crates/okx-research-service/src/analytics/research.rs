@@ -3,6 +3,10 @@ use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::HypothesisStudy { .. } => (
+            "analytics/684.hypothesis-v1",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v1",
+        ),
         ResearchRequest::MultivariateStudy { .. } => (
             "analytics/684.multivariate-v1",
             "analytics/semantic/684.native-grid-causal-composition-v1",
@@ -219,6 +223,9 @@ impl AnalyticsService {
             } | ResearchRequest::MultivariateStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::HypothesisStudy {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::JointAnalysis {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -255,6 +262,13 @@ impl AnalyticsService {
                 .run(Default::default(), move |_| {
                     multivariate::preflight(&store, &study)
                 })
+                .await?;
+        }
+        if let ResearchRequest::HypothesisStudy { study, .. } = &request {
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| hypothesis::preflight(&store, &study))
                 .await?;
         }
         // A graph that cannot execute must not create a durable job or fetch
@@ -736,6 +750,9 @@ impl AnalyticsService {
             | ResearchRequest::MultivariateStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::HypothesisStudy {
+                idempotency_key, ..
+            }
             | ResearchRequest::JointAnalysis {
                 idempotency_key, ..
             }
@@ -877,6 +894,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
                         return this.execute_multivariate_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
+                        return this.execute_hypothesis_study(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
                         return this.execute_joint_analysis(request, cancel.clone()).await;

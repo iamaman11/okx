@@ -18,6 +18,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert!(names.iter().any(|value| value == "pin_dataset"));
     assert!(names.iter().any(|value| value == "event_study"));
     assert!(names.iter().any(|value| value == "multivariate_study"));
+    assert!(names.iter().any(|value| value == "hypothesis_study"));
     assert!(names.iter().any(|value| value == "retention"));
     assert!(
         names
@@ -110,6 +111,11 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 response["descriptor"]["historical_publication_verified"],
                 false
             );
+            assert_eq!(response["descriptor"]["trading_authority"], false);
+        } else if section == Section::HypothesisStudy {
+            assert!(legacy.get("hypothesis_study").is_none());
+            assert_eq!(response["descriptor"]["action"], "hypothesis_study");
+            assert_eq!(response["descriptor"]["statistical_significance_verified"], false);
             assert_eq!(response["descriptor"]["trading_authority"], false);
         } else if section == Section::JointGatePortfolioBacktest {
             assert!(legacy.get("joint_gate_portfolio_backtest").is_none());

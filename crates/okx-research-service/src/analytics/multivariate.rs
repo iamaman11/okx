@@ -65,7 +65,7 @@ fn expected(dataset: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
     }
 }
 
-fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivariate, String> {
+pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivariate, String> {
     study.validate()?;
     let ports = study
         .ports
@@ -94,6 +94,13 @@ pub(super) fn preflight(
     study: &MultivariateStudySpec,
 ) -> Result<(), String> {
     compile(study)?;
+    verify_sources(store, study)
+}
+
+pub(super) fn verify_sources(
+    store: &ResearchArtifactStore,
+    study: &MultivariateStudySpec,
+) -> Result<(), String> {
     for port in &study.ports {
         let metadata = pinned_dataset::verify_pinned_graph_dataset(
             store,
@@ -110,10 +117,10 @@ pub(super) fn preflight(
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SourceEvidence {
-    source: PinnedPortEvidence,
-    unit: Unit,
-    coverage: ClosedJoinCoverage,
+pub(super) struct SourceEvidence {
+    pub(super) source: PinnedPortEvidence,
+    pub(super) unit: Unit,
+    pub(super) coverage: ClosedJoinCoverage,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,25 +132,33 @@ struct PortObservation {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Observation {
-    closed_ms: u64,
+pub(super) struct Observation {
+    pub(super) closed_ms: u64,
     inputs: BTreeMap<String, PortObservation>,
-    outputs: BTreeMap<String, Option<f64>>,
+    pub(super) outputs: BTreeMap<String, Option<f64>>,
 }
 
 #[derive(Debug, PartialEq)]
-struct Evaluation {
-    sources: BTreeMap<String, SourceEvidence>,
-    output_units: BTreeMap<String, Unit>,
-    rows: Vec<Observation>,
+pub(super) struct Evaluation {
+    pub(super) sources: BTreeMap<String, SourceEvidence>,
+    pub(super) output_units: BTreeMap<String, Unit>,
+    pub(super) rows: Vec<Observation>,
 }
 
 fn evaluate(
     store: &ResearchArtifactStore,
     study: &MultivariateStudySpec,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Evaluation, String> {
+    evaluate_checked(store, study, compile(study)?, cancelled)
+}
+
+pub(super) fn evaluate_checked(
+    store: &ResearchArtifactStore,
+    study: &MultivariateStudySpec,
+    checked: CheckedMultivariate,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Evaluation, String> {
-    let checked = compile(study)?;
     let mut verified = BTreeMap::new();
     let mut bars = BTreeMap::new();
     for port in &study.ports {
@@ -383,14 +398,14 @@ impl AnalyticsService {
 /// Export the exact formula in bounded, ordered pieces, including the
 /// projection ordinal; a 9-graph declaration need not fit one MCP response.
 #[derive(Serialize)]
-struct RecipeStep<'a> {
+pub(super) struct RecipeStep<'a> {
     port: Option<&'a str>,
     step_index: usize,
     step: &'a SeriesStep,
     result_ordinal: Option<usize>,
 }
 
-fn recipe_steps(study: &MultivariateStudySpec) -> Vec<RecipeStep<'_>> {
+pub(super) fn recipe_steps(study: &MultivariateStudySpec) -> Vec<RecipeStep<'_>> {
     study
         .ports
         .iter()
@@ -412,7 +427,7 @@ fn recipe_steps(study: &MultivariateStudySpec) -> Vec<RecipeStep<'_>> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bounded_page<T: Serialize>(
+pub(super) fn bounded_page<T: Serialize>(
     mut header: Value,
     mut rows: Vec<T>,
     total: usize,
@@ -444,7 +459,7 @@ fn bounded_page<T: Serialize>(
             return Ok(header);
         }
         if rows.len() <= 1 {
-            return Err("MULTIVARIATE_RESULT_ROW_TOO_LARGE".into());
+            return Err("RESULT_ROW_TOO_LARGE".into());
         }
         rows.pop();
     }

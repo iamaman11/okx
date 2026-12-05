@@ -1,6 +1,7 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
+pub use crate::statistics::sample::SampleDistribution;
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
@@ -8,7 +9,6 @@ use crate::{
     stream::{ClosedBar, simple_return},
     time_series::ClosedRange,
 };
-pub use crate::statistics::sample::SampleDistribution;
 pub use okx_research_protocol::strategy_contract::{
     FutureOutcome, HYPOTHESIS_OUTCOME_VERSION, HypothesisOutcomeSpec, ThresholdDirection,
 };
@@ -294,7 +294,9 @@ impl CheckedOutcomeStudy {
                 .into_iter()
                 .flatten()
                 .any(|value| !value.is_finite() || value <= 0.0)
-                || bar.volume.is_some_and(|value| !value.is_finite() || value < 0.0)
+                || bar
+                    .volume
+                    .is_some_and(|value| !value.is_finite() || value < 0.0)
                 || bar.high.zip(bar.low).is_some_and(|(high, low)| high < low)
                 || [bar.open, bar.close].into_iter().flatten().any(|value| {
                     bar.high.is_some_and(|high| high < value)
@@ -351,9 +353,8 @@ impl CheckedOutcomeStudy {
             let row = HypothesisObservation {
                 decision_closed_ms: self.range.start_ms
                     + (index as u64 + 1) * self.range.timeframe_ms,
-                horizon_closed_ms: (end < bars.len()).then(|| {
-                    self.range.start_ms + (end as u64 + 1) * self.range.timeframe_ms
-                }),
+                horizon_closed_ms: (end < bars.len())
+                    .then(|| self.range.start_ms + (end as u64 + 1) * self.range.timeframe_ms),
                 partition,
                 condition,
                 disjoint_horizon_sample: disjoint,
@@ -454,9 +455,10 @@ fn measure(
                 threshold_bps,
             } => {
                 let threshold = f64::from(threshold_bps) / 10_000.0;
+                let ratio = price / anchor;
                 let reached = match direction {
-                    ThresholdDirection::Up => value >= threshold,
-                    ThresholdDirection::Down => value <= -threshold,
+                    ThresholdDirection::Up => ratio >= 1.0 + threshold,
+                    ThresholdDirection::Down => ratio <= 1.0 - threshold,
                 };
                 if reached && first_hit.is_none() {
                     first_hit = Some((offset + 1) as f64);
@@ -465,13 +467,15 @@ fn measure(
             FutureOutcome::TerminalReturn => unreachable!(),
         }
     }
-    Ok(if matches!(kind, FutureOutcome::FirstLevelCrossing { .. }) {
-        first_hit.map_or(OutcomeValue::RightCensored, |value| OutcomeValue::Observed {
-            value,
-        })
-    } else {
-        OutcomeValue::Observed { value: extreme }
-    })
+    Ok(
+        if matches!(kind, FutureOutcome::FirstLevelCrossing { .. }) {
+            first_hit.map_or(OutcomeValue::RightCensored, |value| {
+                OutcomeValue::Observed { value }
+            })
+        } else {
+            OutcomeValue::Observed { value: extreme }
+        },
+    )
 }
 
 fn observed(value: Option<f64>) -> OutcomeValue {
@@ -535,7 +539,9 @@ mod tests {
 
     #[test]
     fn raw_price_outcomes_and_split_match_independent_oracle() {
-        let bars = bars(&[100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0]);
+        let bars = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0,
+        ]);
         for (kind, expected) in [
             (FutureOutcome::TerminalReturn, -0.01),
             (FutureOutcome::MaximumUpwardExcursion, 0.11),
@@ -561,7 +567,9 @@ mod tests {
 
     #[test]
     fn crossing_censoring_and_missing_path_are_distinct() {
-        let mut bars = bars(&[100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0]);
+        let mut bars = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0,
+        ]);
         let kind = FutureOutcome::FirstLevelCrossing {
             direction: ThresholdDirection::Up,
             threshold_bps: 500,
@@ -571,7 +579,10 @@ mod tests {
         assert_eq!(result.rows[1].outcome, OutcomeValue::RightCensored);
         assert_eq!(result.summary.train.all.baseline.observed.count, 1);
         assert_eq!(result.summary.train.all.baseline.right_censored, 2);
-        assert_eq!(result.summary.train.all.baseline.crossing_frequency, Some(1.0 / 3.0));
+        assert_eq!(
+            result.summary.train.all.baseline.crossing_frequency,
+            Some(1.0 / 3.0)
+        );
         assert_eq!(result.summary.holdout.all.baseline.observed.count, 0);
         assert_eq!(result.summary.holdout.all.baseline.observed.mean, None);
         bars[2].high = None;
@@ -579,13 +590,20 @@ mod tests {
         assert_eq!(missing.rows[0].outcome, OutcomeValue::MissingPath);
         assert_eq!(missing.rows[1].outcome, OutcomeValue::MissingPath);
         assert_eq!(missing.summary.train.all.baseline.missing_path, 2);
-        assert_eq!(missing.summary.train.all.baseline.crossing_frequency, Some(0.0));
+        assert_eq!(
+            missing.summary.train.all.baseline.crossing_frequency,
+            Some(0.0)
+        );
     }
 
     #[test]
     fn holdout_changes_cannot_change_training_and_purged_labels() {
-        let original = bars(&[100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0]);
-        let changed = bars(&[100.0, 110.0, 99.0, 100.0, 101.0, 500.0, 200.0, 300.0, 600.0, 500.0]);
+        let original = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0,
+        ]);
+        let changed = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 500.0, 200.0, 300.0, 600.0, 500.0,
+        ]);
         let before = evaluate(FutureOutcome::TerminalReturn, &original);
         let after = evaluate(FutureOutcome::TerminalReturn, &changed);
         assert_eq!(before.summary.train, after.summary.train);
@@ -613,7 +631,9 @@ mod tests {
             "CANCELLED"
         );
         assert_eq!(
-            checked().evaluate(&conditions[..9], &bars, || false).unwrap_err(),
+            checked()
+                .evaluate(&conditions[..9], &bars, || false)
+                .unwrap_err(),
             "hypothesis.source:GRID_MISMATCH"
         );
         let unknown = checked().evaluate(&conditions, &bars, || false).unwrap();

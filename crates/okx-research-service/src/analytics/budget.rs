@@ -43,6 +43,25 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             1,
         );
     }
+    if let ResearchRequest::HypothesisStudy { study, .. } = request {
+        use okx_research_protocol::analytics::HypothesisConditionSpec;
+        study.validate()?;
+        let bars = (study.outcome_dataset.end_ms - study.outcome_dataset.start_ms)
+            / study.outcome_dataset.timeframe_ms;
+        let condition = match &study.condition {
+            HypothesisConditionSpec::Native { .. } => budget_for(1, bars, 1)?,
+            HypothesisConditionSpec::Multivariate { study } => {
+                let native_bars: u64 = study.ports.iter().map(|port| {
+                    (port.dataset.end_ms - port.dataset.start_ms) / port.dataset.timeframe_ms
+                }).sum();
+                budget_for(study.ports.len(), native_bars + bars * study.ports.len() as u64, 1)?
+            }
+        };
+        let outcome = budget_for(1, bars * 3, 1)?;
+        return condition.checked_add(outcome)
+            .filter(|total| *total <= MEMORY_TOTAL_MIB)
+            .ok_or_else(|| "LIMIT_EXCEEDED:RESEARCH_MEMORY".into());
+    }
     // Fixed K9 replay uses the SAME batch admission and CPU ownership as Grid.
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);

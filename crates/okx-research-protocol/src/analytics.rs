@@ -2,7 +2,8 @@
 pub use crate::strategy_contract::{BreakoutParameters, EmaParameters, StrategyParameters};
 use crate::strategy_contract::{
     CompositionRequest, EVENT_STUDY_VERSION, EventStudySpec, GraphFragment, GraphSignalSpec,
-    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy,
+    FutureOutcome, GraphVariant, HYPOTHESIS_OUTCOME_VERSION, HypothesisOutcomeSpec,
+    MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, ThresholdDirection,
 };
 use okx_research_domain::numeric::is_positive_decimal;
 use serde::{Deserialize, Serialize};
@@ -438,6 +439,96 @@ impl MultivariateStudySpec {
     }
 }
 
+pub const HYPOTHESIS_STUDY_VERSION: &str = "okx.research.hypothesis/v1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HypothesisConditionSpec {
+    Native {
+        dataset: JointPinnedPort,
+        graph: CompositionRequest,
+    },
+    Multivariate {
+        study: MultivariateStudySpec,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisStudySpec {
+    pub version: String,
+    pub condition: HypothesisConditionSpec,
+    pub outcome_dataset: JointPinnedPort,
+    pub outcome: HypothesisOutcomeSpec,
+}
+
+impl HypothesisStudySpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != HYPOTHESIS_STUDY_VERSION
+            || self.outcome.version != HYPOTHESIS_OUTCOME_VERSION
+        {
+            return Err("research.hypothesis_study.study.version:UNSUPPORTED".into());
+        }
+        let dataset = &self.outcome_dataset;
+        let count = dataset.validate("hypothesis_study", "outcome_dataset")?;
+        if count > MAX_MULTIVARIATE_BARS || i64::try_from(dataset.end_ms).is_err() {
+            return Err("research.hypothesis_study.outcome_dataset:RESOURCE_LIMIT".into());
+        }
+        let grid = (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms);
+        let valid_graph = |graph: &CompositionRequest| {
+            graph.version == "okx.market.composition/v1"
+                && (1..=32).contains(&graph.steps.len())
+                && graph.result_steps.len() == 1
+                && graph.steps.iter().all(|step| {
+                    step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel
+                })
+        };
+        match &self.condition {
+            HypothesisConditionSpec::Native { dataset, graph } => {
+                dataset.validate("hypothesis_study", "condition.dataset")?;
+                if (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms) != grid
+                    || !valid_graph(graph)
+                {
+                    return Err("research.hypothesis_study.condition:INVALID_GRID_OR_GRAPH".into());
+                }
+            }
+            HypothesisConditionSpec::Multivariate { study } => {
+                study.validate()?;
+                if (
+                    study.decision_start_ms,
+                    study.decision_end_ms,
+                    study.decision_timeframe_ms,
+                ) != grid
+                    || !valid_graph(&study.graph)
+                {
+                    return Err("research.hypothesis_study.condition:INVALID_GRID_OR_GRAPH".into());
+                }
+            }
+        }
+        let split = self.outcome.train_end_closed_ms;
+        let horizon = u64::from(self.outcome.horizon_bars);
+        if !(1..=1000).contains(&horizon)
+            || split <= dataset.start_ms
+            || split >= dataset.end_ms
+            || !split.is_multiple_of(dataset.timeframe_ms)
+            || (split - dataset.start_ms) / dataset.timeframe_ms <= horizon
+            || (dataset.end_ms - split) / dataset.timeframe_ms <= horizon
+        {
+            return Err("research.hypothesis_study.outcome:INVALID_SPLIT_OR_HORIZON".into());
+        }
+        if let FutureOutcome::FirstLevelCrossing {
+            direction,
+            threshold_bps,
+        } = self.outcome.outcome
+            && (threshold_bps == 0
+                || (direction == ThresholdDirection::Down && threshold_bps >= 10_000))
+        {
+            return Err("research.hypothesis_study.outcome:INVALID_THRESHOLD".into());
+        }
+        Ok(())
+    }
+}
+
 /// A typed, three-valued gate over two independently evaluated *native*
 /// signal graphs. An unavailable operand always makes the decision unknown;
 /// this cannot synthesize a position, an order or a historical publication.
@@ -808,6 +899,7 @@ pub enum ResearchCapabilitySection {
     CompareResults,
     EventStudy,
     MultivariateStudy,
+    HypothesisStudy,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -1029,6 +1121,12 @@ pub enum ResearchRequest {
     MultivariateStudy {
         idempotency_key: String,
         study: Box<MultivariateStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// A frozen causal condition and independent future outcome dataset.
+    HypothesisStudy {
+        idempotency_key: String,
+        study: Box<HypothesisStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// P1-A1: two immutable SPOT source ports, joined by closed decision time
@@ -1907,6 +2005,28 @@ impl ResearchRequest {
         study.validate()
     }
 
+    pub fn validate_hypothesis_study(&self) -> Result<(), String> {
+        let Self::HypothesisStudy {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.hypothesis_study.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err("research.hypothesis_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+        }
+        study.validate()
+    }
+
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
             idempotency_key,
@@ -2639,6 +2759,7 @@ impl ResearchRequest {
             Self::CompareResults { .. } => self.validate_compare_results().is_ok(),
             Self::EventStudy { .. } => self.validate_event_study().is_ok(),
             Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
+            Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::JointGatePortfolioBacktest { .. } => {
