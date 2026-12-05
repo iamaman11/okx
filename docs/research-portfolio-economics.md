@@ -35,3 +35,18 @@ conversion policy. Native tests cover wire admission, numeric source
 conditions, future-prefix invariance, missing data and cancellation.
 Public action dispatch, SHA-verified materialization and economic replay job
 integration, paging/retention/export and MCP remain to be connected.
+
+Third linked native slice: BasketBacktest is wired into the existing
+ResearchRequest admission, owner job catalog, CPU/memory lease and result
+reader. Every input is checked by the existing pinned dataset verifier before
+job creation and loaded again inside the execution lease. The checked
+allocation compiler and shared Decimal ledger produce two independently
+capitalized chronological phases, cash and equal-weight buy-and-hold
+baselines under identical costs/rules. Typed decision/equity/trade/phase
+rows are paged under the existing signed cursor and response budget.
+Export emits the ordered source/graph recipe and reexecutes both phases
+and baselines against pinned data, comparing all rows and source evidence.
+Retention traverses all source trees and row pages. Native capabilities and
+an independent three-source job/replay/retention/idempotency test are added.
+The public Edge/MCP contract and Linear portfolio model remain open;
+new native wiring requires exact CI before claiming compilation or acceptance.

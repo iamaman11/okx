@@ -43,6 +43,10 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             1,
         );
     }
+    if let ResearchRequest::BasketBacktest { study, .. } = request {
+        let bars = study.validate()?;
+        return budget_for(study.assets.len(), bars * study.assets.len() as u64 * 8, 1);
+    }
     if let ResearchRequest::HypothesisStudy { study, .. } = request {
         use okx_research_protocol::analytics::HypothesisConditionSpec;
         study.validate()?;

@@ -21,6 +21,7 @@ mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
+mod basket_backtest;
 mod hypothesis;
 mod multivariate;
 pub use graph_signal::CapturedGraphRequest;
@@ -368,6 +369,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
+            request.validate_basket_backtest()?;
         } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
             request.validate_hypothesis_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -1291,6 +1294,18 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "basket_backtest" {
+            let sources = value["sources"]
+                .as_array()
+                .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                .ok_or("BASKET_RESULT_MANIFEST_INVALID")?;
+            for source in sources {
+                let child = source["dataset_artifact"]
+                    .as_str()
+                    .ok_or("BASKET_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         if value["kind"] == "hypothesis_study" {
             let sources = value["condition_sources"]
                 .as_object()
@@ -1821,6 +1836,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::EventStudy,
         Section::MultivariateStudy,
         Section::HypothesisStudy,
+        Section::BasketBacktest,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1892,6 +1908,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         })
     } else if section == Section::MultivariateStudy {
         multivariate::capabilities()
+    } else if section == Section::BasketBacktest {
+        basket_backtest::capabilities()
     } else if section == Section::HypothesisStudy {
         hypothesis::capabilities()
     } else if section == Section::JointGatePortfolioBacktest {

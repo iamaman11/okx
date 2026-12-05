@@ -34,7 +34,12 @@ pub fn basket_exposure_from_signals(
             _ => Err("PORTFOLIO_SIGNAL_NOT_BOOLEAN"),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if weights_bps.iter().map(|&weight| u32::from(weight)).sum::<u32>() > 10_000 {
+    if weights_bps
+        .iter()
+        .map(|&weight| u32::from(weight))
+        .sum::<u32>()
+        > 10_000
+    {
         return Err("PORTFOLIO_EXPOSURE_LIMIT");
     }
     Ok(BasketTargetExposureV1::SetWeights { weights_bps })
@@ -109,7 +114,9 @@ impl CheckedBasketAllocation {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<BasketTargetExposureV1>, String> {
         if bars.len() != self.conditions.len()
-            || bars.iter().any(|source| source.len() as u64 != self.range.expected_bars)
+            || bars
+                .iter()
+                .any(|source| source.len() as u64 != self.range.expected_bars)
         {
             return Err("basket:GRID_OR_ROSTER_MISMATCH".into());
         }
@@ -206,12 +213,17 @@ mod tests {
             "assets":assets,"train_end_closed_ms":420000,
             "costs":{"maker_fee_bps":0,"taker_fee_bps":5,"slippage_bps":2,
                 "funding_mode":"zero_assumption"}
-        })).unwrap();
+        }))
+        .unwrap();
         let make_bars = |rising: bool| {
             (0..10)
                 .map(|index| ClosedBar {
                     timestamp_ms: index * 60000,
-                    close: Some(if rising { 100.0 + index as f64 } else { 100.0 - index as f64 }),
+                    close: Some(if rising {
+                        100.0 + index as f64
+                    } else {
+                        100.0 - index as f64
+                    }),
                     ..Default::default()
                 })
                 .collect::<Vec<_>>()
@@ -221,7 +233,9 @@ mod tests {
         let mut missing = make_bars(true);
         missing[4].close = None;
         let checked = || CheckedBasketAllocation::compile(&study).unwrap();
-        let rows = checked().evaluate(&[&rising, &falling, &missing], || false).unwrap();
+        let rows = checked()
+            .evaluate(&[&rising, &falling, &missing], || false)
+            .unwrap();
         let expected = BasketTargetExposureV1::SetWeights {
             weights_bps: vec![3000, 1000, 3000],
         };
@@ -232,12 +246,16 @@ mod tests {
         assert_eq!(rows[6], expected);
         let mut future = rising.clone();
         future[8].close = Some(1.0);
-        let changed = checked().evaluate(&[&future, &falling, &missing], || false).unwrap();
+        let changed = checked()
+            .evaluate(&[&future, &falling, &missing], || false)
+            .unwrap();
         assert_eq!(&rows[..8], &changed[..8]);
         assert_ne!(rows[8], changed[8]);
         assert!(checked().evaluate(&[&rising], || false).is_err());
         assert_eq!(
-            checked().evaluate(&[&rising, &falling, &missing], || true).unwrap_err(),
+            checked()
+                .evaluate(&[&rising, &falling, &missing], || true)
+                .unwrap_err(),
             "CANCELLED"
         );
         let mut invalid = study;

@@ -10,7 +10,7 @@ use super::{
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
     event_study, graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    graph_grid_oos_temporal_attribution, hypothesis, jobs,
+    basket_backtest, graph_grid_oos_temporal_attribution, hypothesis, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result,
     market::{MarketPages, MarketRow},
@@ -934,6 +934,7 @@ pub(super) enum ResultKind {
     EventStudy,
     MultivariateStudy,
     HypothesisStudy,
+    BasketBacktest,
     JointSeries,
     JointGraph,
     PortfolioBacktest,
@@ -974,6 +975,7 @@ impl ResultKind {
                 "event_study" => Self::EventStudy,
                 "multivariate_study" => Self::MultivariateStudy,
                 "hypothesis_study" => Self::HypothesisStudy,
+                "basket_backtest" => Self::BasketBacktest,
                 "joint_series" => Self::JointSeries,
                 "joint_graph" => Self::JointGraph,
                 "portfolio_backtest" => Self::PortfolioBacktest,
@@ -1043,6 +1045,7 @@ impl ResultKind {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
             Self::MultivariateStudy | Self::HypothesisStudy => 512,
+            Self::BasketBacktest => 2048,
             _ => 256,
         }
     }
@@ -1062,6 +1065,7 @@ pub(super) enum ResultBody {
     EventStudy(Box<event_study::EventStudyRoot>),
     MultivariateStudy(Box<multivariate::MultivariateRoot>),
     HypothesisStudy(Box<hypothesis::HypothesisRoot>),
+    BasketBacktest(Box<basket_backtest::BasketRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1095,6 +1099,7 @@ impl ResultBody {
             Self::EventStudy(_) => ResultKind::EventStudy,
             Self::MultivariateStudy(_) => ResultKind::MultivariateStudy,
             Self::HypothesisStudy(_) => ResultKind::HypothesisStudy,
+            Self::BasketBacktest(_) => ResultKind::BasketBacktest,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1192,6 +1197,12 @@ pub(super) fn read_result_document(
                 .map_err(|_| "MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::MultivariateStudy(Box::new(root)))
+        }
+        ResultKind::BasketBacktest => {
+            let root: basket_backtest::BasketRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "BASKET_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::BasketBacktest(Box::new(root)))
         }
         ResultKind::HypothesisStudy => {
             let root: hypothesis::HypothesisRoot =
@@ -2811,6 +2822,32 @@ impl AnalyticsService {
                     }
                 }
                 return hypothesis::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::BasketBacktest(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return basket_backtest::project(
                     &self.artifacts,
                     &job_id,
                     &artifact,

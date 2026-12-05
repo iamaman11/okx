@@ -592,12 +592,15 @@ mod basket_study_contract_tests {
             ("/capital/amount", json!("1e4")),
             ("/capital/currency", json!("USD")),
             ("/assets/1/dataset/instrument", json!("BTC-USDT")),
-            ("/assets/1/dataset/artifact_id", fixture["assets"][0]["dataset"]["artifact_id"].clone()),
+            (
+                "/assets/1/dataset/artifact_id",
+                fixture["assets"][0]["dataset"]["artifact_id"].clone(),
+            ),
             ("/assets/1/dataset/end_ms", json!(660000)),
             ("/assets/1/dataset/instrument", json!("ETH-USDT-SWAP")),
             ("/assets/1/weights/on_false_bps", json!(5000)),
             ("/assets/1/lot_size", json!("0")),
-            ("/assets/1/graph/result_steps", json!(["ret","event"])),
+            ("/assets/1/graph/result_steps", json!(["ret", "event"])),
             ("/costs/maker_fee_bps", json!(1)),
             ("/costs/funding_mode", json!("observed")),
             ("/train_end_closed_ms", json!(600000)),
@@ -606,7 +609,10 @@ mod basket_study_contract_tests {
             let mut invalid = fixture.clone();
             *invalid.pointer_mut(pointer).unwrap() = value;
             let parsed = serde_json::from_value::<BasketStudySpec>(invalid);
-            assert!(parsed.is_err() || parsed.unwrap().validate().is_err(), "{pointer}");
+            assert!(
+                parsed.is_err() || parsed.unwrap().validate().is_err(),
+                "{pointer}"
+            );
         }
         let mut unknown = fixture;
         unknown["assets"][0]["leverage"] = json!(2);
@@ -1076,6 +1082,7 @@ pub enum ResearchCapabilitySection {
     EventStudy,
     MultivariateStudy,
     HypothesisStudy,
+    BasketBacktest,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -1303,6 +1310,12 @@ pub enum ResearchRequest {
     HypothesisStudy {
         idempotency_key: String,
         study: Box<HypothesisStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// One shared, cash-backed SPOT ledger over a checked source roster.
+    BasketBacktest {
+        idempotency_key: String,
+        study: Box<BasketStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// P1-A1: two immutable SPOT source ports, joined by closed decision time
@@ -2181,6 +2194,28 @@ impl ResearchRequest {
         study.validate()
     }
 
+    pub fn validate_basket_backtest(&self) -> Result<(), String> {
+        let Self::BasketBacktest {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.basket_backtest.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err("research.basket_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+        }
+        study.validate().map(|_| ())
+    }
+
     pub fn validate_hypothesis_study(&self) -> Result<(), String> {
         let Self::HypothesisStudy {
             idempotency_key,
@@ -2938,6 +2973,7 @@ impl ResearchRequest {
             Self::EventStudy { .. } => self.validate_event_study().is_ok(),
             Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
             Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
+            Self::BasketBacktest { .. } => self.validate_basket_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),
             Self::JointGatePortfolioBacktest { .. } => {
