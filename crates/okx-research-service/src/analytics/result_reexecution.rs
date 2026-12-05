@@ -24,7 +24,7 @@ const COMPOSITION_BUDGET_REASONS: &[&str] = &[
     "composition:SOURCE_CELLS_LIMIT",
 ];
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(super) enum ReexecutionReason {
     LegacyExperimentInputsNotRetained,
