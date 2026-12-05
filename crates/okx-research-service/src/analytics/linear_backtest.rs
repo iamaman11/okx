@@ -183,7 +183,10 @@ fn evaluate(
             return Err("CANCELLED".into());
         }
         let source = load(store, study, spec, true)?;
-        let bars = source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?;
+        let bars = source
+            .bars
+            .as_deref()
+            .ok_or("LINEAR_SOURCE_BARS_REQUIRED")?;
         let closed = portfolio_backtest::checked_closed_bars(bars)?;
         signals.push(condition.evaluate(&closed, &cancel)?);
         loaded.push(source);
@@ -221,7 +224,10 @@ fn evaluate(
         .map(|(leg, source)| {
             Ok(LinearLeg {
                 contract: &source.contract,
-                bars: source.bars.as_deref().ok_or("LINEAR_SOURCE_BARS_REQUIRED")?,
+                bars: source
+                    .bars
+                    .as_deref()
+                    .ok_or("LINEAR_SOURCE_BARS_REQUIRED")?,
                 observed_funding: &source.observed,
                 contract_lot: decimal(&leg.contract_lot)?,
                 margin: LinearMarginAssumption {

@@ -16,7 +16,12 @@ pub struct LinearLeg<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "contracts", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "contracts",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum LinearTarget {
     Contracts(Vec<Decimal>),
     Hold,
@@ -388,10 +393,9 @@ mod tests {
                 contract_lot: d(1),
                 margin,
             }];
-            let result = replay_linear(&capital, &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| {
-                false
-            })
-            .unwrap();
+            let result =
+                replay_linear(&capital, &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| false)
+                    .unwrap();
             let last = result.rows.last().unwrap();
             assert_eq!(last.valuation_point, boundary);
             assert_eq!(last.equity, equity);
@@ -439,9 +443,17 @@ mod tests {
         }];
         let targets = [LinearTarget::Contracts(vec![d(2)]), LinearTarget::Hold];
         let capital = QuoteAmount::exact("USDT", d(1000)).unwrap();
-        let result = replay_linear(&capital, &legs, &targets, 100.0, 100.0, 60_000, 1, 2, &|| {
-            false
-        })
+        let result = replay_linear(
+            &capital,
+            &legs,
+            &targets,
+            100.0,
+            100.0,
+            60_000,
+            1,
+            2,
+            &|| false,
+        )
         .unwrap();
         assert_eq!(result.gross_pnl, d(20));
         assert_eq!(result.slippage_cost, d(2));
