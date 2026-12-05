@@ -33,6 +33,7 @@ mod joint_graph;
 mod joint_graph_result;
 mod joint_result;
 mod joint_series;
+mod linear_backtest;
 mod market;
 pub mod named_graph;
 pub mod named_portfolio;
@@ -370,6 +371,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
+            request.validate_linear_backtest()?;
         } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
             request.validate_basket_backtest()?;
         } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
@@ -1292,6 +1295,18 @@ impl AnalyticsService {
                 let child = source["source"]["dataset_artifact"]
                     .as_str()
                     .ok_or("MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
+        if value["kind"] == "linear_backtest" {
+            let sources = value["sources"]
+                .as_array()
+                .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                .ok_or("LINEAR_RESULT_MANIFEST_INVALID")?;
+            for source in sources {
+                let child = source["experiment_artifact"]
+                    .as_str()
+                    .ok_or("LINEAR_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }

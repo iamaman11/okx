@@ -15,14 +15,16 @@ pub struct LinearLeg<'a> {
     pub margin: LinearMarginAssumption,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "contracts", rename_all = "snake_case")]
 pub enum LinearTarget {
     Contracts(Vec<Decimal>),
     Hold,
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LinearReplayRow {
     pub time_ms: u64,
     pub signed_contracts: Vec<Decimal>,
@@ -59,13 +61,15 @@ fn mark(
         .iter()
         .zip(quantities)
         .zip(marks)
-        .map(|((leg, &signed_contracts), &price)| MarkedPortfolioPosition::Linear {
-            contract: leg.contract,
-            signed_contracts,
-            reference_quote_per_base: price,
-            mark_quote_per_base: price,
-            margin: leg.margin,
-        })
+        .map(
+            |((leg, &signed_contracts), &price)| MarkedPortfolioPosition::Linear {
+                contract: leg.contract,
+                signed_contracts,
+                reference_quote_per_base: price,
+                mark_quote_per_base: price,
+                margin: leg.margin,
+            },
+        )
         .collect::<Vec<_>>();
     mark_portfolio(&QuoteAmount::exact(currency, cash)?, &positions)
 }
@@ -79,13 +83,9 @@ fn variation(
 ) -> Result<Decimal, String> {
     let mut total = Decimal::ZERO;
     for (index, leg) in legs.iter().enumerate() {
-        let pnl = leg.contract.pnl_signed(
-            quantities[index],
-            from[index],
-            to[index],
-            zero,
-            zero,
-        )?;
+        let pnl = leg
+            .contract
+            .pnl_signed(quantities[index], from[index], to[index], zero, zero)?;
         add_money(&mut total, pnl.gross_quote.value)?;
     }
     Ok(total)
@@ -129,7 +129,9 @@ pub fn replay_linear(
             }
             if let Some(rate) = observed {
                 events.push((
-                    bar.time.checked_add(timeframe_ms).ok_or("LINEAR_GRID_OVERFLOW")?,
+                    bar.time
+                        .checked_add(timeframe_ms)
+                        .ok_or("LINEAR_GRID_OVERFLOW")?,
                     *rate,
                 ));
             }
@@ -154,7 +156,13 @@ pub fn replay_linear(
     let zero = QuoteAmount::exact(&capital.currency, Decimal::ZERO)?;
     let mut quantities = vec![Decimal::ZERO; legs.len()];
     let mut previous = marks(&sources, score_start - 1, false)?;
-    mark(&capital.currency, capital.value, legs, &quantities, &previous)?;
+    mark(
+        &capital.currency,
+        capital.value,
+        legs,
+        &quantities,
+        &previous,
+    )?;
     let mut cash = capital.value;
     let mut gross_pnl = Decimal::ZERO;
     let mut fees = Decimal::ZERO;
@@ -188,7 +196,9 @@ pub fn replay_linear(
                 let base_delta = checked_mul(delta.abs(), leg.contract.base_per_contract)?;
                 let slip = checked_mul(opens[asset], costs.slippage_rate)?;
                 let fill = if delta >= Decimal::ZERO {
-                    opens[asset].checked_add(slip).ok_or("PORTFOLIO_MONEY_OVERFLOW")?
+                    opens[asset]
+                        .checked_add(slip)
+                        .ok_or("PORTFOLIO_MONEY_OVERFLOW")?
                 } else {
                     sub_money(opens[asset], slip)?
                 };
@@ -228,7 +238,9 @@ pub fn replay_linear(
         cash = sub_money(cash, row_funding)?;
         add_money(&mut funding_paid, row_funding)?;
         let closing = mark(&capital.currency, cash, legs, &quantities, &closes)?;
-        let time_ms = sources[0][index].time.checked_add(timeframe_ms)
+        let time_ms = sources[0][index]
+            .time
+            .checked_add(timeframe_ms)
             .ok_or("LINEAR_GRID_OVERFLOW")?;
         rows.push(LinearReplayRow {
             time_ms,
@@ -248,8 +260,16 @@ pub fn replay_linear(
         }
         previous = closes;
     }
-    if sub_money(sub_money(capital.value.checked_add(gross_pnl)
-        .ok_or("PORTFOLIO_MONEY_OVERFLOW")?, fees)?, funding_paid)? != cash
+    if sub_money(
+        sub_money(
+            capital
+                .value
+                .checked_add(gross_pnl)
+                .ok_or("PORTFOLIO_MONEY_OVERFLOW")?,
+            fees,
+        )?,
+        funding_paid,
+    )? != cash
     {
         return Err("LINEAR_CASH_RECONCILIATION_FAILED".into());
     }
@@ -288,25 +308,62 @@ mod tests {
     #[test]
     fn causal_funding_long_short_and_shared_capital_oracle() {
         let btc = LinearContract::from_reference(
-            "BTC-USDT-SWAP", Some("linear"), Some("1"), Some("BTC"), Some("USDT"),
-        ).unwrap();
+            "BTC-USDT-SWAP",
+            Some("linear"),
+            Some("1"),
+            Some("BTC"),
+            Some("USDT"),
+        )
+        .unwrap();
         let eth = LinearContract::from_reference(
-            "ETH-USDT-SWAP", Some("linear"), Some("1"), Some("ETH"), Some("USDT"),
-        ).unwrap();
-        let a = [bar(0, 100.0, 100.0, 0.0), bar(1, 100.0, 120.0, 0.01),
-            bar(2, 130.0, 140.0, 0.0)];
-        let b = [bar(0, 50.0, 50.0, 0.0), bar(1, 50.0, 40.0, 0.01),
-            bar(2, 35.0, 30.0, 0.0)];
+            "ETH-USDT-SWAP",
+            Some("linear"),
+            Some("1"),
+            Some("ETH"),
+            Some("USDT"),
+        )
+        .unwrap();
+        let a = [
+            bar(0, 100.0, 100.0, 0.0),
+            bar(1, 100.0, 120.0, 0.01),
+            bar(2, 130.0, 140.0, 0.0),
+        ];
+        let b = [
+            bar(0, 50.0, 50.0, 0.0),
+            bar(1, 50.0, 40.0, 0.01),
+            bar(2, 35.0, 30.0, 0.0),
+        ];
         let rates = [None, Some(0.01), Some(0.0)];
-        let margin = LinearMarginAssumption { initial_bps: 2000, maintenance_bps: 1000 };
+        let margin = LinearMarginAssumption {
+            initial_bps: 2000,
+            maintenance_bps: 1000,
+        };
         let legs = [
-            LinearLeg { contract: &btc, bars: &a, observed_funding: &rates, contract_lot: d(1), margin },
-            LinearLeg { contract: &eth, bars: &b, observed_funding: &rates, contract_lot: d(1), margin },
+            LinearLeg {
+                contract: &btc,
+                bars: &a,
+                observed_funding: &rates,
+                contract_lot: d(1),
+                margin,
+            },
+            LinearLeg {
+                contract: &eth,
+                bars: &b,
+                observed_funding: &rates,
+                contract_lot: d(1),
+                margin,
+            },
         ];
         let capital = QuoteAmount::exact("USDT", d(1000)).unwrap();
-        let targets = [LinearTarget::Contracts(vec![d(2), d(-3)]),
-            LinearTarget::Contracts(vec![d(0), d(0)]), LinearTarget::Hold];
-        let result = replay_linear(&capital, &legs, &targets, 100.0, 0.0, 60_000, 1, 3, &|| false).unwrap();
+        let targets = [
+            LinearTarget::Contracts(vec![d(2), d(-3)]),
+            LinearTarget::Contracts(vec![d(0), d(0)]),
+            LinearTarget::Hold,
+        ];
+        let result = replay_linear(&capital, &legs, &targets, 100.0, 0.0, 60_000, 1, 3, &|| {
+            false
+        })
+        .unwrap();
         // Open fees 3.5; first close PnL 70; funding 2.4 - 1.2 = 1.2.
         assert_eq!(result.rows[0].equity, Decimal::from_str("1065.3").unwrap());
         assert_eq!(result.rows[0].gross_exposure, d(360));
@@ -319,11 +376,20 @@ mod tests {
         assert_eq!(result.funding_paid, Decimal::from_str("1.2").unwrap());
         assert_eq!(result.rows[1].observed_events, 2);
         assert_eq!(result.rows[1].signed_contracts, vec![d(0), d(0)]);
-        let rejected = [LinearTarget::Contracts(vec![d(1000), d(-1000)]),
-            LinearTarget::Hold, LinearTarget::Hold];
-        let blocked = replay_linear(&capital, &legs, &rejected, 0.0, 0.0, 60_000, 1, 3, &|| false).unwrap();
+        let rejected = [
+            LinearTarget::Contracts(vec![d(1000), d(-1000)]),
+            LinearTarget::Hold,
+            LinearTarget::Hold,
+        ];
+        let blocked = replay_linear(&capital, &legs, &rejected, 0.0, 0.0, 60_000, 1, 3, &|| {
+            false
+        })
+        .unwrap();
         assert!(blocked.rows[0].target_rejected);
         assert_eq!(blocked.final_equity, d(1000));
-        assert_eq!(replay_linear(&capital, &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| true).unwrap_err(), "CANCELLED");
+        assert_eq!(
+            replay_linear(&capital, &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| true).unwrap_err(),
+            "CANCELLED"
+        );
     }
 }

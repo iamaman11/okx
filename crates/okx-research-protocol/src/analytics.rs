@@ -439,6 +439,97 @@ impl MultivariateStudySpec {
     }
 }
 
+pub const LINEAR_STUDY_VERSION: &str = "okx.research.linear-study/v1";
+
+/// An immutable experiment's input evidence, not its strategy or result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinearStudyLeg {
+    pub instrument: String,
+    pub experiment_artifact: String,
+    pub graph: CompositionRequest,
+    pub on_true_contracts: String,
+    pub on_false_contracts: String,
+    pub contract_lot: String,
+    pub initial_margin_bps: u16,
+    pub maintenance_margin_bps: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinearStudySpec {
+    pub version: String,
+    pub capital: EconomicAmount,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub timeframe_ms: u64,
+    pub train_end_closed_ms: u64,
+    pub legs: Vec<LinearStudyLeg>,
+    pub costs: ResearchCosts,
+}
+
+impl LinearStudySpec {
+    pub fn validate(&self) -> Result<u64, String> {
+        if self.version != LINEAR_STUDY_VERSION
+            || !is_positive_decimal(&self.capital.amount)
+            || !(1..=MAX_MULTIVARIATE_PORTS).contains(&self.legs.len())
+        {
+            return Err("LINEAR_STUDY_VERSION_CAPITAL_OR_ROSTER_INVALID".into());
+        }
+        let signed = |value: &str| {
+            value == "0" || is_positive_decimal(value.strip_prefix('-').unwrap_or(value))
+        };
+        let mut instruments = std::collections::BTreeSet::new();
+        let mut artifacts = std::collections::BTreeSet::new();
+        let mut count = 0;
+        for leg in &self.legs {
+            let pair = leg.instrument.strip_suffix("-SWAP").ok_or("LINEAR_PRODUCT_REQUIRED")?;
+            // Share the existing strict pair-token, SHA and native-grid admission.
+            let port = JointPinnedPort {
+                instrument: pair.into(),
+                timeframe_ms: self.timeframe_ms,
+                start_ms: self.start_ms,
+                end_ms: self.end_ms,
+                artifact_id: leg.experiment_artifact.clone(),
+            };
+            count = port.validate("linear_backtest", "source")?;
+            if !pair.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+                || !instruments.insert(&leg.instrument)
+                || !artifacts.insert(&leg.experiment_artifact)
+                || !signed(&leg.on_true_contracts)
+                || !signed(&leg.on_false_contracts)
+                || !is_positive_decimal(&leg.contract_lot)
+                || leg.maintenance_margin_bps == 0
+                || leg.maintenance_margin_bps > leg.initial_margin_bps
+                || leg.initial_margin_bps > 10_000
+                || leg.graph.version != "okx.market.composition/v1"
+                || !(1..=32).contains(&leg.graph.steps.len())
+                || leg.graph.result_steps.len() != 1
+                || leg.graph.steps.iter().any(|step| {
+                    step.op == crate::strategy_contract::SeriesOp::ForwardReturnLabel
+                })
+            {
+                return Err("LINEAR_STUDY_LEG_INVALID".into());
+            }
+        }
+        let split = self.train_end_closed_ms;
+        if !(10..=MAX_BASKET_BARS).contains(&count)
+            || i64::try_from(self.end_ms).is_err()
+            || split <= self.start_ms
+            || split >= self.end_ms
+            || !split.is_multiple_of(self.timeframe_ms)
+            || (split - self.start_ms) / self.timeframe_ms < 2
+            || self.costs.funding_mode != FundingMode::Observed
+            || self.costs.maker_fee_bps != 0.0
+            || !(0.0..=10_000.0).contains(&self.costs.taker_fee_bps)
+            || !(0.0..=9_999.0).contains(&self.costs.slippage_bps)
+        {
+            return Err("LINEAR_STUDY_RANGE_OR_COST_INVALID".into());
+        }
+        Ok(count)
+    }
+}
+
 pub const BASKET_STUDY_VERSION: &str = "okx.research.basket/v1";
 pub const MAX_BASKET_BARS: u64 = 8_192;
 
@@ -1310,6 +1401,12 @@ pub enum ResearchRequest {
     HypothesisStudy {
         idempotency_key: String,
         study: Box<HypothesisStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// Same-quote Linear replay with captured reference and funding inputs.
+    LinearBacktest {
+        idempotency_key: String,
+        study: Box<LinearStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// One shared, cash-backed SPOT ledger over a checked source roster.
@@ -2194,6 +2291,30 @@ impl ResearchRequest {
         study.validate()
     }
 
+    pub fn validate_linear_backtest(&self) -> Result<(), String> {
+        let Self::LinearBacktest {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.linear_backtest.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err(
+                "research.linear_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
+        }
+        study.validate().map(|_| ())
+    }
+
     pub fn validate_basket_backtest(&self) -> Result<(), String> {
         let Self::BasketBacktest {
             idempotency_key,
@@ -2975,6 +3096,7 @@ impl ResearchRequest {
             Self::EventStudy { .. } => self.validate_event_study().is_ok(),
             Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
             Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
+            Self::LinearBacktest { .. } => self.validate_linear_backtest().is_ok(),
             Self::BasketBacktest { .. } => self.validate_basket_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),

@@ -610,11 +610,7 @@ fn checked_bars(sources: &[&[Bar]], timeframe_ms: u64) -> Result<(), String> {
     checked_market_grid(sources, timeframe_ms, false)
 }
 
-fn checked_market_grid(
-    sources: &[&[Bar]],
-    timeframe_ms: u64,
-    linear: bool,
-) -> Result<(), String> {
+fn checked_market_grid(sources: &[&[Bar]], timeframe_ms: u64, linear: bool) -> Result<(), String> {
     let Some(primary) = sources.first() else {
         return Err("PORTFOLIO_ROSTER_INVALID".into());
     };

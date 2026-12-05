@@ -3,6 +3,10 @@ use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::LinearBacktest { .. } => (
+            "analytics/684.linear-v1",
+            "analytics/semantic/684.linear-variation-cash-v1",
+        ),
         ResearchRequest::BasketBacktest { .. } => (
             "analytics/684.basket-v1",
             "analytics/semantic/684.shared-cash-portfolio-v1",
@@ -227,6 +231,9 @@ impl AnalyticsService {
             } | ResearchRequest::MultivariateStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::LinearBacktest {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::BasketBacktest {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -268,6 +275,15 @@ impl AnalyticsService {
             self.cpu
                 .run(Default::default(), move |_| {
                     multivariate::preflight(&store, &study)
+                })
+                .await?;
+        }
+        if let ResearchRequest::LinearBacktest { study, .. } = &request {
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    linear_backtest::preflight(&store, &study)
                 })
                 .await?;
         }
@@ -771,6 +787,9 @@ impl AnalyticsService {
             | ResearchRequest::HypothesisStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::LinearBacktest {
+                idempotency_key, ..
+            }
             | ResearchRequest::BasketBacktest {
                 idempotency_key, ..
             }
@@ -915,6 +934,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
                         return this.execute_multivariate_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
+                        return this.execute_linear_backtest(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
                         return this.execute_basket_backtest(request, cancel.clone()).await;
