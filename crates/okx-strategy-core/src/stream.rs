@@ -932,7 +932,7 @@ mod tests {
                     match &node.memory {
                         Memory::Mean(window) => assert!(window.history.len() <= window.period),
                         Memory::Dispersion(window) => assert!(window.buffered() <= 1000),
-                        Memory::Pearson(window) => assert!(window.buffered() <= 1000),
+                        Memory::Bivariate(window) => assert!(window.buffered() <= 1000),
                         Memory::Extremum(window) => {
                             assert!(window.deque.len() <= window.period);
                             assert!(window.gaps.len() <= window.period);
@@ -999,7 +999,7 @@ mod tests {
         for node in &stream.nodes {
             match &node.memory {
                 Memory::Dispersion(window) => assert!(window.buffered() <= 20),
-                Memory::Pearson(window) => assert!(window.buffered() <= 30),
+                Memory::Bivariate(window) => assert!(window.buffered() <= 30),
                 _ => {}
             }
         }

@@ -2311,16 +2311,12 @@ impl RollingBivariateWindow {
         };
         let previous = self.history.back().copied().flatten();
         self.identical_left = match (previous, pair) {
-            (Some((a, _)), Some((b, _))) if a == b => {
-                (self.identical_left + 1).min(self.period)
-            }
+            (Some((a, _)), Some((b, _))) if a == b => (self.identical_left + 1).min(self.period),
             (_, Some(_)) => 1,
             _ => 0,
         };
         self.identical_right = match (previous, pair) {
-            (Some((_, a)), Some((_, b))) if a == b => {
-                (self.identical_right + 1).min(self.period)
-            }
+            (Some((_, a)), Some((_, b))) if a == b => (self.identical_right + 1).min(self.period),
             (_, Some(_)) => 1,
             _ => 0,
         };
