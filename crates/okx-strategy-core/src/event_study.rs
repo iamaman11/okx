@@ -9,9 +9,9 @@ use crate::{
     time_series::ClosedRange,
 };
 pub use okx_research_protocol::strategy_contract::{EVENT_STUDY_VERSION, EventStudySpec};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventCondition {
     Triggered,
@@ -19,7 +19,7 @@ pub enum EventCondition {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum EventOutcome {
     Confirmed {
@@ -31,14 +31,14 @@ pub enum EventOutcome {
     NonFiniteReturn,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventObservation {
     pub decision_closed_ms: u64,
     pub condition: EventCondition,
     pub outcome: EventOutcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventDistribution {
     pub eligible: usize,
     pub confirmed: usize,
@@ -60,8 +60,8 @@ pub struct EventDistribution {
     pub max_return_ratio: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct EventStudyResult {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventStudySummary {
     pub range: ClosedRange,
     pub horizon_bars: u16,
     pub unknown_conditions: usize,
@@ -74,6 +74,12 @@ pub struct EventStudyResult {
     /// Overlapping return horizons are not independent samples. This
     /// descriptive study supplies no significance or confidence claim.
     pub independent_samples_assumed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventStudyResult {
+    pub summary: EventStudySummary,
     pub rows: Vec<EventObservation>,
 }
 
@@ -270,14 +276,16 @@ impl CheckedEventStudy {
             return Err("CANCELLED".into());
         }
         Ok(EventStudyResult {
-            range: self.range,
-            horizon_bars: self.horizon_bars,
-            unknown_conditions,
-            event_frequency: frequency(events.eligible, baseline.eligible),
-            events,
-            non_events,
-            baseline,
-            independent_samples_assumed: false,
+            summary: EventStudySummary {
+                range: self.range,
+                horizon_bars: self.horizon_bars,
+                unknown_conditions,
+                event_frequency: frequency(events.eligible, baseline.eligible),
+                events,
+                non_events,
+                baseline,
+                independent_samples_assumed: false,
+            },
             rows,
         })
     }
@@ -342,25 +350,25 @@ mod tests {
             Some(99.0),
         ]);
         let actual = evaluate(&bars);
-        assert_eq!(actual.unknown_conditions, 1);
-        assert_eq!(actual.event_frequency, Some(2.0 / 5.0));
-        assert_eq!(actual.events.eligible, 2);
-        assert_eq!(actual.events.confirmed, 2);
-        assert_eq!(actual.events.positive, 1);
-        assert_eq!(actual.events.negative, 1);
-        assert_eq!(actual.events.positive_frequency, Some(0.5));
-        assert_eq!(actual.baseline.eligible, 5);
-        assert_eq!(actual.baseline.confirmed, 3);
-        assert_eq!(actual.baseline.horizon_unconfirmed, 2);
-        assert_eq!(actual.baseline.positive_frequency, Some(1.0 / 3.0));
-        assert_eq!(actual.non_events.confirmed, 1);
-        assert_eq!(actual.non_events.unchanged, 1);
+        assert_eq!(actual.summary.unknown_conditions, 1);
+        assert_eq!(actual.summary.event_frequency, Some(2.0 / 5.0));
+        assert_eq!(actual.summary.events.eligible, 2);
+        assert_eq!(actual.summary.events.confirmed, 2);
+        assert_eq!(actual.summary.events.positive, 1);
+        assert_eq!(actual.summary.events.negative, 1);
+        assert_eq!(actual.summary.events.positive_frequency, Some(0.5));
+        assert_eq!(actual.summary.baseline.eligible, 5);
+        assert_eq!(actual.summary.baseline.confirmed, 3);
+        assert_eq!(actual.summary.baseline.horizon_unconfirmed, 2);
+        assert_eq!(actual.summary.baseline.positive_frequency, Some(1.0 / 3.0));
+        assert_eq!(actual.summary.non_events.confirmed, 1);
+        assert_eq!(actual.summary.non_events.unchanged, 1);
         let negative = 94.0 / 96.0 - 1.0;
         let positive = 99.0 / 94.0 - 1.0;
-        assert_eq!(actual.events.min_return_ratio, Some(negative));
-        assert_eq!(actual.events.max_return_ratio, Some(positive));
+        assert_eq!(actual.summary.events.min_return_ratio, Some(negative));
+        assert_eq!(actual.summary.events.max_return_ratio, Some(positive));
         assert_eq!(
-            actual.events.median_return_ratio,
+            actual.summary.events.median_return_ratio,
             Some((negative + positive) / 2.0)
         );
         assert_eq!(
@@ -371,7 +379,7 @@ mod tests {
             }
         );
         assert_eq!(actual.rows[0].condition, EventCondition::Unknown);
-        assert!(!actual.independent_samples_assumed);
+        assert!(!actual.summary.independent_samples_assumed);
         assert_eq!(actual, evaluate(&bars));
     }
 
@@ -381,15 +389,15 @@ mod tests {
         let actual = evaluate(&bars);
         assert_eq!(actual.rows[1].condition, EventCondition::Triggered);
         assert_eq!(actual.rows[1].outcome, EventOutcome::MissingEndpoint);
-        assert_eq!(actual.events.confirmed, 0);
-        assert_eq!(actual.events.missing_endpoint, 1);
-        assert_eq!(actual.events.positive_frequency, None);
-        assert_eq!(actual.events.median_return_ratio, None);
+        assert_eq!(actual.summary.events.confirmed, 0);
+        assert_eq!(actual.summary.events.missing_endpoint, 1);
+        assert_eq!(actual.summary.events.positive_frequency, None);
+        assert_eq!(actual.summary.events.median_return_ratio, None);
         assert_eq!(actual.rows[3].condition, EventCondition::Unknown);
         assert_eq!(actual.rows[4].condition, EventCondition::Unknown);
         assert_eq!(actual.rows[4].outcome, EventOutcome::HorizonUnconfirmed);
-        assert_eq!(actual.baseline.eligible, 2);
-        assert_eq!(actual.baseline.confirmed, 1);
+        assert_eq!(actual.summary.baseline.eligible, 2);
+        assert_eq!(actual.summary.baseline.confirmed, 1);
     }
 
     #[test]
@@ -400,7 +408,10 @@ mod tests {
         let original = evaluate(&initial);
         let revised = evaluate(&changed);
         for index in 0..3 {
-            assert_eq!(original.rows[index].condition, revised.rows[index].condition);
+            assert_eq!(
+                original.rows[index].condition,
+                revised.rows[index].condition
+            );
         }
         assert_ne!(original.rows[1].outcome, revised.rows[1].outcome);
     }

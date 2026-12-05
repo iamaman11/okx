@@ -8,6 +8,7 @@ mod cursor;
 mod decision;
 mod economic_basis;
 mod economic_scenario;
+mod event_study;
 mod graph_compare;
 mod graph_grid;
 mod graph_grid_anchor_transfer;
@@ -361,6 +362,8 @@ impl AnalyticsService {
             request.validate_graph_grid_anchor_transfer()?;
         } else if matches!(&request, ResearchRequest::CompareResults { .. }) {
             request.validate_compare_results()?;
+        } else if matches!(&request, ResearchRequest::EventStudy { .. }) {
+            request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
             request.validate_joint_analysis()?;
         } else if matches!(&request, ResearchRequest::JointGraphStudy { .. }) {
@@ -1263,6 +1266,13 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "event_study" {
+            let child = value
+                .pointer("/source/dataset_artifact")
+                .and_then(Value::as_str)
+                .ok_or("EVENT_STUDY_RESULT_MANIFEST_INVALID")?;
+            self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+        }
         // A two-port descriptive result owns both source datasets. Retention
         // and pinned-job reachability must not silently drop either immutable
         // side merely because the manifest keeps them under named ports.
@@ -1559,6 +1569,7 @@ fn research_capabilities() -> Value {
             "proof":"bounded_reexecution_or_not_verified",
             "side_effects":"none","trading_authority":false
         },
+        "event_study":event_study::capabilities(),
         "joint_analysis":{
             "action":"joint_analysis",
             "version":okx_research_protocol::analytics::JOINT_ANALYSIS_VERSION,
@@ -1774,6 +1785,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::GraphGridOosMultiPeriodRobustness,
         Section::GraphGridAnchorTransfer,
         Section::CompareResults,
+        Section::EventStudy,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,

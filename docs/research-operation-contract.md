@@ -65,9 +65,15 @@ endpoints and nonfinite returns are counted separately. Positive frequency
 uses confirmed outcomes as denominator. Quantiles reuse the Type-7
 interpolation; no independence, confidence or predictive claim is made.
 The numerical oracle and prefix invariance tests operate directly on raw
-prices, not technical indicators. This is the pure foundation only:
-pinned dataset admission, durable jobs, artifact validation, paginated
-export and the public MCP operation still require integration.
+prices, not technical indicators. The native `research.event_study` request
+uses one existing pinned SPOT dataset port, the ordinary Jobs/ResourceGate
+and CPU executor, a typed immutable summary and paginated observations.
+Source SHA trees are verified before durable admission and again during
+execution. Summary pages use existing authenticated cursors; export
+recomputes the summary and every observation on the verified input and
+checks the retained row pages. No historical-publication, significance,
+trading or execution claims are made. Public Edge schema and final CI/live
+acceptance remain separate.
 
 ## Catalogue transport
 

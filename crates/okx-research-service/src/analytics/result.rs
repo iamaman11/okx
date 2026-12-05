@@ -8,6 +8,7 @@ use super::{
     },
     cursor,
     economic_basis::{FundingAlignment, FundingCapture, ReferenceCapture},
+    event_study,
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
     graph_grid_oos_temporal_attribution, jobs,
@@ -641,7 +642,7 @@ pub(super) fn read_page_window<T: DeserializeOwned>(
     Ok(output)
 }
 
-fn trim_result_rows<T: Serialize>(rows: &mut Vec<T>) -> Result<(), String> {
+pub(super) fn trim_result_rows<T: Serialize>(rows: &mut Vec<T>) -> Result<(), String> {
     while rows.len() > 1 && serde_json::to_vec(rows).map_err(|e| e.to_string())?.len() > 6500 {
         rows.pop();
     }
@@ -930,6 +931,7 @@ pub(super) enum ResultKind {
     GraphGridOosTemporalAttribution,
     GraphGridOosMultiPeriodRobustness,
     GraphGridAnchorTransfer,
+    EventStudy,
     JointSeries,
     JointGraph,
     PortfolioBacktest,
@@ -967,6 +969,7 @@ impl ResultKind {
                 "graph_grid_oos_temporal_attribution" => Self::GraphGridOosTemporalAttribution,
                 "graph_grid_oos_multi_period_robustness" => Self::GraphGridOosMultiPeriodRobustness,
                 "graph_grid_anchor_transfer" => Self::GraphGridAnchorTransfer,
+                "event_study" => Self::EventStudy,
                 "joint_series" => Self::JointSeries,
                 "joint_graph" => Self::JointGraph,
                 "portfolio_backtest" => Self::PortfolioBacktest,
@@ -1051,6 +1054,7 @@ pub(super) enum ResultBody {
     GraphGridOosTemporalAttribution(Box<graph_grid_oos_temporal_attribution::TemporalRoot>),
     GraphGridOosMultiPeriodRobustness(Box<graph_grid_oos_multi_period_robustness::MultiPeriodRoot>),
     GraphGridAnchorTransfer(Box<graph_grid_anchor_transfer::AnchorTransferRoot>),
+    EventStudy(Box<event_study::EventStudyRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1081,6 +1085,7 @@ impl ResultBody {
                 ResultKind::GraphGridOosMultiPeriodRobustness
             }
             Self::GraphGridAnchorTransfer(_) => ResultKind::GraphGridAnchorTransfer,
+            Self::EventStudy(_) => ResultKind::EventStudy,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1166,6 +1171,12 @@ pub(super) fn read_result_document(
                     .map_err(|_| "GRAPH_GRID_ANCHOR_TRANSFER_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::GraphGridAnchorTransfer(Box::new(root)))
+        }
+        ResultKind::EventStudy => {
+            let root: event_study::EventStudyRoot = serde_json::from_slice(&bytes)
+                .map_err(|_| "EVENT_STUDY_RESULT_MANIFEST_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::EventStudy(Box::new(root)))
         }
         ResultKind::JointSeries => {
             let root: JointSeriesManifest =
@@ -2705,6 +2716,32 @@ impl AnalyticsService {
                     self,
                     &job_id,
                     &artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::EventStudy(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return event_study::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
                     j.expires_at_ms,
                     root,
                     signed.as_ref(),
