@@ -1753,7 +1753,7 @@ pub enum ResearchRequest {
         results: Vec<CompareResultRef>,
     },
     /// A descriptive causal condition and future return distribution on
-    /// one immutable SPOT dataset; no position or execution model.
+    /// one verified analytical dataset; no position or execution model.
     EventStudy {
         idempotency_key: String,
         dataset: JointPinnedPort,
@@ -2687,7 +2687,7 @@ impl ResearchRequest {
         if *data_mode != ResearchDataMode::Counterfactual {
             return Err("research.event_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
         }
-        let count = dataset.validate("event_study", "dataset")?;
+        let (_, count) = dataset.validate_analytical("event_study", "dataset")?;
         if count > 10_000 || i64::try_from(dataset.end_ms).is_err() {
             return Err("research.event_study.dataset.range:RESOURCE_LIMIT".into());
         }

@@ -1525,10 +1525,13 @@ fail(sharedStudyBranch?.properties.action.enum.includes('graph_grid_oos_cost_str
  sharedStudyBranch.additionalProperties===false&&sharedStudyBranch.minProperties===3,
  'identical closed Research argument contracts share one discriminator union');
 fail(isExecutionMutation('research','event_study'),'independent event study uses existing durable job admission');
+for(const instrument of ['BTC-USDT-SWAP','BTC-USD_UM-261225'])
+ fail(validTool('research',{...eventStudyRequest,dataset:{...eventStudyRequest.dataset,instrument}}),
+  'event study uses the shared analytical product contract');
 for(const change of [
  {data_mode:'historical_observed'},
  {account:'forbidden'},
- {dataset:{...eventStudyRequest.dataset,instrument:'BTC-USDT-SWAP'}},
+ {dataset:{...eventStudyRequest.dataset,instrument:'BTC-BTC-SWAP'}},
  {dataset:{...eventStudyRequest.dataset,end_ms:100001}},
  {dataset:{...eventStudyRequest.dataset,end_ms:10001*3600000}},
  {study:{...eventStudyRequest.study,horizon_bars:0}},

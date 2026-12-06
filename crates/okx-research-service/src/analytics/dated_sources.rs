@@ -522,6 +522,36 @@ mod tests {
             ..analytical_port.clone()
         };
         assert!(super::super::graph_sources::verify(store, &wrong_product).is_err());
+        let event_request: ResearchRequest = serde_json::from_value(json!({
+            "action":"event_study","idempotency_key":"dated-event-fixture",
+            "data_mode":"counterfactual","dataset":analytical_port,
+            "study":{"version":"okx.research.event-study/v1","horizon_bars":1,
+                "graph":{"version":"okx.market.composition/v1","steps":[
+                    {"id":"ret","op":"returns_series","input":"close"},
+                    {"id":"event","op":"greater_than","input":"ret","threshold":-1}
+                ],"result_steps":["event"]}}
+        }))
+        .unwrap();
+        assert!(event_request.valid());
+        let (event_job, event_artifact) = completed(&service, event_request).await;
+        let event_export = service
+            .research(ResearchRequest::Result {
+                job_id: event_job,
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(event_export["summary"]["events"]["confirmed"], 10);
+        assert_eq!(event_export["integrity"]["semantic_reexecution_verified"], true);
+        let mut event_reachable = std::collections::BTreeSet::new();
+        service
+            .artifact_graph(&event_artifact, &mut event_reachable)
+            .unwrap();
+        for id in [&dataset, &reference, &delivery] {
+            assert!(event_reachable.contains(id.as_str()));
+        }
         let request: ResearchRequest = serde_json::from_value(json!({
             "action":"dated_backtest","idempotency_key":"dated-portfolio-fixture",
             "data_mode":"counterfactual","study":{

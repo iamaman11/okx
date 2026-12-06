@@ -1665,7 +1665,7 @@
               },
               "idempotency_key": {},
               "dataset": {
-                "$ref": "#/$defs/P"
+                "$ref": "#/$defs/AP"
               },
               "study": {
                 "type": "object",

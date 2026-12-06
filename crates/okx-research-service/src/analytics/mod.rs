@@ -1289,9 +1289,11 @@ impl AnalyticsService {
             }
         }
         if value["kind"] == "event_study" {
-            let child = value
-                .pointer("/source/dataset_artifact")
-                .and_then(Value::as_str)
+            let source = &value["source"];
+            let child = source
+                .get("experiment_artifact")
+                .unwrap_or(&source["dataset_artifact"])
+                .as_str()
                 .ok_or("EVENT_STUDY_RESULT_MANIFEST_INVALID")?;
             self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
         }

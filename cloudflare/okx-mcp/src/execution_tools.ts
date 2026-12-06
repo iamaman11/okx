@@ -222,11 +222,11 @@ const eventStudySpec=object({version:choice('okx.research.event-study/v1'),
  graph:{...causalComposition,properties:{...causalComposition.properties,
   result_steps:{...causalComposition.properties.result_steps,maxItems:1}}},
  horizon_bars:integer(1,1000)});
-const eventStudy=action('event_study',{idempotency_key:token,dataset:jointPort,
- study:eventStudySpec,data_mode:choice('counterfactual')});
 export const MULTIVARIATE_STUDY_ACTION='multivariate_study';
 const analyticalInstrument={type:'string',pattern:'^[A-Z0-9]{1,32}-(?:[A-Z0-9]{1,32}(?:-SWAP|-[0-9]{6})?|USD_UM-[0-9]{6})$',maxLength:70};
 const analyticalPort=object({...jointPort.properties,instrument:analyticalInstrument});
+const eventStudy=action('event_study',{idempotency_key:token,dataset:analyticalPort,
+ study:eventStudySpec,data_mode:choice('counterfactual')});
 function validAnalyticalInstrument(value:unknown):boolean {
  if(typeof value!=='string'||!matches(analyticalInstrument,value))return false;
  const parts=value.split('-');
@@ -1099,9 +1099,7 @@ function validEventStudy(args:Record<string,unknown>):boolean {
  if(args.action!=='event_study')return true;
  if(!isObject(args.dataset)||!isObject(args.study)||!isObject(args.study.graph))return false;
  const port=args.dataset,graph=args.study.graph;
- if(typeof port.instrument!=='string')return false;
- const parts=port.instrument.split('-');
- if(parts.length!==2||parts[0]===parts[1]||
+ if(!validAnalyticalInstrument(port.instrument)||
     !SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(port.timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])||
     !Number.isSafeInteger(port.start_ms)||!Number.isSafeInteger(port.end_ms))return false;
  const start=Number(port.start_ms),end=Number(port.end_ms),tf=Number(port.timeframe_ms);

@@ -62,6 +62,21 @@ pub(super) struct GraphSourceEvidence {
 }
 
 impl GraphSourceEvidence {
+    pub(super) fn port(&self) -> JointPinnedPort {
+        JointPinnedPort {
+            instrument: self.instrument.clone(),
+            timeframe_ms: self.timeframe_ms,
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+            artifact_id: self
+                .experiment_artifact
+                .as_ref()
+                .unwrap_or(&self.dataset_artifact)
+                .as_str()
+                .into(),
+        }
+    }
+
     pub(super) fn matches(&self, port: &JointPinnedPort) -> bool {
         port.validate_analytical("graph", "source")
             .is_ok_and(|(product, _)| product == self.economic_basis.product())
