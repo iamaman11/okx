@@ -866,6 +866,8 @@ function capturedGraphProposal(proposal:Record<string,unknown>,generatedAt:numbe
     produced-captured>CAPTURED_GRAPH_NATIVE_WORK_MS)return null;
  return proposal.signal_known?'known':'fallback';
 }
+const namedReplayRevisionFailure=(detail:unknown):detail is string=>
+ detail==='COMPOSITION_REVISIONS_UNAVAILABLE'||detail==='COMPOSITION_REVISION_MISMATCH';
 function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
  generatedAt:number,replay:boolean):CapturedGraphOutcome{
  if(!isObject(outcome)||!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return null;
@@ -877,6 +879,10 @@ function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
    // Native diagnostics contain bounded schema paths, validated identifiers and
    // reason codes. Reject keys or characters outside that diagnostic grammar.
    const detail=data.detail;
+   if(namedReplayRevisionFailure(detail)){
+     return replay&&outcome.kind==='error'&&data.reason==='invalid_graph'&&
+       exactKeys(data,['reason','detail'])?'error':null;
+   }
    const validDetail=typeof detail==='string'&&detail.length<=1024&&
      /^[a-zA-Z0-9_:.\[\]@/=, ()-]+$/.test(detail)&&
      /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:(?:REQUIRED_0\.\.10000|[A-Z][A-Z_0-9]*)(?::|$))/.test(detail);
@@ -934,7 +940,12 @@ function capturedGraphToolResult(value:Json,input:Record<string,unknown>,named?:
      outcome==='error'?'_EVALUATION_ERROR':'_POLICY_FALLBACK');
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
  }
- if(isObject(value.result))projectGraphCompositionDiagnostic(projected,value.result);
+ if(isObject(value.result)){
+   projectGraphCompositionDiagnostic(projected,value.result);
+   if(named?.replay&&outcome==='error'&&isObject(value.result.data)&&
+      namedReplayRevisionFailure(value.result.data.detail))
+     projected.reason_code=value.result.data.detail;
+ }
  if(bytes(projected)>NORMAL_RESULT_BYTES)return invalid();
  return baseToolResult(projected);
 }

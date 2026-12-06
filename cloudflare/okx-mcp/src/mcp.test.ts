@@ -1774,6 +1774,20 @@ captureReply={kind:'error',data:{reason:'invalid_graph',composition_diagnostic:{
 const invalidNamed=(await callCapture(namedCaptureArgs)).result?.structuredContent;
 if(invalidNamed?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||invalidNamed.data!==null)
  throw Error('Named captured graph accepted unrelated variant diagnostic');
+for(const revisionFailure of ['COMPOSITION_REVISIONS_UNAVAILABLE','COMPOSITION_REVISION_MISMATCH']){
+ captureReply={kind:'error',data:{reason:'invalid_graph',detail:revisionFailure}};
+ const replayError=(await callCapture(namedReplayArgs)).result?.structuredContent;
+ if(replayError?.status!=='failed'||replayError.reason_code!==revisionFailure||
+    replayError.data?.data?.detail!==revisionFailure||replayError.retryable!==false)
+  throw Error('Named replay lost its exact semantic revision refusal');
+ const wrongRoute=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+ if(wrongRoute?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||wrongRoute.data!==null)
+  throw Error('Named evaluation accepted a replay-only revision refusal');
+}
+captureReply={kind:'error',data:{reason:'source_unavailable',detail:'COMPOSITION_REVISION_MISMATCH'}};
+const wrongRevisionReason=(await callCapture(namedReplayArgs)).result?.structuredContent;
+if(wrongRevisionReason?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||wrongRevisionReason.data!==null)
+ throw Error('Named replay accepted contradictory revision refusal');
 console.log('research_named_captured_graph_mcp_eval_replay_binding_and_diagnostics PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.

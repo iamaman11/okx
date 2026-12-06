@@ -289,6 +289,12 @@ mod tests {
             publish_named_graph_artifact(&reopened, &missing).unwrap_err(),
             "COMPOSITION_REVISIONS_UNAVAILABLE"
         );
+        let mut mismatched = captured();
+        mismatched.operation_revisions = Some(CompositionRevisions::capture([]));
+        assert_eq!(
+            mismatched.require_revisions(expected),
+            Err("COMPOSITION_REVISION_MISMATCH")
+        );
         assert_eq!(
             loaded.bars[0].open.unwrap().to_bits(),
             capture.bars[0].open.unwrap().to_bits()

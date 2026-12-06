@@ -190,6 +190,12 @@ fn replay(
         Ok(capture) => capture,
         Err(detail) => return failure(GraphSignalReason::InvalidInput, Some(detail)),
     };
+    if capture.operation_revisions.is_none() {
+        return failure(
+            GraphSignalReason::InvalidGraph,
+            Some("COMPOSITION_REVISIONS_UNAVAILABLE".into()),
+        );
+    }
     let proposal = prepare(&capture.request).and_then(|prepared| {
         capture
             .require_revisions(&prepared.operation_revisions)
