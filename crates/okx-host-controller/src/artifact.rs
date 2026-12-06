@@ -105,34 +105,31 @@ pub async fn deploy_agent(
     let jobs = source
         .workflow_run_attempt_jobs(run_id, run.run_attempt)
         .await?;
-    let (provenance, agent_bytes) =
-        if engine_component::is_independent_ready(&run, &jobs) {
-            engine_component::verify(github, &run, &jobs, artifact_id, expected_source_tree)
-                .await?
-        } else {
-            // Full Native ReleaseSet is a distinct bootstrap/reinstall
-            // input. A rejected standalone release never falls back to it.
-            let artifact = source.workflow_artifact(run_id, artifact_id).await?;
-            let bundle =
-                verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree)
-                    .await?;
-            let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
-            let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
-            if actual_agent_hash != declared_agent_hash {
-                return Err(HostControlError::ArtifactHashMismatch);
-            }
-            (
-                InstalledAgentProvenance::verified(
-                    run_id,
-                    artifact_id,
-                    bundle.manifest.source_head_sha,
-                    bundle.manifest.source_tree,
-                    bundle.manifest.rust_version,
-                    actual_agent_hash,
-                ),
-                bundle.agent_bytes,
-            )
-        };
+    let (provenance, agent_bytes) = if engine_component::is_independent_ready(&run, &jobs) {
+        engine_component::verify(github, &run, &jobs, artifact_id, expected_source_tree).await?
+    } else {
+        // Full Native ReleaseSet is a distinct bootstrap/reinstall
+        // input. A rejected standalone release never falls back to it.
+        let artifact = source.workflow_artifact(run_id, artifact_id).await?;
+        let bundle =
+            verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await?;
+        let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
+        let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
+        if actual_agent_hash != declared_agent_hash {
+            return Err(HostControlError::ArtifactHashMismatch);
+        }
+        (
+            InstalledAgentProvenance::verified(
+                run_id,
+                artifact_id,
+                bundle.manifest.source_head_sha,
+                bundle.manifest.source_tree,
+                bundle.manifest.rust_version,
+                actual_agent_hash,
+            ),
+            bundle.agent_bytes,
+        )
+    };
 
     executor.install_verified_agent(&agent_bytes, &provenance)?;
 

@@ -185,7 +185,11 @@ impl<'a> ReleaseGitHub<'a> {
                 break;
             }
             let annotated: RepositoryReference = self
-                .get_json(&["git", "tags", &object.sha], &[], "engine_release_tag_peel")
+                .get_json(
+                    &["git", "tags", &object.sha],
+                    &[],
+                    "engine_release_tag_peel",
+                )
                 .await?;
             object = annotated.object;
         }

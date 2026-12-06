@@ -63,10 +63,7 @@ struct EngineManifest {
     engine: EngineBinary,
 }
 
-fn validate_engine_ready_jobs(
-    run: &WorkflowRun,
-    jobs: &[WorkflowJob],
-) -> HostControlResult<()> {
+fn validate_engine_ready_jobs(run: &WorkflowRun, jobs: &[WorkflowJob]) -> HostControlResult<()> {
     validate_ready_run_jobs(run, jobs, &ENGINE_READY_GATES)?;
     let skipped = |job: &WorkflowJob| {
         job.status == "completed" && job.conclusion.as_deref() == Some("skipped")
@@ -229,9 +226,7 @@ pub(super) async fn verify(
         .await?;
     // The published Release is the only standalone installation source.
     // The original Actions ZIP may have expired or disappeared entirely.
-    let release = source
-        .published_engine_release(&accepted_main)
-        .await?;
+    let release = source.published_engine_release(&accepted_main).await?;
     let origin_bytes = source
         .download_release_asset(&release.origin, MAX_MANIFEST_BYTES as usize)
         .await?;
@@ -274,7 +269,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture() -> (WorkflowRun, PublishedEngineOrigin, Vec<WorkflowJob>, Vec<u8>) {
+    fn fixture() -> (
+        WorkflowRun,
+        PublishedEngineOrigin,
+        Vec<WorkflowJob>,
+        Vec<u8>,
+    ) {
         let run = WorkflowRun {
             id: 11,
             name: "CI".into(),
@@ -329,7 +329,11 @@ mod tests {
         let jobs = ENGINE_READY_GATES
             .into_iter()
             .map(|name| (name, "success"))
-            .chain(ENGINE_SKIPPED_GATES.into_iter().map(|name| (name, "skipped")))
+            .chain(
+                ENGINE_SKIPPED_GATES
+                    .into_iter()
+                    .map(|name| (name, "skipped")),
+            )
             .map(|(name, conclusion)| WorkflowJob {
                 run_id: run.id,
                 name: name.into(),
@@ -351,15 +355,9 @@ mod tests {
         assert_eq!(record.source_tree, tree);
         assert_eq!(record.agent_sha256, sha256_hex(&binary));
         assert_eq!(record.artifact_id, origin.artifact_id);
-        assert!(
-            verify_archive(&run, &jobs, &origin, &bytes, &"d".repeat(40), &main, 12)
-                .is_err()
-        );
+        assert!(verify_archive(&run, &jobs, &origin, &bytes, &"d".repeat(40), &main, 12).is_err());
         assert!(verify_archive(&run, &jobs, &origin, &bytes, &tree, &main, 13).is_err());
-        assert!(
-            verify_archive(&run, &jobs, &origin, &bytes, &tree, &"d".repeat(40), 12)
-                .is_err()
-        );
+        assert!(verify_archive(&run, &jobs, &origin, &bytes, &tree, &"d".repeat(40), 12).is_err());
 
         let mut tampered = bytes;
         tampered.push(0);
