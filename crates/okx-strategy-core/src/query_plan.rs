@@ -9,7 +9,8 @@ use crate::stream::{
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
     CompositionRequest, GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec,
-    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, SeriesOp, SeriesStep,
+    CompositionDiagnostic, CompositionFailureReason, CompositionField, CompositionLocation,
+    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, SeriesOp, SeriesStep, SeriesUnitRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -348,27 +349,11 @@ mod t07_t10_projected_prefix_evaluation {
     }
 }
 
-/// Unit constraints are finite Rust variants, not caller-supplied strings.
-/// The compiler resolves each constraint against the actual `Unit` of every
-/// parent. Serialized names are discovery data, never admission authority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SeriesUnitRule {
-    Price,
-    Ratio,
-    Boolean,
-    PriceOrContractsOrNativeVolume,
-    PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
-    NumericOrBoolean,
-    PriceOrRatioOrNativeVolumeOrCoefficient,
-    CausalSeries,
-    SameAsInput,
-    Coefficient,
-    Event,
-    OutcomeRatio,
+trait SeriesUnitPredicate {
+    fn accepts(self, actual: Unit, input: Option<Unit>) -> bool;
 }
 
-impl SeriesUnitRule {
+impl SeriesUnitPredicate for SeriesUnitRule {
     /// The same finite unit predicate is used by admission and published in
     /// the operation contract. `SameAsInput` applies only to another input or
     /// to the output of an operation with a previously checked input.
@@ -1108,174 +1093,22 @@ pub struct CandlePriceInputs<'a> {
     pub volume: Option<&'a [f64]>,
 }
 
-/// Admission locations are constructed by the compiler, never parsed from
-/// diagnostic strings or populated with arbitrary caller field names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompositionField {
-    Id,
-    Input,
-    Other,
-    When,
-    Period,
-    Threshold,
-    Factor,
-    QuantileBps,
-}
-
-impl CompositionField {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Id => "id",
-            Self::Input => "input",
-            Self::Other => "other",
-            Self::When => "when",
-            Self::Period => "period",
-            Self::Threshold => "threshold",
-            Self::Factor => "factor",
-            Self::QuantileBps => "quantile_bps",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CompositionLocation {
-    Graph,
-    Version,
-    Steps,
-    Results,
-    Step {
-        index: usize,
-        field: Option<CompositionField>,
-    },
-    Result {
-        index: usize,
-    },
-}
-
-impl std::fmt::Display for CompositionLocation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Graph => f.write_str("composition"),
-            Self::Version => f.write_str("composition.version"),
-            Self::Steps => f.write_str("composition.steps"),
-            Self::Results => f.write_str("composition.result_steps"),
-            Self::Step { index, field } => {
-                write!(f, "composition.steps[{index}]")?;
-                if let Some(field) = field {
-                    write!(f, ".{}", field.name())?;
-                }
-                Ok(())
-            }
-            Self::Result { index } => write!(f, "composition.result_steps[{index}]"),
-        }
-    }
-}
-
-/// Exact admission facts. The expected rule is the actual registry predicate,
-/// not an approximate human-readable unit label. Raw input references are
-/// intentionally excluded from serialized diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "reason_code", rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum CompositionFailureReason {
-    Unsupported,
-    CountLimit,
-    CellsOverflow,
-    CellsLimit,
-    Invalid,
-    Duplicate,
-    UnknownOrForwardStep {
-        #[serde(skip_serializing)]
-        reference: String,
-    },
-    Unexpected,
-    FiniteRequired,
-    QuantileRequired,
-    Required,
-    UnitMismatch {
-        expected_rule: SeriesUnitRule,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        same_as: Option<Unit>,
-        actual_unit: Unit,
-        #[serde(skip_serializing)]
-        display_expected: &'static str,
-    },
-    DepthLimit,
-    InvalidPeriod {
-        minimum: u16,
-        maximum: u16,
-        actual: Option<u16>,
-        #[serde(skip_serializing)]
-        display_bounds: bool,
-    },
-    RequiredBoolean,
-    RequiredEvent,
-    WorkOverflow,
-    WorkLimit,
-    InvalidReference,
-    SourceCellsLimit,
-}
-
-impl std::fmt::Display for CompositionFailureReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        use CompositionFailureReason as R;
-        match self {
-            R::Unsupported => f.write_str("UNSUPPORTED"),
-            R::CountLimit => f.write_str("COUNT_LIMIT"),
-            R::CellsOverflow => f.write_str("CELLS_OVERFLOW"),
-            R::CellsLimit => f.write_str("CELLS_LIMIT"),
-            R::Invalid => f.write_str("INVALID"),
-            R::Duplicate => f.write_str("DUPLICATE"),
-            R::UnknownOrForwardStep { reference } => {
-                write!(f, "UNKNOWN_OR_FORWARD_STEP:{reference}")
-            }
-            R::Unexpected => f.write_str("UNEXPECTED"),
-            R::FiniteRequired => f.write_str("FINITE_REQUIRED"),
-            R::QuantileRequired => f.write_str("REQUIRED_0..10000"),
-            R::Required => f.write_str("REQUIRED"),
-            R::UnitMismatch {
-                actual_unit,
-                display_expected,
-                ..
-            } => write!(
-                f,
-                "UNIT_MISMATCH:expected={display_expected}:actual={}",
-                composition_unit_name(*actual_unit)
-            ),
-            R::DepthLimit => f.write_str("DEPTH_LIMIT"),
-            R::InvalidPeriod {
-                minimum,
-                maximum,
-                display_bounds,
-                ..
-            } => {
-                if *display_bounds {
-                    write!(f, "INVALID:{minimum}..{maximum}")
-                } else {
-                    f.write_str("INVALID")
-                }
-            }
-            R::RequiredBoolean => f.write_str("REQUIRED_BOOLEAN"),
-            R::RequiredEvent => f.write_str("REQUIRED_EVENT"),
-            R::WorkOverflow => f.write_str("WORK_OVERFLOW"),
-            R::WorkLimit => f.write_str("WORK_LIMIT"),
-            R::InvalidReference => f.write_str("INVALID_REFERENCE"),
-            R::SourceCellsLimit => f.write_str("SOURCE_CELLS_LIMIT"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CompositionFailure {
     pub location: CompositionLocation,
     #[serde(flatten)]
     pub reason: CompositionFailureReason,
+    #[serde(skip_serializing)]
+    display_detail: Option<String>,
 }
 
 impl CompositionFailure {
     fn at(location: CompositionLocation, reason: CompositionFailureReason) -> Self {
-        Self { location, reason }
+        Self {
+            location,
+            reason,
+            display_detail: None,
+        }
     }
 
     fn step(index: usize, field: CompositionField, reason: CompositionFailureReason) -> Self {
@@ -1288,6 +1121,16 @@ impl CompositionFailure {
         )
     }
 
+    fn unknown_reference(index: usize, field: CompositionField, reference: &str) -> Self {
+        let mut failure = Self::step(
+            index,
+            field,
+            CompositionFailureReason::UnknownOrForwardStep,
+        );
+        failure.display_detail = Some(format!("UNKNOWN_OR_FORWARD_STEP:{reference}"));
+        failure
+    }
+
     fn unit_mismatch(
         index: usize,
         field: CompositionField,
@@ -1296,7 +1139,7 @@ impl CompositionFailure {
         actual_unit: Unit,
         display_expected: &'static str,
     ) -> Self {
-        Self::step(
+        let mut failure = Self::step(
             index,
             field,
             CompositionFailureReason::UnitMismatch {
@@ -1307,9 +1150,13 @@ impl CompositionFailure {
                     None
                 },
                 actual_unit,
-                display_expected,
             },
-        )
+        );
+        failure.display_detail = Some(format!(
+            "UNIT_MISMATCH:expected={display_expected}:actual={}",
+            composition_unit_name(actual_unit)
+        ));
+        failure
     }
 
     fn invalid_period(
@@ -1318,22 +1165,36 @@ impl CompositionFailure {
         actual: Option<u16>,
         display_bounds: bool,
     ) -> Self {
-        Self::step(
+        let minimum = contract.period_min.expect("period contract");
+        let maximum = contract.period_max.expect("period contract");
+        let mut failure = Self::step(
             index,
             CompositionField::Period,
             CompositionFailureReason::InvalidPeriod {
-                minimum: contract.period_min.expect("period contract"),
-                maximum: contract.period_max.expect("period contract"),
+                minimum,
+                maximum,
                 actual,
-                display_bounds,
             },
-        )
+        );
+        failure.display_detail = Some(if display_bounds {
+            format!("INVALID:{minimum}..{maximum}")
+        } else {
+            "INVALID".into()
+        });
+        failure
     }
 }
 
 impl std::fmt::Display for CompositionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.location, self.reason)
+        let detail = self.display_detail.as_deref().unwrap_or_else(|| {
+            if self.reason == CompositionFailureReason::QuantileRequired {
+                "REQUIRED_0..10000"
+            } else {
+                self.reason.reason_code()
+            }
+        });
+        write!(f, "{}:{detail}", self.location)
     }
 }
 
@@ -1354,7 +1215,20 @@ impl std::fmt::Display for CompositionAdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Contract(reason) => f.write_str(reason),
-            Self::Composition { failure, .. } => failure.fmt(f),
+            Self::Composition { failure, .. } => std::fmt::Display::fmt(failure, f),
+        }
+    }
+}
+
+impl CompositionAdmissionError {
+    pub fn diagnostic(&self) -> Option<CompositionDiagnostic> {
+        match self {
+            Self::Composition { port_index, failure } => Some(CompositionDiagnostic {
+                location: failure.location,
+                reason: failure.reason,
+                port_index: *port_index,
+            }),
+            Self::Contract(_) => None,
         }
     }
 }
@@ -1573,13 +1447,7 @@ impl CheckedComposition {
             let (input_unit, parent_depth) = match source_unit(&step.input) {
                 Some(unit) => (unit, 0),
                 None => known.get(&step.input).copied().ok_or_else(|| {
-                    CompositionFailure::step(
-                        idx,
-                        F::Input,
-                        R::UnknownOrForwardStep {
-                            reference: step.input.clone(),
-                        },
-                    )
+                    CompositionFailure::unknown_reference(idx, F::Input, &step.input)
                 })?,
             };
             if step.when.is_some()
@@ -1644,13 +1512,7 @@ impl CheckedComposition {
                 Some(match source_unit(name) {
                     Some(unit) => (unit, 0),
                     None => known.get(name).copied().ok_or_else(|| {
-                        CompositionFailure::step(
-                            idx,
-                            F::Other,
-                            R::UnknownOrForwardStep {
-                                reference: name.to_owned(),
-                            },
-                        )
+                        CompositionFailure::unknown_reference(idx, F::Other, name)
                     })?,
                 })
             } else {
@@ -1662,13 +1524,7 @@ impl CheckedComposition {
                     .copied()
                     .or_else(|| ports.and_then(|ports| ports.get(id).map(|unit| (*unit, 0))))
                     .ok_or_else(|| {
-                        CompositionFailure::step(
-                            idx,
-                            F::When,
-                            R::UnknownOrForwardStep {
-                                reference: id.to_owned(),
-                            },
-                        )
+                        CompositionFailure::unknown_reference(idx, F::When, id)
                     })?;
                 let expected = if step.op == SeriesOp::IfElse {
                     Unit::Boolean

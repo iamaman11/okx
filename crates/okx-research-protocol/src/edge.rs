@@ -1069,4 +1069,6 @@ pub struct AgentFailure {
     pub code: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_diagnostic: Option<crate::strategy_contract::CompositionDiagnostic>,
 }
