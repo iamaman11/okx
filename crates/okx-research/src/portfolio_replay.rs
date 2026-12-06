@@ -211,8 +211,18 @@ pub fn mark_portfolio(
     cash: &QuoteAmount,
     positions: &[MarkedPortfolioPosition<'_>],
 ) -> Result<PortfolioMark, String> {
+    if positions.is_empty() {
+        return Err("PORTFOLIO_ROSTER_INVALID".into());
+    }
+    mark_active_portfolio(cash, positions)
+}
+
+fn mark_active_portfolio(
+    cash: &QuoteAmount,
+    positions: &[MarkedPortfolioPosition<'_>],
+) -> Result<PortfolioMark, String> {
     QuoteAmount::exact(&cash.currency, cash.value)?;
-    if !(1..=MAX_PORTFOLIO_ASSETS).contains(&positions.len()) {
+    if positions.len() > MAX_PORTFOLIO_ASSETS {
         return Err("PORTFOLIO_ROSTER_INVALID".into());
     }
     let mut instruments = std::collections::BTreeSet::new();
