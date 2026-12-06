@@ -127,10 +127,9 @@ impl LinearContract {
             }
             (base, quote)
         } else {
-            let identity =
-                okx_research_domain::dated_identity::DatedIdentity::parse(instrument)
-                    .filter(|identity| identity.expiry_suffix == suffix)
-                    .ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
+            let identity = okx_research_domain::dated_identity::DatedIdentity::parse(instrument)
+                .filter(|identity| identity.expiry_suffix == suffix)
+                .ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
             (identity.base_asset, identity.quote_currency)
         };
         if contract_type != Some("linear") {

@@ -64,7 +64,9 @@ mod tests {
         assert!(!id.matches_reference("BTC-USD_UM", "BTC-USDT", "normal"));
         assert!(!id.matches_reference("BTC-USD_UM", "BTC-USD", "xperp"));
         assert_eq!(
-            DatedIdentity::parse("BTC-USDT-270326").unwrap().quote_currency,
+            DatedIdentity::parse("BTC-USDT-270326")
+                .unwrap()
+                .quote_currency,
             "USDT"
         );
         for invalid in [
