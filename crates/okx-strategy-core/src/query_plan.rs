@@ -1127,6 +1127,18 @@ pub struct CompositionFailure {
 }
 
 impl CompositionFailure {
+    pub(crate) fn with_display_path(mut self, path: &str) -> Self {
+        let detail = self.display_detail.as_deref().unwrap_or_else(|| {
+            if self.reason == CompositionFailureReason::QuantileRequired {
+                "REQUIRED_0..10000"
+            } else {
+                self.reason.reason_code()
+            }
+        });
+        self.display_detail = Some(format!("{detail}:path={path}"));
+        self
+    }
+
     fn at(location: CompositionLocation, reason: CompositionFailureReason) -> Self {
         Self {
             location,

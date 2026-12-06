@@ -177,15 +177,24 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_graph::PinnedNamedGraphBacktestSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_graph_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_graph_typed(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphBacktestSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_graph::prepare_job_input(idempotency_key, request)
+                Ok(named_graph::prepare_job_input(idempotency_key, request))
             })
-            .await?;
+            .await??;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
             .await
-            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_grid(
@@ -193,15 +202,24 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_graph::PinnedNamedGraphGridSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_grid_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_grid_typed(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphGridSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_graph::prepare_grid_job_input(idempotency_key, request)
+                Ok(named_graph::prepare_grid_job_input(idempotency_key, request))
             })
-            .await?;
+            .await??;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
             .await
-            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_portfolio(
@@ -209,18 +227,27 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_portfolio::PinnedNamedPortfolioSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_portfolio_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_portfolio_typed(
+        &self,
+        idempotency_key: String,
+        request: named_portfolio::PinnedNamedPortfolioSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_portfolio::prepare_job_input(idempotency_key, request)
+                Ok(named_portfolio::prepare_job_input(idempotency_key, request))
             })
-            .await?;
+            .await??;
         self.submit_with_named(
             execution,
             Some(NamedHistoricalJob::Portfolio(Box::new(named))),
         )
         .await
-        .map_err(Into::into)
     }
 
     async fn submit_with_named(

@@ -40,6 +40,7 @@ fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGra
         .map_err(|error| match error {
             CompileFailure::SnapshotHash => failure(GraphSignalReason::InvalidGraph, None),
             CompileFailure::Graph(detail) => compile_failure(detail),
+            CompileFailure::Admission(error) => compile_failure(error.into()),
             CompileFailure::FingerprintHash => failure(GraphSignalReason::EvaluationFailed, None),
         })?;
     let graph_sha256 = digest(compiled.fingerprint.as_str())?;

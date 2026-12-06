@@ -416,22 +416,22 @@ impl AnalyticsService {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_graph(idempotency_key, *recipe)
-                    .await
+                return self.submit_pinned_named_graph_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::NamedGraphGrid {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_grid(idempotency_key, *recipe)
-                    .await
+                return self.submit_pinned_named_grid_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::NamedPortfolioBacktest {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_portfolio(idempotency_key, *recipe)
-                    .await
+                return self.submit_pinned_named_portfolio_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::CompareResults { results } => {
                 let service = self.clone();
