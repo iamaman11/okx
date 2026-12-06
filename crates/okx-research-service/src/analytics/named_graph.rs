@@ -20,6 +20,7 @@ use okx_research_protocol::{
     strategy_contract::{CompositionRequest, GRAPH_SIGNAL_VERSION, GraphSignalSpec, GraphVariant},
 };
 use okx_strategy_core::named_series::{FunctionSnapshot, compile_named_composition};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 
 pub(crate) enum CompileFailure {
@@ -263,6 +264,8 @@ pub struct PinnedNamedGraphBacktestEvidence {
     pub schema: String,
     pub request: PinnedNamedGraphBacktestSpec,
     pub receipt: PinnedNamedGraphBacktestReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_revisions: Option<CompositionRevisions>,
 }
 
 impl PinnedNamedGraphBacktestEvidence {
@@ -300,6 +303,7 @@ fn pinned_evidence(
     graph_sha256: ResearchSha256Ref,
     result_sha256: ResearchSha256Ref,
     dataset_hash: &str,
+    operation_revisions: CompositionRevisions,
 ) -> Result<PinnedNamedGraphBacktestEvidence, String> {
     let authored = normalized_request(request);
     let input_sha256 = canonical_sha256(&(
@@ -318,6 +322,7 @@ fn pinned_evidence(
         schema: PinnedNamedGraphBacktestEvidence::SCHEMA.into(),
         request: authored,
         receipt,
+        operation_revisions: Some(operation_revisions),
     })
 }
 
@@ -348,6 +353,7 @@ fn pinned_execution(
 pub(super) struct NamedJobInput {
     pub(super) request: PinnedNamedGraphBacktestSpec,
     fingerprint: ResearchSha256Ref,
+    operation_revisions: CompositionRevisions,
 }
 
 impl NamedJobInput {
@@ -361,6 +367,7 @@ impl NamedJobInput {
             self.fingerprint.clone(),
             result_hash,
             &result.test.dataset_hash,
+            self.operation_revisions.clone(),
         )
     }
 }
@@ -370,6 +377,7 @@ pub(super) fn prepare_job_input(
     request: PinnedNamedGraphBacktestSpec,
 ) -> Result<(ResearchRequest, NamedJobInput), String> {
     let (compiled, _) = prepare_pinned_graph(&request)?;
+    let operation_revisions = CompositionRevisions::capture([&compiled.expanded.graph]);
     let execution = ResearchRequest::GraphBacktest {
         idempotency_key,
         instruments: vec![request.instrument.clone()],
@@ -395,6 +403,7 @@ pub(super) fn prepare_job_input(
         NamedJobInput {
             request: normalized_request(&request),
             fingerprint: compiled.fingerprint,
+            operation_revisions,
         },
     ))
 }
@@ -446,6 +455,7 @@ fn candidate(
     }
     Ok(NamedJobInput {
         request: normalized_request(&request),
+        operation_revisions: CompositionRevisions::capture([&compiled.expanded.graph]),
         fingerprint: compiled.fingerprint,
     })
 }
@@ -543,10 +553,13 @@ pub(super) fn verify_grid_candidate_lineage(
                 candidate.fingerprint,
                 evidence.receipt.result_sha256.clone(),
                 &grid_input.dataset_hash,
+                candidate.operation_revisions,
             )?;
             if expected.schema != evidence.schema
                 || expected.request != evidence.request
                 || expected.receipt != evidence.receipt
+                || (evidence.operation_revisions.is_some()
+                    && expected.operation_revisions != evidence.operation_revisions)
             {
                 return Err(mismatch());
             }
@@ -567,8 +580,10 @@ pub(super) fn verify_job_evidence(
 ) -> Result<(), String> {
     let request = &evidence.request;
     let (compiled, range) = prepare_pinned_graph(request)?;
+    CompositionRevisions::require(evidence.operation_revisions.as_ref(), [&compiled.expanded.graph])?;
     let input = NamedJobInput {
         request: normalized_request(request),
+        operation_revisions: CompositionRevisions::capture([&compiled.expanded.graph]),
         fingerprint: compiled.fingerprint,
     };
     if evidence.schema != PinnedNamedGraphBacktestEvidence::SCHEMA
@@ -601,6 +616,16 @@ pub fn pinned_named_graph_backtest(
         return Err("CANCELLED".into());
     }
     let (compiled, range) = prepare_pinned_graph(request)?;
+    execute_pinned_prepared(store, request, compiled, range, cancel)
+}
+
+fn execute_pinned_prepared(
+    store: &ResearchArtifactStore,
+    request: &PinnedNamedGraphBacktestSpec,
+    compiled: CompiledNamedGraph,
+    range: ClosedRange,
+    cancel: &impl Fn() -> bool,
+) -> Result<(NamedGraphBacktestResult, PinnedNamedGraphBacktestEvidence), String> {
     if cancel() {
         return Err("CANCELLED".into());
     }
@@ -628,12 +653,14 @@ pub fn pinned_named_graph_backtest(
         snapshot: request.snapshot.clone(),
         execution: pinned_execution(request, pinned.metadata.mechanics),
     };
+    let operation_revisions = CompositionRevisions::capture([&compiled.expanded.graph]);
     let result = execute_prepared_backtest(pinned.bars.as_slice(), &spec, compiled, cancel)?;
     let evidence = pinned_evidence(
         request,
         result.graph_sha256.clone(),
         result.result_sha256.clone(),
         &pinned.metadata.dataset_hash,
+        operation_revisions,
     )?;
     Ok((result, evidence))
 }
@@ -648,7 +675,13 @@ pub fn replay_pinned_named_graph_backtest(
     if evidence.schema != PinnedNamedGraphBacktestEvidence::SCHEMA {
         return Err("PINNED_NAMED_GRAPH_BACKTEST_SCHEMA_UNSUPPORTED".into());
     }
-    let (result, actual) = pinned_named_graph_backtest(store, &evidence.request, cancel)?;
+    if cancel() {
+        return Err("CANCELLED".into());
+    }
+    let (compiled, range) = prepare_pinned_graph(&evidence.request)?;
+    CompositionRevisions::require(evidence.operation_revisions.as_ref(), [&compiled.expanded.graph])?;
+    let (result, actual) =
+        execute_pinned_prepared(store, &evidence.request, compiled, range, cancel)?;
     if actual.receipt != evidence.receipt {
         return Err("PINNED_NAMED_GRAPH_BACKTEST_REPLAY_MISMATCH".into());
     }

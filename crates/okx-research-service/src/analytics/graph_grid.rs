@@ -210,9 +210,9 @@ impl AnalyticsService {
                         graph_input: Some(GraphBacktestInput::PinnedDataset {
                             artifact_id: dataset_id.clone(),
                         }),
-                        operation_revisions: Some(CompositionRevisions::capture([
-                            &spec.graph.graph,
-                        ])),
+                        operation_revisions: Some(CompositionRevisions::capture([&spec
+                            .graph
+                            .graph])),
                         graph_spec: Some(spec),
                         graph_warmup_bars: Some(candidate.warmup),
                         graph_oos_policy: Some(oos.policy),

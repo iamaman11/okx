@@ -284,6 +284,12 @@ impl ExperimentInputs {
     pub(super) fn require_graph_revisions(&self) -> Result<(), &'static str> {
         if let Some(spec) = &self.graph_spec {
             CompositionRevisions::require(self.operation_revisions.as_ref(), [&spec.graph.graph])?;
+            if let Some(named) = &self.named_graph_evidence {
+                CompositionRevisions::require(
+                    named.operation_revisions.as_ref(),
+                    [&spec.graph.graph],
+                )?;
+            }
         }
         Ok(())
     }
