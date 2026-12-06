@@ -162,7 +162,7 @@ fn read(
             )
         }
         AnalyticalProduct::LinearSwap => {
-            let inputs: ExperimentInputs = result::read_bounded_evidence(store, &id)?;
+            let inputs: ExperimentInputs = result::read_analytical_source(store, &id)?;
             if inputs.instrument != port.instrument
                 || inputs.economic_basis.product() != "linear_swap"
                 || inputs.timeframe_ms != port.timeframe_ms
@@ -262,4 +262,30 @@ pub(super) fn load(
 ) -> Result<(GraphSourceEvidence, Vec<ClosedBar>), String> {
     let (evidence, bars) = read(store, port, true)?;
     Ok((evidence, bars.ok_or(UNAVAILABLE)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_analytical_root_is_not_corruption_or_retention() {
+        let temporary = tempfile::tempdir().unwrap();
+        let store = ResearchArtifactStore::at(temporary.path());
+        let mut port = JointPinnedPort {
+            instrument: "BTC-USDT-SWAP".into(),
+            timeframe_ms: 60_000,
+            start_ms: 0,
+            end_ms: 60_000,
+            artifact_id: format!("sha256:{}", "a".repeat(64)),
+        };
+        assert_eq!(verify(&store, &port).unwrap_err(), UNAVAILABLE);
+        port.instrument = "BTC-USD_UM-261225".into();
+        assert_eq!(verify(&store, &port).unwrap_err(), UNAVAILABLE);
+        port.instrument = "BTC-USDT".into();
+        assert_eq!(
+            verify(&store, &port).unwrap_err(),
+            "PINNED_DATASET_UNAVAILABLE"
+        );
+    }
 }

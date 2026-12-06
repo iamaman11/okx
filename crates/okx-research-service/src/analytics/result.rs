@@ -833,14 +833,37 @@ pub(super) fn read_bounded_evidence<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
 }
 
+/// Admission of a caller-selected analytical source is distinct from reading
+/// a child of already verified evidence. Absence does not prove retention.
+pub(super) fn read_analytical_source<T: DeserializeOwned>(
+    store: &ResearchArtifactStore,
+    artifact: &ArtifactId,
+) -> Result<T, String> {
+    let bytes = evidence_bytes(store, artifact, true)?;
+    serde_json::from_slice(&bytes).map_err(|_| "ARTIFACT_CORRUPT".into())
+}
+
 pub(super) fn bounded_evidence_bytes(
     store: &ResearchArtifactStore,
     artifact: &ArtifactId,
+) -> Result<Vec<u8>, String> {
+    evidence_bytes(store, artifact, false)
+}
+
+fn evidence_bytes(
+    store: &ResearchArtifactStore,
+    artifact: &ArtifactId,
+    source_admission: bool,
 ) -> Result<Vec<u8>, String> {
     store
         .read_evidence_bounded(artifact, MAX_EXPORT_MANIFEST_BYTES)
         .map_err(|error| match error {
             okx_research::ResearchError::ArtifactReadLimit => "RESULT_MANIFEST_TOO_LARGE".into(),
+            okx_research::ResearchError::Io(ref source)
+                if source_admission && source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                "ANALYTICAL_SOURCE_UNAVAILABLE".into()
+            }
             other => artifact_read_error(other),
         })
 }

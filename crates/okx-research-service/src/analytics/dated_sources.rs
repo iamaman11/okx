@@ -116,7 +116,7 @@ pub fn verify(
     id: &ArtifactId,
     collect: bool,
 ) -> Result<VerifiedDatedDataset, String> {
-    let manifest: DatedDataset = result::read_bounded_evidence(store, id)?;
+    let manifest: DatedDataset = result::read_analytical_source(store, id)?;
     let window = &manifest.window;
     let (contract, settlement, count) = checked_window(store, window)?;
     if manifest.schema != DATASET_SCHEMA
