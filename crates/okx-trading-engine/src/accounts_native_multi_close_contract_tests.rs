@@ -83,6 +83,46 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
             .unwrap_err(),
         "IDEMPOTENCY_CONFLICT"
     );
+    // Persist the Cancel operation at the crash boundary before its POST.
+    // Replaying it must share the same reconciliation fence as Close.
+    let cancel_key = "native_multi_close_cancel_replay";
+    let cancel_request = TradeRequest::Cancel {
+        idempotency_key: cancel_key.into(),
+        reference: first.clone(),
+    };
+    let cancel_hash = {
+        use sha2::{Digest, Sha256};
+        format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(&(fixture.config.account_key.wire(), &cancel_request)).unwrap()
+            )
+        )
+    };
+    assert!(
+        account
+            .execution
+            .store
+            .begin_operation(
+                Instant::now() + Duration::from_secs(3),
+                crate::execution_store::OperationId::new(cancel_key.into()).unwrap(),
+                cancel_hash,
+                "cancel".into(),
+            )
+            .await
+            .unwrap()
+    );
+    let cancel_replay = fixture
+        .trade
+        .trade(&fixture.config.alias, &cancel_request, None)
+        .await
+        .unwrap();
+    assert_eq!(cancel_replay["status"], "unknown", "{cancel_replay}");
+    assert_eq!(cancel_replay["intent_id"], first);
+    assert_eq!(
+        cancel_replay["reason_code"],
+        "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT"
+    );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
@@ -105,7 +145,12 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         "canceled",
     );
     finance_turn(&fixture.feed, "99.9993", "0.06");
-    let partial = status(&fixture, &first).await;
+    let partial = fixture
+        .trade
+        .trade(&fixture.config.alias, &cancel_request, None)
+        .await
+        .unwrap();
+    assert_eq!(fixture.feed.unconsumed_reads(), 0, "{partial}");
     assert_eq!(partial["data"]["intent"]["state"], "CANCELLED", "{partial}");
     assert_eq!(
         partial["data"]["central_release"]["reason_code"], "INTENT_EXPOSURE_REMAINS",
