@@ -591,9 +591,8 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
     let warmup = okx_research::graph_signal::preflight_graph(&graph, 3).unwrap();
     inputs.spec = None;
     inputs.variants.clear();
-    inputs.operation_revisions = Some(
-        okx_strategy_core::query_plan::CompositionRevisions::capture([&graph.graph]),
-    );
+    inputs.operation_revisions =
+        Some(okx_strategy_core::query_plan::CompositionRevisions::capture([&graph.graph]));
     inputs.graph_spec = Some(GraphReplaySpec { graph, execution });
     inputs.graph_warmup_bars = Some(warmup);
     let experiment = inputs.publish(&service.artifacts).unwrap();
