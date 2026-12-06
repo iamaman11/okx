@@ -565,7 +565,9 @@ def execute(scopes):
     if "analysis" in scopes:
         tests("okx-analysis")
     if "research" in scopes:
-        tests("okx-research")
+        # The independent Decimal portfolio oracle is an integration target.
+        # Cargo --tests exercises both library and integration targets once.
+        tests("okx-research", ("--tests",))
     if "wire" in scopes:
         tests("okx-ipc-contracts")
     if scopes & {"wire", "research-wire"}:

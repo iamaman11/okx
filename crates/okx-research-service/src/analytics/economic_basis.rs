@@ -312,6 +312,19 @@ impl EconomicBasis {
         }
     }
 
+    pub(super) fn linear_contract(&self) -> Result<LinearContract, String> {
+        let Self::LinearSwap(basis) = self else {
+            return Err("LINEAR_PRODUCT_REQUIRED".into());
+        };
+        LinearContract::from_reference(
+            &basis.instrument,
+            basis.source_ct_type.as_deref(),
+            basis.source_ct_val.as_deref(),
+            basis.source_ct_val_ccy.as_deref(),
+            basis.source_settle_currency.as_deref(),
+        )
+    }
+
     pub(super) fn set_spot_funding_policy(&mut self) -> Result<(), String> {
         match self {
             Self::Spot(basis) => {
@@ -421,14 +434,7 @@ impl EconomicBasis {
                     contract_multiplier,
                 },
             ) => {
-                let contract = LinearContract::from_reference(
-                    &basis.instrument,
-                    basis.source_ct_type.as_deref(),
-                    basis.source_ct_val.as_deref(),
-                    basis.source_ct_val_ccy.as_deref(),
-                    basis.source_settle_currency.as_deref(),
-                )
-                .map_err(|_| invalid())?;
+                let contract = self.linear_contract().map_err(|_| invalid())?;
                 *contract_multiplier == contract.multiplier_f64().map_err(|_| invalid())?
                     && execution.costs.observed_funding == basis.funding_event_alignment.is_some()
             }
@@ -469,14 +475,7 @@ impl EconomicBasis {
                     && !basis.historical_fees_verified
             }
             Self::LinearSwap(basis) => {
-                let contract = LinearContract::from_reference(
-                    instrument,
-                    basis.source_ct_type.as_deref(),
-                    basis.source_ct_val.as_deref(),
-                    basis.source_ct_val_ccy.as_deref(),
-                    basis.source_settle_currency.as_deref(),
-                )
-                .map_err(|_| invalid())?;
+                let contract = self.linear_contract().map_err(|_| invalid())?;
                 basis.base_asset == contract.base_asset
                     && basis.quote_currency == contract.quote_currency
                     && basis.contract_value == contract.base_per_contract.to_string()

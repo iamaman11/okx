@@ -1,11 +1,22 @@
 {
   "cursorPrefix": "v2:p",
   "pages": [
-    ["accounts", "strategies", "market"],
-    ["research"],
+    [
+      "accounts",
+      "strategies",
+      "market"
+    ],
+    [
+      "research"
+    ],
     [
       "research.multivariate_study",
       "research.hypothesis_study",
+      "research.basket_backtest",
+      "research.linear_backtest"
+    ],
+    [
+      "research.mixed_backtest",
       "portfolio",
       "diagnostics",
       "trade.preview",

@@ -1,4 +1,4 @@
-import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,MIXED_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
@@ -79,6 +79,27 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
    outcome_dataset:{...dataset,instrument:'ETH-USDT',artifact_id:'sha256:'+'b'.repeat(64)},
    outcome:{version:'okx.research.hypothesis-outcome/v1',horizon_bars:2,train_end_closed_ms:30*60000,
     outcome:{kind:'terminal_return'}}};
+ }
+ if(tool==='research'&&good.action===BASKET_BACKTEST_ACTION){
+  const graph={version:'okx.market.composition/v1',
+   steps:[{id:'ret',op:'returns_series',input:'close'},
+    {id:'event',op:'greater_than',input:'ret',threshold:0}],result_steps:['event']};
+  good.study={version:'okx.research.basket/v1',capital:{currency:'USDT',amount:'12000'},
+   assets:['BTC','ETH','SOL'].map((name,index)=>({
+    dataset:{instrument:name+'-USDT',timeframe_ms:60000,start_ms:0,end_ms:60*60000,
+     artifact_id:'sha256:'+['a','b','c'][index].repeat(64)},graph,
+    weights:{on_true_bps:3000,on_false_bps:0},lot_size:'0.001',min_notional_quote:'1'
+   })),costs:{maker_fee_bps:0,taker_fee_bps:5,slippage_bps:2,funding_mode:'zero_assumption'},
+   train_end_closed_ms:30*60000};
+ }
+ if(tool==='research'&&good.action===LINEAR_BACKTEST_ACTION){
+  good.study={"version":"okx.research.linear-study/v1","capital":{"currency":"USDT","amount":"1000"},"start_ms":0,"end_ms":3600000,"timeframe_ms":60000,"train_end_closed_ms":1800000,"legs":[{"instrument":"BTC-USDT-SWAP","experiment_artifact":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","graph":{"version":"okx.market.composition/v1","steps":[{"id":"ret","op":"returns_series","input":"close"},{"id":"event","op":"greater_than","input":"ret","threshold":0}],"result_steps":["event"]},"on_true_contracts":"2","on_false_contracts":"0","contract_lot":"1","initial_margin_bps":2000,"maintenance_margin_bps":1000},{"instrument":"ETH-USDT-SWAP","experiment_artifact":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","graph":{"version":"okx.market.composition/v1","steps":[{"id":"ret","op":"returns_series","input":"close"},{"id":"event","op":"greater_than","input":"ret","threshold":0}],"result_steps":["event"]},"on_true_contracts":"-3","on_false_contracts":"0","contract_lot":"1","initial_margin_bps":2000,"maintenance_margin_bps":1000}],"costs":{"maker_fee_bps":0,"taker_fee_bps":5,"slippage_bps":2,"funding_mode":"observed"}};
+ }
+ if(tool==='research'&&good.action===MIXED_BACKTEST_ACTION){
+  const linear=JSON.parse(JSON.stringify(payloadFixtures.find(f=>f.tool==='research'&&f.action===LINEAR_BACKTEST_ACTION)!.positive.study));
+  good.study={version:'okx.research.mixed-study/v1',linear,spot_legs:[{
+   dataset:{instrument:'BTC-USDT',timeframe_ms:linear.timeframe_ms,start_ms:linear.start_ms,end_ms:linear.end_ms,artifact_id:'sha256:'+'c'.repeat(64)},
+   graph:linear.legs[0].graph,on_true_base:'1',on_false_base:'0',base_lot:'1',min_notional_quote:'1'}]};
  }
  if(tool==='research'&&good.action==='evaluate_graph_signal'){
   good.available_at_ms=120000;
@@ -254,6 +275,65 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   fail(isExecutionMutation('research',good.action),'named historical submit must use job mutation reconciliation');
   for(const bad of negative)fail(!validTool(tool,bad),`named historical rejection ${good.action}`);
  }
+ if(tool==='research'&&good.action===BASKET_BACKTEST_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.capital.amount='0';}));
+  negative.push(badStudy(study=>{study.capital.amount='1.'+'0'.repeat(28);}));
+  negative.push(badStudy(study=>{study.capital.currency='USD';}));
+  negative.push(badStudy(study=>{study.assets[1].dataset.instrument=study.assets[0].dataset.instrument;}));
+  negative.push(badStudy(study=>{study.assets[1].dataset.artifact_id=study.assets[0].dataset.artifact_id;}));
+  negative.push(badStudy(study=>{study.assets[1].dataset.end_ms+=60000;}));
+  negative.push(badStudy(study=>{study.assets[1].dataset.instrument='ETH-USDT-SWAP';}));
+  negative.push(badStudy(study=>{study.assets[1].weights.on_false_bps=5000;}));
+  negative.push(badStudy(study=>{study.assets[1].graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.assets[1].graph.result_steps=['ret','event'];}));
+  negative.push(badStudy(study=>{study.assets[1].lot_size='0';}));
+  negative.push(badStudy(study=>{study.costs.funding_mode='observed';}));
+  negative.push(badStudy(study=>{study.costs.maker_fee_bps=1;}));
+  negative.push(badStudy(study=>{study.train_end_closed_ms=60000;}));
+  negative.push(badStudy(study=>{study.assets[0].leverage=2;}));
+  negative.push({...good,data_mode:'historical_observed'});
+  fail(isExecutionMutation('research',good.action),'basket uses ordinary durable Research jobs');
+  for(const bad of negative)fail(!validTool(tool,bad),'basket rejects incompatible or unsafe inputs');
+ }
+ if(tool==='research'&&good.action===LINEAR_BACKTEST_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.capital.amount='0';}));
+  negative.push(badStudy(study=>{study.capital.currency='USD';}));
+  negative.push(badStudy(study=>{study.legs[1].instrument=study.legs[0].instrument;}));
+  negative.push(badStudy(study=>{study.legs[1].experiment_artifact=study.legs[0].experiment_artifact;}));
+  negative.push(badStudy(study=>{study.legs[0].instrument='BTC-USDT';}));
+  negative.push(badStudy(study=>{study.legs[0].on_true_contracts='-0';}));
+  negative.push(badStudy(study=>{study.legs[0].on_true_contracts='1e3';}));
+  negative.push(badStudy(study=>{study.legs[0].on_false_contracts='1.'+'0'.repeat(28);}));
+  negative.push(badStudy(study=>{study.legs[0].contract_lot='0';}));
+  negative.push(badStudy(study=>{study.legs[0].maintenance_margin_bps=3000;}));
+  negative.push(badStudy(study=>{study.end_ms+=1;}));
+  negative.push(badStudy(study=>{study.train_end_closed_ms=60000;}));
+  negative.push(badStudy(study=>{study.legs[0].graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.costs.funding_mode='zero_assumption';}));
+  negative.push(badStudy(study=>{study.costs.maker_fee_bps=1;}));
+  negative.push(badStudy(study=>{study.legs[0].leverage=2;}));
+  negative.push({...good,data_mode:'historical_observed'});
+  fail(isExecutionMutation('research',good.action),'linear uses ordinary durable Research jobs');
+  for(const bad of negative)fail(!validTool(tool,bad),'linear rejects incompatible inputs');
+ }
+ if(tool==='research'&&good.action===MIXED_BACKTEST_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.spot_legs=[];}));
+  negative.push(badStudy(study=>{study.spot_legs.push(study.spot_legs[0]);}));
+  negative.push(badStudy(study=>{study.spot_legs[0].dataset.end_ms+=60000;}));
+  negative.push(badStudy(study=>{study.spot_legs[0].dataset.instrument='BTC-USD';}));
+  negative.push(badStudy(study=>{study.spot_legs[0].dataset.artifact_id=study.linear.legs[0].experiment_artifact;}));
+  negative.push(badStudy(study=>{study.spot_legs[0].on_true_base='-1';}));
+  negative.push(badStudy(study=>{study.spot_legs[0].base_lot='0';}));
+  negative.push(badStudy(study=>{study.spot_legs[0].graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.linear.legs[0].maintenance_margin_bps=3000;}));
+  negative.push(badStudy(study=>{study.linear.costs.funding_mode='zero_assumption';}));
+  negative.push({...good,data_mode:'historical_observed'});
+  fail(isExecutionMutation('research',good.action),'mixed uses ordinary durable Research jobs');
+  for(const bad of negative)fail(!validTool(tool,bad),'mixed rejects incompatible inputs');
+ }
  payloadFixtures.push({tool,action:good.action,positive:good,negative});
  if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){
   const {dataset,graph}=good.study.condition;
@@ -388,7 +468,7 @@ const pinDataset=pinDatasetFixture.positive;
 const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','basket_backtest','linear_backtest','mixed_backtest','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
@@ -413,6 +493,7 @@ const scopedActions=ACTION_SCHEMAS.research.filter(schema=>isScopedResearchActio
  .map(schema=>'research.'+schema.properties.action.const);
 fail(JSON.stringify(scopedStudyTools.map(tool=>tool.name))===JSON.stringify(scopedActions)&&
  scopedActions.includes('research.'+MULTIVARIATE_STUDY_ACTION)&&scopedActions.includes('research.'+HYPOTHESIS_STUDY_ACTION)&&
+ scopedActions.includes('research.'+BASKET_BACKTEST_ACTION)&&scopedActions.includes('research.'+LINEAR_BACKTEST_ACTION)&&scopedActions.includes('research.'+MIXED_BACKTEST_ACTION)&&
  new Set(scopedActions).size===scopedActions.length,
  'Every scoped Research action is published exactly once');
 fail(validTool('research',{action:'capabilities'}),

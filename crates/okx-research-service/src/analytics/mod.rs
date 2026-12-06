@@ -1,6 +1,7 @@
 mod benchmark;
 mod budget;
 pub const RESEARCH_MEMORY_ADMISSION_MIB: u32 = budget::MEMORY_TOTAL_MIB;
+mod basket_backtest;
 pub mod cache;
 pub mod candidate_progress;
 pub mod cpu_executor;
@@ -9,6 +10,7 @@ mod decision;
 mod economic_basis;
 mod economic_scenario;
 mod event_study;
+mod experiment_sources;
 mod graph_compare;
 mod graph_grid;
 mod graph_grid_anchor_transfer;
@@ -31,6 +33,7 @@ mod joint_graph;
 mod joint_graph_result;
 mod joint_result;
 mod joint_series;
+mod linear_backtest;
 mod market;
 pub mod named_graph;
 pub mod named_portfolio;
@@ -368,6 +371,12 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::MixedBacktest { .. }) {
+            request.validate_mixed_backtest()?;
+        } else if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
+            request.validate_linear_backtest()?;
+        } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
+            request.validate_basket_backtest()?;
         } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
             request.validate_hypothesis_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -1291,6 +1300,52 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "mixed_backtest" {
+            let mut total = 0;
+            for (product, field) in [
+                ("linear", "experiment_artifact"),
+                ("spot", "dataset_artifact"),
+            ] {
+                let sources = value["sources"][product]
+                    .as_array()
+                    .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                    .ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
+                total += sources.len();
+                if total > MAX_MULTIVARIATE_PORTS {
+                    return Err("MIXED_RESULT_MANIFEST_INVALID".into());
+                }
+                for source in sources {
+                    let child = source[field]
+                        .as_str()
+                        .ok_or("MIXED_RESULT_MANIFEST_INVALID")?;
+                    self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+                }
+            }
+        }
+        if value["kind"] == "linear_backtest" {
+            let sources = value["sources"]
+                .as_array()
+                .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                .ok_or("LINEAR_RESULT_MANIFEST_INVALID")?;
+            for source in sources {
+                let child = source["experiment_artifact"]
+                    .as_str()
+                    .ok_or("LINEAR_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
+        if value["kind"] == "basket_backtest" {
+            let sources = value["sources"]
+                .as_array()
+                .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
+                .ok_or("BASKET_RESULT_MANIFEST_INVALID")?;
+            for source in sources {
+                let child = source["dataset_artifact"]
+                    .as_str()
+                    .ok_or("BASKET_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         if value["kind"] == "hypothesis_study" {
             let sources = value["condition_sources"]
                 .as_object()
@@ -1821,6 +1876,9 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::EventStudy,
         Section::MultivariateStudy,
         Section::HypothesisStudy,
+        Section::BasketBacktest,
+        Section::LinearBacktest,
+        Section::MixedBacktest,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1892,6 +1950,12 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         })
     } else if section == Section::MultivariateStudy {
         multivariate::capabilities()
+    } else if section == Section::BasketBacktest {
+        basket_backtest::capabilities()
+    } else if section == Section::MixedBacktest {
+        linear_backtest::mixed_capabilities()
+    } else if section == Section::LinearBacktest {
+        linear_backtest::capabilities()
     } else if section == Section::HypothesisStudy {
         hypothesis::capabilities()
     } else if section == Section::JointGatePortfolioBacktest {

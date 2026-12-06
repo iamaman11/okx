@@ -1923,6 +1923,42 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
         false
     );
 
+    // A portfolio consumes the same verified immutable experiment inputs,
+    // not its historical strategy result or its result hash.
+    let inputs: ExperimentInputs = result::read_bounded_evidence(
+        &service.artifacts,
+        &ArtifactId::try_from(experiment.as_str()).unwrap(),
+    )
+    .unwrap();
+    let captures =
+        experiment_sources::verify_experiment_captures(&service.artifacts, &inputs).unwrap();
+    assert!(captures.reference_capture_verified);
+    assert_eq!(
+        captures.observed_rates.as_deref(),
+        Some([Some(0.0), None, Some(-0.01), None].as_slice())
+    );
+    let (proof, bars, pinned) = experiment_sources::verify_experiment_dataset(
+        &service.artifacts,
+        &inputs,
+        None,
+        captures.observed_rates.as_deref(),
+        true,
+    )
+    .unwrap();
+    assert!(proof.verified());
+    assert_eq!(bars.unwrap().len(), 4);
+    assert!(pinned.is_none());
+    assert!(
+        experiment_sources::verify_experiment_dataset(
+            &service.artifacts,
+            &inputs,
+            Some("wrong-dataset-hash"),
+            captures.observed_rates.as_deref(),
+            false,
+        )
+        .is_err()
+    );
+
     // A malicious or buggy producer can write an internally consistent
     // dataset and result hash with the settlement applied one bar too late.
     // Both hashes pass, but the source-to-bar evidence must still fail.
@@ -1938,6 +1974,26 @@ fn t09_t13_export_proves_funding_presence_and_every_replay_bar_from_source_event
             json!(publish_experiment(&bad_dataset, Some(&capture), &alignment,));
         assert_eq!(
             verify_export_manifest(&service.artifacts, &manifest).unwrap_err(),
+            "EXPERIMENT_FUNDING_BAR_MISMATCH"
+        );
+        let bad_inputs: ExperimentInputs = result::read_bounded_evidence(
+            &service.artifacts,
+            &ArtifactId::try_from(manifest["experiment_artifact"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let bad_captures =
+            experiment_sources::verify_experiment_captures(&service.artifacts, &bad_inputs)
+                .unwrap();
+        assert_eq!(
+            experiment_sources::verify_experiment_dataset(
+                &service.artifacts,
+                &bad_inputs,
+                None,
+                bad_captures.observed_rates.as_deref(),
+                true,
+            )
+            .err()
+            .unwrap(),
             "EXPERIMENT_FUNDING_BAR_MISMATCH"
         );
     }
@@ -2480,4 +2536,174 @@ pub(super) fn audited_batch_row(
         grid: None,
         trades_cursor: format!("instrument:{index}:0"),
     }))
+}
+
+#[tokio::test]
+async fn linear_portfolio_uses_captured_experiment_inputs_and_existing_job_replay() {
+    let (root, service) = service();
+    let (mut basis, reference) = proof_basis(&service.artifacts);
+    let events = vec![(60_000u64, 0.0), (180_000, -0.01)];
+    let end = 720_001u64;
+    let hash = okx_research::canonical_sha256(&(
+        "okx.research.realized-funding-events/v1",
+        "BTC-USDT-SWAP",
+        0u64,
+        end,
+        &events,
+    ))
+    .unwrap();
+    let captured = FundingCapture {
+        schema: FundingCaptureSchema::V1,
+        instrument: "BTC-USDT-SWAP".into(),
+        source: FundingSource::OkxFundingHistory,
+        start_ms: 0,
+        end_exclusive_ms: end,
+        rate_basis: FundingRateBasis::RealizedSettlementRate,
+        events: events.clone(),
+        normalized_capture_hash: hash.clone(),
+    };
+    let funding = service.artifacts.publish_evidence(&captured).unwrap().0;
+    let opens = (0..12).map(|i| i * 60_000).collect::<Vec<_>>();
+    let allocation =
+        okx_research::economics::allocate_funding_at_bar_close(&opens, 60_000, &events).unwrap();
+    basis
+        .set_funding_alignment(FundingAlignment::from_allocation(&allocation, hash))
+        .unwrap();
+    basis.bind_funding_capture(funding.clone()).unwrap();
+    let rates = allocation
+        .bar_rates
+        .into_iter()
+        .map(Some)
+        .collect::<Vec<_>>();
+    let (pages, hash) = proof_bars(&service.artifacts, &rates);
+    let dataset = proof_dataset(&service.artifacts, &basis, pages, &hash, 12, true);
+    let experiment = proof_experiment(&dataset, basis, 12, true)
+        .publish(&service.artifacts)
+        .unwrap();
+    let request: ResearchRequest = serde_json::from_value(json!({
+        "action":"linear_backtest","idempotency_key":"linear-portfolio-fixture",
+        "data_mode":"counterfactual","study":{"version":LINEAR_STUDY_VERSION,
+            "capital":{"currency":"USDT","amount":"1000"},"start_ms":0,"end_ms":720000,
+            "timeframe_ms":60000,"train_end_closed_ms":360000,
+            "costs":{"maker_fee_bps":0,"taker_fee_bps":0,"slippage_bps":0,"funding_mode":"observed"},
+            "legs":[{"instrument":"BTC-USDT-SWAP","experiment_artifact":experiment,
+                "graph":{"version":"okx.market.composition/v1","steps":[
+                    {"id":"ret","op":"returns_series","input":"close"},
+                    {"id":"event","op":"greater_than","input":"ret","threshold":0}
+                ],"result_steps":["event"]},
+                "on_true_contracts":"1","on_false_contracts":"1","contract_lot":"1",
+                "initial_margin_bps":2000,"maintenance_margin_bps":1000}]
+        }
+    })).unwrap();
+    assert!(request.valid());
+    let (job, artifact) = super::joint_graph_tests::completed(&service, request.clone()).await;
+    let output = service
+        .research(ResearchRequest::Result {
+            job_id: job.clone(),
+            cursor: None,
+            limit: 2,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(output["rows"][0]["kind"], "phase");
+    assert_eq!(output["rows"][1]["kind"], "phase");
+    let export = service
+        .research(ResearchRequest::Result {
+            job_id: job,
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    let mut reachable = std::collections::BTreeSet::new();
+    service.artifact_graph(&artifact, &mut reachable).unwrap();
+    for id in [&experiment, &dataset, &reference, &funding] {
+        assert!(reachable.contains(id));
+    }
+    let (_, repeated) = super::joint_graph_tests::completed(&service, request.clone()).await;
+    assert_eq!(artifact, repeated);
+
+    let prices = (0..12).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
+    let bars = super::joint_graph_tests::candles(&prices, 60_000);
+    let (port, _) = super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars);
+    let ResearchRequest::LinearBacktest { study, .. } = request else {
+        unreachable!()
+    };
+    let mixed = json!({
+        "action":"mixed_backtest","idempotency_key":"mixed-portfolio-fixture",
+        "data_mode":"counterfactual","study":{"version":MIXED_STUDY_VERSION,
+            "linear":study,"spot_legs":[{
+                "dataset":port,"graph":study.legs[0].graph,
+                "on_true_base":"1","on_false_base":"0","base_lot":"1","min_notional_quote":"1"
+            }]
+        }
+    });
+    let decoded: ResearchRequest = serde_json::from_value(mixed.clone()).unwrap();
+    assert!(decoded.valid());
+    for (field, invalid) in [("on_true_base", json!("-1")), ("base_lot", json!("0"))] {
+        let mut bad = mixed.clone();
+        bad["study"]["spot_legs"][0][field] = invalid;
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(bad)
+                .unwrap()
+                .valid()
+        );
+    }
+    let mut bad_grid = mixed.clone();
+    bad_grid["study"]["spot_legs"][0]["dataset"]["end_ms"] = json!(780000);
+    assert!(
+        !serde_json::from_value::<ResearchRequest>(bad_grid)
+            .unwrap()
+            .valid()
+    );
+    let mut bad_roster = mixed.clone();
+    bad_roster["study"]["spot_legs"] = json!([port.clone(), port.clone()]);
+    assert!(serde_json::from_value::<ResearchRequest>(bad_roster).is_err());
+    let (mixed_job, mixed_artifact) =
+        super::joint_graph_tests::completed(&service, decoded.clone()).await;
+    let mixed_output = service
+        .research(ResearchRequest::Result {
+            job_id: mixed_job.clone(),
+            cursor: None,
+            limit: 2,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(mixed_output["schema"], "okx.research.mixed-result/v1");
+    assert_eq!(mixed_output["rows"][0]["kind"], "phase");
+    assert_eq!(mixed_output["rows"][1]["kind"], "phase");
+    let mixed_export = service
+        .research(ResearchRequest::Result {
+            job_id: mixed_job,
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        mixed_export["integrity"]["semantic_reexecution_verified"],
+        true
+    );
+    let mut mixed_reachable = std::collections::BTreeSet::new();
+    service
+        .artifact_graph(&mixed_artifact, &mut mixed_reachable)
+        .unwrap();
+    for id in [
+        &experiment,
+        &dataset,
+        &reference,
+        &funding,
+        &port.artifact_id,
+    ] {
+        assert!(mixed_reachable.contains(id));
+    }
+    let (_, repeated_mixed) = super::joint_graph_tests::completed(&service, decoded).await;
+    assert_eq!(mixed_artifact, repeated_mixed);
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
 }
