@@ -7,9 +7,9 @@ use crate::{
         join_closed_series_with_cancel,
     },
     query_plan::{
-        CheckedComposition, CompositionAdmissionError, CompositionFailure, CompositionFailureReason,
-        CompositionLocation, CompositionRequest, DataAvailability, MAX_COMPOSITION_STEPS,
-        MAX_COMPOSITION_WORK_UNITS, SeriesOp, SeriesSource, Unit,
+        CheckedComposition, CompositionAdmissionError, CompositionFailure,
+        CompositionFailureReason, CompositionLocation, CompositionRequest, DataAvailability,
+        MAX_COMPOSITION_STEPS, MAX_COMPOSITION_WORK_UNITS, SeriesOp, SeriesSource, Unit,
     },
     stream::{CausalGraphStream, ClosedBar},
     time_series::ClosedRange,
