@@ -95,8 +95,7 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         format!(
             "{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(fixture.config.account_key.wire(), &cancel_request))
-                    .unwrap()
+                serde_json::to_vec(&(fixture.config.account_key.wire(), &cancel_request)).unwrap()
             )
         )
     };

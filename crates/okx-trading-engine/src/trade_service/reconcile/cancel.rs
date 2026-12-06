@@ -33,7 +33,9 @@ impl TradeService {
             // A durable Cancel replay is reconciliation, not a new cancel.
             // Share the existing Execute/Close/Replace replay lane; the
             // helper releases mutation capacity before protective cleanup.
-            return self.replay_bound_intent(r, &i.intent_id, Some(capacity)).await;
+            return self
+                .replay_bound_intent(r, &i.intent_id, Some(capacity))
+                .await;
         }
         if matches!(i.state, IntentState::Prepared | IntentState::Reserved) {
             let id = i.intent_id.clone();
