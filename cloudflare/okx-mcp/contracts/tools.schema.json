@@ -1661,49 +1661,6 @@
           {
             "properties": {
               "action": {
-                "const": "event_study"
-              },
-              "idempotency_key": {},
-              "dataset": {
-                "$ref": "#/$defs/AP"
-              },
-              "study": {
-                "type": "object",
-                "properties": {
-                  "version": {
-                    "const": "okx.research.event-study/v1"
-                  },
-                  "graph": {
-                    "allOf": [
-                      {
-                        "$ref": "#/$defs/V"
-                      },
-                      {
-                        "properties": {
-                          "result_steps": {
-                            "maxItems": 1
-                          }
-                        }
-                      }
-                    ]
-                  },
-                  "horizon_bars": {
-                    "$ref": "#/$defs/y"
-                  }
-                },
-                "additionalProperties": false,
-                "minProperties": 3
-              },
-              "data_mode": {
-                "const": "counterfactual"
-              }
-            },
-            "additionalProperties": false,
-            "minProperties": 5
-          },
-          {
-            "properties": {
-              "action": {
                 "const": "joint_analysis"
               },
               "idempotency_key": {},
@@ -3046,6 +3003,218 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "research.event_study",
+      "description": "Pinned causal event study and future return distribution. Creates a Research job; use research status, result or cancel.",
+      "inputSchema": {
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "pattern": "^[-\\w]+$"
+          },
+          "dataset": {
+            "type": "object",
+            "properties": {
+              "instrument": {
+                "type": "string",
+                "pattern": "^[A-Z0-9]{1,32}-(?:[A-Z0-9]{1,32}(?:-SWAP|-[0-9]{6})?|USD_UM-[0-9]{6})$",
+                "maxLength": 70
+              },
+              "timeframe_ms": {
+                "enum": [
+                  60000,
+                  180000,
+                  300000,
+                  900000,
+                  1800000,
+                  3600000,
+                  14400000,
+                  86400000
+                ]
+              },
+              "start_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "end_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "instrument",
+              "timeframe_ms",
+              "start_ms",
+              "end_ms",
+              "artifact_id"
+            ],
+            "additionalProperties": false
+          },
+          "study": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "enum": [
+                  "okx.research.event-study/v1"
+                ]
+              },
+              "graph": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "enum": [
+                      "okx.market.composition/v1"
+                    ]
+                  },
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "op": {
+                          "enum": [
+                            "returns_series",
+                            "log_returns_series",
+                            "rolling_mean",
+                            "rolling_sum",
+                            "rolling_max",
+                            "rolling_min",
+                            "rolling_range",
+                            "rolling_quantile",
+                            "rolling_pearson",
+                            "rolling_beta",
+                            "rolling_zscore",
+                            "rolling_stddev",
+                            "ema_series",
+                            "wilder_series",
+                            "scale_series",
+                            "add_series",
+                            "subtract_series",
+                            "divide_series",
+                            "multiply_series",
+                            "abs_series",
+                            "sign_series",
+                            "log_series",
+                            "exp_series",
+                            "sqrt_series",
+                            "and",
+                            "or",
+                            "not",
+                            "if_else",
+                            "lag",
+                            "greater_than",
+                            "greater_than_series",
+                            "less_than",
+                            "less_than_series",
+                            "rising_edge",
+                            "falling_edge",
+                            "cooldown"
+                          ]
+                        },
+                        "input": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "other": {
+                          "$ref": "#/$defs/x"
+                        },
+                        "period": {
+                          "$ref": "#/$defs/y"
+                        },
+                        "quantile_bps": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 10000
+                        },
+                        "threshold": {
+                          "type": "number"
+                        },
+                        "factor": {
+                          "type": "number"
+                        },
+                        "when": {
+                          "$ref": "#/$defs/x"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "op",
+                        "input"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 1,
+                    "maxItems": 32
+                  },
+                  "result_steps": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/x"
+                    },
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                },
+                "required": [
+                  "version",
+                  "steps",
+                  "result_steps"
+                ],
+                "additionalProperties": false
+              },
+              "horizon_bars": {
+                "$ref": "#/$defs/y"
+              }
+            },
+            "required": [
+              "version",
+              "graph",
+              "horizon_bars"
+            ],
+            "additionalProperties": false
+          },
+          "data_mode": {
+            "enum": [
+              "counterfactual"
+            ]
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "dataset",
+          "study",
+          "data_mode"
+        ],
+        "additionalProperties": false,
+        "type": "object",
+        "$defs": {
+          "y": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "x": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,32}$"
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
         "openWorldHint": false
       }
     },

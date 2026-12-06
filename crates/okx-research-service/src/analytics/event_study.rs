@@ -20,6 +20,7 @@ const INVALID: &str = "EVENT_STUDY_RESULT_MANIFEST_INVALID";
 pub(super) fn capabilities() -> Value {
     json!({
         "action":"event_study",
+        "mcp_tool":"research.event_study",
         "version":EVENT_STUDY_VERSION,
         "result_schema":SCHEMA,
         "source":"sha256_verified_analytical_inputs",

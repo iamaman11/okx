@@ -10,6 +10,7 @@
       "research"
     ],
     [
+      "research.event_study",
       "research.multivariate_study",
       "research.hypothesis_study",
       "research.basket_backtest",

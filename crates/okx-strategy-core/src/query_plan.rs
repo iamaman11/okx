@@ -8,9 +8,10 @@ use crate::stream::{
 };
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
-    CompositionRequest, GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec,
     CompositionDiagnostic, CompositionFailureReason, CompositionField, CompositionLocation,
-    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, SeriesOp, SeriesStep, SeriesUnitRule,
+    CompositionRequest, GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec,
+    GraphVariant, MAX_GRAPH_GRID_VARIANTS, MissingSignalPolicy, SeriesOp, SeriesStep,
+    SeriesUnitRule,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1122,11 +1123,7 @@ impl CompositionFailure {
     }
 
     fn unknown_reference(index: usize, field: CompositionField, reference: &str) -> Self {
-        let mut failure = Self::step(
-            index,
-            field,
-            CompositionFailureReason::UnknownOrForwardStep,
-        );
+        let mut failure = Self::step(index, field, CompositionFailureReason::UnknownOrForwardStep);
         failure.display_detail = Some(format!("UNKNOWN_OR_FORWARD_STEP:{reference}"));
         failure
     }
@@ -1223,7 +1220,10 @@ impl std::fmt::Display for CompositionAdmissionError {
 impl CompositionAdmissionError {
     pub fn diagnostic(&self) -> Option<CompositionDiagnostic> {
         match self {
-            Self::Composition { port_index, failure } => Some(CompositionDiagnostic {
+            Self::Composition {
+                port_index,
+                failure,
+            } => Some(CompositionDiagnostic {
                 location: failure.location,
                 reason: failure.reason,
                 port_index: *port_index,
@@ -1523,9 +1523,7 @@ impl CheckedComposition {
                     .get(id)
                     .copied()
                     .or_else(|| ports.and_then(|ports| ports.get(id).map(|unit| (*unit, 0))))
-                    .ok_or_else(|| {
-                        CompositionFailure::unknown_reference(idx, F::When, id)
-                    })?;
+                    .ok_or_else(|| CompositionFailure::unknown_reference(idx, F::When, id))?;
                 let expected = if step.op == SeriesOp::IfElse {
                     Unit::Boolean
                 } else {

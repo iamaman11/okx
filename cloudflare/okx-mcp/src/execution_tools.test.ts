@@ -2130,16 +2130,6 @@ for(const tool of PUBLIC_TOOLS as any[]){
      JSON.stringify(schema.properties.action)===JSON.stringify(branch.properties.action)))return [branch];
    return actions.map((action:string)=>({...branch,properties:{...branch.properties,action:{const:action}}}));
   }):[];
-  if(tool.name==='research'){
-   const study=researchBranches.find((branch:any)=>branch.properties.action.const==='event_study').properties.study;
-   const shared=study.properties.graph.allOf;
-   fail(Array.isArray(shared)&&shared.length===2&&
-     JSON.stringify(shared[1])===JSON.stringify({properties:{result_steps:{maxItems:1}}}),
-     'event study public graph preserves the exactly-one projection constraint');
-   const [base,projection]=shared;
-   study.properties.graph={...base,properties:{...base.properties,
-     result_steps:{...base.properties.result_steps,...projection.properties.result_steps}}};
-  }
   const variants=tool.name==='strategies'?strategyBranches.map((branch:any)=>({
     properties:{action:branch.properties.action,account:expanded.properties.account,...branch.properties},
     required:['action','account',...branch.required.filter((key:string)=>key!=='action')],

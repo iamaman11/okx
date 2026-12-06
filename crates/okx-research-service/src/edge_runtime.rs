@@ -10,7 +10,6 @@ use crate::{
     source_api::PublicSourceClient,
 };
 use futures_util::{SinkExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
-use okx_strategy_core::query_plan::CompositionAdmissionError;
 use okx_research_protocol::{
     analytics::{ResearchCapabilitySection, ResearchRequest},
     edge::{
@@ -28,6 +27,7 @@ use okx_research_protocol::{
         ResearchScope, SignalSourceDigest,
     },
 };
+use okx_strategy_core::query_plan::CompositionAdmissionError;
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -606,7 +606,9 @@ async fn dispatch_with_invocation(
     crate::invocation::scope(Some(invocation), async {
         match command {
             ResearchCommand::Research(request) => dispatch_research(service, request).await,
-            other => dispatch(service, public_data, other).await.map_err(Into::into),
+            other => dispatch(service, public_data, other)
+                .await
+                .map_err(Into::into),
         }
     })
     .await

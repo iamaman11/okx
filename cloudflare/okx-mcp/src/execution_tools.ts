@@ -574,7 +574,7 @@ function compactResearchSchema(schema:Schema):Schema {
 }
 // Large studies have explicit public tool names, but retain the same native
 // action registry, validators, job owner and result lifecycle.
-const SCOPED_RESEARCH_ACTIONS:ReadonlySet<string>=new Set([MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,MIXED_BACKTEST_ACTION,DATED_SOURCE_ACTION,DATED_BACKTEST_ACTION]);
+const SCOPED_RESEARCH_ACTIONS:ReadonlySet<string>=new Set(['event_study',MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,MIXED_BACKTEST_ACTION,DATED_SOURCE_ACTION,DATED_BACKTEST_ACTION]);
 export function isScopedResearchAction(action:unknown):boolean {
  return typeof action==='string'&&SCOPED_RESEARCH_ACTIONS.has(action);
 }
@@ -620,10 +620,6 @@ function publicResearchSchema():Schema {
     // Native compiler; this compact public form retains the finite envelope.
     properties.variants={type:'array',minItems:1,maxItems:100,items:{type:'object'}};
    }
-   if(schema.properties.action.const==='event_study'){
-    properties.study=object({...eventStudySpec.properties,
-     graph:{allOf:[causalComposition,{properties:{result_steps:{maxItems:1}}}]}});
-   }
    if(schema.properties.action.const==='compare_results')
     properties.results={type:'array',minItems:2,maxItems:8,items:{type:'object'}};
    if(schema.properties.action.const==='graph_grid_oos_multi_period_robustness')
@@ -666,7 +662,9 @@ function scopedResearchTools():Json[] {
    const inputSchema={...schema,type:'object',properties,
      required:(schema.required as string[]).filter(key=>key!=='action')};
    return {name:'research.'+actionName,
-     description:actionName===HYPOTHESIS_STUDY_ACTION
+     description:actionName==='event_study'
+       ?'Pinned causal event study and future return distribution. Creates a Research job; use research status, result or cancel.'
+       :actionName===HYPOTHESIS_STUDY_ACTION
        ?'Pinned causal hypothesis, future outcome and purged holdout. Creates a Research job; use research status, result or cancel.'
        :actionName===BASKET_BACKTEST_ACTION
        ?'Pinned same-quote SPOT basket with shared capital, causal weights and chronological holdout. Creates a Research job; use research status, result or cancel.'

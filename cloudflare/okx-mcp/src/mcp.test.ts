@@ -270,7 +270,7 @@ const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
  JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
- JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
+ JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.event_study','research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
  !Array.isArray(fourthTools)||JSON.stringify(fourthTools.slice(0,5).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MIXED_BACKTEST_ACTION,'research.'+DATED_SOURCE_ACTION,'research.'+DATED_BACKTEST_ACTION,'portfolio','diagnostics'])||
  fourthTools.slice(5).some((tool:any)=>!tool.name.startsWith('trade.')))
  throw Error('tools/list pagination must preserve four fixed owner partitions');

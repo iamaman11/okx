@@ -940,7 +940,11 @@ impl std::fmt::Display for CompositionLocation {
 /// not an approximate human-readable unit label. Raw input references are
 /// intentionally excluded from serialized diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "reason_code", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+#[serde(
+    tag = "reason_code",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
 pub enum CompositionFailureReason {
     Unsupported,
     CountLimit,
@@ -1010,4 +1014,3 @@ pub struct CompositionDiagnostic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_index: Option<usize>,
 }
-
