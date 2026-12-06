@@ -7,6 +7,7 @@ pub mod candidate_progress;
 pub mod cpu_executor;
 mod cursor;
 pub mod dated_sources;
+mod dated_backtest;
 mod decision;
 mod economic_basis;
 mod economic_scenario;
@@ -372,6 +373,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::DatedBacktest { .. }) {
+            request.validate_dated_backtest()?;
         } else if matches!(&request, ResearchRequest::MixedBacktest { .. }) {
             request.validate_mixed_backtest()?;
         } else if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
@@ -1303,6 +1306,13 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "dated_backtest" {
+            let root: dated_backtest::DatedRoot =
+                serde_json::from_value(value.clone()).map_err(|_| "DATED_RESULT_INVALID")?;
+            for child in root.source_ids() {
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         if value["kind"] == "mixed_backtest" {
             let mut total = 0;
             for (product, field) in [
@@ -1444,8 +1454,8 @@ impl AnalyticsService {
         // Dated roots have explicit typed reference/delivery ancestry.
         // Never treat their dataset digest as an artifact reference.
         if value["kind"] == "dated_source" {
-            let root: dated_sources::SourceRoot =
-                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_SOURCE_RESULT_INVALID")?;
+            let root: dated_sources::SourceRoot = serde_json::from_value(value.clone())
+                .map_err(|_| "FUTURES_SOURCE_RESULT_INVALID")?;
             self.artifact_graph_bounded(root.artifact_id().as_str(), seen, depth + 1, walk)?;
         }
         if value["schema"] == dated_sources::DATASET_SCHEMA {
@@ -1908,6 +1918,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::BasketBacktest,
         Section::LinearBacktest,
         Section::MixedBacktest,
+        Section::DatedBacktest,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1981,6 +1992,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         multivariate::capabilities()
     } else if section == Section::BasketBacktest {
         basket_backtest::capabilities()
+    } else if section == Section::DatedBacktest {
+        dated_backtest::capabilities()
     } else if section == Section::MixedBacktest {
         linear_backtest::mixed_capabilities()
     } else if section == Section::LinearBacktest {

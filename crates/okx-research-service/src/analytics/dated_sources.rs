@@ -257,11 +257,17 @@ impl SourceRoot {
         }
         let instrument = match self.source_kind {
             SourceKind::Reference => ReferenceCapture::read(store, &self.source_artifact)?
-                .contract()?.instrument().to_owned(),
+                .contract()?
+                .instrument()
+                .to_owned(),
             SourceKind::Delivery => DeliveryCapture::read(store, &self.source_artifact)?
-                .verify(store)?.instrument().to_owned(),
+                .verify(store)?
+                .instrument()
+                .to_owned(),
             SourceKind::Dataset => verify(store, &self.source_artifact, false)?
-                .contract.instrument().to_owned(),
+                .contract
+                .instrument()
+                .to_owned(),
         };
         if instrument != self.instrument {
             return Err("FUTURES_SOURCE_RESULT_INVALID".into());
@@ -326,7 +332,10 @@ fn window(operation: &DatedSourceOperation) -> Result<DatedWindow, String> {
     };
     Ok(DatedWindow {
         reference_capture_artifact: artifact(reference_capture_artifact)?,
-        delivery_capture_artifact: delivery_capture_artifact.as_deref().map(artifact).transpose()?,
+        delivery_capture_artifact: delivery_capture_artifact
+            .as_deref()
+            .map(artifact)
+            .transpose()?,
         timeframe_ms: *timeframe_ms,
         start_ms: *start_ms,
         end_ms: *end_ms,
@@ -340,7 +349,9 @@ pub(super) fn preflight(
     let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
     match operation {
         DatedSourceOperation::Reference { .. } => {}
-        DatedSourceOperation::Delivery { reference_capture_artifact } => {
+        DatedSourceOperation::Delivery {
+            reference_capture_artifact,
+        } => {
             let contract = ReferenceCapture::read(store, &artifact(reference_capture_artifact)?)?
                 .contract()?;
             if now < contract.expiry_ms() {
@@ -376,7 +387,9 @@ impl AnalyticsService {
                 };
                 (SourceKind::Reference, id)
             }
-            DatedSourceOperation::Delivery { reference_capture_artifact } => {
+            DatedSourceOperation::Delivery {
+                reference_capture_artifact,
+            } => {
                 let reference_id = artifact(reference_capture_artifact)?;
                 let id = tokio::select! {
                     value = self.sources.bootstrap.capture_dated_delivery(&self.artifacts, reference_id) => value?,
@@ -385,7 +398,9 @@ impl AnalyticsService {
                 (SourceKind::Delivery, id)
             }
             DatedSourceOperation::Dataset { .. } => {
-                let id = self.pin_dated_dataset(window(&operation)?, cancel.clone()).await?;
+                let id = self
+                    .pin_dated_dataset(window(&operation)?, cancel.clone())
+                    .await?;
                 (SourceKind::Dataset, id)
             }
         };
@@ -394,11 +409,17 @@ impl AnalyticsService {
             .run(cancel, move |token| {
                 let instrument = match source_kind {
                     SourceKind::Reference => ReferenceCapture::read(&store, &source_artifact)?
-                        .contract()?.instrument().to_owned(),
+                        .contract()?
+                        .instrument()
+                        .to_owned(),
                     SourceKind::Delivery => DeliveryCapture::read(&store, &source_artifact)?
-                        .verify(&store)?.instrument().to_owned(),
+                        .verify(&store)?
+                        .instrument()
+                        .to_owned(),
                     SourceKind::Dataset => verify(&store, &source_artifact, false)?
-                        .contract.instrument().to_owned(),
+                        .contract
+                        .instrument()
+                        .to_owned(),
                 };
                 let root = SourceRoot {
                     schema: RESULT_SCHEMA.into(),
@@ -413,7 +434,10 @@ impl AnalyticsService {
                 if token.load(Ordering::Acquire) {
                     return Err("CANCELLED".into());
                 }
-                store.publish_evidence(&root).map(|(id, _)| id).map_err(|error| error.to_string())
+                store
+                    .publish_evidence(&root)
+                    .map(|(id, _)| id)
+                    .map_err(|error| error.to_string())
             })
             .await
     }

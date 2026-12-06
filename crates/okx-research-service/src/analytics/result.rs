@@ -894,6 +894,7 @@ pub(super) enum ResultKind {
     BasketBacktest,
     LinearBacktest,
     MixedBacktest,
+    DatedBacktest,
     JointSeries,
     JointGraph,
     PortfolioBacktest,
@@ -938,6 +939,7 @@ impl ResultKind {
                 "basket_backtest" => Self::BasketBacktest,
                 "linear_backtest" => Self::LinearBacktest,
                 "mixed_backtest" => Self::MixedBacktest,
+                "dated_backtest" => Self::DatedBacktest,
                 "joint_series" => Self::JointSeries,
                 "joint_graph" => Self::JointGraph,
                 "portfolio_backtest" => Self::PortfolioBacktest,
@@ -1007,7 +1009,7 @@ impl ResultKind {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
             Self::MultivariateStudy | Self::HypothesisStudy => 512,
-            Self::BasketBacktest | Self::LinearBacktest | Self::MixedBacktest => 2048,
+            Self::BasketBacktest | Self::LinearBacktest | Self::MixedBacktest | Self::DatedBacktest => 2048,
             _ => 256,
         }
     }
@@ -1031,6 +1033,7 @@ pub(super) enum ResultBody {
     BasketBacktest(Box<basket_backtest::BasketRoot>),
     LinearBacktest(Box<linear_backtest::LinearRoot>),
     MixedBacktest(Box<linear_backtest::MixedRoot>),
+    DatedBacktest(Box<super::dated_backtest::DatedRoot>),
     JointSeries(Box<JointSeriesManifest>),
     JointGraph(Box<JointGraphManifest>),
     Portfolio(Box<PortfolioRoot>),
@@ -1068,6 +1071,7 @@ impl ResultBody {
             Self::BasketBacktest(_) => ResultKind::BasketBacktest,
             Self::LinearBacktest(_) => ResultKind::LinearBacktest,
             Self::MixedBacktest(_) => ResultKind::MixedBacktest,
+            Self::DatedBacktest(_) => ResultKind::DatedBacktest,
             Self::JointSeries(_) => ResultKind::JointSeries,
             Self::JointGraph(_) => ResultKind::JointGraph,
             Self::Portfolio(root) => match root.kind {
@@ -1171,6 +1175,12 @@ pub(super) fn read_result_document(
                 .map_err(|_| "MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::MultivariateStudy(Box::new(root)))
+        }
+        ResultKind::DatedBacktest => {
+            let root: super::dated_backtest::DatedRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "DATED_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::DatedBacktest(Box::new(root)))
         }
         ResultKind::MixedBacktest => {
             let root: linear_backtest::MixedRoot =
@@ -2624,6 +2634,32 @@ impl AnalyticsService {
                     &signing_key,
                 );
             }
+            ResultBody::DatedBacktest(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return super::dated_backtest::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
             ResultBody::MixedBacktest(root) => {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
@@ -2876,7 +2912,12 @@ impl AnalyticsService {
                 if j.named_lineage.is_some() {
                     return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
                 }
-                return super::dated_sources::result_page(&self.artifacts, root, cursor.as_deref(), view);
+                return super::dated_sources::result_page(
+                    &self.artifacts,
+                    root,
+                    cursor.as_deref(),
+                    view,
+                );
             }
             ResultBody::PinnedDataset(root) => {
                 if j.named_lineage.is_some() {

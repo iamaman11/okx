@@ -84,7 +84,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             );
         } else if section == Section::DatedSource {
             assert_eq!(response["descriptor"]["action"], "dated_source");
-            assert_eq!(response["descriptor"]["historical_publication_verified"], false);
+            assert_eq!(
+                response["descriptor"]["historical_publication_verified"],
+                false
+            );
         } else if section == Section::PinDataset {
             assert_eq!(
                 response["descriptor"]["artifact_schema"],
@@ -119,6 +122,9 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 false
             );
             assert_eq!(response["descriptor"]["trading_authority"], false);
+        } else if section == Section::DatedBacktest {
+            assert_eq!(response["descriptor"]["action"], "dated_backtest");
+            assert_eq!(response["descriptor"]["historical_publication_verified"], false);
         } else if section == Section::MixedBacktest {
             assert!(legacy.get("mixed_backtest").is_none());
             assert_eq!(response["descriptor"]["action"], "mixed_backtest");

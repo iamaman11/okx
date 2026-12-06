@@ -618,6 +618,143 @@ impl MixedStudySpec {
     }
 }
 
+pub const DATED_STUDY_VERSION: &str = "okx.research.dated-study/v1";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatedStudyLeg {
+    pub instrument: String,
+    pub dataset_artifact: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub graph: CompositionRequest,
+    pub on_true_contracts: String,
+    pub on_false_contracts: String,
+    pub initial_margin_bps: u16,
+    pub maintenance_margin_bps: u16,
+    pub settlement_fee_bps: u16,
+}
+
+/// One common quote cash pool. Continuous legs cover the full clock;
+/// dated legs carry their own immutable listed intervals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatedStudySpec {
+    pub version: String,
+    pub capital: EconomicAmount,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub timeframe_ms: u64,
+    pub train_end_closed_ms: u64,
+    pub dated_legs: Vec<DatedStudyLeg>,
+    pub swap_legs: Vec<LinearStudyLeg>,
+    pub spot_legs: Vec<MixedSpotLeg>,
+    pub costs: ResearchCosts,
+}
+
+impl DatedStudySpec {
+    pub fn swap_recipe(&self) -> LinearStudySpec {
+        LinearStudySpec {
+            version: LINEAR_STUDY_VERSION.into(),
+            capital: self.capital.clone(),
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+            timeframe_ms: self.timeframe_ms,
+            train_end_closed_ms: self.train_end_closed_ms,
+            legs: self.swap_legs.clone(),
+            costs: self.costs.clone(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<u64, String> {
+        let tf = self.timeframe_ms;
+        if self.version != DATED_STUDY_VERSION
+            || !is_positive_decimal(&self.capital.amount)
+            || self.dated_legs.is_empty()
+            || self.dated_legs.len() + self.swap_legs.len() + self.spot_legs.len() > MAX_MULTIVARIATE_PORTS
+            || !matches!(tf, 60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000)
+            || self.start_ms >= self.end_ms
+            || self.end_ms > i64::MAX as u64
+            || !self.start_ms.is_multiple_of(tf)
+            || !self.end_ms.is_multiple_of(tf)
+            || !self.train_end_closed_ms.is_multiple_of(tf)
+            || self.train_end_closed_ms <= self.start_ms
+            || self.train_end_closed_ms >= self.end_ms
+            || (self.train_end_closed_ms - self.start_ms) / tf < 2
+            || self.costs.maker_fee_bps != 0.0
+            || !(0.0..=10_000.0).contains(&self.costs.taker_fee_bps)
+            || !(0.0..=9_999.0).contains(&self.costs.slippage_bps)
+            || self.costs.funding_mode != if self.swap_legs.is_empty() { FundingMode::ZeroAssumption } else { FundingMode::Observed }
+        {
+            return Err("DATED_STUDY_INVALID".into());
+        }
+        let count = (self.end_ms - self.start_ms) / tf;
+        if !(10..=MAX_BASKET_BARS).contains(&count) {
+            return Err("DATED_STUDY_RANGE_INVALID".into());
+        }
+        let graph_valid = |graph: &CompositionRequest| {
+            graph.version == "okx.market.composition/v1"
+                && (1..=32).contains(&graph.steps.len())
+                && graph.result_steps.len() == 1
+                && graph.steps.iter().all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+        };
+        let signed = |value: &str| value == "0" || is_positive_decimal(value.strip_prefix('-').unwrap_or(value));
+        let mut instruments = std::collections::BTreeSet::new();
+        let mut artifacts = std::collections::BTreeSet::new();
+        if !self.swap_legs.is_empty() {
+            self.swap_recipe().validate()?;
+            for leg in &self.swap_legs {
+                instruments.insert(leg.instrument.as_str());
+                artifacts.insert(leg.experiment_artifact.as_str());
+            }
+        }
+        for leg in &self.spot_legs {
+            let port = &leg.dataset;
+            if port.validate("dated_backtest", "spot_source")? != count
+                || (port.start_ms, port.end_ms, port.timeframe_ms) != (self.start_ms, self.end_ms, tf)
+                || !port.instrument.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+                || !instruments.insert(port.instrument.as_str())
+                || !artifacts.insert(port.artifact_id.as_str())
+                || ![&leg.on_true_base, &leg.on_false_base].iter().all(|value| value.as_str() == "0" || is_positive_decimal(value))
+                || !is_positive_decimal(&leg.base_lot)
+                || !is_positive_decimal(&leg.min_notional_quote)
+                || !graph_valid(&leg.graph)
+            {
+                return Err("DATED_SPOT_LEG_INVALID".into());
+            }
+        }
+        let mut first = if self.swap_legs.is_empty() && self.spot_legs.is_empty() { self.end_ms } else { self.start_ms };
+        let mut last = if self.swap_legs.is_empty() && self.spot_legs.is_empty() { self.start_ms } else { self.end_ms };
+        for leg in &self.dated_legs {
+            let family = crate::research_ipc::dated_instrument_family(&leg.instrument).ok_or("DATED_PRODUCT_REQUIRED")?;
+            let port = JointPinnedPort {
+                instrument: family.into(), timeframe_ms: tf, start_ms: leg.start_ms,
+                end_ms: leg.end_ms, artifact_id: leg.dataset_artifact.clone(),
+            };
+            port.validate("dated_backtest", "dated_source")?;
+            if leg.start_ms < self.start_ms || leg.end_ms > self.end_ms
+                || !family.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+                || !instruments.insert(leg.instrument.as_str())
+                || !artifacts.insert(leg.dataset_artifact.as_str())
+                || !signed(&leg.on_true_contracts) || !signed(&leg.on_false_contracts)
+                || leg.maintenance_margin_bps == 0
+                || leg.maintenance_margin_bps > leg.initial_margin_bps
+                || leg.initial_margin_bps > 10_000
+                || leg.settlement_fee_bps > 10_000
+                || !graph_valid(&leg.graph)
+            {
+                return Err("DATED_STUDY_LEG_INVALID".into());
+            }
+            first = first.min(leg.start_ms);
+            last = last.max(leg.end_ms);
+        }
+        if first != self.start_ms || last != self.end_ms {
+            return Err("DATED_STUDY_CLOCK_MISMATCH".into());
+        }
+        Ok(count)
+    }
+}
+
 pub const BASKET_STUDY_VERSION: &str = "okx.research.basket/v1";
 pub const MAX_BASKET_BARS: u64 = 8_192;
 
@@ -1265,6 +1402,7 @@ pub enum ResearchCapabilitySection {
     BasketBacktest,
     LinearBacktest,
     MixedBacktest,
+    DatedBacktest,
     JointAnalysis,
     JointGraphStudy,
     JointGatePortfolioBacktest,
@@ -1527,6 +1665,11 @@ pub enum ResearchRequest {
     MixedBacktest {
         idempotency_key: String,
         study: Box<MixedStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    DatedBacktest {
+        idempotency_key: String,
+        study: Box<DatedStudySpec>,
         data_mode: ResearchDataMode,
     },
     /// One shared, cash-backed SPOT ledger over a checked source roster.
@@ -1911,10 +2054,19 @@ impl ResearchRequest {
                 end_ms,
             } => {
                 valid_artifact(reference_capture_artifact)
-                    && delivery_capture_artifact.as_ref().is_none_or(|id| valid_artifact(id))
+                    && delivery_capture_artifact
+                        .as_ref()
+                        .is_none_or(|id| valid_artifact(id))
                     && matches!(
                         *timeframe_ms,
-                        60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+                        60_000
+                            | 180_000
+                            | 300_000
+                            | 900_000
+                            | 1_800_000
+                            | 3_600_000
+                            | 14_400_000
+                            | 86_400_000
                     )
                     && *start_ms > 0
                     && *end_ms <= i64::MAX as u64
@@ -2480,6 +2632,21 @@ impl ResearchRequest {
             return Err(
                 "research.linear_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
             );
+        }
+        study.validate().map(|_| ())
+    }
+
+    pub fn validate_dated_backtest(&self) -> Result<(), String> {
+        let Self::DatedBacktest { idempotency_key, study, data_mode } = self else {
+            return Err("INVALID_DATED_BACKTEST_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.dated_backtest.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err("research.dated_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
         }
         study.validate().map(|_| ())
     }
@@ -3292,6 +3459,7 @@ impl ResearchRequest {
             Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
             Self::LinearBacktest { .. } => self.validate_linear_backtest().is_ok(),
             Self::MixedBacktest { .. } => self.validate_mixed_backtest().is_ok(),
+            Self::DatedBacktest { .. } => self.validate_dated_backtest().is_ok(),
             Self::BasketBacktest { .. } => self.validate_basket_backtest().is_ok(),
             Self::JointAnalysis { .. } => self.validate_joint_analysis().is_ok(),
             Self::JointGraphStudy { .. } => self.validate_joint_graph_study().is_ok(),

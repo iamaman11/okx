@@ -46,6 +46,11 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             1,
         );
     }
+    if let ResearchRequest::DatedBacktest { study, .. } = request {
+        let bars = study.validate()?;
+        let legs = study.dated_legs.len() + study.swap_legs.len() + study.spot_legs.len();
+        return budget_for(legs, bars * legs as u64 * 12, 1);
+    }
     if let ResearchRequest::MixedBacktest { study, .. } = request {
         let bars = study.validate()?;
         let legs = study.linear.legs.len() + study.spot_legs.len();
