@@ -7,7 +7,8 @@ use crate::{
         join_closed_series_with_cancel,
     },
     query_plan::{
-        CheckedComposition, CompositionAdmissionError, CompositionRequest, DataAvailability,
+        CheckedComposition, CompositionAdmissionError, CompositionFailure,
+        CompositionFailureReason, CompositionLocation, CompositionRequest, DataAvailability,
         MAX_COMPOSITION_STEPS, MAX_COMPOSITION_WORK_UNITS, SeriesOp, SeriesSource, Unit,
     },
     stream::{CausalGraphStream, ClosedBar},
@@ -116,6 +117,12 @@ impl CheckedMultivariate {
         let mut cells = 0u64;
         let mut ports = BTreeMap::new();
         let mut units = BTreeMap::new();
+        // Keep authored order for diagnostics; the evaluator's sorted map is
+        // not an index into the submitted port roster.
+        let port_names = inputs
+            .iter()
+            .map(|port| port.name.clone())
+            .collect::<Vec<_>>();
         for (port_index, input) in inputs.into_iter().enumerate() {
             check_range(input.range)?;
             if !valid_identifier(&input.name)
@@ -148,7 +155,11 @@ impl CheckedMultivariate {
                 unit,
                 Unit::Ratio | Unit::Coefficient | Unit::Boolean | Unit::Event
             ) {
-                return Err(format!("multivariate:UNBOUND_DIMENSIONAL_PORT:{}", input.name).into());
+                return Err(CompositionAdmissionError::from(CompositionFailure::at(
+                    CompositionLocation::Result { index: 0 },
+                    CompositionFailureReason::UnboundDimensionalPort { actual_unit: unit },
+                ))
+                .at_port(port_index));
             }
             // An event is an occurrence at one instant, not state to hold.
             if unit == Unit::Event && input.join != ClosedJoinPolicy::ExactClosed {
@@ -191,9 +202,13 @@ impl CheckedMultivariate {
         }
         let checked =
             CheckedComposition::compile_bound(graph, decision_range.expected_bars, Some(&units))?;
-        for name in ports.keys() {
+        for (port_index, name) in port_names.iter().enumerate() {
             if !checked.uses_source(name) {
-                return Err(format!("multivariate:UNUSED_PORT:{name}").into());
+                return Err(CompositionAdmissionError::from(CompositionFailure::at(
+                    CompositionLocation::Graph,
+                    CompositionFailureReason::UnusedPort,
+                ))
+                .at_port(port_index));
             }
         }
         // A repeated/as-of return is not another statistical sample. Until
@@ -536,6 +551,45 @@ mod tests {
                 .unwrap_err()
                 .contains("INVALID_OR_DUPLICATE_PORT")
         );
+    }
+
+    #[test]
+    fn port_admission_reports_authored_index_and_actual_unit() {
+        let mut dimensional = inputs();
+        dimensional[1].graph = graph(
+            json!([{"id":"p","op":"scale_series","input":"close","factor":1.0}]),
+            "p",
+        );
+        let diagnostic = CheckedMultivariate::compile_typed(grid(1_000), dimensional, expression())
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(diagnostic.port_index, Some(1));
+        assert_eq!(
+            diagnostic.location,
+            CompositionLocation::Result { index: 0 }
+        );
+        assert_eq!(
+            diagnostic.reason,
+            CompositionFailureReason::UnboundDimensionalPort {
+                actual_unit: Unit::Price
+            }
+        );
+
+        let mut unused = inputs();
+        unused.swap(0, 2);
+        let decision = graph(
+            json!([{"id":"sum","op":"add_series","input":"btc","other":"eth"}]),
+            "sum",
+        );
+        let diagnostic = CheckedMultivariate::compile_typed(grid(1_000), unused, decision)
+            .unwrap_err()
+            .diagnostic()
+            .unwrap();
+        assert_eq!(diagnostic.port_index, Some(0));
+        assert_eq!(diagnostic.location, CompositionLocation::Graph);
+        assert_eq!(diagnostic.reason, CompositionFailureReason::UnusedPort);
+        assert_eq!(diagnostic.variant_index, None);
     }
 
     #[test]
