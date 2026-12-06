@@ -101,7 +101,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
    dataset:{instrument:'BTC-USDT',timeframe_ms:linear.timeframe_ms,start_ms:linear.start_ms,end_ms:linear.end_ms,artifact_id:'sha256:'+'c'.repeat(64)},
    graph:linear.legs[0].graph,on_true_base:'1',on_false_base:'0',base_lot:'1',min_notional_quote:'1'}]};
  }
- if(tool==='research'&&good.action===DATED_SOURCE_ACTION)good.operation={kind:'reference',instrument:'BTC-USDT-270326'};
+ if(tool==='research'&&good.action===DATED_SOURCE_ACTION)good.operation={kind:'reference',instrument:'BTC-USD_UM-261225'};
  if(tool==='research'&&good.action===DATED_BACKTEST_ACTION){
   const mixed=JSON.parse(JSON.stringify(payloadFixtures.find(f=>f.tool==='research'&&f.action===MIXED_BACKTEST_ACTION)!.positive.study));
   const linear=mixed.linear;
@@ -346,6 +346,8 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
  }
  if(tool==='research'&&good.action===DATED_SOURCE_ACTION){
   negative.push({...good,operation:{kind:'reference',instrument:'BTC-USDT-SWAP'}});
+  negative.push({...good,operation:{kind:'reference',instrument:'BTC-USD_UM_XPERP-310404'}});
+  negative.push({...good,operation:{kind:'reference',instrument:'BTC-USDT_UM-261225'}});
   negative.push({...good,operation:{kind:'delivery',reference_capture_artifact:'missing'}});
   negative.push({...good,operation:{kind:'reference',instrument:'BTC-USDT-270326',raw_body:[]}});
   negative.push({...good,operation:{kind:'dataset',reference_capture_artifact:'sha256:'+'a'.repeat(64),timeframe_ms:60000,start_ms:60000,end_ms:60001}});
@@ -366,6 +368,13 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   negative.push(badStudy(study=>{study.costs.funding_mode='zero_assumption';}));
   negative.push({...good,data_mode:'historical_observed'});
   for(const bad of negative)fail(!validTool(tool,bad),'dated backtest rejects incompatible inputs');
+  const usd=badStudy(study=>{
+   study.capital.currency='USD';study.dated_legs[0].instrument='BTC-USD_UM-261225';
+   study.swap_legs=[];study.spot_legs=[];study.costs.funding_mode='zero_assumption';
+  });
+  fail(validTool(tool,usd),'real USD_UM dated instrument admits exact USD cash');
+  fail(!validTool(tool,{...usd,study:{...usd.study,capital:{...usd.study.capital,currency:'USDT'}}}),
+   'USD_UM never aliases USDT cash');
  }
  payloadFixtures.push({tool,action:good.action,positive:good,negative});
  if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){

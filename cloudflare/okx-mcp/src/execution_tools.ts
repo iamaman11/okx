@@ -296,7 +296,13 @@ const mixedStudy=action(MIXED_BACKTEST_ACTION,{idempotency_key:token,
  data_mode:choice('counterfactual')});
 export const DATED_SOURCE_ACTION='dated_source';
 export const DATED_BACKTEST_ACTION='dated_backtest';
-const datedInstrument={type:'string',pattern:'^[A-Z0-9]+-[A-Z0-9]+-[0-9]{6}$',maxLength:64};
+const datedInstrument={type:'string',pattern:'^[A-Z0-9]+-(?:[A-Z0-9]+|USD_UM)-[0-9]{6}$',maxLength:64};
+function datedQuote(instrument:unknown):string|undefined {
+ if(typeof instrument!=='string'||!matches(datedInstrument,instrument))return undefined;
+ const [base,familyQuote]=instrument.split('-');
+ const quote=familyQuote==='USD_UM'?'USD':familyQuote;
+ return base!==quote?quote:undefined;
+}
 const datedSource=action(DATED_SOURCE_ACTION,{idempotency_key:token,
  operation:{oneOf:[
   object({kind:{const:'reference'},instrument:datedInstrument}),
@@ -1225,7 +1231,7 @@ function validDatedSource(args:Record<string,unknown>):boolean {
  if(args.action!==DATED_SOURCE_ACTION)return true;
  const op=args.operation;
  if(!isObject(op))return false;
- if(op.kind==='reference')return matches(datedInstrument,op.instrument);
+ if(op.kind==='reference')return datedQuote(op.instrument)!==undefined;
  if(op.kind==='delivery')return matches(artifactId,op.reference_capture_artifact);
  if(op.kind!=='dataset')return false;
  const tf=Number(op.timeframe_ms),start=Number(op.start_ms),end=Number(op.end_ms),count=(end-start)/tf;
@@ -1265,8 +1271,8 @@ function validDatedBacktest(args:Record<string,unknown>):boolean {
  let first=swaps.length||spot.length?start:end,last=swaps.length||spot.length?end:start;
  for(const leg of dated){
   if(!isObject(leg)||typeof leg.instrument!=='string'||!matches(datedInstrument,leg.instrument))return false;
-  const parts=leg.instrument.split('-'),a=Number(leg.start_ms),b=Number(leg.end_ms);
-  if(parts[0]===parts[1]||parts[1]!==capital.currency||!unique(leg.instrument,leg.dataset_artifact)||
+  const a=Number(leg.start_ms),b=Number(leg.end_ms);
+  if(datedQuote(leg.instrument)!==capital.currency||!unique(leg.instrument,leg.dataset_artifact)||
    !Number.isSafeInteger(leg.start_ms)||!Number.isSafeInteger(leg.end_ms)||a<start||b>end||a>=b||a%tf!==0||b%tf!==0||
    !signed(leg.on_true_contracts)||!signed(leg.on_false_contracts)||
    Number(leg.maintenance_margin_bps)>Number(leg.initial_margin_bps)||!graph(leg.graph))return false;

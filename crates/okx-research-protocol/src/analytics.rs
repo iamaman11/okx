@@ -761,21 +761,16 @@ impl DatedStudySpec {
             self.end_ms
         };
         for leg in &self.dated_legs {
-            let family = crate::research_ipc::dated_instrument_family(&leg.instrument)
-                .ok_or("DATED_PRODUCT_REQUIRED")?;
-            let port = JointPinnedPort {
-                instrument: family.into(),
-                timeframe_ms: tf,
-                start_ms: leg.start_ms,
-                end_ms: leg.end_ms,
-                artifact_id: leg.dataset_artifact.clone(),
-            };
-            port.validate("dated_backtest", "dated_source")?;
+            let identity =
+                okx_research_domain::dated_identity::DatedIdentity::parse(&leg.instrument)
+                    .ok_or("DATED_PRODUCT_REQUIRED")?;
             if leg.start_ms < self.start_ms
                 || leg.end_ms > self.end_ms
-                || !family
-                    .rsplit_once('-')
-                    .is_some_and(|(_, quote)| quote == self.capital.currency)
+                || leg.start_ms >= leg.end_ms
+                || !leg.start_ms.is_multiple_of(tf)
+                || !leg.end_ms.is_multiple_of(tf)
+                || !valid_artifact(&leg.dataset_artifact)
+                || identity.quote_currency != self.capital.currency
                 || !instruments.insert(leg.instrument.as_str())
                 || !artifacts.insert(leg.dataset_artifact.as_str())
                 || !signed(&leg.on_true_contracts)

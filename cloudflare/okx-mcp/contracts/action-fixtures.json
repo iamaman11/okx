@@ -14751,7 +14751,7 @@
       "idempotency_key": "command_0001",
       "operation": {
         "kind": "reference",
-        "instrument": "BTC-USDT-270326"
+        "instrument": "BTC-USD_UM-261225"
       }
     },
     "negative": [
@@ -14760,7 +14760,7 @@
         "idempotency_key": "command_0001",
         "operation": {
           "kind": "reference",
-          "instrument": "BTC-USDT-270326"
+          "instrument": "BTC-USD_UM-261225"
         },
         "raw_rpc": "forbidden"
       },
@@ -14768,7 +14768,7 @@
         "idempotency_key": "command_0001",
         "operation": {
           "kind": "reference",
-          "instrument": "BTC-USDT-270326"
+          "instrument": "BTC-USD_UM-261225"
         }
       },
       {
@@ -14776,7 +14776,7 @@
         "idempotency_key": "command_0001",
         "operation": {
           "kind": "reference",
-          "instrument": "BTC-USDT-270326"
+          "instrument": "BTC-USD_UM-261225"
         }
       },
       {
@@ -14785,6 +14785,22 @@
         "operation": {
           "kind": "reference",
           "instrument": "BTC-USDT-SWAP"
+        }
+      },
+      {
+        "action": "dated_source",
+        "idempotency_key": "command_0001",
+        "operation": {
+          "kind": "reference",
+          "instrument": "BTC-USD_UM_XPERP-310404"
+        }
+      },
+      {
+        "action": "dated_source",
+        "idempotency_key": "command_0001",
+        "operation": {
+          "kind": "reference",
+          "instrument": "BTC-USDT_UM-261225"
         }
       },
       {

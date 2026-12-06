@@ -1445,6 +1445,7 @@ name = "okx-research"
 version = "0.1.0"
 dependencies = [
  "okx-analysis",
+ "okx-research-domain",
  "rust_decimal",
  "serde",
  "serde_json",

@@ -5110,7 +5110,7 @@
                   },
                   "instrument": {
                     "type": "string",
-                    "pattern": "^[A-Z0-9]+-[A-Z0-9]+-[0-9]{6}$",
+                    "pattern": "^[A-Z0-9]+-(?:[A-Z0-9]+|USD_UM)-[0-9]{6}$",
                     "maxLength": 64
                   }
                 },
@@ -5275,7 +5275,7 @@
                   "properties": {
                     "instrument": {
                       "type": "string",
-                      "pattern": "^[A-Z0-9]+-[A-Z0-9]+-[0-9]{6}$",
+                      "pattern": "^[A-Z0-9]+-(?:[A-Z0-9]+|USD_UM)-[0-9]{6}$",
                       "maxLength": 64
                     },
                     "dataset_artifact": {

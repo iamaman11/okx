@@ -876,7 +876,7 @@ mod tests {
     #[tokio::test]
     async fn dated_catalog_routes_use_only_fixed_public_parameters() {
         use serde_json::json;
-        let symbol = "BTC-USDT-270326";
+        let symbol = "BTC-USD_UM-270326";
         let raw = serde_json::to_vec(&json!({"code":"0","data":[{"instId":symbol}]})).unwrap();
         let delivery =
             serde_json::to_vec(&json!({"code":"0","data":[{"ts":"1806048000000","details":[]}]}))
@@ -902,6 +902,17 @@ mod tests {
             };
             assert_eq!(capture.route, route);
         }
+        assert!(
+            PublicSourceRequest::Candles {
+                instrument: symbol.into(),
+                bar: "1H".into(),
+                after: Some("1806048000000".into()),
+                before: None,
+                limit: 100,
+                queued: false,
+            }
+            .valid()
+        );
         let routes = transport.routes.lock().unwrap();
         assert_eq!(
             routes[0],
@@ -916,7 +927,7 @@ mod tests {
                 "/api/v5/public/delivery-exercise-history",
                 vec![
                     ("instType", "FUTURES".into()),
-                    ("instFamily", "BTC-USDT".into()),
+                    ("instFamily", "BTC-USD_UM".into()),
                     ("after", "1806048000001".into()),
                     ("limit", "100".into())
                 ]
@@ -926,6 +937,8 @@ mod tests {
             "BTC-USDT-SWAP",
             "BTC-USDT",
             "BTC-USDT-270326-C",
+            "BTC-USD_UM_XPERP-310404",
+            "BTC-USDT_UM-270326",
             "../BTC-USDT-270326",
         ] {
             assert!(
