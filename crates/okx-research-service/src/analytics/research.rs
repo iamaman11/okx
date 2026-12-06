@@ -373,7 +373,7 @@ impl AnalyticsService {
                 .and_then(|range| range.checked_div(*timeframe_ms))
                 .ok_or("INVALID_GRAPH_RANGE")?;
             let (warmup, graph_sources) =
-                okx_research::graph_signal::preflight_graph_sources(graph_signal, bars)?;
+                okx_research::graph_signal::preflight_graph_sources_typed(graph_signal, bars)?;
             let policy = replay::graph_oos_policy(
                 usize::try_from(bars).map_err(|_| "graph_oos.range:RESOURCE_LIMIT")?,
                 warmup,
@@ -383,7 +383,7 @@ impl AnalyticsService {
             let replay_bars = bars
                 .checked_add(policy.split_index as u64)
                 .ok_or("graph_oos.range:RESOURCE_LIMIT")?;
-            okx_research::graph_signal::preflight_graph(graph_signal, replay_bars)?;
+            okx_research::graph_signal::preflight_graph_sources_typed(graph_signal, replay_bars)?;
             // Bind exactly the projected candle sources for each instrument
             // to the same typed contract as Market, before job/source I/O.
             let range = okx_analysis::time_series::ClosedRange::normalize(
@@ -466,10 +466,12 @@ impl AnalyticsService {
                 // including warmup and projected candle sources. The checked
                 // cells estimate is the same bars × graph steps contract as
                 // the protocol, without compiling this graph a second time.
-                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    graph,
-                    range.expected_bars,
-                )?;
+                let (_, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        graph,
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_port(index))?;
                 let cells = range
                     .expected_bars
                     .checked_mul(graph.graph.steps.len() as u64)
@@ -532,10 +534,12 @@ impl AnalyticsService {
                 .into_iter()
                 .enumerate()
             {
-                let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    graph,
-                    range.expected_bars,
-                )?;
+                let (needed, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        graph,
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_port(index))?;
                 warmup = warmup.max(needed);
                 cells = cells
                     .checked_add(

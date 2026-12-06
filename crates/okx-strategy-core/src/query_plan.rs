@@ -1241,6 +1241,16 @@ impl std::fmt::Display for CompositionAdmissionError {
 }
 
 impl CompositionAdmissionError {
+    pub fn at_port(self, index: usize) -> Self {
+        match self {
+            Self::Composition { failure, .. } => Self::Composition {
+                port_index: Some(index),
+                failure,
+            },
+            other => other,
+        }
+    }
+
     pub fn diagnostic(&self) -> Option<CompositionDiagnostic> {
         match self {
             Self::Composition {

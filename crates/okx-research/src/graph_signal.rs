@@ -1,8 +1,8 @@
 //! Research-only, typed bridge from a causal composition to position intent.
 //! A projection is evidence, never financial authority or an exchange order.
 use okx_analysis::query_plan::{
-    CausalGraphStream, CheckedComposition, ClosedBar, CompositionValues, SeriesOp, SeriesSource,
-    Unit,
+    CausalGraphStream, CheckedComposition, ClosedBar, CompositionAdmissionError, CompositionValues,
+    SeriesOp, SeriesSource, Unit,
 };
 pub use okx_analysis::query_plan::{
     GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy,
@@ -254,6 +254,13 @@ fn validate_one_closed_bar(bar: ClosedBar, previous_ms: Option<i64>) -> Result<(
 
 impl CheckedGraphSignal {
     pub fn compile(spec: GraphSignalSpec, total_bars: u64) -> Result<Self, String> {
+        Self::compile_typed(spec, total_bars).map_err(Into::into)
+    }
+
+    pub fn compile_typed(
+        spec: GraphSignalSpec,
+        total_bars: u64,
+    ) -> Result<Self, CompositionAdmissionError> {
         if spec.version != GRAPH_SIGNAL_VERSION {
             return Err("graph_signal.version:UNSUPPORTED".into());
         }
@@ -279,8 +286,13 @@ impl CheckedGraphSignal {
         if !spec.graph.result_steps.contains(&spec.signal_step) {
             return Err("graph_signal:UNPROJECTED_SIGNAL".into());
         }
-        let checked = CheckedComposition::compile(spec.graph, total_bars)?;
-        Self::from_checked_targets(checked, spec.signal_step, targets, spec.missing)
+        let checked = CheckedComposition::compile_typed(spec.graph, total_bars)?;
+        Ok(Self::from_checked_targets(
+            checked,
+            spec.signal_step,
+            targets,
+            spec.missing,
+        )?)
     }
 
     /// Admit a resolved projected step on a graph produced by the single
@@ -389,7 +401,14 @@ pub(crate) fn compiled_graph(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(CheckedGraphSignal, CausalGraphStream), String> {
-    let (checked, stream) = compiled_graph_closed(spec, total_bars)?;
+    compiled_graph_typed(spec, total_bars).map_err(Into::into)
+}
+
+fn compiled_graph_typed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(CheckedGraphSignal, CausalGraphStream), CompositionAdmissionError> {
+    let (checked, stream) = compiled_graph_closed_typed(spec, total_bars)?;
     // A next-open backtest needs a *following* execution bar. A descriptive
     // closed-bar projection instead can inspect the final completed bar.
     if total_bars <= checked.warmup_bars() as u64 {
@@ -405,7 +424,14 @@ pub(crate) fn compiled_graph_closed(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(CheckedGraphSignal, CausalGraphStream), String> {
-    let checked = CheckedGraphSignal::compile(spec.clone(), total_bars)?;
+    compiled_graph_closed_typed(spec, total_bars).map_err(Into::into)
+}
+
+fn compiled_graph_closed_typed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(CheckedGraphSignal, CausalGraphStream), CompositionAdmissionError> {
+    let checked = CheckedGraphSignal::compile_typed(spec.clone(), total_bars)?;
     let stream = closed_projection_stream(&checked, total_bars)?;
     Ok((checked, stream))
 }
@@ -441,8 +467,15 @@ pub fn preflight_graph_sources(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(usize, Vec<SeriesSource>), String> {
-    let (checked, _) = compiled_graph(spec, total_bars)
-        .map_err(|error| fielded_unavailable_source(spec, error))?;
+    preflight_graph_sources_typed(spec, total_bars).map_err(Into::into)
+}
+
+pub fn preflight_graph_sources_typed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(usize, Vec<SeriesSource>), CompositionAdmissionError> {
+    let (checked, _) = compiled_graph_typed(spec, total_bars)
+        .map_err(|error| fielded_admission_error(spec, error))?;
     Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
 }
 
@@ -453,9 +486,28 @@ pub fn preflight_graph_sources_closed(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(usize, Vec<SeriesSource>), String> {
-    let (checked, _) = compiled_graph_closed(spec, total_bars)
-        .map_err(|error| fielded_unavailable_source(spec, error))?;
+    preflight_graph_sources_closed_typed(spec, total_bars).map_err(Into::into)
+}
+
+pub fn preflight_graph_sources_closed_typed(
+    spec: &GraphSignalSpec,
+    total_bars: u64,
+) -> Result<(usize, Vec<SeriesSource>), CompositionAdmissionError> {
+    let (checked, _) = compiled_graph_closed_typed(spec, total_bars)
+        .map_err(|error| fielded_admission_error(spec, error))?;
     Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
+}
+
+fn fielded_admission_error(
+    spec: &GraphSignalSpec,
+    error: CompositionAdmissionError,
+) -> CompositionAdmissionError {
+    match error {
+        CompositionAdmissionError::Contract(reason) => {
+            fielded_unavailable_source(spec, reason).into()
+        }
+        other => other,
+    }
 }
 
 fn physical_graph_sources(checked: &CheckedGraphSignal) -> Vec<SeriesSource> {
@@ -1179,6 +1231,31 @@ mod tests {
                 (operator == SeriesOp::RollingPearson).then(|| "return".into());
             graph.graph.steps[2].input = "risk_1".into();
             assert!(preflight_graph(&graph, 100).is_ok(), "{operator:?}");
+        }
+    }
+
+    #[test]
+    fn native_preflight_retains_exact_unit_failure() {
+        let mut graph = spec();
+        graph.graph = serde_json::from_value(serde_json::json!({
+            "version": COMPOSITION_VERSION,
+            "steps": [{"id":"signal","op":"and","input":"close","other":"volume"}],
+            "result_steps": ["signal"]
+        }))
+        .unwrap();
+        graph.signal_step = "signal".into();
+        for error in [
+            preflight_graph_sources_typed(&graph, 100).unwrap_err(),
+            preflight_graph_sources_closed_typed(&graph, 100).unwrap_err(),
+        ] {
+            let diagnostic = error.at_port(1).diagnostic().unwrap();
+            let value = serde_json::to_value(diagnostic).unwrap();
+            assert_eq!(value["location"]["index"], 0);
+            assert_eq!(value["location"]["field"], "input");
+            assert_eq!(value["reason"]["reason_code"], "UNIT_MISMATCH");
+            assert_eq!(value["reason"]["expected_rule"], "boolean");
+            assert_eq!(value["reason"]["actual_unit"], "price");
+            assert_eq!(value["port_index"], 1);
         }
     }
 
