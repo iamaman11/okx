@@ -61,15 +61,14 @@ mod typed_admission_tests {
             }))
             .unwrap()
         };
-        let error = CheckedComposition::compile_typed(request("funding_rate", 29), 60)
-            .unwrap_err();
+        let error = CheckedComposition::compile_typed(request("funding_rate", 29), 60).unwrap_err();
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["reason_code"], "INVALID_PERIOD");
         assert_eq!(value["minimum"], 30);
         assert_eq!(value["maximum"], 1000);
         assert_eq!(value["actual"], 29);
-        let error = CheckedComposition::compile_typed(request("private_reference", 30), 60)
-            .unwrap_err();
+        let error =
+            CheckedComposition::compile_typed(request("private_reference", 30), 60).unwrap_err();
         let value = serde_json::to_value(error).unwrap();
         assert_eq!(value["reason_code"], "UNKNOWN_OR_FORWARD_STEP");
         assert!(!value.to_string().contains("private_reference"));
@@ -1279,11 +1278,7 @@ impl CompositionFailure {
         Self { location, reason }
     }
 
-    fn step(
-        index: usize,
-        field: CompositionField,
-        reason: CompositionFailureReason,
-    ) -> Self {
+    fn step(index: usize, field: CompositionField, reason: CompositionFailureReason) -> Self {
         Self::at(
             CompositionLocation::Step {
                 index,
@@ -1529,7 +1524,13 @@ impl CheckedComposition {
             let (input_unit, parent_depth) = match source_unit(&step.input) {
                 Some(unit) => (unit, 0),
                 None => known.get(&step.input).copied().ok_or_else(|| {
-                    CompositionFailure::step(idx, F::Input, R::UnknownOrForwardStep { reference: step.input.clone() })
+                    CompositionFailure::step(
+                        idx,
+                        F::Input,
+                        R::UnknownOrForwardStep {
+                            reference: step.input.clone(),
+                        },
+                    )
                 })?,
             };
             if step.when.is_some()
@@ -1546,7 +1547,11 @@ impl CheckedComposition {
             }
             if step.op == SeriesOp::RollingQuantile {
                 if !step.quantile_bps.is_some_and(|bps| bps <= 10_000) {
-                    return Err(CompositionFailure::step(idx, F::QuantileBps, R::QuantileRequired));
+                    return Err(CompositionFailure::step(
+                        idx,
+                        F::QuantileBps,
+                        R::QuantileRequired,
+                    ));
                 }
             } else if step.quantile_bps.is_some() {
                 return Err(CompositionFailure::step(idx, F::QuantileBps, R::Unexpected));
@@ -1589,10 +1594,15 @@ impl CheckedComposition {
                     .ok_or_else(|| CompositionFailure::step(idx, F::Other, R::Required))?;
                 Some(match source_unit(name) {
                     Some(unit) => (unit, 0),
-                    None => known
-                        .get(name)
-                        .copied()
-                        .ok_or_else(|| CompositionFailure::step(idx, F::Other, R::UnknownOrForwardStep { reference: name.to_owned() }))?,
+                    None => known.get(name).copied().ok_or_else(|| {
+                        CompositionFailure::step(
+                            idx,
+                            F::Other,
+                            R::UnknownOrForwardStep {
+                                reference: name.to_owned(),
+                            },
+                        )
+                    })?,
                 })
             } else {
                 None
@@ -1602,14 +1612,33 @@ impl CheckedComposition {
                     .get(id)
                     .copied()
                     .or_else(|| ports.and_then(|ports| ports.get(id).map(|unit| (*unit, 0))))
-                    .ok_or_else(|| CompositionFailure::step(idx, F::When, R::UnknownOrForwardStep { reference: id.to_owned() }))?;
+                    .ok_or_else(|| {
+                        CompositionFailure::step(
+                            idx,
+                            F::When,
+                            R::UnknownOrForwardStep {
+                                reference: id.to_owned(),
+                            },
+                        )
+                    })?;
                 let expected = if step.op == SeriesOp::IfElse {
                     Unit::Boolean
                 } else {
                     Unit::Event
                 };
                 if unit != expected {
-                    return Err(CompositionFailure::unit_mismatch(idx, F::When, if expected == Unit::Boolean { SeriesUnitRule::Boolean } else { SeriesUnitRule::Event }, None, unit, composition_unit_name(expected)));
+                    return Err(CompositionFailure::unit_mismatch(
+                        idx,
+                        F::When,
+                        if expected == Unit::Boolean {
+                            SeriesUnitRule::Boolean
+                        } else {
+                            SeriesUnitRule::Event
+                        },
+                        None,
+                        unit,
+                        composition_unit_name(expected),
+                    ));
                 }
                 depth
             } else {
@@ -1620,7 +1649,13 @@ impl CheckedComposition {
                 .max(other.map_or(0, |(_, d)| d))
                 + 1;
             if depth > 8 {
-                return Err(CompositionFailure::at(L::Step { index: idx, field: None }, R::DepthLimit));
+                return Err(CompositionFailure::at(
+                    L::Step {
+                        index: idx,
+                        field: None,
+                    },
+                    R::DepthLimit,
+                ));
             }
             let contract = series_operation_contract(step.op);
             let valid_period = step.period.is_some_and(|period| {
@@ -1635,10 +1670,22 @@ impl CheckedComposition {
                 | SeriesOp::RollingRange
                 | SeriesOp::RollingQuantile => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "numeric_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "numeric_series",
+                        ));
                     }
                     if !valid_period {
-                        return Err(CompositionFailure::invalid_period(idx, &contract, step.period, true));
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            true,
+                        ));
                     }
                     if step.threshold.is_some() {
                         return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
@@ -1651,7 +1698,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "ratio"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "ratio",
+                        ));
                     }
                     let unit = other.expect("validated second input").0;
                     if !contract
@@ -1659,10 +1713,22 @@ impl CheckedComposition {
                         .expect("typed second input")
                         .accepts(unit, Some(input_unit))
                     {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Other, contract.other_unit.expect("typed second input"), Some(input_unit), unit, "ratio"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Other,
+                            contract.other_unit.expect("typed second input"),
+                            Some(input_unit),
+                            unit,
+                            "ratio",
+                        ));
                     }
                     if !valid_period {
-                        return Err(CompositionFailure::invalid_period(idx, &contract, step.period, true));
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            true,
+                        ));
                     }
                     if step.threshold.is_some() {
                         return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
@@ -1674,7 +1740,14 @@ impl CheckedComposition {
                 | SeriesOp::DivideSeries
                 | SeriesOp::MultiplySeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "numeric_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "numeric_series",
+                        ));
                     }
                     let unit = other.expect("validated second input").0;
                     if !contract
@@ -1682,7 +1755,18 @@ impl CheckedComposition {
                         .expect("typed second input")
                         .accepts(unit, Some(input_unit))
                     {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Other, contract.other_unit.expect("typed second input"), Some(input_unit), unit, composition_unit_name(if step.op == SeriesOp::MultiplySeries { Unit::Ratio } else { input_unit })));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Other,
+                            contract.other_unit.expect("typed second input"),
+                            Some(input_unit),
+                            unit,
+                            composition_unit_name(if step.op == SeriesOp::MultiplySeries {
+                                Unit::Ratio
+                            } else {
+                                input_unit
+                            }),
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1710,7 +1794,14 @@ impl CheckedComposition {
                         } else {
                             "numeric_series"
                         };
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, expected));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            expected,
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1726,7 +1817,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::ScaleSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "numeric_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "numeric_series",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1738,7 +1836,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::And | SeriesOp::Or => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "boolean"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "boolean",
+                        ));
                     }
                     let unit = other.expect("validated second condition").0;
                     if !contract
@@ -1746,7 +1851,14 @@ impl CheckedComposition {
                         .expect("typed second input")
                         .accepts(unit, Some(input_unit))
                     {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Other, contract.other_unit.expect("typed second input"), Some(input_unit), unit, "boolean"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Other,
+                            contract.other_unit.expect("typed second input"),
+                            Some(input_unit),
+                            unit,
+                            "boolean",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1758,7 +1870,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::Not => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "boolean"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "boolean",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1770,7 +1889,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::IfElse => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "causal_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "causal_series",
+                        ));
                     }
                     let other_unit = other.expect("validated false branch").0;
                     if !contract
@@ -1778,7 +1904,14 @@ impl CheckedComposition {
                         .expect("typed false branch")
                         .accepts(other_unit, Some(input_unit))
                     {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Other, contract.other_unit.expect("typed second input"), Some(input_unit), other_unit, composition_unit_name(input_unit)));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Other,
+                            contract.other_unit.expect("typed second input"),
+                            Some(input_unit),
+                            other_unit,
+                            composition_unit_name(input_unit),
+                        ));
                     }
                     if step.when.is_none() {
                         return Err(CompositionFailure::step(idx, F::When, R::RequiredBoolean));
@@ -1793,7 +1926,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::ReturnsSeries | SeriesOp::LogReturnsSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "price"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "price",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1811,10 +1951,22 @@ impl CheckedComposition {
                 | SeriesOp::WilderSeries
                 | SeriesOp::Lag => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "causal_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "causal_series",
+                        ));
                     }
                     if !valid_period {
-                        return Err(CompositionFailure::invalid_period(idx, &contract, step.period, false));
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            false,
+                        ));
                     }
                     if step.threshold.is_some() {
                         return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
@@ -1823,7 +1975,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::GreaterThan | SeriesOp::LessThan => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "numeric_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "numeric_series",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1835,7 +1994,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::GreaterThanSeries | SeriesOp::LessThanSeries => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "numeric_series"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "numeric_series",
+                        ));
                     }
                     let other_unit = other.expect("validated second series").0;
                     if !contract
@@ -1843,7 +2009,14 @@ impl CheckedComposition {
                         .expect("typed second input")
                         .accepts(other_unit, Some(input_unit))
                     {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Other, contract.other_unit.expect("typed second input"), Some(input_unit), other_unit, composition_unit_name(input_unit)));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Other,
+                            contract.other_unit.expect("typed second input"),
+                            Some(input_unit),
+                            other_unit,
+                            composition_unit_name(input_unit),
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1855,7 +2028,14 @@ impl CheckedComposition {
                 }
                 SeriesOp::RisingEdge | SeriesOp::FallingEdge => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "boolean"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "boolean",
+                        ));
                     }
                     if step.period.is_some() {
                         return Err(CompositionFailure::step(idx, F::Period, R::Unexpected));
@@ -1867,10 +2047,22 @@ impl CheckedComposition {
                 }
                 SeriesOp::Cooldown => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "event"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "event",
+                        ));
                     }
                     if !valid_period {
-                        return Err(CompositionFailure::invalid_period(idx, &contract, step.period, true));
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            true,
+                        ));
                     }
                     if step.threshold.is_some() {
                         return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
@@ -1879,10 +2071,22 @@ impl CheckedComposition {
                 }
                 SeriesOp::ForwardReturnLabel => {
                     if !contract.input_unit.accepts(input_unit, None) {
-                        return Err(CompositionFailure::unit_mismatch(idx, F::Input, contract.input_unit, None, input_unit, "price"));
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "price",
+                        ));
                     }
                     if !valid_period {
-                        return Err(CompositionFailure::invalid_period(idx, &contract, step.period, false));
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            false,
+                        ));
                     }
                     if step.threshold.is_some() {
                         return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
@@ -1920,7 +2124,10 @@ impl CheckedComposition {
         let mut unique_outputs = BTreeSet::new();
         for (idx, id) in request.result_steps.iter().enumerate() {
             if !known.contains_key(id) || !unique_outputs.insert(id) {
-                return Err(CompositionFailure::at(L::Result { index: idx }, R::InvalidReference));
+                return Err(CompositionFailure::at(
+                    L::Result { index: idx },
+                    R::InvalidReference,
+                ));
             }
         }
         if source_buffer_count(&steps) > 1
