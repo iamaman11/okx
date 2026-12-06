@@ -1320,6 +1320,7 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
   assert.match(enginePackage, /protocol_version = 1/);
   assert.match(enginePackage, /storage_version = 1/);
   assert.match(enginePackage, /Copy-Item -LiteralPath 'Cargo.lock'/);
+  assert.match(enginePackage, /Set-Content -LiteralPath \(Join-Path \$dist 'manifest.json'\) -Encoding utf8NoBOM/);
   assert.doesNotMatch(enginePackage, /okx-research-service.exe|okx-host-control.exe|okx-host-launcher.exe/);
   const engineUpload = namedStep('trading_engine_build_windows', 'Retain independently tested Engine-only bytes');
   assert.match(engineUpload, /^          path: \$\{\{ runner\.temp \}\}\/okx-engine-component$/m);
