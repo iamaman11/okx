@@ -36,6 +36,9 @@ fn decode<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<Vec<T>, String> 
 struct ReferenceRow {
     inst_type: String,
     inst_id: String,
+    inst_family: String,
+    uly: String,
+    rule_type: String,
     ct_type: String,
     ct_val: String,
     ct_mult: String,
@@ -75,6 +78,11 @@ fn parse_reference(
     let row = matched.next().ok_or("FUTURES_REFERENCE_MISSING")?;
     if matched.next().is_some() || row.inst_type != "FUTURES" {
         return Err("FUTURES_REFERENCE_IDENTITY_INVALID".into());
+    }
+    let identity = okx_analysis::DatedIdentity::parse(instrument)
+        .ok_or("FUTURES_REFERENCE_IDENTITY_INVALID")?;
+    if !identity.matches_reference(&row.inst_family, &row.uly, &row.rule_type) {
+        return Err("FUTURES_REFERENCE_FAMILY_OR_RULE_MISMATCH".into());
     }
     // The existing linear arithmetic uses ctVal as the base face value.
     // Do not infer the meaning of a non-unit or absent extra multiplier.
@@ -307,12 +315,13 @@ mod tests {
     use serde_json::json;
 
     const EXPIRY: u64 = 1_806_048_000_000;
-    const INSTRUMENT: &str = "BTC-USDT-270326";
+    const INSTRUMENT: &str = "BTC-USD_UM-270326";
 
     fn raw_reference() -> serde_json::Value {
         json!({"code":"0","msg":"","data":[{
             "instType":"FUTURES","instId":INSTRUMENT,"ctType":"linear",
-            "ctVal":"0.1","ctMult":"1","ctValCcy":"BTC","settleCcy":"USDT",
+            "instFamily":"BTC-USD_UM","uly":"BTC-USD","ruleType":"normal",
+            "ctVal":"0.01","ctMult":"1","ctValCcy":"BTC","settleCcy":"USD",
             "listTime":(EXPIRY-86_400_000).to_string(),"expTime":EXPIRY.to_string(),
             "lotSz":"1"
         }]})
@@ -339,6 +348,7 @@ mod tests {
         let id = reference.publish(&store).unwrap();
         let read = ReferenceCapture::read(&store, &id).unwrap();
         assert_eq!(read, reference);
+        assert_eq!(read.contract().unwrap().quote_currency(), "USD");
         let delivery = DeliveryCapture::from_response(
             &store,
             id.clone(),
@@ -380,6 +390,10 @@ mod tests {
             ("ctType", json!("inverse")),
             ("ctValCcy", json!("USDT")),
             ("settleCcy", json!("BTC")),
+            ("settleCcy", json!("USDT")),
+            ("instFamily", json!("BTC-USD")),
+            ("uly", json!("BTC-USDT")),
+            ("ruleType", json!("xperp")),
             ("expTime", json!((EXPIRY + 86_400_000).to_string())),
         ] {
             let mut bad = raw_reference();

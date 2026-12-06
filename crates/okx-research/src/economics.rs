@@ -110,20 +110,28 @@ impl LinearContract {
         contract_value_currency: Option<&str>,
         settle_currency: Option<&str>,
     ) -> Result<Self, String> {
-        let mut parts = instrument.split('-');
-        let base = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
-        let quote = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
-        if base.is_empty()
-            || quote.is_empty()
-            || parts.next() != Some(suffix)
-            || parts.next().is_some()
-            || ![base, quote].iter().all(|s| {
-                s.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            })
-        {
-            return Err("UNSUPPORTED_INSTRUMENT_TYPE".into());
-        }
+        let (base, quote) = if suffix == "SWAP" {
+            let mut parts = instrument.split('-');
+            let base = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
+            let quote = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
+            if base.is_empty()
+                || quote.is_empty()
+                || parts.next() != Some(suffix)
+                || parts.next().is_some()
+                || ![base, quote].iter().all(|s| {
+                    s.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                })
+            {
+                return Err("UNSUPPORTED_INSTRUMENT_TYPE".into());
+            }
+            (base, quote)
+        } else {
+            let identity = okx_analysis::DatedIdentity::parse(instrument)
+                .filter(|identity| identity.expiry_suffix == suffix)
+                .ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
+            (identity.base_asset, identity.quote_currency)
+        };
         if contract_type != Some("linear") {
             return Err("UNSUPPORTED_INVERSE_CONTRACT".into());
         }

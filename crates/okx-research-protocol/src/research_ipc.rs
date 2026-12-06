@@ -1646,21 +1646,10 @@ pub(crate) fn valid_public_source_symbol(s: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Derive only the venue's two-part family from a dated contract identity.
-/// Full date and economic validation belongs to Research.
+/// Preserve the venue family (including USD_UM) for the delivery GET.
 pub fn dated_instrument_family(instrument: &str) -> Option<&str> {
-    let (family, suffix) = instrument.rsplit_once('-')?;
-    let (base, quote) = family.split_once('-')?;
-    if !valid_public_source_symbol(instrument)
-        || base.is_empty()
-        || quote.is_empty()
-        || quote.contains('-')
-        || suffix.len() != 6
-        || !suffix.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    Some(family)
+    okx_research_domain::dated_identity::DatedIdentity::parse(instrument)
+        .map(|identity| identity.family)
 }
 
 impl PublicSourceRequest {
@@ -1677,7 +1666,8 @@ impl PublicSourceRequest {
                 before,
                 limit,
             } => {
-                valid_public_source_symbol(instrument)
+                (valid_public_source_symbol(instrument)
+                    || dated_instrument_family(instrument).is_some())
                     && (1..=100).contains(limit)
                     && cursor(after)
                     && cursor(before)
@@ -1708,7 +1698,8 @@ impl PublicSourceRequest {
                 limit,
                 ..
             } => {
-                valid_public_source_symbol(instrument)
+                (valid_public_source_symbol(instrument)
+                    || dated_instrument_family(instrument).is_some())
                     && !bar.is_empty()
                     && bar.len() <= 16
                     && bar.bytes().all(|b| b.is_ascii_alphanumeric())

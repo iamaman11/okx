@@ -449,7 +449,7 @@ mod tests {
     use serde_json::json;
 
     const EXPIRY: u64 = 1_806_048_000_000;
-    const SYMBOL: &str = "BTC-USDT-270326";
+    const SYMBOL: &str = "BTC-USD_UM-270326";
 
     #[tokio::test]
     async fn dated_portfolio_job_settles_expiry_and_replays_immutable_sources() {
@@ -462,7 +462,8 @@ mod tests {
             SYMBOL,
             serde_json::to_vec(&json!({"code":"0","data":[{
                 "instType":"FUTURES","instId":SYMBOL,"ctType":"linear",
-                "ctVal":"1","ctMult":"1","ctValCcy":"BTC","settleCcy":"USDT",
+                "instFamily":"BTC-USD_UM","uly":"BTC-USD","ruleType":"normal",
+                "ctVal":"0.01","ctMult":"1","ctValCcy":"BTC","settleCcy":"USD",
                 "listTime":(EXPIRY-86_400_000).to_string(),"expTime":EXPIRY.to_string(),
                 "lotSz":"1"
             }]}))
@@ -508,7 +509,7 @@ mod tests {
             "action":"dated_backtest","idempotency_key":"dated-portfolio-fixture",
             "data_mode":"counterfactual","study":{
                 "version":okx_research_protocol::analytics::DATED_STUDY_VERSION,
-                "capital":{"currency":"USDT","amount":"1000"},
+                "capital":{"currency":"USD","amount":"1000"},
                 "start_ms":start,"end_ms":EXPIRY,"timeframe_ms":60000,
                 "train_end_closed_ms":start+360000,
                 "costs":{"maker_fee_bps":0,"taker_fee_bps":0,"slippage_bps":0,
@@ -519,7 +520,7 @@ mod tests {
                         {"id":"ret","op":"returns_series","input":"close"},
                         {"id":"event","op":"greater_than","input":"ret","threshold":0}
                     ],"result_steps":["event"]},
-                    "on_true_contracts":"1","on_false_contracts":"1",
+                    "on_true_contracts":"100","on_false_contracts":"100",
                     "initial_margin_bps":2000,"maintenance_margin_bps":1000,
                     "settlement_fee_bps":100}],
                 "swap_legs":[],"spot_legs":[]
@@ -527,6 +528,10 @@ mod tests {
         }))
         .unwrap();
         assert!(request.valid());
+        let mut wrong_currency = serde_json::to_value(&request).unwrap();
+        wrong_currency["study"]["capital"]["currency"] = json!("USDT");
+        let wrong_currency: ResearchRequest = serde_json::from_value(wrong_currency).unwrap();
+        assert!(!wrong_currency.valid());
         let (job, artifact) = completed(&service, request.clone()).await;
         let mut cursor = None;
         let mut rows = Vec::new();
@@ -558,7 +563,7 @@ mod tests {
             amount(&rows[1]["summary"]["initial_cash"]),
             Decimal::from(1000)
         );
-        // Independent arithmetic: one contract entered at 100, delivered
+        // Independent arithmetic: 100 contracts of 0.01 BTC entered at 100, delivered
         // at 125, minus 1% of the 125 delivery notional.
         assert_eq!(
             amount(&rows[1]["summary"]["final_equity"]),
@@ -577,7 +582,7 @@ mod tests {
         );
         assert_eq!(
             amount(&expiries[0]["value"]["signed_contracts"]),
-            Decimal::ONE
+            Decimal::from(100)
         );
         assert_eq!(amount(&expiries[0]["value"]["fee"]), Decimal::new(125, 2));
 
@@ -611,7 +616,8 @@ mod tests {
             SYMBOL,
             serde_json::to_vec(&json!({"code":"0","data":[{
                 "instType":"FUTURES","instId":SYMBOL,"ctType":"linear",
-                "ctVal":"1","ctMult":"1","ctValCcy":"BTC","settleCcy":"USDT",
+                "instFamily":"BTC-USD_UM","uly":"BTC-USD","ruleType":"normal",
+                "ctVal":"0.01","ctMult":"1","ctValCcy":"BTC","settleCcy":"USD",
                 "listTime":(EXPIRY-86_400_000).to_string(),"expTime":EXPIRY.to_string(),
                 "lotSz":"1"
             }]}))
