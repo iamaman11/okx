@@ -9,6 +9,7 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "okx.research.event-study-result/v1";
@@ -119,6 +120,8 @@ pub(super) struct EventStudyRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
     source: PinnedPortEvidence,
     study: EventStudySpec,
@@ -265,6 +268,7 @@ impl AnalyticsService {
                     kind: "event_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture([&study.graph])),
                     quality: QUALITY.into(),
                     source,
                     study: *study,
@@ -339,6 +343,7 @@ pub(super) fn project(
             }))
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(root.operation_revisions.as_ref(), [&root.study.graph])?;
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -368,7 +373,7 @@ pub(super) fn project(
                 "integrity":{
                     "source_checksum_verified":true,
                     "row_checksums_verified":true,
-                    "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,"semantic_reexecution_verified":true,
                     "historical_publication_verified":false,
                     "statistical_significance_verified":false,
                 },

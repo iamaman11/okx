@@ -662,6 +662,101 @@ pub fn series_operation_contracts() -> Vec<SeriesOperationContract> {
         .collect()
 }
 
+/// Exact revisions of the finite operators used by an immutable recipe.
+/// The recipe preserves graph boundaries, step IDs and parameters.
+/// Derived from the authoritative compiler registry, not a second catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompositionRevisions {
+    operations: Vec<OperationRevision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationRevision {
+    op: SeriesOp,
+    version: u16,
+}
+
+impl CompositionRevisions {
+    pub fn capture<'a>(graphs: impl IntoIterator<Item = &'a CompositionRequest>) -> Self {
+        let used: Vec<_> = graphs
+            .into_iter()
+            .flat_map(|graph| graph.steps.iter().map(|step| step.op))
+            .collect();
+        Self {
+            operations: SeriesOp::ALL
+                .into_iter()
+                .filter(|op| used.contains(op))
+                .map(|op| OperationRevision {
+                    op,
+                    version: series_operation_contract(op).version,
+                })
+                .collect(),
+        }
+    }
+
+    /// Missing historical proof never authorizes inference of old semantics.
+    pub fn require<'a>(
+        stored: Option<&Self>,
+        graphs: impl IntoIterator<Item = &'a CompositionRequest>,
+    ) -> Result<(), &'static str> {
+        let stored = stored.ok_or("COMPOSITION_REVISIONS_UNAVAILABLE")?;
+        if *stored != Self::capture(graphs) {
+            return Err("COMPOSITION_REVISION_MISMATCH");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod composition_revision_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_recipe_revisions_are_canonical_and_fail_closed() {
+        let graph: CompositionRequest = serde_json::from_value(json!({
+            "version": COMPOSITION_VERSION,
+            "steps": [
+                {"id":"ret","op":"returns_series","input":"close"},
+                {"id":"positive","op":"greater_than","input":"ret","threshold":0}
+            ],
+            "result_steps":["positive"]
+        }))
+        .unwrap();
+        let evidence = CompositionRevisions::capture([&graph, &graph]);
+        assert_eq!(evidence.operations.len(), 2);
+        assert_eq!(evidence, CompositionRevisions::capture([&graph]));
+        assert_eq!(
+            CompositionRevisions::require(Some(&evidence), [&graph]),
+            Ok(())
+        );
+        assert_eq!(
+            CompositionRevisions::require(None, [&graph]),
+            Err("COMPOSITION_REVISIONS_UNAVAILABLE")
+        );
+        let mut wrong = evidence.clone();
+        wrong.operations[0].version += 1;
+        assert_eq!(
+            CompositionRevisions::require(Some(&wrong), [&graph]),
+            Err("COMPOSITION_REVISION_MISMATCH")
+        );
+        wrong = evidence.clone();
+        wrong.operations.pop();
+        assert_eq!(
+            CompositionRevisions::require(Some(&wrong), [&graph]),
+            Err("COMPOSITION_REVISION_MISMATCH")
+        );
+        wrong = evidence.clone();
+        wrong.operations.push(wrong.operations[0]);
+        assert_eq!(
+            CompositionRevisions::require(Some(&wrong), [&graph]),
+            Err("COMPOSITION_REVISION_MISMATCH")
+        );
+    }
+}
+
 #[cfg(test)]
 mod typed_operation_catalog_tests {
     use super::*;

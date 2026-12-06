@@ -20,6 +20,7 @@ use okx_strategy_core::{
     time_series::ClosedRange,
 };
 use rust_decimal::Decimal;
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -320,6 +321,8 @@ pub(super) struct LinearRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     study: LinearStudySpec,
     sources: Vec<Source>,
     row_pages: Vec<ArtifactId>,
@@ -405,6 +408,9 @@ impl AnalyticsService {
                     kind: "linear_backtest".into(),
                     schema: SCHEMA.into(),
                     code_version: LINEAR_REPLAY_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(
+                        study.legs.iter().map(|leg| &leg.graph),
+                    )),
                     study: *study,
                     sources,
                     row_pages,
@@ -485,6 +491,10 @@ pub(super) fn project(
             (rows, root.total_rows)
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                root.study.legs.iter().map(|leg| &leg.graph),
+            )?;
             let steps = recipe(root);
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -502,7 +512,7 @@ pub(super) fn project(
             header["schema"] = json!("okx.research.linear-export/v1");
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "semantic_reexecution_verified":true,"historical_publication_verified":false
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false
             });
             let total = steps.len();
             (
@@ -833,10 +843,23 @@ pub(super) struct MixedRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     study: MixedStudySpec,
     sources: MixedSources,
     row_pages: Vec<ArtifactId>,
     total_rows: usize,
+}
+
+fn mixed_graphs(
+    study: &MixedStudySpec,
+) -> impl Iterator<Item = &okx_strategy_core::query_plan::CompositionRequest> {
+    study
+        .linear
+        .legs
+        .iter()
+        .map(|leg| &leg.graph)
+        .chain(study.spot_legs.iter().map(|leg| &leg.graph))
 }
 
 impl MixedRoot {
@@ -895,6 +918,7 @@ impl AnalyticsService {
                     kind: "mixed_backtest".into(),
                     schema: MIXED_SCHEMA.into(),
                     code_version: MIXED_REPLAY_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(mixed_graphs(&study))),
                     study: *study,
                     sources,
                     row_pages,
@@ -996,6 +1020,10 @@ pub(super) fn project_mixed(
             (rows, root.total_rows)
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                mixed_graphs(&root.study),
+            )?;
             let steps = mixed_recipe(root);
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -1013,7 +1041,7 @@ pub(super) fn project_mixed(
             header["schema"] = json!("okx.research.mixed-export/v1");
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "semantic_reexecution_verified":true,"historical_publication_verified":false
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false
             });
             let total = steps.len();
             (

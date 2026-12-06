@@ -13,6 +13,7 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -222,6 +223,8 @@ pub(super) struct HypothesisRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
     study: HypothesisStudySpec,
     condition_sources: BTreeMap<String, PinnedPortEvidence>,
@@ -230,6 +233,15 @@ pub(super) struct HypothesisRoot {
     summary: HypothesisSummary,
     row_pages: Vec<ArtifactId>,
     total_rows: usize,
+}
+
+fn hypothesis_graphs(
+    study: &HypothesisStudySpec,
+) -> Vec<&okx_strategy_core::query_plan::CompositionRequest> {
+    match &study.condition {
+        HypothesisConditionSpec::Native { graph, .. } => vec![graph],
+        HypothesisConditionSpec::Multivariate { study } => multivariate::study_graphs(study).collect(),
+    }
 }
 
 fn source_matches(source: &PinnedPortEvidence, port: &JointPinnedPort) -> bool {
@@ -391,6 +403,9 @@ impl AnalyticsService {
                     kind: "hypothesis_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(
+                        hypothesis_graphs(&study),
+                    )),
                     quality: QUALITY.into(),
                     study: *study,
                     condition_sources: evaluated.condition_sources,
@@ -511,6 +526,10 @@ pub(super) fn project(
             (rows, total)
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                hypothesis_graphs(&root.study),
+            )?;
             let steps = recipe(&root.study)?;
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -546,7 +565,7 @@ pub(super) fn project(
             };
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
             header["total_observations"] = json!(root.total_rows);

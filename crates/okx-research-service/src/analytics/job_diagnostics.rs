@@ -75,6 +75,8 @@ pub(in crate::analytics) fn safe_reason(error: &str) -> &'static str {
         "FUNDING_REALIZED_RATE_INVALID" => "FUNDING_REALIZED_RATE_INVALID",
         "FUNDING_CONFLICTING_EVENT_TIMESTAMP" => "FUNDING_CONFLICTING_EVENT_TIMESTAMP",
         "CACHE_MEMORY_LIMIT" => "CACHE_MEMORY_LIMIT",
+        "COMPOSITION_REVISIONS_UNAVAILABLE" => "COMPOSITION_REVISIONS_UNAVAILABLE",
+        "COMPOSITION_REVISION_MISMATCH" => "COMPOSITION_REVISION_MISMATCH",
         "PINNED_DATASET_INVALID" => "PINNED_DATASET_INVALID",
         "NAMED_JOB_KIND_MISMATCH" => "NAMED_JOB_KIND_MISMATCH",
         "PINNED_GRAPH_BARS_LIMIT" => "PINNED_GRAPH_BARS_LIMIT",
@@ -593,7 +595,9 @@ fn failure_class(code: &str) -> FailureClass {
         | "JOB_CANCELLED"
         | "CANCELLED"
         | "RESEARCH_INTERRUPTED"
-        | "PINNED_DATASET_EXPIRED" => FailureClass::Lifecycle,
+        | "PINNED_DATASET_EXPIRED"
+        | "COMPOSITION_REVISIONS_UNAVAILABLE" => FailureClass::Lifecycle,
+        "COMPOSITION_REVISION_MISMATCH" => FailureClass::Contract,
         _ => FailureClass::Unclassified,
     }
 }

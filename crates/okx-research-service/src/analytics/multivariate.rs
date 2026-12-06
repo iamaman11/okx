@@ -8,6 +8,7 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -54,6 +55,16 @@ fn decision_range(study: &MultivariateStudySpec) -> Result<ClosedRange, String> 
         study.decision_timeframe_ms,
     )
     .map_err(str::to_owned)
+}
+
+pub(super) fn study_graphs(
+    study: &MultivariateStudySpec,
+) -> impl Iterator<Item = &okx_strategy_core::query_plan::CompositionRequest> {
+    study
+        .ports
+        .iter()
+        .map(|port| &port.graph)
+        .chain(std::iter::once(&study.graph))
 }
 
 fn expected(dataset: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
@@ -257,6 +268,8 @@ pub(super) struct MultivariateRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
     study: MultivariateStudySpec,
     sources: BTreeMap<String, SourceEvidence>,
@@ -375,6 +388,7 @@ impl AnalyticsService {
                     kind: "multivariate_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(study_graphs(&study))),
                     quality: QUALITY.into(),
                     study: *study,
                     sources: evaluated.sources,
@@ -521,6 +535,10 @@ pub(super) fn project(
             )
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                study_graphs(&root.study),
+            )?;
             let steps = recipe_steps(&root.study);
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -555,7 +573,7 @@ pub(super) fn project(
             header["integrity"] = json!({
                 "source_checksums_verified":true,
                 "row_checksums_verified":true,
-                "semantic_reexecution_verified":true,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,
                 "historical_publication_verified":false,
             });
             header["total_observations"] = json!(root.total_rows);
