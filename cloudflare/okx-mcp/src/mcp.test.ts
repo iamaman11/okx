@@ -999,10 +999,12 @@ for(const diagnostic of [
     JSON.stringify(rejected).includes('private_payload'))
   throw Error('unsafe composition diagnostic escaped strict envelope validation');
 }
-for(const [diagnostic,path] of [
+const portDiagnosticCases:Array<[{location:Record<string,Json>;
+ reason:Record<string,Json>&{reason_code:string};port_index:number},string]>=[
  [{location:{kind:'graph'},reason:{reason_code:'UNUSED_PORT'},port_index:2},'composition'],
  [{location:{kind:'result',index:0},reason:{reason_code:'UNBOUND_DIMENSIONAL_PORT',actual_unit:'price'},port_index:1},'composition.result_steps[0]']
-] as const){
+];
+for(const [diagnostic,path] of portDiagnosticCases){
  const code='GRAPH_PREFLIGHT_'+diagnostic.reason.reason_code;
  const failure={...graphPreflightFailure(code,path),quality:'NOT_READY',
   failure:{code,message:path,retryable:false,composition_diagnostic:diagnostic}};
@@ -1012,7 +1014,7 @@ for(const [diagnostic,path] of [
     projected.job_id!==undefined||projected.data!==null||
     JSON.stringify(projected.diagnostic.reason)!==JSON.stringify(diagnostic.reason))
   throw Error('typed multivariate port rejection lost its canonical facts');
- for(const bad of [
+ const invalidPortDiagnostics:Json[]=[
   {...diagnostic,port_index:8},
   {...diagnostic,variant_index:0},
   {location:diagnostic.location,reason:diagnostic.reason},
@@ -1020,7 +1022,8 @@ for(const [diagnostic,path] of [
   {...diagnostic,location:{kind:'step',index:0,field:'input'}},
   ...(diagnostic.reason.reason_code==='UNBOUND_DIMENSIONAL_PORT'?
     [{...diagnostic,reason:{...diagnostic.reason,actual_unit:'ratio'}}]:[])
- ]){
+ ];
+ for(const bad of invalidPortDiagnostics){
   const rejected:any=projectNativeResponse({...failure,
    failure:{...failure.failure,composition_diagnostic:bad}});
   if(rejected.reason_code!=='INVALID_NATIVE_ENVELOPE'||rejected.diagnostic!==undefined)
