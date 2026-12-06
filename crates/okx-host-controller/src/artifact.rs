@@ -22,6 +22,7 @@ use crate::{
     root_migration,
 };
 
+mod engine_component;
 mod host_component;
 mod release_github;
 mod research_component;
@@ -99,24 +100,38 @@ pub async fn deploy_agent(
     artifact_id: u64,
     expected_source_tree: &str,
 ) -> HostControlResult<DeployAgentReceipt> {
-    let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
+    let source = ReleaseGitHub::new(github);
+    let run = source.workflow_run(run_id).await?;
+    let jobs = source
+        .workflow_run_attempt_jobs(run_id, run.run_attempt)
+        .await?;
+    let (provenance, agent_bytes) = if engine_component::is_independent_ready(&run, &jobs) {
+        engine_component::verify(github, &run, &jobs, artifact_id, expected_source_tree).await?
+    } else {
+        // Full Native ReleaseSet is a distinct bootstrap/reinstall
+        // input. A rejected standalone release never falls back to it.
+        let artifact = source.workflow_artifact(run_id, artifact_id).await?;
+        let bundle =
+            verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree).await?;
+        let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
+        let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
+        if actual_agent_hash != declared_agent_hash {
+            return Err(HostControlError::ArtifactHashMismatch);
+        }
+        (
+            InstalledAgentProvenance::verified(
+                run_id,
+                artifact_id,
+                bundle.manifest.source_head_sha,
+                bundle.manifest.source_tree,
+                bundle.manifest.rust_version,
+                actual_agent_hash,
+            ),
+            bundle.agent_bytes,
+        )
+    };
 
-    let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
-    let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
-    if actual_agent_hash != declared_agent_hash {
-        return Err(HostControlError::ArtifactHashMismatch);
-    }
-
-    let provenance = InstalledAgentProvenance::verified(
-        run_id,
-        artifact_id,
-        bundle.manifest.source_head_sha.clone(),
-        bundle.manifest.source_tree.clone(),
-        bundle.manifest.rust_version.clone(),
-        actual_agent_hash.clone(),
-    );
-
-    executor.install_verified_agent(&bundle.agent_bytes, &provenance)?;
+    executor.install_verified_agent(&agent_bytes, &provenance)?;
 
     Ok(DeployAgentReceipt {
         run_id: provenance.run_id,
@@ -583,18 +598,8 @@ fn validate_component_ready_jobs(
     artifact_prefix: &str,
     required_gates: &[&str],
 ) -> HostControlResult<()> {
-    if run.name != "CI"
-        || !is_canonical_ci_workflow_path(&run.path)
-        || run.event != "pull_request"
-        || run.status != "completed"
-        || run.conclusion.as_deref() != Some("success")
-        // GitHub's artifact API does not attest the producing attempt. A
-        // successful rerun could otherwise reuse an artifact from an earlier
-        // failed attempt of the same run. Only first attempts are accepted.
-        || run.run_attempt != 1
-        || run.id == 0
-        || artifact.id == 0
-        || !valid_hex(&run.head_sha, 40)
+    validate_ready_run_jobs(run, jobs, required_gates)?;
+    if artifact.id == 0
         || artifact.expired
         || artifact.name != format!("{artifact_prefix}{}", run.head_sha)
         || artifact
@@ -610,6 +615,27 @@ fn validate_component_ready_jobs(
     {
         return Err(HostControlError::ArtifactVerification(
             "component release provenance is not an accepted Ready PR CI artifact",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_ready_run_jobs(
+    run: &WorkflowRun,
+    jobs: &[WorkflowJob],
+    required_gates: &[&str],
+) -> HostControlResult<()> {
+    if run.name != "CI"
+        || !is_canonical_ci_workflow_path(&run.path)
+        || run.event != "pull_request"
+        || run.status != "completed"
+        || run.conclusion.as_deref() != Some("success")
+        || run.run_attempt != 1
+        || run.id == 0
+        || !valid_hex(&run.head_sha, 40)
+    {
+        return Err(HostControlError::ArtifactVerification(
+            "component release run is not an accepted first-attempt Ready PR CI",
         ));
     }
     // The API method rejects duplicate/truncated lists. The local verification

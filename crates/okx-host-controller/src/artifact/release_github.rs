@@ -59,6 +59,33 @@ pub(super) struct WorkflowJob {
     pub(super) head_sha: String,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub(super) struct PublishedReleaseAsset {
+    id: u64,
+    name: String,
+    state: String,
+    size: u64,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+struct PublishedRelease {
+    id: u64,
+    tag_name: String,
+    target_commitish: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<PublishedReleaseAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PublishedEngineRelease {
+    id: u64,
+    pub(super) archive: PublishedReleaseAsset,
+    pub(super) origin: PublishedReleaseAsset,
+    pub(super) sums: PublishedReleaseAsset,
+}
+
 pub(super) struct ReleaseGitHub<'a> {
     client: &'a GitHubClient,
 }
@@ -104,6 +131,97 @@ impl<'a> ReleaseGitHub<'a> {
             return Err(untrusted_run());
         }
         Ok(reference.object.sha)
+    }
+
+    pub(super) async fn current_accepted_component_main(
+        &self,
+        head: &str,
+        tree: &str,
+    ) -> HostControlResult<String> {
+        if !is_commit_sha(head) || !is_commit_sha(tree) {
+            return Err(untrusted_run());
+        }
+        let main = self.main_sha().await?;
+        let pulls: Vec<AcceptedNativePull> = self
+            .get_json(
+                &["commits", head, "pulls"],
+                &[("per_page", "100")],
+                "component_accepted_pull",
+            )
+            .await?;
+        if accepted_native_merge(head, &pulls) != Some(main.as_str())
+            || self.repository_commit_tree(head).await? != tree
+            || self.repository_commit_tree(&main).await? != tree
+        {
+            return Err(HostControlError::ArtifactSourceTreeMismatch);
+        }
+        Ok(main)
+    }
+
+    pub(super) async fn published_engine_release(
+        &self,
+        accepted_main: &str,
+    ) -> HostControlResult<PublishedEngineRelease> {
+        if !is_commit_sha(accepted_main) {
+            return Err(untrusted_run());
+        }
+        let tag = format!("engine-component-{accepted_main}");
+        let release: PublishedRelease = self
+            .get_json(&["releases", "tags", &tag], &[], "engine_published_release")
+            .await?;
+        let verified = validated_engine_release(release, &tag, accepted_main)?;
+        let reference: RepositoryReference = self
+            .get_json(&["git", "ref", "tags", &tag], &[], "engine_release_tag")
+            .await?;
+        let mut object = reference.object;
+        for _ in 0..5 {
+            if !is_commit_sha(&object.sha) {
+                break;
+            }
+            if object.kind == "commit" && object.sha == accepted_main {
+                return Ok(verified);
+            }
+            if object.kind != "tag" {
+                break;
+            }
+            let annotated: RepositoryReference = self
+                .get_json(
+                    &["git", "tags", &object.sha],
+                    &[],
+                    "engine_release_tag_peel",
+                )
+                .await?;
+            object = annotated.object;
+        }
+        Err(HostControlError::ArtifactSourceTreeMismatch)
+    }
+
+    pub(super) async fn download_release_asset(
+        &self,
+        asset: &PublishedReleaseAsset,
+        max_bytes: usize,
+    ) -> HostControlResult<Vec<u8>> {
+        if asset.id == 0 || asset.size == 0 || asset.size > max_bytes as u64 {
+            return Err(untrusted_run());
+        }
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/octet-stream"),
+        );
+        let request = self
+            .client
+            .repository_get(&["releases", "assets", &asset.id.to_string()])?
+            .headers(headers)
+            .timeout(GITHUB_ARTIFACT_REQUEST_TIMEOUT);
+        let response = self.client.send_checked(request).await?;
+        let bytes = read_response_body(response, "engine_release_asset", max_bytes).await?;
+        if bytes.len() as u64 != asset.size
+            || asset.digest != format!("sha256:{}", super::sha256_hex(&bytes))
+        {
+            return Err(HostControlError::ArtifactHashMismatch);
+        }
+        Ok(bytes)
     }
 
     /// The tested tree must be identical to its accepted squash merge tree.
@@ -245,6 +363,46 @@ impl<'a> ReleaseGitHub<'a> {
         )
         .await
     }
+}
+
+fn validated_engine_release(
+    release: PublishedRelease,
+    tag: &str,
+    accepted_main: &str,
+) -> HostControlResult<PublishedEngineRelease> {
+    if release.id == 0
+        || release.tag_name != tag
+        || release.target_commitish != accepted_main
+        || release.draft
+        || release.prerelease
+        || release.assets.len() != 3
+    {
+        return Err(untrusted_run());
+    }
+    let mut ids = BTreeSet::new();
+    let mut assets = std::collections::BTreeMap::new();
+    for asset in release.assets {
+        let digest = asset.digest.strip_prefix("sha256:");
+        if asset.id == 0
+            || asset.size == 0
+            || asset.state != "uploaded"
+            || digest.is_none_or(|value| !super::valid_hex(value, 64))
+            || !ids.insert(asset.id)
+            || assets.insert(asset.name.clone(), asset).is_some()
+        {
+            return Err(untrusted_run());
+        }
+    }
+    Ok(PublishedEngineRelease {
+        id: release.id,
+        archive: assets
+            .remove("okx-engine-component.zip")
+            .ok_or_else(untrusted_run)?,
+        origin: assets
+            .remove("published-engine-origin.json")
+            .ok_or_else(untrusted_run)?,
+        sums: assets.remove("SHA256SUMS.txt").ok_or_else(untrusted_run)?,
+    })
 }
 
 fn untrusted_run() -> HostControlError {
@@ -704,6 +862,57 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn published_engine_release_requires_exact_uploaded_asset_set() {
+        let main = "a".repeat(40);
+        let tag = format!("engine-component-{main}");
+        let fixture = || PublishedRelease {
+            id: 11,
+            tag_name: tag.clone(),
+            target_commitish: main.clone(),
+            draft: false,
+            prerelease: false,
+            assets: [
+                "okx-engine-component.zip",
+                "published-engine-origin.json",
+                "SHA256SUMS.txt",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| PublishedReleaseAsset {
+                id: index as u64 + 1,
+                name: name.into(),
+                state: "uploaded".into(),
+                size: 12,
+                digest: format!("sha256:{}", "b".repeat(64)),
+            })
+            .collect(),
+        };
+        let verified = validated_engine_release(fixture(), &tag, &main).unwrap();
+        assert_eq!(verified.archive.id, 1);
+        assert_eq!(verified.origin.id, 2);
+        assert_eq!(verified.sums.id, 3);
+
+        for index in 0..8 {
+            let mut release = fixture();
+            match index {
+                0 => release.draft = true,
+                1 => release.prerelease = true,
+                2 => release.target_commitish = "c".repeat(40),
+                3 => release.tag_name = "foreign-tag".into(),
+                4 => release.assets[0].state = "starter".into(),
+                5 => release.assets[0].digest = "invalid".into(),
+                6 => release.assets[1].id = release.assets[0].id,
+                7 => release.assets[1].name = "okx-research-component.zip".into(),
+                _ => unreachable!(),
+            }
+            assert!(validated_engine_release(release, &tag, &main).is_err());
+        }
+        let mut missing = fixture();
+        missing.assets.pop();
+        assert!(validated_engine_release(missing, &tag, &main).is_err());
+    }
 
     #[test]
     fn repository_tree_requires_exact_commit_identity_and_valid_tree() {
