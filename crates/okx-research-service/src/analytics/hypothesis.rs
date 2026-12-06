@@ -1,6 +1,7 @@
 //! Pinned causal condition and independent outcome on the same decision grid.
 //! All computation belongs to existing Strategy Core and Research CPU owner.
 use super::{cursor, multivariate, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
     hypothesis::{
@@ -13,7 +14,6 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
-use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -240,7 +240,9 @@ fn hypothesis_graphs(
 ) -> Vec<&okx_strategy_core::query_plan::CompositionRequest> {
     match &study.condition {
         HypothesisConditionSpec::Native { graph, .. } => vec![graph],
-        HypothesisConditionSpec::Multivariate { study } => multivariate::study_graphs(study).collect(),
+        HypothesisConditionSpec::Multivariate { study } => {
+            multivariate::study_graphs(study).collect()
+        }
     }
 }
 
@@ -403,9 +405,9 @@ impl AnalyticsService {
                     kind: "hypothesis_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
-                    operation_revisions: Some(CompositionRevisions::capture(
-                        hypothesis_graphs(&study),
-                    )),
+                    operation_revisions: Some(CompositionRevisions::capture(hypothesis_graphs(
+                        &study,
+                    ))),
                     quality: QUALITY.into(),
                     study: *study,
                     condition_sources: evaluated.condition_sources,
@@ -563,6 +565,7 @@ pub(super) fn project(
                     "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>()
                 }),
             };
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
                 "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,

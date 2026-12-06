@@ -1,6 +1,7 @@
 //! Independent descriptive event research uses the existing pinned dataset,
 //! durable Research job, CPU lease, evidence store and authenticated cursor.
 use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{
         CheckedEventStudy, EVENT_STUDY_VERSION, EventDistribution, EventObservation, EventOutcome,
@@ -9,7 +10,6 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
-use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "okx.research.event-study-result/v1";
@@ -369,6 +369,7 @@ pub(super) fn project(
                 "expires_at_ms":expires_at_ms,
                 "source":source,
                 "study":root.study,
+                "operation_revisions":root.operation_revisions,
                 "summary":root.summary,
                 "integrity":{
                     "source_checksum_verified":true,
@@ -461,6 +462,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exported["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(exported["integrity"]["operation_revisions_verified"], true);
+        assert_eq!(
+            exported["operation_revisions"]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
         assert_eq!(
             exported["integrity"]["historical_publication_verified"],
             false
@@ -471,6 +480,24 @@ mod tests {
             &ArtifactId::try_from(artifact.clone()).unwrap(),
         )
         .unwrap();
+        let revisions = invalid.operation_revisions.take();
+        assert_eq!(
+            project(
+                &service.artifacts,
+                &job,
+                &artifact,
+                &artifact,
+                None,
+                &invalid,
+                None,
+                1,
+                ResearchResultView::Export,
+                b"test-signing-key",
+            )
+            .unwrap_err(),
+            "COMPOSITION_REVISIONS_UNAVAILABLE"
+        );
+        invalid.operation_revisions = revisions;
         invalid.summary.baseline.positive -= 1;
         invalid.summary.baseline.negative += 1;
         invalid.summary.baseline.positive_frequency = Some(

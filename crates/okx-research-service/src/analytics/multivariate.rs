@@ -1,6 +1,7 @@
 //! Verified pinned sources, native composition and immutable Research results.
 //! No venue fetch, trading account, second evaluator or position model.
 use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     joint_series::{ClosedJoinCoverage, ClosedJoinGap, ClosedJoinPolicy},
     multivariate::{CheckedMultivariate, NativeGraphPort},
@@ -8,7 +9,6 @@ use okx_strategy_core::{
     stream::ClosedBar,
     time_series::ClosedRange,
 };
-use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -570,6 +570,7 @@ pub(super) fn project(
                     .map(|port| (&port.name, port.join))
                     .collect::<BTreeMap<_, _>>()
             );
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,
                 "row_checksums_verified":true,

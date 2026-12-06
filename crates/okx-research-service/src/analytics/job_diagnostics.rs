@@ -116,6 +116,7 @@ pub(in crate::analytics) fn safe_reason(error: &str) -> &'static str {
         "NAMED_HISTORICAL_RECIPE_HASH_FAILED" => "NAMED_HISTORICAL_RECIPE_HASH_FAILED",
         "PINNED_DATASET_MISMATCH" => "PINNED_DATASET_MISMATCH",
         "PINNED_DATASET_EXPIRED" => "PINNED_DATASET_EXPIRED",
+        "PINNED_DATASET_UNAVAILABLE" => "PINNED_DATASET_UNAVAILABLE",
         "PINNED_DATASET_UNVERIFIED" => "PINNED_DATASET_UNVERIFIED",
         "PIN_DATASET_INCOMPLETE_GRID" => "PIN_DATASET_INCOMPLETE_GRID",
         "PIN_DATASET_INVALID_OHLCV" => "PIN_DATASET_INVALID_OHLCV",
@@ -596,6 +597,7 @@ fn failure_class(code: &str) -> FailureClass {
         | "CANCELLED"
         | "RESEARCH_INTERRUPTED"
         | "PINNED_DATASET_EXPIRED"
+        | "PINNED_DATASET_UNAVAILABLE"
         | "COMPOSITION_REVISIONS_UNAVAILABLE" => FailureClass::Lifecycle,
         "COMPOSITION_REVISION_MISMATCH" => FailureClass::Contract,
         _ => FailureClass::Unclassified,

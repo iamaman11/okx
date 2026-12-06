@@ -6,8 +6,8 @@ use okx_research::portfolio_replay::{
     BasketReplayRules, BasketReplaySummary, BasketTargetExposure, PortfolioReplayTrade,
     replay_basket,
 };
-use okx_strategy_core::target_exposure::CheckedBasketAllocation;
 use okx_strategy_core::query_plan::CompositionRevisions;
+use okx_strategy_core::target_exposure::CheckedBasketAllocation;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "okx.research.basket-result/v1";
@@ -457,6 +457,7 @@ pub(super) fn project(
             }
             header["schema"] = json!("okx.research.basket-export/v1");
             header["view"] = json!("export");
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
                 "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,

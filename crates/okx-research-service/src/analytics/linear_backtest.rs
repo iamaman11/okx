@@ -14,13 +14,13 @@ use okx_research::{
         },
     },
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
     query_plan::MAX_COMPOSITION_WORK_UNITS,
     time_series::ClosedRange,
 };
 use rust_decimal::Decimal;
-use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -510,6 +510,7 @@ pub(super) fn project(
                 "LINEAR_REEXECUTION_MISMATCH",
             )?;
             header["schema"] = json!("okx.research.linear-export/v1");
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
                 "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false
@@ -1039,6 +1040,7 @@ pub(super) fn project_mixed(
                 "MIXED_REEXECUTION_MISMATCH",
             )?;
             header["schema"] = json!("okx.research.mixed-export/v1");
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
                 "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false

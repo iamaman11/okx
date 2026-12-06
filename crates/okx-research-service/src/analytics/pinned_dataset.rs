@@ -107,7 +107,7 @@ fn read_dataset_manifest(
             okx_research::ResearchError::Io(ref source)
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                "PINNED_DATASET_EXPIRED".to_owned()
+                "PINNED_DATASET_UNAVAILABLE".to_owned()
             }
             _ => "PINNED_DATASET_INVALID".to_owned(),
         })?;
@@ -380,7 +380,7 @@ fn checked_dataset_with_limit(
 
 fn pinned_error(error: String) -> String {
     if error == "DATASET_ARTIFACT_NOT_FOUND" {
-        "PINNED_DATASET_EXPIRED".into()
+        "PINNED_DATASET_UNAVAILABLE".into()
     } else {
         "PINNED_DATASET_INVALID".into()
     }
@@ -507,7 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_request_mismatch_expired_and_corrupted_pages() {
+    fn rejects_request_mismatch_unavailable_and_corrupted_pages() {
         let temp = tempfile::tempdir().unwrap();
         let store = ResearchArtifactStore::at(temp.path());
         let bars = closed_bars();
@@ -525,7 +525,7 @@ mod tests {
         let missing = format!("sha256:{}", "a".repeat(64));
         assert_eq!(
             verify_pinned_dataset(&store, &missing, &expected()).unwrap_err(),
-            "PINNED_DATASET_EXPIRED"
+            "PINNED_DATASET_UNAVAILABLE"
         );
         std::fs::write(&chunk_path, b"tampered").unwrap();
         assert_eq!(
@@ -555,7 +555,7 @@ mod tests {
         let store = ResearchArtifactStore::at(temp.path());
         let bars = closed_bars();
         // The page is intentionally unavailable. A missing-page read would be
-        // PINNED_DATASET_EXPIRED; the typed manifest cap must fire first.
+        // PINNED_DATASET_UNAVAILABLE; the typed manifest cap must fire first.
         let missing_page = format!("sha256:{}", "a".repeat(64));
         let mut manifest = manifest_for(&bars, missing_page);
         manifest["bar_count"] = json!(10_001);
