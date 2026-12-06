@@ -25,7 +25,7 @@ use std::str::FromStr;
 
 const SCHEMA: &str = "okx.research.linear-result/v1";
 const INVALID: &str = "LINEAR_RESULT_MANIFEST_INVALID";
-const PAGE_CAPACITY: usize = 100;
+pub(super) const PAGE_CAPACITY: usize = 100;
 
 pub(super) fn capabilities() -> Value {
     json!({
@@ -43,7 +43,7 @@ pub(super) fn capabilities() -> Value {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Source {
+pub(super) struct Source {
     instrument: String,
     experiment_artifact: ArtifactId,
     dataset_artifact: ArtifactId,
@@ -51,14 +51,16 @@ struct Source {
     funding_capture_artifact: ArtifactId,
 }
 
-struct Loaded {
-    evidence: Source,
-    contract: LinearContract,
-    bars: Option<Vec<replay::Bar>>,
-    observed: Vec<Option<f64>>,
+pub(super) struct Loaded {
+    pub(super) evidence: Source,
+    pub(super) contract: LinearContract,
+    pub(super) bars: Option<Vec<replay::Bar>>,
+    pub(super) observed: Vec<Option<f64>>,
 }
 
-fn checked_conditions(study: &LinearStudySpec) -> Result<Vec<CheckedCausalCondition>, String> {
+pub(super) fn checked_conditions(
+    study: &LinearStudySpec,
+) -> Result<Vec<CheckedCausalCondition>, String> {
     let count = study.validate()?;
     let range = ClosedRange::strict(study.start_ms, study.end_ms, study.timeframe_ms)
         .map_err(str::to_owned)?;
@@ -83,11 +85,11 @@ fn checked_conditions(study: &LinearStudySpec) -> Result<Vec<CheckedCausalCondit
         .collect()
 }
 
-fn decimal(value: &str) -> Result<Decimal, String> {
+pub(super) fn decimal(value: &str) -> Result<Decimal, String> {
     Decimal::from_str(value).map_err(|_| "LINEAR_DECIMAL_INVALID".into())
 }
 
-fn load(
+pub(super) fn load(
     store: &ResearchArtifactStore,
     study: &LinearStudySpec,
     leg: &LinearStudyLeg,
@@ -348,7 +350,7 @@ impl LinearRoot {
     }
 }
 
-fn publish_rows<T: Serialize>(
+pub(super) fn publish_rows<T: Serialize>(
     store: &ResearchArtifactStore,
     rows: &[T],
     cancelled: impl Fn() -> bool,
@@ -366,7 +368,7 @@ fn publish_rows<T: Serialize>(
     Ok(row_pages)
 }
 
-fn verify_replayed_rows<T: serde::de::DeserializeOwned + PartialEq>(
+pub(super) fn verify_replayed_rows<T: serde::de::DeserializeOwned + PartialEq>(
     store: &ResearchArtifactStore,
     pages: &[ArtifactId],
     replayed: &[T],
@@ -582,7 +584,7 @@ fn mixed_conditions(
     Ok((linear, spot))
 }
 
-fn spot_expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
+pub(super) fn spot_expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
     pinned_dataset::PinnedExpected {
         instrument: &port.instrument,
         timeframe_ms: port.timeframe_ms,

@@ -1,4 +1,4 @@
-import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,MIXED_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
+import {ACTION_SCHEMAS,EVALUATE_CAPTURED_GRAPH_SIGNAL,EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL,REPLAY_CAPTURED_NAMED_GRAPH_SIGNAL,MULTIVARIATE_STUDY_ACTION,HYPOTHESIS_STUDY_ACTION,BASKET_BACKTEST_ACTION,LINEAR_BACKTEST_ACTION,MIXED_BACKTEST_ACTION,DATED_SOURCE_ACTION,DATED_BACKTEST_ACTION,isScopedResearchAction,PUBLIC_TOOLS,MARKET_OPERATORS,SUPPORTED_CANDLE_TIMEFRAMES_MS,validTool,invalidToolDiagnostic,matches,isExecutionMutation,isResearchNativeOperation,executionProfilePermitsOperation,validCapturedGraphSignalRequest,validCapturedNamedGraphSignalRequest} from './execution_tools.js';
 import {TOOL_CONTRACT_VERSION} from './shared.js';
 const fail=(v:boolean,n:string)=>{if(!v)throw Error(n);};
 // One owner policy drives both Research routing and runtime-profile admission.
@@ -100,6 +100,16 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.study={version:'okx.research.mixed-study/v1',linear,spot_legs:[{
    dataset:{instrument:'BTC-USDT',timeframe_ms:linear.timeframe_ms,start_ms:linear.start_ms,end_ms:linear.end_ms,artifact_id:'sha256:'+'c'.repeat(64)},
    graph:linear.legs[0].graph,on_true_base:'1',on_false_base:'0',base_lot:'1',min_notional_quote:'1'}]};
+ }
+ if(tool==='research'&&good.action===DATED_SOURCE_ACTION)good.operation={kind:'reference',instrument:'BTC-USDT-270326'};
+ if(tool==='research'&&good.action===DATED_BACKTEST_ACTION){
+  const mixed=JSON.parse(JSON.stringify(payloadFixtures.find(f=>f.tool==='research'&&f.action===MIXED_BACKTEST_ACTION)!.positive.study));
+  const linear=mixed.linear;
+  good.study={version:'okx.research.dated-study/v1',capital:linear.capital,
+   start_ms:linear.start_ms,end_ms:linear.end_ms,timeframe_ms:linear.timeframe_ms,train_end_closed_ms:linear.train_end_closed_ms,
+   dated_legs:[{instrument:'BTC-USDT-270326',dataset_artifact:'sha256:'+'d'.repeat(64),start_ms:0,end_ms:linear.end_ms,
+    graph:linear.legs[0].graph,on_true_contracts:'2',on_false_contracts:'0',initial_margin_bps:2000,maintenance_margin_bps:1000,settlement_fee_bps:5}],
+   swap_legs:linear.legs,spot_legs:mixed.spot_legs,costs:linear.costs};
  }
  if(tool==='research'&&good.action==='evaluate_graph_signal'){
   good.available_at_ms=120000;
@@ -334,6 +344,29 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   fail(isExecutionMutation('research',good.action),'mixed uses ordinary durable Research jobs');
   for(const bad of negative)fail(!validTool(tool,bad),'mixed rejects incompatible inputs');
  }
+ if(tool==='research'&&good.action===DATED_SOURCE_ACTION){
+  negative.push({...good,operation:{kind:'reference',instrument:'BTC-USDT-SWAP'}});
+  negative.push({...good,operation:{kind:'delivery',reference_capture_artifact:'missing'}});
+  negative.push({...good,operation:{kind:'reference',instrument:'BTC-USDT-270326',raw_body:[]}});
+  negative.push({...good,operation:{kind:'dataset',reference_capture_artifact:'sha256:'+'a'.repeat(64),timeframe_ms:60000,start_ms:60000,end_ms:60001}});
+  for(const bad of negative)fail(!validTool(tool,bad),'dated source rejects incompatible inputs');
+  fail(validTool(tool,{...good,operation:{kind:'delivery',reference_capture_artifact:'sha256:'+'a'.repeat(64)}}),'dated delivery');
+  fail(validTool(tool,{...good,operation:{kind:'dataset',reference_capture_artifact:'sha256:'+'a'.repeat(64),timeframe_ms:60000,start_ms:60000,end_ms:120000}}),'dated dataset');
+ }
+ if(tool==='research'&&good.action===DATED_BACKTEST_ACTION){
+  const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
+  negative.push(badStudy(study=>{study.dated_legs=[];}));
+  negative.push(badStudy(study=>{study.dated_legs.push(study.dated_legs[0]);}));
+  negative.push(badStudy(study=>{study.dated_legs[0].instrument='BTC-USDT-SWAP';}));
+  negative.push(badStudy(study=>{study.dated_legs[0].dataset_artifact=study.swap_legs[0].experiment_artifact;}));
+  negative.push(badStudy(study=>{study.dated_legs[0].end_ms+=60000;}));
+  negative.push(badStudy(study=>{study.dated_legs[0].maintenance_margin_bps=3000;}));
+  negative.push(badStudy(study=>{study.dated_legs[0].settlement_fee_bps=10001;}));
+  negative.push(badStudy(study=>{study.dated_legs[0].graph.steps[0].op='forward_return_label';}));
+  negative.push(badStudy(study=>{study.costs.funding_mode='zero_assumption';}));
+  negative.push({...good,data_mode:'historical_observed'});
+  for(const bad of negative)fail(!validTool(tool,bad),'dated backtest rejects incompatible inputs');
+ }
  payloadFixtures.push({tool,action:good.action,positive:good,negative});
  if(tool==='research'&&good.action===HYPOTHESIS_STUDY_ACTION){
   const {dataset,graph}=good.study.condition;
@@ -465,10 +498,10 @@ for(const invalid of diagnosticAdversaries){
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
-const capabilitySections=['overview','pin_dataset','named_historical','retention','strategy_ids','graph_backtest',
+const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
- 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','basket_backtest','linear_backtest','mixed_backtest','joint_analysis','joint_graph_study',
+ 'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','basket_backtest','linear_backtest','mixed_backtest','dated_backtest','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
  'strategy_compositions','strategy_definitions','supported_data_modes',
  'unavailable_data_modes','timeframes_ms','limits','resource_proof',
@@ -493,7 +526,7 @@ const scopedActions=ACTION_SCHEMAS.research.filter(schema=>isScopedResearchActio
  .map(schema=>'research.'+schema.properties.action.const);
 fail(JSON.stringify(scopedStudyTools.map(tool=>tool.name))===JSON.stringify(scopedActions)&&
  scopedActions.includes('research.'+MULTIVARIATE_STUDY_ACTION)&&scopedActions.includes('research.'+HYPOTHESIS_STUDY_ACTION)&&
- scopedActions.includes('research.'+BASKET_BACKTEST_ACTION)&&scopedActions.includes('research.'+LINEAR_BACKTEST_ACTION)&&scopedActions.includes('research.'+MIXED_BACKTEST_ACTION)&&
+ scopedActions.includes('research.'+BASKET_BACKTEST_ACTION)&&scopedActions.includes('research.'+LINEAR_BACKTEST_ACTION)&&scopedActions.includes('research.'+MIXED_BACKTEST_ACTION)&&scopedActions.includes('research.'+DATED_SOURCE_ACTION)&&scopedActions.includes('research.'+DATED_BACKTEST_ACTION)&&
  new Set(scopedActions).size===scopedActions.length,
  'Every scoped Research action is published exactly once');
 fail(validTool('research',{action:'capabilities'}),
@@ -1976,6 +2009,17 @@ for(const text of ['\0'.repeat(2000),'"'.repeat(4096),'\\'.repeat(4096)]){
 }
 fail(validTool('research',{...decision,hypothesis:'я'.repeat(2048),reason:'r'.repeat(1900)}),'maximum UTF-8 annotation respects serialized budget');
 
+// JSON Schema const and a singleton enum admit exactly the same JSON value.
+// Canonicalize only that representation for structural equality witnesses;
+// retain every other constraint (including multi-value enums).
+function canonicalSingletonEnums(node:any):any{
+ if(Array.isArray(node))return node.map(canonicalSingletonEnums);
+ if(!node||typeof node!=='object')return node;
+ const entries=Object.entries(node).map(([key,value]):[string,any]=>
+  key==='enum'&&Array.isArray(value)&&value.length===1&&!Object.hasOwn(node,'const')
+   ?['const',canonicalSingletonEnums(value[0])]:[key,canonicalSingletonEnums(value)]);
+ return Object.fromEntries(entries);
+}
 function resolvePublicSchema(node:any,defs:Record<string,any>):any{
  if(Array.isArray(node))return node.map(x=>resolvePublicSchema(x,defs));
  if(node&&typeof node==='object'){
@@ -2085,9 +2129,9 @@ for(const tool of PUBLIC_TOOLS as any[]){
    for(const action of ['evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
     const branch=expanded.oneOf.find((schema:any)=>schema.properties.action.const===action);
     const legacySpec=ACTION_SCHEMAS.research.find(schema=>schema.properties.action.const===action)!.properties.spec;
-    fail(JSON.stringify(branch?.properties.spec)===JSON.stringify({
+    fail(JSON.stringify(canonicalSingletonEnums(branch?.properties.spec))===JSON.stringify(canonicalSingletonEnums({
      type:'object',properties:{...legacySpec.properties,graph:{type:'object'}},required:legacySpec.required,
-    }),'legacy v1 published graph spec preserves its exact shallow schema through named discovery');
+    })),'legacy v1 published graph spec preserves its exact shallow schema through named discovery');
    }
    const stress=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress')!;
    // With two derived GraphGrid actions the public compiler may factor the
@@ -2124,7 +2168,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
    fail(checkedJoin.oneOf.length===2
       &&checkedJoin.oneOf.every((s:any)=>s.additionalProperties===false),
       'published join is strictly discriminated with closed object branches');
-   fail(joint.data_mode.enum.length===1&&joint.data_mode.enum[0]==='counterfactual',
+   fail(canonicalSingletonEnums(joint.data_mode).const==='counterfactual',
       'published joint mode cannot imply historical availability');
    const rawJointGraph=tool.inputSchema.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
    const jointGraph=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
@@ -2187,7 +2231,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
      targetFalse.properties.secondary_bps.maximum===10000&&
      publicGateRules.additionalProperties===false&&
      !('account'in gp)&&!('order'in gp)&&
-     gp.data_mode.enum?.[0]==='counterfactual',
+     canonicalSingletonEnums(gp.data_mode).const==='counterfactual',
      'P1-D1 public contract advertises only bounded Boolean-gated two-SPOT cash targets');
    const validation=portfolio.properties.validation;
    const candidate=validation.properties.candidates.items;
@@ -2233,7 +2277,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
       sensitivity.properties.folds_start.maximum===4&&
       sensitivity.properties.folds_count.minimum===1&&
       sensitivity.properties.folds_count.maximum===3&&
-       pair.properties.data_mode.enum[0]==='counterfactual',
+       canonicalSingletonEnums(pair.properties.data_mode).const==='counterfactual',
       'P1-A3c3 public schema exposes bounded sensitivity and lagged OLS without trading authority');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
@@ -2243,7 +2287,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
   const admitted=tool.name==='research'?ACTION_SCHEMAS.research.filter(schema=>
     !isScopedResearchAction(schema.properties.action.const)):ACTION_SCHEMAS[tool.name];
-  fail(JSON.stringify(sorted(comparable))===JSON.stringify(sorted({oneOf:admitted})),
+  fail(JSON.stringify(sorted(canonicalSingletonEnums(comparable)))===JSON.stringify(sorted(canonicalSingletonEnums({oneOf:admitted}))),
     `exact public schema factoring ${tool.name}`);
   for(const fixture of payloadFixtures.filter(x=>x.tool===tool.name))
    for(const input of [fixture.positive,...fixture.negative])
@@ -2285,6 +2329,10 @@ for(const action of ['backtest','grid','validate']){
 
 const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
 fail(validTool('research',graphSignalRead),'bounded Research graph signal is a published strict action');
+const targetSchema=ACTION_SCHEMAS.research.find(s=>s.properties.action.const==='evaluate_graph_signal')!.properties.spec.properties.target_if_true;
+for(const value of [-2,-1,0,1,2,0.5,'1',null,true])
+ fail(matches(targetSchema,value)===matches({type:'integer',minimum:-1,maximum:1},value),
+  'discrete graph target admits exactly the original integer domain');
 fail(!isExecutionMutation('research','evaluate_graph_signal')&&
  !isExecutionMutation('evaluate_graph_signal'),'graph signal evaluation is observation, not a financial or Research mutation');
 const {action:_graphAction,...graphWireRequest}=graphSignalRead;

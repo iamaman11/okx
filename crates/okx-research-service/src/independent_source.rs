@@ -78,7 +78,9 @@ impl TransportAdmission {
             PUBLIC_CANDLES_PATH => &self.candles,
             "/api/v5/market/trades" | "/api/v5/market/history-trades" => &self.trades,
             "/api/v5/public/funding-rate-history" => &self.funding,
-            "/api/v5/public/instruments" => &self.reference,
+            "/api/v5/public/instruments" | "/api/v5/public/delivery-exercise-history" => {
+                &self.reference
+            }
             _ => &self.other,
         }
     }
@@ -258,17 +260,41 @@ impl PublicSourceProvider for IndependentOkxPublicSource {
                     before,
                     limit,
                 } => {
-                    let mut parameters = page_parameters(instrument, after, before, limit);
-                    let path = match route.as_str() {
-                        "recent_trades" => "/api/v5/market/trades",
+                    let (path, parameters) = match route.as_str() {
+                        "recent_trades" => (
+                            "/api/v5/market/trades",
+                            page_parameters(instrument, after, before, limit),
+                        ),
                         "history_trades" => {
+                            let mut parameters = page_parameters(instrument, after, before, limit);
                             parameters.push(("type", "1".into()));
-                            "/api/v5/market/history-trades"
+                            ("/api/v5/market/history-trades", parameters)
+                        }
+                        "dated_reference" => (
+                            "/api/v5/public/instruments",
+                            vec![("instType", "FUTURES".into()), ("instId", instrument)],
+                        ),
+                        "dated_delivery" => {
+                            let family =
+                                okx_research_protocol::research_ipc::dated_instrument_family(
+                                    &instrument,
+                                )
+                                .ok_or("INVALID_RESEARCH_SOURCE_REQUEST")?;
+                            let after = after.ok_or("INVALID_RESEARCH_SOURCE_REQUEST")?;
+                            (
+                                "/api/v5/public/delivery-exercise-history",
+                                vec![
+                                    ("instType", "FUTURES".into()),
+                                    ("instFamily", family.into()),
+                                    ("after", after),
+                                    ("limit", limit.to_string()),
+                                ],
+                            )
                         }
                         _ => return Err("INVALID_RESEARCH_SOURCE_REQUEST".into()),
                     };
                     let raw = self.get.get(path, parameters).await?;
-                    let rows = rows(&raw, usize::from(limit), "RESEARCH_PUBLIC_TRADES_INVALID")?;
+                    let rows = rows(&raw, usize::from(limit), "RESEARCH_PUBLIC_CATALOG_INVALID")?;
                     let http_delivery = delivery(&raw);
                     Ok(PublicSourceReply::CatalogPage(PublicCatalogCapture {
                         route,
@@ -845,6 +871,74 @@ mod tests {
             "RESEARCH_PUBLIC_REFERENCE_REQUIRES_SWAP"
         );
         assert!(transport.routes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dated_catalog_routes_use_only_fixed_public_parameters() {
+        use serde_json::json;
+        let symbol = "BTC-USDT-270326";
+        let raw = serde_json::to_vec(&json!({"code":"0","data":[{"instId":symbol}]})).unwrap();
+        let delivery =
+            serde_json::to_vec(&json!({"code":"0","data":[{"ts":"1806048000000","details":[]}]}))
+                .unwrap();
+        let transport = RecordedGet::new(vec![raw, delivery]);
+        let source = IndependentOkxPublicSource::with_get(transport.clone());
+        for (route, after, limit) in [
+            ("dated_reference", None, 1),
+            ("dated_delivery", Some("1806048000001".into()), 100),
+        ] {
+            let response = source
+                .request(PublicSourceRequest::CatalogPage {
+                    route: route.into(),
+                    instrument: symbol.into(),
+                    after,
+                    before: None,
+                    limit,
+                })
+                .await
+                .unwrap();
+            let PublicSourceReply::CatalogPage(capture) = response else {
+                panic!("catalog reply required");
+            };
+            assert_eq!(capture.route, route);
+        }
+        let routes = transport.routes.lock().unwrap();
+        assert_eq!(
+            routes[0],
+            (
+                "/api/v5/public/instruments",
+                vec![("instType", "FUTURES".into()), ("instId", symbol.into())]
+            )
+        );
+        assert_eq!(
+            routes[1],
+            (
+                "/api/v5/public/delivery-exercise-history",
+                vec![
+                    ("instType", "FUTURES".into()),
+                    ("instFamily", "BTC-USDT".into()),
+                    ("after", "1806048000001".into()),
+                    ("limit", "100".into())
+                ]
+            )
+        );
+        for instrument in [
+            "BTC-USDT-SWAP",
+            "BTC-USDT",
+            "BTC-USDT-270326-C",
+            "../BTC-USDT-270326",
+        ] {
+            assert!(
+                !PublicSourceRequest::CatalogPage {
+                    route: "dated_delivery".into(),
+                    instrument: instrument.into(),
+                    after: Some("1806048000001".into()),
+                    before: None,
+                    limit: 100,
+                }
+                .valid()
+            );
+        }
     }
 
     #[tokio::test]

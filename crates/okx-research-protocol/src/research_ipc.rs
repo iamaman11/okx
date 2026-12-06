@@ -1646,6 +1646,23 @@ pub(crate) fn valid_public_source_symbol(s: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Derive only the venue's two-part family from a dated contract identity.
+/// Full date and economic validation belongs to Research.
+pub fn dated_instrument_family(instrument: &str) -> Option<&str> {
+    let (family, suffix) = instrument.rsplit_once('-')?;
+    let (base, quote) = family.split_once('-')?;
+    if !valid_public_source_symbol(instrument)
+        || base.is_empty()
+        || quote.is_empty()
+        || quote.contains('-')
+        || suffix.len() != 6
+        || !suffix.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(family)
+}
+
 impl PublicSourceRequest {
     pub fn valid(&self) -> bool {
         let cursor = |s: &Option<String>| {
@@ -1669,6 +1686,17 @@ impl PublicSourceRequest {
                     && match route.as_str() {
                         "history_trades" => true,
                         "recent_trades" => after.is_none() && before.is_none(),
+                        "dated_reference" => {
+                            dated_instrument_family(instrument).is_some()
+                                && after.is_none()
+                                && before.is_none()
+                                && *limit == 1
+                        }
+                        "dated_delivery" => {
+                            dated_instrument_family(instrument).is_some()
+                                && before.is_none()
+                                && after.is_some()
+                        }
                         _ => false,
                     }
             }

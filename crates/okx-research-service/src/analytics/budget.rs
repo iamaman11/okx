@@ -10,7 +10,10 @@ const ESTIMATED_BYTES_PER_INSTRUMENT: u64 = 16 * MIB;
 const ESTIMATED_BYTES_PER_VARIANT: u64 = 64 * 1024;
 
 pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
-    if matches!(request, ResearchRequest::PinDataset { .. }) {
+    if matches!(
+        request,
+        ResearchRequest::PinDataset { .. } | ResearchRequest::DatedSource { .. }
+    ) {
         // <=8192 closed SPOT candles, one immutable 4096-row page at a time.
         // Uses the existing Research-heavy gate; no extra source/cache owner.
         return Ok(64);
@@ -42,6 +45,11 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
             native_bars + decision_bars * study.ports.len() as u64,
             1,
         );
+    }
+    if let ResearchRequest::DatedBacktest { study, .. } = request {
+        let bars = study.validate()?;
+        let legs = study.dated_legs.len() + study.swap_legs.len() + study.spot_legs.len();
+        return budget_for(legs, bars * legs as u64 * 12, 1);
     }
     if let ResearchRequest::MixedBacktest { study, .. } = request {
         let bars = study.validate()?;

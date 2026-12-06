@@ -267,6 +267,101 @@ impl PublicSourceClient {
             _ => Err("RESEARCH_SOURCE_KIND_MISMATCH".into()),
         }
     }
+    async fn dated_capture_page(
+        &self,
+        route: &'static str,
+        instrument: &str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<PublicCatalogCapture, String> {
+        let request = PublicSourceRequest::CatalogPage {
+            route: route.into(),
+            instrument: instrument.into(),
+            after,
+            before: None,
+            limit,
+        };
+        if !request.valid() {
+            return Err("INVALID_RESEARCH_SOURCE_REQUEST".into());
+        }
+        let PublicSourceReply::CatalogPage(capture) = self.request(request).await? else {
+            return Err("RESEARCH_SOURCE_KIND_MISMATCH".into());
+        };
+        if capture.route != route
+            || capture.rows.len() > usize::from(limit)
+            || capture.raw_body.is_empty()
+            || capture.raw_body.len() > MAX_FRAME_BYTES / 8
+            || capture
+                .acquired_at_ms
+                .parse::<u64>()
+                .ok()
+                .filter(|ts| *ts > 0)
+                .is_none()
+            || capture.http_delivery.transport_send_invocations != 1
+            || !(200..300).contains(&capture.http_delivery.response_status)
+            || capture.http_delivery.response_body_bytes != capture.raw_body.len() as u64
+        {
+            return Err("FUTURES_SOURCE_RECEIPT_INVALID".into());
+        }
+        let raw: serde_json::Value = serde_json::from_slice(&capture.raw_body)
+            .map_err(|_| "FUTURES_SOURCE_BODY_MISMATCH")?;
+        if raw.get("code").and_then(serde_json::Value::as_str) != Some("0")
+            || raw.get("data").and_then(serde_json::Value::as_array) != Some(&capture.rows)
+        {
+            return Err("FUTURES_SOURCE_BODY_MISMATCH".into());
+        }
+        Ok(capture)
+    }
+
+    /// Capture the current, still-listed FUTURES specification through the
+    /// existing public-only transport; expired metadata is never fabricated.
+    pub async fn capture_dated_reference(
+        &self,
+        store: &okx_research::ResearchArtifactStore,
+        instrument: &str,
+    ) -> Result<okx_research::ArtifactId, String> {
+        use okx_research::economics::futures::source::ReferenceCapture;
+        let capture = self
+            .dated_capture_page("dated_reference", instrument, None, 1)
+            .await?;
+        let acquired_at_ms = capture
+            .acquired_at_ms
+            .parse::<u64>()
+            .map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
+        ReferenceCapture::from_response(instrument, capture.raw_body, acquired_at_ms)?
+            .publish(store)
+    }
+
+    /// Exact expiry lookup by family and exclusive upper timestamp. The
+    /// normalized raw response must contain the requested final delivery.
+    pub async fn capture_dated_delivery(
+        &self,
+        store: &okx_research::ResearchArtifactStore,
+        reference_id: okx_research::ArtifactId,
+    ) -> Result<okx_research::ArtifactId, String> {
+        use okx_research::economics::futures::source::{DeliveryCapture, ReferenceCapture};
+        let reference = ReferenceCapture::read(store, &reference_id)?;
+        let contract = reference.contract()?;
+        let after = contract
+            .expiry_ms()
+            .checked_add(1)
+            .ok_or("FUTURES_CAPTURE_TIME_INVALID")?;
+        let capture = self
+            .dated_capture_page(
+                "dated_delivery",
+                contract.instrument(),
+                Some(after.to_string()),
+                100,
+            )
+            .await?;
+        let acquired_at_ms = capture
+            .acquired_at_ms
+            .parse::<u64>()
+            .map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
+        DeliveryCapture::from_response(store, reference_id, capture.raw_body, acquired_at_ms)?
+            .publish(store)
+    }
+
     pub async fn research_current_reference(
         &self,
         instrument: &str,

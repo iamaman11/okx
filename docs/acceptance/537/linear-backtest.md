@@ -4,6 +4,8 @@
 | --- | --- | --- | --- | --- | --- |
 | `research.linear_backtest` | Y | Native PASS, Edge pending | Pending | Pending | Pending |
 | `research.mixed_backtest` | Y | Native PASS, Edge pending | Pending | Pending | Pending |
+| `research.dated_source` | Y | Pending | Pending | Pending | Pending |
+| `research.dated_backtest` | Y | Pending | Pending | Pending | Pending |
 
 Same-quote Linear-only scenario. SHA-pinned experiment inputs with captured reference and observed funding events. Signed contract quantities, modeled variation settlement, explicit margin assumptions, closed-bar funding proxy, independent chronological partitions and full semantic replay. No venue liquidation or trading authority. Native proof at ca89ab6; new public contract acceptance pending.
 

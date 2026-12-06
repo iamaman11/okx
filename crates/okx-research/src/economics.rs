@@ -3,6 +3,8 @@
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use std::{collections::BTreeMap, str::FromStr};
 
+pub mod futures;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinearContract {
     pub instrument: String,
@@ -90,12 +92,30 @@ impl LinearContract {
         contract_value_currency: Option<&str>,
         settle_currency: Option<&str>,
     ) -> Result<Self, String> {
+        Self::from_reference_suffix(
+            instrument,
+            "SWAP",
+            contract_type,
+            contract_value,
+            contract_value_currency,
+            settle_currency,
+        )
+    }
+
+    fn from_reference_suffix(
+        instrument: &str,
+        suffix: &str,
+        contract_type: Option<&str>,
+        contract_value: Option<&str>,
+        contract_value_currency: Option<&str>,
+        settle_currency: Option<&str>,
+    ) -> Result<Self, String> {
         let mut parts = instrument.split('-');
         let base = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
         let quote = parts.next().ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
         if base.is_empty()
             || quote.is_empty()
-            || parts.next() != Some("SWAP")
+            || parts.next() != Some(suffix)
             || parts.next().is_some()
             || ![base, quote].iter().all(|s| {
                 s.bytes()

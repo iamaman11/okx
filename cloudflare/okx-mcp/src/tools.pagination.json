@@ -17,6 +17,8 @@
     ],
     [
       "research.mixed_backtest",
+      "research.dated_source",
+      "research.dated_backtest",
       "portfolio",
       "diagnostics",
       "trade.preview",

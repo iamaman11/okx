@@ -3,6 +3,10 @@ use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
+        ResearchRequest::DatedBacktest { .. } => (
+            "analytics/684.dated-backtest-v1",
+            "analytics/semantic/684.dated-shared-cash-v1",
+        ),
         ResearchRequest::MixedBacktest { .. } => (
             "analytics/684.mixed-v1",
             "analytics/semantic/684.mixed-shared-cash-v1",
@@ -26,6 +30,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
         ResearchRequest::EventStudy { .. } => (
             "analytics/684.event-study-v1",
             "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
+        ),
+        ResearchRequest::DatedSource { .. } => (
+            "analytics/684.dated-source-v1",
+            "analytics/semantic/684.dated-source-capture-v1",
         ),
         ResearchRequest::PinDataset { .. } => (
             "analytics/684.p1c3.spot-pinned-source-v1",
@@ -235,6 +243,9 @@ impl AnalyticsService {
             } | ResearchRequest::MultivariateStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::DatedBacktest {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::MixedBacktest {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -266,6 +277,15 @@ impl AnalyticsService {
         ) {
             return Err("HISTORICAL_RULES_AND_FEES_UNAVAILABLE".into());
         }
+        if let ResearchRequest::DatedSource { operation, .. } = &request {
+            let operation = operation.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    dated_sources::preflight(&store, &operation)
+                })
+                .await?;
+        }
         if let ResearchRequest::EventStudy { dataset, study, .. } = &request {
             let dataset = dataset.clone();
             let study = study.clone();
@@ -282,6 +302,15 @@ impl AnalyticsService {
             self.cpu
                 .run(Default::default(), move |_| {
                     multivariate::preflight(&store, &study)
+                })
+                .await?;
+        }
+        if let ResearchRequest::DatedBacktest { study, .. } = &request {
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    dated_backtest::preflight(&store, &study)
                 })
                 .await?;
         }
@@ -764,6 +793,9 @@ impl AnalyticsService {
             ResearchRequest::PinDataset {
                 idempotency_key, ..
             }
+            | ResearchRequest::DatedSource {
+                idempotency_key, ..
+            }
             | ResearchRequest::Backtest {
                 idempotency_key, ..
             }
@@ -804,6 +836,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::MixedBacktest {
+                idempotency_key, ..
+            }
+            | ResearchRequest::DatedBacktest {
                 idempotency_key, ..
             }
             | ResearchRequest::LinearBacktest {
@@ -945,6 +980,9 @@ impl AnalyticsService {
                         )
                         .await;
                     }
+                    if matches!(&request, ResearchRequest::DatedSource { .. }) {
+                        return this.execute_dated_source(request, cancel.clone()).await;
+                    }
                     if matches!(&request, ResearchRequest::PinDataset { .. }) {
                         return this.execute_pin_dataset(request, cancel.clone()).await;
                     }
@@ -953,6 +991,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
                         return this.execute_multivariate_study(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::DatedBacktest { .. }) {
+                        return this.execute_dated_backtest(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::MixedBacktest { .. }) {
                         return this.execute_mixed_backtest(request, cancel.clone()).await;

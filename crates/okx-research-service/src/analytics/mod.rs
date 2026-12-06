@@ -6,6 +6,8 @@ pub mod cache;
 pub mod candidate_progress;
 pub mod cpu_executor;
 mod cursor;
+mod dated_backtest;
+pub mod dated_sources;
 mod decision;
 mod economic_basis;
 mod economic_scenario;
@@ -371,6 +373,8 @@ impl AnalyticsService {
             request.validate_event_study()?;
         } else if matches!(&request, ResearchRequest::MultivariateStudy { .. }) {
             request.validate_multivariate_study()?;
+        } else if matches!(&request, ResearchRequest::DatedBacktest { .. }) {
+            request.validate_dated_backtest()?;
         } else if matches!(&request, ResearchRequest::MixedBacktest { .. }) {
             request.validate_mixed_backtest()?;
         } else if matches!(&request, ResearchRequest::LinearBacktest { .. }) {
@@ -389,6 +393,8 @@ impl AnalyticsService {
             request.validate_joint_gate_portfolio_backtest()?;
         } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
             request.validate_portfolio_anchor_transfer()?;
+        } else if matches!(&request, ResearchRequest::DatedSource { .. }) {
+            request.validate_dated_source()?;
         } else if matches!(&request, ResearchRequest::PinDataset { .. }) {
             request.validate_pin_dataset()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
@@ -1300,6 +1306,13 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "dated_backtest" {
+            let root: dated_backtest::DatedRoot =
+                serde_json::from_value(value.clone()).map_err(|_| "DATED_RESULT_INVALID")?;
+            for child in root.source_ids() {
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         if value["kind"] == "mixed_backtest" {
             let mut total = 0;
             for (product, field) in [
@@ -1437,6 +1450,31 @@ impl AnalyticsService {
                     walk,
                 )?;
             }
+        }
+        // Dated roots have explicit typed reference/delivery ancestry.
+        // Never treat their dataset digest as an artifact reference.
+        if value["kind"] == "dated_source" {
+            let root: dated_sources::SourceRoot = serde_json::from_value(value.clone())
+                .map_err(|_| "FUTURES_SOURCE_RESULT_INVALID")?;
+            self.artifact_graph_bounded(root.artifact_id().as_str(), seen, depth + 1, walk)?;
+        }
+        if value["schema"] == dated_sources::DATASET_SCHEMA {
+            let source: dated_sources::DatedDataset =
+                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_DATASET_INVALID")?;
+            for child in source.capture_ids() {
+                self.artifact_graph_bounded(child.as_str(), seen, depth + 1, walk)?;
+            }
+        }
+        if value["schema"] == "okx.research.dated-delivery-capture/v1" {
+            let capture: okx_research::economics::futures::source::DeliveryCapture =
+                serde_json::from_value(value.clone())
+                    .map_err(|_| "FUTURES_DELIVERY_CAPTURE_INVALID")?;
+            self.artifact_graph_bounded(
+                capture.reference_capture_artifact().as_str(),
+                seen,
+                depth + 1,
+                walk,
+            )?;
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
             if let Some(child) = value
@@ -1862,6 +1900,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     };
     const SECTIONS: &[Section] = &[
         Section::PinDataset,
+        Section::DatedSource,
         Section::NamedHistorical,
         Section::Retention,
         Section::StrategyIds,
@@ -1879,6 +1918,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::BasketBacktest,
         Section::LinearBacktest,
         Section::MixedBacktest,
+        Section::DatedBacktest,
         Section::JointAnalysis,
         Section::JointGraphStudy,
         Section::JointGatePortfolioBacktest,
@@ -1952,6 +1992,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         multivariate::capabilities()
     } else if section == Section::BasketBacktest {
         basket_backtest::capabilities()
+    } else if section == Section::DatedBacktest {
+        dated_backtest::capabilities()
     } else if section == Section::MixedBacktest {
         linear_backtest::mixed_capabilities()
     } else if section == Section::LinearBacktest {
@@ -2056,6 +2098,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "statistical_significance_verified":false,
             "trading_authority":false,
         })
+    } else if section == Section::DatedSource {
+        dated_sources::capabilities()
     } else if section == Section::PinDataset {
         json!({
             "action":"pin_dataset",
