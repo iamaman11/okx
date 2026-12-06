@@ -237,6 +237,19 @@ async fn native_hourly_ema_gates_eth_only_after_closed_source_with_strict_null_a
         "JOINT_GRAPH_RESULT_VIEW_UNSUPPORTED"
     );
     let exported = result(&service, &job_id, ResearchResultView::Export).await;
+    assert_eq!(exported["integrity"]["operation_revisions_verified"], true);
+    assert_eq!(exported["integrity"]["semantic_reexecution_verified"], false);
+    assert_eq!(
+        exported["integrity"]["operation_revisions"],
+        manifest["operation_revisions"]
+    );
+    assert!(
+        manifest["operation_revisions"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|operation| operation["op"] == "and")
+    );
     assert_eq!(
         exported["integrity"]["source_artifacts"]
             .as_array()

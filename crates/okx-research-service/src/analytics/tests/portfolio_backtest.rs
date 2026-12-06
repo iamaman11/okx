@@ -287,6 +287,35 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
         result::require_named_lineage(&service.artifacts, &catalog, &changed_recipe).unwrap_err(),
         "NAMED_HISTORICAL_RECIPE_MISMATCH"
     );
+    let mut missing_revisions = manifest.clone();
+    missing_revisions
+        .as_object_mut()
+        .unwrap()
+        .remove("operation_revisions");
+    let mut changed_revisions = manifest.clone();
+    changed_revisions["operation_revisions"]["operations"][0]["version"] = json!(65535);
+    for (value, reason) in [
+        (missing_revisions, "COMPOSITION_REVISIONS_UNAVAILABLE"),
+        (changed_revisions, "COMPOSITION_REVISION_MISMATCH"),
+    ] {
+        let decoded: super::portfolio_contracts::PortfolioRoot =
+            serde_json::from_value(value).unwrap();
+        assert_eq!(
+            super::portfolio_backtest::project(
+                &service,
+                id,
+                &artifact,
+                None,
+                &decoded,
+                None,
+                1,
+                ResearchResultView::Export,
+                b"test-signing-key",
+            )
+            .unwrap_err(),
+            reason
+        );
+    }
     let evidence = &manifest["named_portfolio_evidence"];
     assert_eq!(evidence["request"], json!(recipe));
     assert_ne!(
