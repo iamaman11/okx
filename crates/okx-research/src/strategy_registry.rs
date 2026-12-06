@@ -1104,7 +1104,7 @@ mod tests {
         graph.graph.graph.steps[0].input = "open_interest".into();
         assert_eq!(
             replay_graph(&series, &graph, 3, series.len(), &|| false).unwrap_err(),
-            "composition.stream:SOURCE_NOT_SUPPORTED:open_interest"
+            "composition.steps[0].input:SOURCE_UNAVAILABLE"
         );
         graph.graph.graph.steps[0].input = "close".into();
         graph.graph.graph.steps[0].op = okx_analysis::query_plan::SeriesOp::RollingStddev;
