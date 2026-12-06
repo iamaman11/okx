@@ -245,7 +245,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
   negative.push(badStudy(study=>{study.ports[1].name=study.ports[0].name;}));
   negative.push(badStudy(study=>{study.ports[0].dataset.end_ms+=1;}));
-  negative.push(badStudy(study=>{study.ports[0].dataset.instrument='BTC-USDT-SWAP';}));
+  negative.push(badStudy(study=>{study.ports[0].dataset.instrument='BTC-BTC-SWAP';}));
   negative.push(badStudy(study=>{study.graph.steps[0].op='forward_return_label';}));
   negative.push(badStudy(study=>{study.ports[0].graph.result_steps=['ret','other'];}));
   negative.push(badStudy(study=>{study.ports[0].target_owner='engine';}));
@@ -515,6 +515,20 @@ aggregationCase.study.decision_timeframe_ms=180000;
 for(const port of aggregationCase.study.ports)port.aggregation={
  version:'okx.research.closed-ohlcv/v1',timeframe_ms:180000};
 fail(validTool('research',aggregationCase),'complete closed OHLCV aggregation accepted');
+const multiProduct=JSON.parse(JSON.stringify(aggregationCase));
+multiProduct.study.ports[1].dataset.instrument='ETH-USDT-SWAP';
+multiProduct.study.ports[2].dataset.instrument='BTC-USD_UM-261225';
+fail(validTool('research',multiProduct),'verified source descriptors support all three analytical products');
+for(const symbol of ['BTC-BTC-SWAP','USD-USD_UM-261225','BTC-USD_UM_XPERP-310404']){
+ const bad=JSON.parse(JSON.stringify(multiProduct));
+ bad.study.ports[2].dataset.instrument=symbol;
+ fail(!validTool('research',bad),'malformed analytical product rejected');
+}
+const derivativeHypothesis=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
+ x.tool==='research'&&x.action===HYPOTHESIS_STUDY_ACTION)!.positive));
+derivativeHypothesis.study.condition.dataset.instrument='BTC-USDT-SWAP';
+derivativeHypothesis.study.outcome_dataset.instrument='BTC-USD_UM-261225';
+fail(validTool('research',derivativeHypothesis),'hypothesis supports independent derivative sources');
 for(const [version,tf,start] of [
  ['okx.research.closed-ohlcv/v2',180000,0],
  ['okx.research.closed-ohlcv/v1',60000,0],

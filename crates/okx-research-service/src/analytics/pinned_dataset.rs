@@ -181,20 +181,19 @@ pub(super) fn read_dataset_pages(
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }
         for bar in &bars {
-            if strict_unfunded_ohlcv
-                && (![bar.open, bar.high, bar.low, bar.close, bar.volume]
-                    .iter()
-                    .all(|value| value.is_finite())
-                    || bar.open <= 0.0
-                    || bar.close <= 0.0
-                    || bar.low <= 0.0
-                    || bar.high < bar.low
-                    || bar.high < bar.open
-                    || bar.high < bar.close
-                    || bar.low > bar.open
-                    || bar.low > bar.close
-                    || bar.volume < 0.0
-                    || bar.funding_rate.is_some())
+            if ![bar.open, bar.high, bar.low, bar.close, bar.volume]
+                .iter()
+                .all(|value| value.is_finite())
+                || bar.open <= 0.0
+                || bar.close <= 0.0
+                || bar.low <= 0.0
+                || bar.high < bar.low
+                || bar.high < bar.open
+                || bar.high < bar.close
+                || bar.low > bar.open
+                || bar.low > bar.close
+                || bar.volume < 0.0
+                || (strict_unfunded_ohlcv && bar.funding_rate.is_some())
             {
                 return Err("DATASET_OHLCV_INVALID".into());
             }

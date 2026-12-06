@@ -1,6 +1,6 @@
 //! Pinned causal condition and independent outcome on the same decision grid.
 //! All computation belongs to existing Strategy Core and Research CPU owner.
-use super::{cursor, multivariate, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use super::{cursor, graph_sources, graph_sources::GraphSourceEvidence, multivariate, result, *};
 use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
@@ -11,7 +11,6 @@ use okx_strategy_core::{
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
     query_plan::{MAX_COMPOSITION_WORK_UNITS, Unit},
-    stream::ClosedBar,
     time_series::ClosedRange,
 };
 use serde::{Deserialize, Serialize};
@@ -31,7 +30,8 @@ pub(super) fn capabilities() -> Value {
         "version":HYPOTHESIS_STUDY_VERSION,
         "result_schema":SCHEMA,
         "condition":["native","multivariate"],
-        "outcome_source":"independent_sha256_pinned_spot_exact_decision_grid",
+        "outcome_source":"independent_sha256_verified_analytical_source_exact_decision_grid",
+        "products":["spot","linear_swap","linear_futures"],
         "outcomes":["terminal_return","maximum_upward_excursion","maximum_downward_excursion",
             "close_path_drawdown","first_level_crossing"],
         "validation":"fixed_closed_time_split_full_horizon_purge",
@@ -48,57 +48,6 @@ pub(super) fn capabilities() -> Value {
 
 fn range(port: &JointPinnedPort) -> Result<ClosedRange, String> {
     ClosedRange::strict(port.start_ms, port.end_ms, port.timeframe_ms).map_err(str::to_owned)
-}
-
-fn expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
-    pinned_dataset::PinnedExpected {
-        instrument: &port.instrument,
-        timeframe_ms: port.timeframe_ms,
-        start_ms: port.start_ms,
-        end_ms: port.end_ms,
-    }
-}
-
-fn verify(store: &ResearchArtifactStore, port: &JointPinnedPort) -> Result<(), String> {
-    let metadata = pinned_dataset::verify_pinned_graph_dataset(
-        store,
-        &port.artifact_id,
-        &expected(port),
-        MAX_MULTIVARIATE_BARS as usize,
-    )?;
-    if metadata.bar_count as u64 != range(port)?.expected_bars {
-        return Err("PINNED_DATASET_MISMATCH".into());
-    }
-    Ok(())
-}
-
-fn load(
-    store: &ResearchArtifactStore,
-    port: &JointPinnedPort,
-) -> Result<(PinnedPortEvidence, Vec<ClosedBar>), String> {
-    let dataset = pinned_dataset::load_pinned_graph_dataset(
-        store,
-        &port.artifact_id,
-        &expected(port),
-        MAX_MULTIVARIATE_BARS as usize,
-    )?;
-    let evidence = PinnedPortEvidence::new(port, &dataset)?;
-    let bars = dataset
-        .bars
-        .iter()
-        .map(|bar| {
-            Ok(ClosedBar {
-                timestamp_ms: i64::try_from(bar.time)
-                    .map_err(|_| "HYPOTHESIS_TIMESTAMP_OVERFLOW")?,
-                open: Some(bar.open),
-                high: Some(bar.high),
-                low: Some(bar.low),
-                close: Some(bar.close),
-                volume: Some(bar.volume),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((evidence, bars))
 }
 
 enum CheckedCondition {
@@ -145,19 +94,19 @@ pub(super) fn preflight(
 ) -> Result<(), String> {
     compile(study)?;
     match &study.condition {
-        HypothesisConditionSpec::Native { dataset, .. } => verify(store, dataset)?,
+        HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
         HypothesisConditionSpec::Multivariate { study } => {
             multivariate::verify_sources(store, study)?
         }
     }
-    verify(store, &study.outcome_dataset)
+    graph_sources::verify(store, &study.outcome_dataset)
 }
 
 #[derive(Debug, PartialEq)]
 struct Evaluation {
-    condition_sources: BTreeMap<String, PinnedPortEvidence>,
+    condition_sources: BTreeMap<String, GraphSourceEvidence>,
     alignment: BTreeMap<String, ClosedJoinCoverage>,
-    outcome_source: PinnedPortEvidence,
+    outcome_source: GraphSourceEvidence,
     result: HypothesisResult,
 }
 
@@ -172,7 +121,7 @@ fn evaluate(
     }
     let (conditions, condition_sources, alignment) = match (&study.condition, checked) {
         (HypothesisConditionSpec::Native { dataset, .. }, CheckedCondition::Native(checked)) => {
-            let (source, bars) = load(store, dataset)?;
+            let (source, bars) = graph_sources::load(store, dataset)?;
             (
                 checked.evaluate(&bars, &mut cancelled)?,
                 BTreeMap::from([("native".into(), source)]),
@@ -207,7 +156,7 @@ fn evaluate(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let (outcome_source, bars) = load(store, &study.outcome_dataset)?;
+    let (outcome_source, bars) = graph_sources::load(store, &study.outcome_dataset)?;
     let result = outcome.evaluate(&conditions, &bars, cancelled)?;
     Ok(Evaluation {
         condition_sources,
@@ -227,9 +176,9 @@ pub(super) struct HypothesisRoot {
     operation_revisions: Option<CompositionRevisions>,
     quality: String,
     study: HypothesisStudySpec,
-    condition_sources: BTreeMap<String, PinnedPortEvidence>,
+    condition_sources: BTreeMap<String, GraphSourceEvidence>,
     alignment: BTreeMap<String, ClosedJoinCoverage>,
-    outcome_source: PinnedPortEvidence,
+    outcome_source: GraphSourceEvidence,
     summary: HypothesisSummary,
     row_pages: Vec<ArtifactId>,
     total_rows: usize,
@@ -244,14 +193,6 @@ fn hypothesis_graphs(
             multivariate::study_graphs(study).collect()
         }
     }
-}
-
-fn source_matches(source: &PinnedPortEvidence, port: &JointPinnedPort) -> bool {
-    source.instrument == port.instrument
-        && source.timeframe_ms == port.timeframe_ms
-        && source.start_ms == port.start_ms
-        && source.end_ms == port.end_ms
-        && source.dataset_artifact.as_str() == port.artifact_id
 }
 
 impl HypothesisRoot {
@@ -281,7 +222,7 @@ impl HypothesisRoot {
             || self.summary.train.disjoint_horizons.decisions != (split - horizon).div_ceil(horizon)
             || self.summary.holdout.disjoint_horizons.decisions
                 != (self.total_rows - split - horizon).div_ceil(horizon)
-            || !source_matches(&self.outcome_source, &self.study.outcome_dataset)
+            || !self.outcome_source.matches(&self.study.outcome_dataset)
         {
             return Err(INVALID.into());
         }
@@ -292,7 +233,7 @@ impl HypothesisRoot {
                     || !self
                         .condition_sources
                         .get("native")
-                        .is_some_and(|source| source_matches(source, dataset))
+                        .is_some_and(|source| source.matches(dataset))
                 {
                     return Err(INVALID.into());
                 }
@@ -307,7 +248,7 @@ impl HypothesisRoot {
                     if !self
                         .condition_sources
                         .get(&port.name)
-                        .is_some_and(|source| source_matches(source, &port.dataset))
+                        .is_some_and(|source| source.matches(&port.dataset))
                         || !self
                             .alignment
                             .get(&port.name)

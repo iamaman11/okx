@@ -467,8 +467,10 @@ impl MultivariateStudySpec {
                     "research.multivariate_study.study.ports:INVALID_OR_DUPLICATE_NAME".into(),
                 );
             }
-            if port.dataset.validate("multivariate_study", &port.name)? > MAX_MULTIVARIATE_BARS
-                || i64::try_from(port.dataset.end_ms).is_err()
+            let (_, count) = port
+                .dataset
+                .validate_analytical("multivariate_study", &port.name)?;
+            if count > MAX_MULTIVARIATE_BARS || i64::try_from(port.dataset.end_ms).is_err()
             {
                 return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
             }
@@ -1052,7 +1054,7 @@ impl HypothesisStudySpec {
             return Err("research.hypothesis_study.study.version:UNSUPPORTED".into());
         }
         let dataset = &self.outcome_dataset;
-        let count = dataset.validate("hypothesis_study", "outcome_dataset")?;
+        let (_, count) = dataset.validate_analytical("hypothesis_study", "outcome_dataset")?;
         if count > MAX_MULTIVARIATE_BARS || i64::try_from(dataset.end_ms).is_err() {
             return Err("research.hypothesis_study.outcome_dataset:RESOURCE_LIMIT".into());
         }
@@ -1068,7 +1070,7 @@ impl HypothesisStudySpec {
         };
         match &self.condition {
             HypothesisConditionSpec::Native { dataset, graph } => {
-                dataset.validate("hypothesis_study", "condition.dataset")?;
+                dataset.validate_analytical("hypothesis_study", "condition.dataset")?;
                 if (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms) != grid
                     || !valid_graph(graph)
                 {
@@ -1288,7 +1290,39 @@ impl PairResidualModel {
     }
 }
 
+/// Source product is resolved by the analytical admission path, independently
+/// of the stricter SPOT-only portfolio and pair contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyticalProduct {
+    Spot,
+    LinearSwap,
+    LinearFutures,
+}
+
 impl JointPinnedPort {
+    pub fn validate_analytical(
+        &self,
+        action: &str,
+        role: &str,
+    ) -> Result<(AnalyticalProduct, u64), String> {
+        use okx_research_domain::dated_identity::DatedIdentity;
+        let (product, pair) = if let Some(pair) = self.instrument.strip_suffix("-SWAP") {
+            (AnalyticalProduct::LinearSwap, pair.to_owned())
+        } else if let Some(identity) = DatedIdentity::parse(&self.instrument) {
+            (
+                AnalyticalProduct::LinearFutures,
+                format!("{}-{}", identity.base_asset, identity.quote_currency),
+            )
+        } else {
+            (AnalyticalProduct::Spot, self.instrument.clone())
+        };
+        let checked = Self {
+            instrument: pair,
+            ..self.clone()
+        };
+        Ok((product, checked.validate(action, role)?))
+    }
+
     pub(crate) fn validate(&self, action: &str, role: &str) -> Result<u64, String> {
         let fail = |field: &str, reason: &str| format!("research.{action}.{role}.{field}:{reason}");
         let parts = self.instrument.split('-').collect::<Vec<_>>();

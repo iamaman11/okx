@@ -14,6 +14,7 @@ mod economic_scenario;
 mod event_study;
 mod experiment_sources;
 mod graph_compare;
+mod graph_sources;
 mod graph_grid;
 mod graph_grid_anchor_transfer;
 mod graph_grid_cost_stress;
@@ -1300,7 +1301,10 @@ impl AnalyticsService {
                 .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
                 .ok_or("MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
             for source in sources.values() {
-                let child = source["source"]["dataset_artifact"]
+                let evidence = &source["source"];
+                let child = evidence
+                    .get("experiment_artifact")
+                    .unwrap_or(&evidence["dataset_artifact"])
                     .as_str()
                     .ok_or("MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
@@ -1368,7 +1372,9 @@ impl AnalyticsService {
                 .values()
                 .chain(std::iter::once(&value["outcome_source"]))
             {
-                let child = source["dataset_artifact"]
+                let child = source
+                    .get("experiment_artifact")
+                    .unwrap_or(&source["dataset_artifact"])
                     .as_str()
                     .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;

@@ -3094,8 +3094,8 @@
                       "properties": {
                         "instrument": {
                           "type": "string",
-                          "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
-                          "maxLength": 65
+                          "pattern": "^[A-Z0-9]{1,32}-(?:[A-Z0-9]{1,32}(?:-SWAP|-[0-9]{6})?|USD_UM-[0-9]{6})$",
+                          "maxLength": 70
                         },
                         "timeframe_ms": {
                           "$ref": "#/$defs/f"
@@ -3481,7 +3481,7 @@
                         "const": "native"
                       },
                       "dataset": {
-                        "$ref": "#/$defs/P"
+                        "$ref": "#/$defs/AP"
                       },
                       "graph": {
                         "type": "object",
@@ -3590,7 +3590,7 @@
                                   "$ref": "#/$defs/x"
                                 },
                                 "dataset": {
-                                  "$ref": "#/$defs/P"
+                                  "$ref": "#/$defs/AP"
                                 },
                                 "graph": {
                                   "type": "object",
@@ -3811,7 +3811,7 @@
                 ]
               },
               "outcome_dataset": {
-                "$ref": "#/$defs/P"
+                "$ref": "#/$defs/AP"
               },
               "outcome": {
                 "type": "object",
@@ -3950,13 +3950,13 @@
             "type": "string",
             "pattern": "^[a-z0-9_]{1,32}$"
           },
-          "P": {
+          "AP": {
             "type": "object",
             "properties": {
               "instrument": {
                 "type": "string",
-                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$",
-                "maxLength": 65
+                "pattern": "^[A-Z0-9]{1,32}-(?:[A-Z0-9]{1,32}(?:-SWAP|-[0-9]{6})?|USD_UM-[0-9]{6})$",
+                "maxLength": 70
               },
               "timeframe_ms": {
                 "$ref": "#/$defs/f"

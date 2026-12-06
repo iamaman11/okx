@@ -225,7 +225,15 @@ const eventStudySpec=object({version:choice('okx.research.event-study/v1'),
 const eventStudy=action('event_study',{idempotency_key:token,dataset:jointPort,
  study:eventStudySpec,data_mode:choice('counterfactual')});
 export const MULTIVARIATE_STUDY_ACTION='multivariate_study';
-const multivariatePort=object({name:stepId,dataset:jointPort,
+const analyticalInstrument={type:'string',pattern:'^[A-Z0-9]{1,32}-(?:[A-Z0-9]{1,32}(?:-SWAP|-[0-9]{6})?|USD_UM-[0-9]{6})$',maxLength:70};
+const analyticalPort=object({...jointPort.properties,instrument:analyticalInstrument});
+function validAnalyticalInstrument(value:unknown):boolean {
+ if(typeof value!=='string'||!matches(analyticalInstrument,value))return false;
+ const parts=value.split('-');
+ if(parts.length===2||parts[2]==='SWAP')return parts[0]!==parts[1];
+ return datedQuote(value)!==undefined;
+}
+const multivariatePort=object({name:stepId,dataset:analyticalPort,
  graph:eventStudySpec.properties.graph,join:jointJoin,
  aggregation:object({version:choice('okx.research.closed-ohlcv/v1'),timeframe_ms:timeframe})
 },['name','dataset','graph','join']);
@@ -238,7 +246,7 @@ const multivariateStudy=action(MULTIVARIATE_STUDY_ACTION,{
  idempotency_key:token,study:multivariateSpec,data_mode:choice('counterfactual')});
 export const HYPOTHESIS_STUDY_ACTION='hypothesis_study';
 const hypothesisCondition={oneOf:[
- object({kind:{const:'native'},dataset:jointPort,graph:eventStudySpec.properties.graph}),
+ object({kind:{const:'native'},dataset:analyticalPort,graph:eventStudySpec.properties.graph}),
  object({kind:{const:'multivariate'},study:object({...multivariateSpec.properties,
   graph:eventStudySpec.properties.graph})}),
 ]};
@@ -251,7 +259,7 @@ const hypothesisOutcome=object({version:choice('okx.research.hypothesis-outcome/
  horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome});
 const hypothesisStudy=action(HYPOTHESIS_STUDY_ACTION,{
  idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1'),
-  condition:hypothesisCondition,outcome_dataset:jointPort,outcome:hypothesisOutcome}),
+  condition:hypothesisCondition,outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
  data_mode:choice('counterfactual')});
 const jointAnalysis=action('joint_analysis',{idempotency_key:token,
  primary:jointPort,secondary:jointPort,join:jointJoin,
@@ -459,7 +467,7 @@ function publicSchema(schema:Schema):Schema {
 // g = signed finite filter bound; m = positive source budget/price;
 // o = nonnegative cost bps; P = pinned joint port; W/C = portfolio weights/costs.
 // Short local keys keep every strict schema page inside the 24 KiB bound.
-const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000),P:jointPort,G:jointPredicate,F:integer(5000,9000),W:portfolioSignalWeights,C:portfolioCosts,I:graphIdentity,L:publicLegacyGraphSpec,N:namedNode,U:seriesUnit,K:functionKey,O:causalStep.properties.op,S:namedSpec,H:namedSnapshot,B:namedBacktestRecipe,J:namedPortfolioPredicate,A:namedGraph,D:portfolioExecutionRules,Z:number(0,10000),Q:integer(0,10000),T:portfolioPairBps,M:spotInstrument,R:object({job_id:decisionJob,result_id:artifactId}),V:causalComposition};
+const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),a:artifactId,j:decisionJob,k:token,i:integer(),n:integer(1),f:timeframe,p:integer(1,50),y:integer(1,1000),r:researchStrategies,q:researchParameters,x:stepId,c:costs,e:economicAmount,h:liveStrategyParams,u:{...array(text(64),8),minItems:1},v:choice('counterfactual','historical_observed'),w:array(account),l:{type:'string',pattern:'^link_[a-f0-9]{32}$'},z:{anyOf:[money,{type:'null'}]},g:number(-Number.MAX_SAFE_INTEGER),m:number(0.000000001),o:number(0,1000),P:jointPort,AP:analyticalPort,G:jointPredicate,F:integer(5000,9000),W:portfolioSignalWeights,C:portfolioCosts,I:graphIdentity,L:publicLegacyGraphSpec,N:namedNode,U:seriesUnit,K:functionKey,O:causalStep.properties.op,S:namedSpec,H:namedSnapshot,B:namedBacktestRecipe,J:namedPortfolioPredicate,A:namedGraph,D:portfolioExecutionRules,Z:number(0,10000),Q:integer(0,10000),T:portfolioPairBps,M:spotInstrument,R:object({job_id:decisionJob,result_id:artifactId}),V:causalComposition};
  const counts:Record<string,number>={};
  const key=(node:any):string|undefined=>Object.keys(definitions).find(k=>JSON.stringify(node)===JSON.stringify(definitions[k]));
  const count=(node:any):void=>{
@@ -478,7 +486,7 @@ const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),
    X:{type:'array',minItems:2,maxItems:8,items:{type:'object'}}});
   for(const name of ['x','V','Q','E','o','Y','X'])used[name]=definitions[name];
  }
- if('P'in used){used.a=definitions.a;used.f=definitions.f;used.i=definitions.i;used.n=definitions.n;used.s=definitions.s;}
+ if('P'in used||'AP'in used){used.a=definitions.a;used.f=definitions.f;used.i=definitions.i;used.n=definitions.n;used.s=definitions.s;}
  if('P'in used&&'B'in used)used.M=definitions.M;
  if('B'in used){used.S=definitions.S;used.H=definitions.H;used.Z=definitions.Z;used.M=definitions.M;}
  if('S'in used||'J'in used){used.A=definitions.A;used.x=definitions.x;}
@@ -1121,8 +1129,8 @@ function validMultivariateStudy(args:Record<string,unknown>):boolean {
   if(!isObject(port)||typeof port.name!=='string'||names.has(port.name)||
      !isObject(port.dataset)||typeof port.dataset.instrument!=='string'||
      !graph(port.graph))return false;
-  const [base,quote]=port.dataset.instrument.split('-');
-  if(base===quote||!range(port.dataset.timeframe_ms,port.dataset.start_ms,port.dataset.end_ms))return false;
+  if(!validAnalyticalInstrument(port.dataset.instrument)||
+     !range(port.dataset.timeframe_ms,port.dataset.start_ms,port.dataset.end_ms))return false;
   if(port.aggregation!==undefined){
    if(!isObject(port.aggregation)||!range(port.aggregation.timeframe_ms,port.dataset.start_ms,port.dataset.end_ms))return false;
    const source=Number(port.dataset.timeframe_ms),target=Number(port.aggregation.timeframe_ms);
@@ -1295,9 +1303,8 @@ function validHypothesisStudy(args:Record<string,unknown>):boolean {
  const target=study.outcome_dataset,condition=study.condition,outcome=study.outcome;
  const validPort=(port:unknown):boolean=>{
   if(!isObject(port)||typeof port.instrument!=='string')return false;
-  const parts=port.instrument.split('-');
   const tf=Number(port.timeframe_ms),start=Number(port.start_ms),end=Number(port.end_ms);
-  return parts.length===2&&parts[0]!==parts[1]&&
+  return validAnalyticalInstrument(port.instrument)&&
    SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(port.timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])&&
    Number.isSafeInteger(port.start_ms)&&Number.isSafeInteger(port.end_ms)&&
    start>=0&&end>start&&start%tf===0&&end%tf===0&&(end-start)/tf<=10000;

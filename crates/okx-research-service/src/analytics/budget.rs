@@ -89,10 +89,10 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
                     study.ports.len(),
                     native_bars
                         + study
-                    .ports
-                    .iter()
-                    .map(|port| port.aggregation_output_bars())
-                    .sum::<u64>()
+                            .ports
+                            .iter()
+                            .map(|port| port.aggregation_output_bars())
+                            .sum::<u64>()
                         + bars * study.ports.len() as u64,
                     1,
                 )?

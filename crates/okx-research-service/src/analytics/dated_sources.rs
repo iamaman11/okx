@@ -505,6 +505,24 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let dataset = publish(store, window, &bars, &|| false).unwrap();
+        let analytical_port = okx_research_protocol::analytics::JointPinnedPort {
+            instrument: SYMBOL.into(),
+            timeframe_ms: 60_000,
+            start_ms: start,
+            end_ms: EXPIRY,
+            artifact_id: dataset.as_str().into(),
+        };
+        super::super::graph_sources::verify(store, &analytical_port).unwrap();
+        let (source, closed) =
+            super::super::graph_sources::load(store, &analytical_port).unwrap();
+        assert!(source.matches(&analytical_port));
+        assert_eq!(closed.len(), 12);
+        assert!(closed.iter().all(|bar| bar.close == Some(105.0)));
+        let wrong_product = okx_research_protocol::analytics::JointPinnedPort {
+            instrument: "BTC-USDT-SWAP".into(),
+            ..analytical_port.clone()
+        };
+        assert!(super::super::graph_sources::verify(store, &wrong_product).is_err());
         let request: ResearchRequest = serde_json::from_value(json!({
             "action":"dated_backtest","idempotency_key":"dated-portfolio-fixture",
             "data_mode":"counterfactual","study":{

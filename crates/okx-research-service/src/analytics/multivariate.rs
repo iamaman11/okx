@@ -1,12 +1,11 @@
 //! Verified pinned sources, native composition and immutable Research results.
 //! No venue fetch, trading account, second evaluator or position model.
-use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use super::{cursor, graph_sources, graph_sources::GraphSourceEvidence, result, *};
 use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     joint_series::{ClosedJoinCoverage, ClosedJoinGap, ClosedJoinPolicy},
     multivariate::{CheckedMultivariate, NativeGraphPort},
     query_plan::{SeriesStep, Unit},
-    stream::ClosedBar,
     time_series::{ClosedAggregation, ClosedRange},
 };
 use serde::{Deserialize, Serialize};
@@ -25,7 +24,8 @@ pub(super) fn capabilities() -> Value {
         "mcp_tool":"research.multivariate_study",
         "version":MULTIVARIATE_STUDY_VERSION,
         "result_schema":SCHEMA,
-        "source":"sha256_pinned_spot",
+        "source":"sha256_verified_analytical_sources",
+        "products":["spot","linear_swap","linear_futures"],
         "max_ports":MAX_MULTIVARIATE_PORTS,
         "max_bars_each":MAX_MULTIVARIATE_BARS,
         "max_decision_bars":MAX_MULTIVARIATE_BARS,
@@ -66,15 +66,6 @@ pub(super) fn study_graphs(
         .iter()
         .map(|port| &port.graph)
         .chain(std::iter::once(&study.graph))
-}
-
-fn expected(dataset: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
-    pinned_dataset::PinnedExpected {
-        instrument: &dataset.instrument,
-        timeframe_ms: dataset.timeframe_ms,
-        start_ms: dataset.start_ms,
-        end_ms: dataset.end_ms,
-    }
 }
 
 pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivariate, String> {
@@ -150,15 +141,7 @@ pub(super) fn verify_sources(
     study: &MultivariateStudySpec,
 ) -> Result<(), String> {
     for port in &study.ports {
-        let metadata = pinned_dataset::verify_pinned_graph_dataset(
-            store,
-            &port.dataset.artifact_id,
-            &expected(&port.dataset),
-            MAX_MULTIVARIATE_BARS as usize,
-        )?;
-        if metadata.bar_count as u64 != native_range(&port.dataset)?.expected_bars {
-            return Err("PINNED_DATASET_MISMATCH".into());
-        }
+        graph_sources::verify(store, &port.dataset)?;
     }
     Ok(())
 }
@@ -166,7 +149,7 @@ pub(super) fn verify_sources(
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceEvidence {
-    pub(super) source: PinnedPortEvidence,
+    pub(super) source: GraphSourceEvidence,
     pub(super) unit: Unit,
     pub(super) coverage: ClosedJoinCoverage,
 }
@@ -213,31 +196,8 @@ pub(super) fn evaluate_checked(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let dataset = pinned_dataset::load_pinned_graph_dataset(
-            store,
-            &port.dataset.artifact_id,
-            &expected(&port.dataset),
-            MAX_MULTIVARIATE_BARS as usize,
-        )?;
-        verified.insert(
-            port.name.clone(),
-            PinnedPortEvidence::new(&port.dataset, &dataset)?,
-        );
-        let native = dataset
-            .bars
-            .iter()
-            .map(|bar| {
-                Ok(ClosedBar {
-                    timestamp_ms: i64::try_from(bar.time)
-                        .map_err(|_| "MULTIVARIATE_TIMESTAMP_OVERFLOW")?,
-                    open: Some(bar.open),
-                    high: Some(bar.high),
-                    low: Some(bar.low),
-                    close: Some(bar.close),
-                    volume: Some(bar.volume),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let (source, native) = graph_sources::load(store, &port.dataset)?;
+        verified.insert(port.name.clone(), source);
         let native = match aggregation(port)? {
             Some(checked) => checked
                 .evaluate(&native, &mut cancelled)
@@ -356,11 +316,7 @@ impl MultivariateRoot {
                 coverage.stale,
             ];
             if Some(&source.unit) != units.get(&port.name)
-                || evidence.instrument != port.dataset.instrument
-                || evidence.timeframe_ms != port.dataset.timeframe_ms
-                || evidence.start_ms != port.dataset.start_ms
-                || evidence.end_ms != port.dataset.end_ms
-                || evidence.dataset_artifact.as_str() != port.dataset.artifact_id
+                || !evidence.matches(&port.dataset)
                 || coverage.decisions != self.total_rows
                 || counts.iter().any(|&count| count > self.total_rows)
                 || counts.iter().sum::<usize>() != self.total_rows
@@ -681,8 +637,7 @@ mod tests {
         });
         let request: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
         assert!(request.valid());
-        let (job, artifact) =
-            super::super::joint_graph_tests::completed(&service, request).await;
+        let (job, artifact) = super::super::joint_graph_tests::completed(&service, request).await;
         let page = service
             .research(ResearchRequest::Result {
                 job_id: job.clone(),
