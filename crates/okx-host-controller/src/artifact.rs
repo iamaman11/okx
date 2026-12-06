@@ -22,6 +22,7 @@ use crate::{
     root_migration,
 };
 
+mod engine_component;
 mod host_component;
 mod release_github;
 mod research_component;
@@ -99,24 +100,38 @@ pub async fn deploy_agent(
     artifact_id: u64,
     expected_source_tree: &str,
 ) -> HostControlResult<DeployAgentReceipt> {
-    let bundle = verified_bundle(github, run_id, artifact_id, expected_source_tree).await?;
+    let run = ReleaseGitHub::new(github).workflow_run(run_id).await?;
+    let artifact = ReleaseGitHub::new(github)
+        .workflow_artifact(run_id, artifact_id)
+        .await?;
+    let (provenance, agent_bytes) =
+        if artifact.name == format!("okx-engine-component-{}", run.head_sha) {
+            engine_component::verify(github, &run, &artifact, expected_source_tree).await?
+        } else {
+            // Complete Native ReleaseSet remains a separately verified
+            // bootstrap/reinstall input, not a fallback for a rejected component.
+            let bundle =
+                verified_bundle_from_metadata(github, &run, &artifact, expected_source_tree)
+                    .await?;
+            let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
+            let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
+            if actual_agent_hash != declared_agent_hash {
+                return Err(HostControlError::ArtifactHashMismatch);
+            }
+            (
+                InstalledAgentProvenance::verified(
+                    run_id,
+                    artifact_id,
+                    bundle.manifest.source_head_sha,
+                    bundle.manifest.source_tree,
+                    bundle.manifest.rust_version,
+                    actual_agent_hash,
+                ),
+                bundle.agent_bytes,
+            )
+        };
 
-    let declared_agent_hash = declared_hash(&bundle.manifest, "okx-agent.exe")?;
-    let actual_agent_hash = sha256_hex(&bundle.agent_bytes);
-    if actual_agent_hash != declared_agent_hash {
-        return Err(HostControlError::ArtifactHashMismatch);
-    }
-
-    let provenance = InstalledAgentProvenance::verified(
-        run_id,
-        artifact_id,
-        bundle.manifest.source_head_sha.clone(),
-        bundle.manifest.source_tree.clone(),
-        bundle.manifest.rust_version.clone(),
-        actual_agent_hash.clone(),
-    );
-
-    executor.install_verified_agent(&bundle.agent_bytes, &provenance)?;
+    executor.install_verified_agent(&agent_bytes, &provenance)?;
 
     Ok(DeployAgentReceipt {
         run_id: provenance.run_id,

@@ -2556,31 +2556,33 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or ($contract -join "`n") -cne '{"schema":"okx.engine.runtime-contract/v1","runtime_owner":"engine","research_child":false}') {
             throw 'ENGINE_COMPONENT_RUNTIME_CONTRACT_INVALID'
           }
+          $rustVersion = (rustc --version).Trim()
+          if ($LASTEXITCODE -ne 0 -or $rustVersion -cne 'rustc 1.100.0 (0ef1bc386 2026-11-09)') {
+            throw 'ENGINE_RELEASE_RUST_VERSION_MISMATCH'
+          }
+          Copy-Item -LiteralPath 'Cargo.lock' -Destination (Join-Path $dist 'Cargo.lock')
           [ordered]@{
-            schema = 'okx.windows.engine-component/v2'
+            schema = 'okx.windows.engine-component/v3'
+            ci_status_policy = 'okx.github.actions.engine-ready/v1'
             repository_id = 1388071566
             source_head_sha = $sourceHead
             source_tree = $sourceTree
-            release_is_complete = $false
-            installed_state_unchanged = $true
-            artifact_scope = 'engine_only'
-            other_windows_owners = 'NOT_EVALUATED'
-            fresh_component = [ordered]@{
-              name = 'okx-agent.exe'
+            rust_version = $rustVersion
+            cargo_lock_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist 'Cargo.lock')).Hash.ToLowerInvariant()
+            engine = [ordered]@{
               sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash.ToLowerInvariant()
               size = (Get-Item -LiteralPath $binary).Length
+              protocol_version = 1
+              storage_version = 1
             }
-          } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dist 'engine-component-proof.json') -Encoding utf8NoBOM
+          } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dist 'manifest.json') -Encoding utf8NoBOM
 
       - name: Retain independently tested Engine-only bytes
         if: github.event_name == 'pull_request' && needs.component_impact.outputs.component_scope == 'engine'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: okx-engine-component-${{ github.event.pull_request.head.sha }}
-          path: |
-            ${{ runner.temp }}/okx-engine-component/okx-agent.exe
-            ${{ runner.temp }}/okx-engine-component/engine-component-proof.json
-            ${{ runner.temp }}/engine-only-build.log
+          path: ${{ runner.temp }}/okx-engine-component
           if-no-files-found: error
           compression-level: 1
           retention-days: 14
