@@ -61,6 +61,8 @@ struct ExperimentProof {
     references_match: bool,
     reference_capture_verified: bool,
     funding_replay_attribution_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<okx_strategy_core::query_plan::CompositionRevisions>,
     dataset: DatasetProof,
     funding_capture: FundingProof,
 }
@@ -2000,6 +2002,7 @@ pub(super) fn verify_replay_with_input(
                         references_match: true,
                         reference_capture_verified: captures.reference_capture_verified,
                         funding_replay_attribution_verified: captures.observed_rates.is_some(),
+                        operation_revisions: inputs.operation_revisions.clone(),
                         dataset,
                         funding_capture: captures.funding,
                     }),

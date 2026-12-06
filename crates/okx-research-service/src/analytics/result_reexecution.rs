@@ -31,6 +31,7 @@ pub(super) enum ReexecutionReason {
     LegacyReplayAuditNotRetained,
     ReplayAuditVersionUnsupported,
     ReplayCodeVersionUnsupported,
+    CompositionRevisionsUnavailable,
     ReexecutionBudgetExceeded,
 }
 
@@ -192,6 +193,15 @@ pub(super) fn plan(
             ReexecutionReason::ReplayCodeVersionUnsupported,
         )));
     }
+    match inputs.require_graph_revisions() {
+        Ok(()) => {}
+        Err("COMPOSITION_REVISIONS_UNAVAILABLE") => {
+            return Ok(ReexecutionPlan::Skip(unverified(
+                ReexecutionReason::CompositionRevisionsUnavailable,
+            )));
+        }
+        Err(reason) => return Err(reason.into()),
+    }
     let count = inputs.bar_count as u64;
     let is_grid = manifest.grid.is_some();
     let candidates = if is_grid {
@@ -232,6 +242,7 @@ pub(super) fn verify(
     pinned: Option<&super::pinned_dataset::PinnedMetadata>,
     work: u64,
 ) -> Result<ReexecutionProof, String> {
+    inputs.require_graph_revisions()?;
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
     if bars.len() != inputs.bar_count
         || EvidenceRange::from_bars(bars, inputs.timeframe_ms).map_err(|_| mismatch())?

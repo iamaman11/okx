@@ -3,6 +3,7 @@
 use super::economic_basis::EconomicBasis;
 use okx_research::{ArtifactId, economic_audit::ReplayEconomicAudit, strategy_registry as replay};
 use okx_research_protocol::analytics::{GraphBacktestInput, RangeMode};
+use okx_strategy_core::query_plan::CompositionRevisions;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,6 +153,8 @@ pub(super) struct ExperimentInputs {
     pub(super) graph_input: Option<GraphBacktestInput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) graph_spec: Option<replay::GraphReplaySpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) operation_revisions: Option<CompositionRevisions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) graph_warmup_bars: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -229,7 +232,8 @@ impl ExperimentInputs {
             (Some(spec), None) => {
                 self.economic_basis
                     .validate_execution(&replay::ReplayExecution::from(spec))?;
-                if self.variants.first() != Some(&spec.parameters)
+                if self.operation_revisions.is_some()
+                    || self.variants.first() != Some(&spec.parameters)
                     || spec.timeframe_ms != self.timeframe_ms
                     || self.graph_warmup_bars.is_some()
                     || self.graph_oos_policy.is_some()
@@ -277,11 +281,19 @@ impl ExperimentInputs {
         Ok(())
     }
 
+    pub(super) fn require_graph_revisions(&self) -> Result<(), &'static str> {
+        if let Some(spec) = &self.graph_spec {
+            CompositionRevisions::require(self.operation_revisions.as_ref(), [&spec.graph.graph])?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         &self,
         store: &okx_research::ResearchArtifactStore,
     ) -> Result<String, String> {
         self.validate()?;
+        self.require_graph_revisions()?;
         store
             .publish_evidence(self)
             .map(|(id, _)| id)
@@ -927,6 +939,7 @@ mod tests {
             result_role: ExperimentRole::CounterfactualResearchOnly,
             graph_input: None,
             graph_spec: None,
+            operation_revisions: None,
             graph_warmup_bars: None,
             graph_oos_policy: None,
             named_graph_evidence: None,

@@ -1,35 +1,36 @@
 use super::*;
+use okx_strategy_core::query_plan::CompositionRevisions;
 use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
         ResearchRequest::DatedBacktest { .. } => (
-            "analytics/684.dated-backtest-v1",
-            "analytics/semantic/684.dated-shared-cash-v1",
+            "analytics/684.dated-backtest-v2",
+            "analytics/semantic/684.dated-shared-cash-v2",
         ),
         ResearchRequest::MixedBacktest { .. } => (
-            "analytics/684.mixed-v1",
-            "analytics/semantic/684.mixed-shared-cash-v1",
+            "analytics/684.mixed-v2",
+            "analytics/semantic/684.mixed-shared-cash-v2",
         ),
         ResearchRequest::LinearBacktest { .. } => (
-            "analytics/684.linear-v1",
-            "analytics/semantic/684.linear-variation-cash-v1",
+            "analytics/684.linear-v2",
+            "analytics/semantic/684.linear-variation-cash-v2",
         ),
         ResearchRequest::BasketBacktest { .. } => (
-            "analytics/684.basket-v1",
-            "analytics/semantic/684.shared-cash-portfolio-v1",
+            "analytics/684.basket-v2",
+            "analytics/semantic/684.shared-cash-portfolio-v2",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
-            "analytics/684.hypothesis-v1",
-            "analytics/semantic/684.purged-horizon-conditional-outcome-v1",
+            "analytics/684.hypothesis-v2",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v2",
         ),
         ResearchRequest::MultivariateStudy { .. } => (
-            "analytics/684.multivariate-v1",
-            "analytics/semantic/684.native-grid-causal-composition-v1",
+            "analytics/684.multivariate-v2",
+            "analytics/semantic/684.native-grid-causal-composition-v2",
         ),
         ResearchRequest::EventStudy { .. } => (
-            "analytics/684.event-study-v1",
-            "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
+            "analytics/684.event-study-v2",
+            "analytics/semantic/684.closed-condition-endpoint-distribution-v2",
         ),
         ResearchRequest::DatedSource { .. } => (
             "analytics/684.dated-source-v1",
@@ -112,16 +113,16 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             input: GraphBacktestInput::PinnedDataset { .. },
             ..
         } => (
-            "analytics/518.9.graph-pinned-v1",
-            "analytics/semantic/518.9.graph-pinned-v1",
+            "analytics/518.9.graph-pinned-v2",
+            "analytics/semantic/518.9.graph-pinned-v2",
         ),
         ResearchRequest::GraphBacktest { .. } => (
-            "analytics/518.8.graph-single-oos-v1",
-            "analytics/semantic/518.8.graph-single-oos-v1",
+            "analytics/518.8.graph-single-oos-v2",
+            "analytics/semantic/518.8.graph-single-oos-v2",
         ),
         ResearchRequest::GraphGrid { .. } => (
-            "analytics/537.graph-grid-train-selection-v2",
-            "analytics/semantic/537.graph-grid-common-train-only-v2",
+            "analytics/537.graph-grid-train-selection-v3",
+            "analytics/semantic/537.graph-grid-common-train-only-v3",
         ),
         ResearchRequest::GraphGridCostStress { .. } => (
             "analytics/537.graph-grid-cost-stress-v1",
@@ -1737,6 +1738,9 @@ impl AnalyticsService {
                         }
                     }),
                     graph_spec: graph_spec.clone(),
+                    operation_revisions: graph_spec
+                        .as_ref()
+                        .map(|spec| CompositionRevisions::capture([&spec.graph.graph])),
                     graph_warmup_bars: graph_warmup,
                     graph_oos_policy,
                     named_graph_evidence: None,

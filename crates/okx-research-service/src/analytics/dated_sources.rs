@@ -544,7 +544,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(event_export["summary"]["events"]["confirmed"], 10);
-        assert_eq!(event_export["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(
+            event_export["integrity"]["semantic_reexecution_verified"],
+            true
+        );
         let mut event_reachable = std::collections::BTreeSet::new();
         service
             .artifact_graph(&event_artifact, &mut event_reachable)
