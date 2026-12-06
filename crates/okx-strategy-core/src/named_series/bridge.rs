@@ -1,6 +1,8 @@
 use super::expansion::{Expansion, expand};
 use super::model::{FunctionSnapshot, NamedComposition};
-use crate::query_plan::{CheckedComposition, CompositionAdmissionError, CompositionLocation, SeriesSource};
+use crate::query_plan::{
+    CheckedComposition, CompositionAdmissionError, CompositionLocation, SeriesSource,
+};
 use std::collections::BTreeMap;
 
 /// A checked v1 graph and the mapping from native projection names to its steps.

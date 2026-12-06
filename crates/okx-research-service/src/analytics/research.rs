@@ -215,7 +215,10 @@ impl AnalyticsService {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                Ok(named_graph::prepare_grid_job_input(idempotency_key, request))
+                Ok(named_graph::prepare_grid_job_input(
+                    idempotency_key,
+                    request,
+                ))
             })
             .await??;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))

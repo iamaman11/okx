@@ -137,12 +137,14 @@ impl CausalGraphStream {
             // `when` is the Boolean selector of `if_else` (it remains the
             // Event selector of the non-streamable forward label elsewhere).
             let when = if step.op == SeriesOp::IfElse {
-                Some(resolve_input(
-                    &bindings,
-                    &ports,
-                    step.when.as_deref().expect("checked if_else condition"),
+                Some(
+                    resolve_input(
+                        &bindings,
+                        &ports,
+                        step.when.as_deref().expect("checked if_else condition"),
+                    )
+                    .map_err(|reason| locate(CompositionField::When, reason))?,
                 )
-                .map_err(|reason| locate(CompositionField::When, reason))?)
             } else {
                 None
             };

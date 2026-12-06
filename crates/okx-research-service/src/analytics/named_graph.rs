@@ -514,7 +514,8 @@ pub(super) fn prepare_grid_job_input(
         range.expected_bars,
     )?;
     for (index, variant) in request.variants.iter().enumerate() {
-        candidate(&request, variant, &compiled.expanded).map_err(|error| error.at_variant(index))?;
+        candidate(&request, variant, &compiled.expanded)
+            .map_err(|error| error.at_variant(index))?;
     }
     request.template = normalized_request(&request.template);
     Ok((execution, NamedGridJobInput { request }))
