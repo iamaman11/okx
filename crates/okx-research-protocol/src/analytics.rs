@@ -671,8 +671,19 @@ impl DatedStudySpec {
         if self.version != DATED_STUDY_VERSION
             || !is_positive_decimal(&self.capital.amount)
             || self.dated_legs.is_empty()
-            || self.dated_legs.len() + self.swap_legs.len() + self.spot_legs.len() > MAX_MULTIVARIATE_PORTS
-            || !matches!(tf, 60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000)
+            || self.dated_legs.len() + self.swap_legs.len() + self.spot_legs.len()
+                > MAX_MULTIVARIATE_PORTS
+            || !matches!(
+                tf,
+                60_000
+                    | 180_000
+                    | 300_000
+                    | 900_000
+                    | 1_800_000
+                    | 3_600_000
+                    | 14_400_000
+                    | 86_400_000
+            )
             || self.start_ms >= self.end_ms
             || self.end_ms > i64::MAX as u64
             || !self.start_ms.is_multiple_of(tf)
@@ -684,7 +695,12 @@ impl DatedStudySpec {
             || self.costs.maker_fee_bps != 0.0
             || !(0.0..=10_000.0).contains(&self.costs.taker_fee_bps)
             || !(0.0..=9_999.0).contains(&self.costs.slippage_bps)
-            || self.costs.funding_mode != if self.swap_legs.is_empty() { FundingMode::ZeroAssumption } else { FundingMode::Observed }
+            || self.costs.funding_mode
+                != if self.swap_legs.is_empty() {
+                    FundingMode::ZeroAssumption
+                } else {
+                    FundingMode::Observed
+                }
         {
             return Err("DATED_STUDY_INVALID".into());
         }
@@ -696,9 +712,14 @@ impl DatedStudySpec {
             graph.version == "okx.market.composition/v1"
                 && (1..=32).contains(&graph.steps.len())
                 && graph.result_steps.len() == 1
-                && graph.steps.iter().all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
+                && graph
+                    .steps
+                    .iter()
+                    .all(|step| step.op != crate::strategy_contract::SeriesOp::ForwardReturnLabel)
         };
-        let signed = |value: &str| value == "0" || is_positive_decimal(value.strip_prefix('-').unwrap_or(value));
+        let signed = |value: &str| {
+            value == "0" || is_positive_decimal(value.strip_prefix('-').unwrap_or(value))
+        };
         let mut instruments = std::collections::BTreeSet::new();
         let mut artifacts = std::collections::BTreeSet::new();
         if !self.swap_legs.is_empty() {
@@ -711,11 +732,17 @@ impl DatedStudySpec {
         for leg in &self.spot_legs {
             let port = &leg.dataset;
             if port.validate("dated_backtest", "spot_source")? != count
-                || (port.start_ms, port.end_ms, port.timeframe_ms) != (self.start_ms, self.end_ms, tf)
-                || !port.instrument.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+                || (port.start_ms, port.end_ms, port.timeframe_ms)
+                    != (self.start_ms, self.end_ms, tf)
+                || !port
+                    .instrument
+                    .rsplit_once('-')
+                    .is_some_and(|(_, quote)| quote == self.capital.currency)
                 || !instruments.insert(port.instrument.as_str())
                 || !artifacts.insert(port.artifact_id.as_str())
-                || ![&leg.on_true_base, &leg.on_false_base].iter().all(|value| value.as_str() == "0" || is_positive_decimal(value))
+                || ![&leg.on_true_base, &leg.on_false_base]
+                    .iter()
+                    .all(|value| value.as_str() == "0" || is_positive_decimal(value))
                 || !is_positive_decimal(&leg.base_lot)
                 || !is_positive_decimal(&leg.min_notional_quote)
                 || !graph_valid(&leg.graph)
@@ -723,20 +750,36 @@ impl DatedStudySpec {
                 return Err("DATED_SPOT_LEG_INVALID".into());
             }
         }
-        let mut first = if self.swap_legs.is_empty() && self.spot_legs.is_empty() { self.end_ms } else { self.start_ms };
-        let mut last = if self.swap_legs.is_empty() && self.spot_legs.is_empty() { self.start_ms } else { self.end_ms };
+        let mut first = if self.swap_legs.is_empty() && self.spot_legs.is_empty() {
+            self.end_ms
+        } else {
+            self.start_ms
+        };
+        let mut last = if self.swap_legs.is_empty() && self.spot_legs.is_empty() {
+            self.start_ms
+        } else {
+            self.end_ms
+        };
         for leg in &self.dated_legs {
-            let family = crate::research_ipc::dated_instrument_family(&leg.instrument).ok_or("DATED_PRODUCT_REQUIRED")?;
+            let family = crate::research_ipc::dated_instrument_family(&leg.instrument)
+                .ok_or("DATED_PRODUCT_REQUIRED")?;
             let port = JointPinnedPort {
-                instrument: family.into(), timeframe_ms: tf, start_ms: leg.start_ms,
-                end_ms: leg.end_ms, artifact_id: leg.dataset_artifact.clone(),
+                instrument: family.into(),
+                timeframe_ms: tf,
+                start_ms: leg.start_ms,
+                end_ms: leg.end_ms,
+                artifact_id: leg.dataset_artifact.clone(),
             };
             port.validate("dated_backtest", "dated_source")?;
-            if leg.start_ms < self.start_ms || leg.end_ms > self.end_ms
-                || !family.rsplit_once('-').is_some_and(|(_, quote)| quote == self.capital.currency)
+            if leg.start_ms < self.start_ms
+                || leg.end_ms > self.end_ms
+                || !family
+                    .rsplit_once('-')
+                    .is_some_and(|(_, quote)| quote == self.capital.currency)
                 || !instruments.insert(leg.instrument.as_str())
                 || !artifacts.insert(leg.dataset_artifact.as_str())
-                || !signed(&leg.on_true_contracts) || !signed(&leg.on_false_contracts)
+                || !signed(&leg.on_true_contracts)
+                || !signed(&leg.on_false_contracts)
                 || leg.maintenance_margin_bps == 0
                 || leg.maintenance_margin_bps > leg.initial_margin_bps
                 || leg.initial_margin_bps > 10_000
@@ -2637,16 +2680,25 @@ impl ResearchRequest {
     }
 
     pub fn validate_dated_backtest(&self) -> Result<(), String> {
-        let Self::DatedBacktest { idempotency_key, study, data_mode } = self else {
+        let Self::DatedBacktest {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
             return Err("INVALID_DATED_BACKTEST_REQUEST".into());
         };
         if !(8..=128).contains(&idempotency_key.len())
-            || !idempotency_key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         {
             return Err("research.dated_backtest.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.dated_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.dated_backtest.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         study.validate().map(|_| ())
     }

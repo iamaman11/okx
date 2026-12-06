@@ -1009,7 +1009,10 @@ impl ResultKind {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
             Self::MultivariateStudy | Self::HypothesisStudy => 512,
-            Self::BasketBacktest | Self::LinearBacktest | Self::MixedBacktest | Self::DatedBacktest => 2048,
+            Self::BasketBacktest
+            | Self::LinearBacktest
+            | Self::MixedBacktest
+            | Self::DatedBacktest => 2048,
             _ => 256,
         }
     }

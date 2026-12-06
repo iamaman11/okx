@@ -58,7 +58,9 @@ pub(super) struct Loaded {
     pub(super) observed: Vec<Option<f64>>,
 }
 
-pub(super) fn checked_conditions(study: &LinearStudySpec) -> Result<Vec<CheckedCausalCondition>, String> {
+pub(super) fn checked_conditions(
+    study: &LinearStudySpec,
+) -> Result<Vec<CheckedCausalCondition>, String> {
     let count = study.validate()?;
     let range = ClosedRange::strict(study.start_ms, study.end_ms, study.timeframe_ms)
         .map_err(str::to_owned)?;

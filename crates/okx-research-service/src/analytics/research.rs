@@ -308,7 +308,11 @@ impl AnalyticsService {
         if let ResearchRequest::DatedBacktest { study, .. } = &request {
             let study = study.clone();
             let store = self.artifacts.clone();
-            self.cpu.run(Default::default(), move |_| dated_backtest::preflight(&store, &study)).await?;
+            self.cpu
+                .run(Default::default(), move |_| {
+                    dated_backtest::preflight(&store, &study)
+                })
+                .await?;
         }
         if let ResearchRequest::MixedBacktest { study, .. } = &request {
             let study = study.clone();
