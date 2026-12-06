@@ -860,6 +860,57 @@ mod tests {
     };
 
     #[test]
+    fn published_engine_release_requires_exact_uploaded_asset_set() {
+        let main = "a".repeat(40);
+        let tag = format!("engine-component-{main}");
+        let fixture = || PublishedRelease {
+            id: 11,
+            tag_name: tag.clone(),
+            target_commitish: main.clone(),
+            draft: false,
+            prerelease: false,
+            assets: [
+                "okx-engine-component.zip",
+                "published-engine-origin.json",
+                "SHA256SUMS.txt",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| PublishedReleaseAsset {
+                id: index as u64 + 1,
+                name: name.into(),
+                state: "uploaded".into(),
+                size: 12,
+                digest: format!("sha256:{}", "b".repeat(64)),
+            })
+            .collect(),
+        };
+        let verified = validated_engine_release(fixture(), &tag, &main).unwrap();
+        assert_eq!(verified.archive.id, 1);
+        assert_eq!(verified.origin.id, 2);
+        assert_eq!(verified.sums.id, 3);
+
+        for index in 0..8 {
+            let mut release = fixture();
+            match index {
+                0 => release.draft = true,
+                1 => release.prerelease = true,
+                2 => release.target_commitish = "c".repeat(40),
+                3 => release.tag_name = "foreign-tag".into(),
+                4 => release.assets[0].state = "starter".into(),
+                5 => release.assets[0].digest = "invalid".into(),
+                6 => release.assets[1].id = release.assets[0].id,
+                7 => release.assets[1].name = "okx-research-component.zip".into(),
+                _ => unreachable!(),
+            }
+            assert!(validated_engine_release(release, &tag, &main).is_err());
+        }
+        let mut missing = fixture();
+        missing.assets.pop();
+        assert!(validated_engine_release(missing, &tag, &main).is_err());
+    }
+
+    #[test]
     fn repository_tree_requires_exact_commit_identity_and_valid_tree() {
         let head = "a".repeat(40);
         let tree = "b".repeat(40);
