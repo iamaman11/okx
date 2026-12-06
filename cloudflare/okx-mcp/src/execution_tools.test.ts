@@ -52,7 +52,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
     {id:'above',op:'greater_than',input:'ratio',threshold:0.97},
     {id:'event',op:'not',input:'above'}
    ],result_steps:['event']},horizon_bars:24};
-  good.dataset={...good.dataset,timeframe_ms:3600000,end_ms:120*3600000};
+  good.dataset={...good.dataset,instrument:'BTC-USDT',timeframe_ms:3600000,end_ms:120*3600000};
  }
  if(tool==='research'&&good.action===MULTIVARIATE_STUDY_ACTION){
   const graph={version:'okx.market.composition/v1',
@@ -245,7 +245,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   const badStudy=(update:(study:any)=>void)=>{const bad=JSON.parse(JSON.stringify(good));update(bad.study);return bad;};
   negative.push(badStudy(study=>{study.ports[1].name=study.ports[0].name;}));
   negative.push(badStudy(study=>{study.ports[0].dataset.end_ms+=1;}));
-  negative.push(badStudy(study=>{study.ports[0].dataset.instrument='BTC-USDT-SWAP';}));
+  negative.push(badStudy(study=>{study.ports[0].dataset.instrument='BTC-BTC-SWAP';}));
   negative.push(badStudy(study=>{study.graph.steps[0].op='forward_return_label';}));
   negative.push(badStudy(study=>{study.ports[0].graph.result_steps=['ret','other'];}));
   negative.push(badStudy(study=>{study.ports[0].target_owner='engine';}));
@@ -507,6 +507,38 @@ for(const invalid of diagnosticAdversaries){
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
+// Source transforms are optional explicit, versioned Research inputs. They
+// do not create another action or widen native range and bar limits.
+const aggregationCase=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
+ x.tool==='research'&&x.action===MULTIVARIATE_STUDY_ACTION)!.positive));
+aggregationCase.study.decision_timeframe_ms=180000;
+for(const port of aggregationCase.study.ports)port.aggregation={
+ version:'okx.research.closed-ohlcv/v1',timeframe_ms:180000};
+fail(validTool('research',aggregationCase),'complete closed OHLCV aggregation accepted');
+const multiProduct=JSON.parse(JSON.stringify(aggregationCase));
+multiProduct.study.ports[1].dataset.instrument='ETH-USDT-SWAP';
+multiProduct.study.ports[2].dataset.instrument='BTC-USD_UM-261225';
+fail(validTool('research',multiProduct),'verified source descriptors support all three analytical products');
+for(const symbol of ['BTC-BTC-SWAP','USD-USD_UM-261225','BTC-USD_UM_XPERP-310404']){
+ const bad=JSON.parse(JSON.stringify(multiProduct));
+ bad.study.ports[2].dataset.instrument=symbol;
+ fail(!validTool('research',bad),'malformed analytical product rejected');
+}
+const derivativeHypothesis=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
+ x.tool==='research'&&x.action===HYPOTHESIS_STUDY_ACTION)!.positive));
+derivativeHypothesis.study.condition.dataset.instrument='BTC-USDT-SWAP';
+derivativeHypothesis.study.outcome_dataset.instrument='BTC-USD_UM-261225';
+fail(validTool('research',derivativeHypothesis),'hypothesis supports independent derivative sources');
+for(const [version,tf,start] of [
+ ['okx.research.closed-ohlcv/v2',180000,0],
+ ['okx.research.closed-ohlcv/v1',60000,0],
+ ['okx.research.closed-ohlcv/v1',180000,60000],
+] as const){
+ const invalid=JSON.parse(JSON.stringify(aggregationCase));
+ invalid.study.ports[0].aggregation={version,timeframe_ms:tf};
+ invalid.study.ports[0].dataset.start_ms=start;
+ fail(!validTool('research',invalid),'unsupported or partial aggregation rejected');
+}
 const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
@@ -1493,10 +1525,13 @@ fail(sharedStudyBranch?.properties.action.enum.includes('graph_grid_oos_cost_str
  sharedStudyBranch.additionalProperties===false&&sharedStudyBranch.minProperties===3,
  'identical closed Research argument contracts share one discriminator union');
 fail(isExecutionMutation('research','event_study'),'independent event study uses existing durable job admission');
+for(const instrument of ['BTC-USDT-SWAP','BTC-USD_UM-261225'])
+ fail(validTool('research',{...eventStudyRequest,dataset:{...eventStudyRequest.dataset,instrument}}),
+  'event study uses the shared analytical product contract');
 for(const change of [
  {data_mode:'historical_observed'},
  {account:'forbidden'},
- {dataset:{...eventStudyRequest.dataset,instrument:'BTC-USDT-SWAP'}},
+ {dataset:{...eventStudyRequest.dataset,instrument:'BTC-BTC-SWAP'}},
  {dataset:{...eventStudyRequest.dataset,end_ms:100001}},
  {dataset:{...eventStudyRequest.dataset,end_ms:10001*3600000}},
  {study:{...eventStudyRequest.study,horizon_bars:0}},
@@ -2095,16 +2130,6 @@ for(const tool of PUBLIC_TOOLS as any[]){
      JSON.stringify(schema.properties.action)===JSON.stringify(branch.properties.action)))return [branch];
    return actions.map((action:string)=>({...branch,properties:{...branch.properties,action:{const:action}}}));
   }):[];
-  if(tool.name==='research'){
-   const study=researchBranches.find((branch:any)=>branch.properties.action.const==='event_study').properties.study;
-   const shared=study.properties.graph.allOf;
-   fail(Array.isArray(shared)&&shared.length===2&&
-     JSON.stringify(shared[1])===JSON.stringify({properties:{result_steps:{maxItems:1}}}),
-     'event study public graph preserves the exactly-one projection constraint');
-   const [base,projection]=shared;
-   study.properties.graph={...base,properties:{...base.properties,
-     result_steps:{...base.properties.result_steps,...projection.properties.result_steps}}};
-  }
   const variants=tool.name==='strategies'?strategyBranches.map((branch:any)=>({
     properties:{action:branch.properties.action,account:expanded.properties.account,...branch.properties},
     required:['action','account',...branch.required.filter((key:string)=>key!=='action')],

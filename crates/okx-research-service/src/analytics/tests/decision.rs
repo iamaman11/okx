@@ -582,7 +582,7 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
             .collect();
     }
     steps.push(json!({"id":"entry","op":"greater_than_series","input":level[0],"other":"close"}));
-    let graph = serde_json::from_value(json!({
+    let graph: okx_research::graph_signal::GraphSignalSpec = serde_json::from_value(json!({
         "version":"okx.graph-signal/v1",
         "graph":{"version":"okx.market.composition/v1","steps":steps,"result_steps":["entry"]},
         "signal_step":"entry","target_if_true":1,"target_if_false":0,"missing":"hold"
@@ -591,6 +591,8 @@ fn decision_response_keeps_full_annotation_and_references_within_public_packet_b
     let warmup = okx_research::graph_signal::preflight_graph(&graph, 3).unwrap();
     inputs.spec = None;
     inputs.variants.clear();
+    inputs.operation_revisions =
+        Some(okx_strategy_core::query_plan::CompositionRevisions::capture([&graph.graph]));
     inputs.graph_spec = Some(GraphReplaySpec { graph, execution });
     inputs.graph_warmup_bars = Some(warmup);
     let experiment = inputs.publish(&service.artifacts).unwrap();

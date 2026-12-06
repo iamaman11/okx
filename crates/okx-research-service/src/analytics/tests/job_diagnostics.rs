@@ -78,6 +78,8 @@ fn source_and_cache_errors_retain_exact_safe_code_on_live_and_restart_readback()
         "PINNED_DATASET_INVALID",
         "PINNED_DATASET_MISMATCH",
         "PINNED_DATASET_EXPIRED",
+        "PINNED_DATASET_UNAVAILABLE",
+        "ANALYTICAL_SOURCE_UNAVAILABLE",
         "PINNED_DATASET_UNVERIFIED",
         "PIN_DATASET_INCOMPLETE_GRID",
         "PIN_DATASET_INVALID_OHLCV",

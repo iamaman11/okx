@@ -8,6 +8,7 @@ use okx_research_protocol::{
         graph_source_preimage,
     },
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "okx.research.named-captured-graph-replay-input/v1";
@@ -23,6 +24,8 @@ pub(super) struct NamedGraphArtifact {
     pub bars: Vec<GraphClosedBar>,
     pub proposal: GraphSignalProposal,
     pub definition_snapshot_sha256: ResearchSha256Ref,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_revisions: Option<CompositionRevisions>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,6 +36,17 @@ struct Stored<T> {
 }
 
 impl NamedGraphArtifact {
+    pub(super) fn require_revisions(
+        &self,
+        expected: &CompositionRevisions,
+    ) -> Result<(), &'static str> {
+        match &self.operation_revisions {
+            None => Err("COMPOSITION_REVISIONS_UNAVAILABLE"),
+            Some(actual) if actual == expected => Ok(()),
+            Some(_) => Err("COMPOSITION_REVISION_MISMATCH"),
+        }
+    }
+
     fn validate_binding(&self) -> Result<(), String> {
         let request = &self.request;
         let proposal = &self.proposal;
@@ -82,6 +96,9 @@ pub(super) fn publish_named_graph_artifact(
     artifact: &NamedGraphArtifact,
 ) -> Result<String, String> {
     artifact.validate_binding()?;
+    if artifact.operation_revisions.is_none() {
+        return Err("COMPOSITION_REVISIONS_UNAVAILABLE".into());
+    }
     let bytes = serde_json::to_vec(&Stored {
         schema: SCHEMA.to_owned(),
         capture: artifact,
@@ -220,11 +237,20 @@ mod tests {
             signal_known: false,
             action: GraphAction::Hold,
         };
+        let compiled = super::super::super::named_graph::compile_named_graph(
+            &request.spec,
+            &request.snapshot,
+            u64::from(request.limit),
+        )
+        .ok()
+        .unwrap();
+        let operation_revisions = CompositionRevisions::capture([&compiled.expanded.graph]);
         NamedGraphArtifact {
             request,
             bars,
             proposal,
             definition_snapshot_sha256: snapshot_hash,
+            operation_revisions: Some(operation_revisions),
         }
     }
 
@@ -251,6 +277,18 @@ mod tests {
         let loaded = load_named_graph_artifact(&reopened, &id).unwrap();
         assert_eq!(loaded.request, capture.request);
         assert_eq!(loaded.proposal, capture.proposal);
+        let expected = capture.operation_revisions.as_ref().unwrap();
+        assert_eq!(loaded.require_revisions(expected), Ok(()));
+        let mut missing = captured();
+        missing.operation_revisions = None;
+        assert_eq!(
+            missing.require_revisions(expected),
+            Err("COMPOSITION_REVISIONS_UNAVAILABLE")
+        );
+        assert_eq!(
+            publish_named_graph_artifact(&reopened, &missing).unwrap_err(),
+            "COMPOSITION_REVISIONS_UNAVAILABLE"
+        );
         assert_eq!(
             loaded.bars[0].open.unwrap().to_bits(),
             capture.bars[0].open.unwrap().to_bits()

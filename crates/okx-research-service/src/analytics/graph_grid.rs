@@ -5,6 +5,7 @@
 //! immutable artifacts. A separately SHA-pinned, train-only selection report
 //! never consults the holdout summaries, nor changes trading authority.
 use super::*;
+use okx_strategy_core::query_plan::CompositionRevisions;
 
 impl AnalyticsService {
     pub(super) async fn execute_graph_grid(
@@ -209,6 +210,9 @@ impl AnalyticsService {
                         graph_input: Some(GraphBacktestInput::PinnedDataset {
                             artifact_id: dataset_id.clone(),
                         }),
+                        operation_revisions: Some(CompositionRevisions::capture([&spec
+                            .graph
+                            .graph])),
                         graph_spec: Some(spec),
                         graph_warmup_bars: Some(candidate.warmup),
                         graph_oos_policy: Some(oos.policy),

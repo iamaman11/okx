@@ -369,6 +369,52 @@ pub struct MultivariateSourcePort {
     pub dataset: JointPinnedPort,
     pub graph: CompositionRequest,
     pub join: JointJoinPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregation: Option<ClosedAggregationSpec>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedAggregationSpec {
+    pub version: ClosedAggregationVersion,
+    pub timeframe_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClosedAggregationVersion {
+    #[serde(rename = "okx.research.closed-ohlcv/v1")]
+    V1,
+}
+
+impl MultivariateSourcePort {
+    pub fn evaluation_timeframe_ms(&self) -> u64 {
+        self.aggregation
+            .map_or(self.dataset.timeframe_ms, |spec| spec.timeframe_ms)
+    }
+
+    pub fn aggregation_output_bars(&self) -> u64 {
+        self.aggregation.map_or(0, |spec| {
+            (self.dataset.end_ms - self.dataset.start_ms) / spec.timeframe_ms
+        })
+    }
+
+    fn validate_aggregation(&self) -> Result<(), String> {
+        let Some(spec) = self.aggregation else {
+            return Ok(());
+        };
+        let target = spec.timeframe_ms;
+        if !matches!(
+            target,
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+        ) || target <= self.dataset.timeframe_ms
+            || !target.is_multiple_of(self.dataset.timeframe_ms)
+            || !self.dataset.start_ms.is_multiple_of(target)
+            || !self.dataset.end_ms.is_multiple_of(target)
+        {
+            return Err("AGGREGATION_INVALID_GRID".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -421,11 +467,13 @@ impl MultivariateStudySpec {
                     "research.multivariate_study.study.ports:INVALID_OR_DUPLICATE_NAME".into(),
                 );
             }
-            if port.dataset.validate("multivariate_study", &port.name)? > MAX_MULTIVARIATE_BARS
-                || i64::try_from(port.dataset.end_ms).is_err()
-            {
+            let (_, count) = port
+                .dataset
+                .validate_analytical("multivariate_study", &port.name)?;
+            if count > MAX_MULTIVARIATE_BARS || i64::try_from(port.dataset.end_ms).is_err() {
                 return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
             }
+            port.validate_aggregation()?;
             if !valid_graph(&port.graph, 1) {
                 return Err("research.multivariate_study.study.ports.graph:INVALID_SHAPE".into());
             }
@@ -1005,7 +1053,7 @@ impl HypothesisStudySpec {
             return Err("research.hypothesis_study.study.version:UNSUPPORTED".into());
         }
         let dataset = &self.outcome_dataset;
-        let count = dataset.validate("hypothesis_study", "outcome_dataset")?;
+        let (_, count) = dataset.validate_analytical("hypothesis_study", "outcome_dataset")?;
         if count > MAX_MULTIVARIATE_BARS || i64::try_from(dataset.end_ms).is_err() {
             return Err("research.hypothesis_study.outcome_dataset:RESOURCE_LIMIT".into());
         }
@@ -1021,7 +1069,7 @@ impl HypothesisStudySpec {
         };
         match &self.condition {
             HypothesisConditionSpec::Native { dataset, graph } => {
-                dataset.validate("hypothesis_study", "condition.dataset")?;
+                dataset.validate_analytical("hypothesis_study", "condition.dataset")?;
                 if (dataset.start_ms, dataset.end_ms, dataset.timeframe_ms) != grid
                     || !valid_graph(graph)
                 {
@@ -1241,7 +1289,39 @@ impl PairResidualModel {
     }
 }
 
+/// Source product is resolved by the analytical admission path, independently
+/// of the stricter SPOT-only portfolio and pair contracts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyticalProduct {
+    Spot,
+    LinearSwap,
+    LinearFutures,
+}
+
 impl JointPinnedPort {
+    pub fn validate_analytical(
+        &self,
+        action: &str,
+        role: &str,
+    ) -> Result<(AnalyticalProduct, u64), String> {
+        use okx_research_domain::dated_identity::DatedIdentity;
+        let (product, pair) = if let Some(pair) = self.instrument.strip_suffix("-SWAP") {
+            (AnalyticalProduct::LinearSwap, pair.to_owned())
+        } else if let Some(identity) = DatedIdentity::parse(&self.instrument) {
+            (
+                AnalyticalProduct::LinearFutures,
+                format!("{}-{}", identity.base_asset, identity.quote_currency),
+            )
+        } else {
+            (AnalyticalProduct::Spot, self.instrument.clone())
+        };
+        let checked = Self {
+            instrument: pair,
+            ..self.clone()
+        };
+        Ok((product, checked.validate(action, role)?))
+    }
+
     pub(crate) fn validate(&self, action: &str, role: &str) -> Result<u64, String> {
         let fail = |field: &str, reason: &str| format!("research.{action}.{role}.{field}:{reason}");
         let parts = self.instrument.split('-').collect::<Vec<_>>();
@@ -1673,7 +1753,7 @@ pub enum ResearchRequest {
         results: Vec<CompareResultRef>,
     },
     /// A descriptive causal condition and future return distribution on
-    /// one immutable SPOT dataset; no position or execution model.
+    /// one verified analytical dataset; no position or execution model.
     EventStudy {
         idempotency_key: String,
         dataset: JointPinnedPort,
@@ -2607,7 +2687,7 @@ impl ResearchRequest {
         if *data_mode != ResearchDataMode::Counterfactual {
             return Err("research.event_study.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
         }
-        let count = dataset.validate("event_study", "dataset")?;
+        let (_, count) = dataset.validate_analytical("event_study", "dataset")?;
         if count > 10_000 || i64::try_from(dataset.end_ms).is_err() {
             return Err("research.event_study.dataset.range:RESOURCE_LIMIT".into());
         }

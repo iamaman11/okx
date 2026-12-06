@@ -10,6 +10,7 @@ use okx_research::{
         },
     },
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
     query_plan::MAX_COMPOSITION_WORK_UNITS,
@@ -415,10 +416,23 @@ pub(super) struct DatedRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     study: DatedStudySpec,
     sources: Evidence,
     row_pages: Vec<ArtifactId>,
     total_rows: usize,
+}
+
+fn study_graphs(
+    study: &DatedStudySpec,
+) -> impl Iterator<Item = &okx_strategy_core::query_plan::CompositionRequest> {
+    study
+        .dated_legs
+        .iter()
+        .map(|leg| &leg.graph)
+        .chain(study.swap_legs.iter().map(|leg| &leg.graph))
+        .chain(study.spot_legs.iter().map(|leg| &leg.graph))
 }
 
 impl DatedRoot {
@@ -479,6 +493,7 @@ impl AnalyticsService {
                     kind: "dated_backtest".into(),
                     schema: SCHEMA.into(),
                     code_version: DATED_REPLAY_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(study_graphs(&study))),
                     study: *study,
                     sources,
                     row_pages,
@@ -592,6 +607,10 @@ pub(super) fn project(
             )
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                study_graphs(&root.study),
+            )?;
             let (sources, replayed) = evaluate(store, &root.study, || false)?;
             if sources != root.sources || replayed.len() != root.total_rows {
                 return Err("DATED_REEXECUTION_MISMATCH".into());
@@ -607,8 +626,9 @@ pub(super) fn project(
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
             header["schema"] = json!("okx.research.dated-export/v1");
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({"source_checksums_verified":true,"row_checksums_verified":true,
-                "semantic_reexecution_verified":true,"historical_publication_verified":false});
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false});
             let total = recipe.len();
             (
                 recipe

@@ -270,7 +270,7 @@ const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
  JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
- JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
+ JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.event_study','research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
  !Array.isArray(fourthTools)||JSON.stringify(fourthTools.slice(0,5).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MIXED_BACKTEST_ACTION,'research.'+DATED_SOURCE_ACTION,'research.'+DATED_BACKTEST_ACTION,'portfolio','diagnostics'])||
  fourthTools.slice(5).some((tool:any)=>!tool.name.startsWith('trade.')))
  throw Error('tools/list pagination must preserve four fixed owner partitions');
@@ -956,6 +956,40 @@ if(inconsistentGraphResponse.diagnostic!==undefined||
  inconsistentGraphResponse.next_action!=='inspect_diagnostics')
  throw Error('retryable native error was promoted to a deterministic graph preflight');
 console.log('mcp_research_graph_preflight_safe_diagnostic PASS');
+
+const typedCompositionDiagnostic={
+ location:{kind:'step',index:0,field:'other'},
+ reason:{reason_code:'UNIT_MISMATCH',expected_rule:'same_as_input',same_as:'price',actual_unit:'ratio'},
+ port_index:1
+};
+const typedCompositionFailure={
+ ...graphPreflightFailure('GRAPH_PREFLIGHT_UNIT_MISMATCH','composition.steps[0].other'),
+ quality:'NOT_READY',
+ failure:{code:'GRAPH_PREFLIGHT_UNIT_MISMATCH',message:'composition.steps[0].other',retryable:false,
+  composition_diagnostic:typedCompositionDiagnostic}
+};
+const typedComposition:any=projectNativeResponse(typedCompositionFailure);
+if(typedComposition.status!=='failed'||typedComposition.reason_code!=='GRAPH_PREFLIGHT_UNIT_MISMATCH'||
+ typedComposition.diagnostic?.reason?.same_as!=='price'||
+ typedComposition.diagnostic?.reason?.actual_unit!=='ratio'||typedComposition.diagnostic?.port_index!==1||
+ typedComposition.diagnostic?.field_path!=='composition.steps[0].other'||
+ typedComposition.scope!=='research'||typedComposition.next_action!=='correct_composition'||
+ typedComposition.job_id!==undefined||typedComposition.data!==null)
+ throw Error('typed composition diagnostic not projected');
+for(const diagnostic of [
+ {...typedCompositionDiagnostic,port_index:96},
+ {...typedCompositionDiagnostic,location:{kind:'step',index:0,field:'private_payload'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,actual_unit:'secret'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,raw_reference:'private_payload'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,same_as:'ratio'}}
+]){
+ const rejected:any=projectNativeResponse({...typedCompositionFailure,
+  failure:{...typedCompositionFailure.failure,composition_diagnostic:diagnostic}});
+ if(rejected.reason_code!=='INVALID_NATIVE_ENVELOPE'||rejected.diagnostic!==undefined||
+    JSON.stringify(rejected).includes('private_payload'))
+  throw Error('unsafe composition diagnostic escaped strict envelope validation');
+}
+console.log('mcp_research_typed_composition_diagnostic PASS');
 
 // A parent batch summary is an instrument index; its detailed views need the
 // exact cursor returned by summary. Native exposes no instrument-specific data

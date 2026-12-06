@@ -13,6 +13,194 @@ pub struct ClosedRange {
     pub expected_bars: u64,
 }
 
+/// A checked, explicit aggregation of complete closed OHLCV buckets.
+/// Both grids have the same half-open UTC window; no interpolation or fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosedAggregation {
+    source: ClosedRange,
+    target: ClosedRange,
+    bars_per_bucket: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregationFailure {
+    InvalidGrid,
+    IncompleteSource,
+    InvalidCandle,
+    NonfiniteVolume,
+    Cancelled,
+}
+
+impl AggregationFailure {
+    pub const fn reason_code(self) -> &'static str {
+        match self {
+            Self::InvalidGrid => "AGGREGATION_INVALID_GRID",
+            Self::IncompleteSource => "AGGREGATION_INCOMPLETE_SOURCE",
+            Self::InvalidCandle => "AGGREGATION_INVALID_CANDLE",
+            Self::NonfiniteVolume => "AGGREGATION_NONFINITE_VOLUME",
+            Self::Cancelled => "CANCELLED",
+        }
+    }
+}
+
+impl ClosedAggregation {
+    pub fn compile(source: ClosedRange, target_ms: u64) -> Result<Self, AggregationFailure> {
+        use AggregationFailure::InvalidGrid;
+        if ClosedRange::strict(source.start_ms, source.end_ms, source.timeframe_ms).ok()
+            != Some(source)
+            || target_ms <= source.timeframe_ms
+            || !target_ms.is_multiple_of(source.timeframe_ms)
+            || i64::try_from(source.end_ms).is_err()
+        {
+            return Err(InvalidGrid);
+        }
+        let target = ClosedRange::strict(source.start_ms, source.end_ms, target_ms)
+            .map_err(|_| InvalidGrid)?;
+        let bars_per_bucket =
+            usize::try_from(target_ms / source.timeframe_ms).map_err(|_| InvalidGrid)?;
+        Ok(Self {
+            source,
+            target,
+            bars_per_bucket,
+        })
+    }
+
+    pub const fn target(self) -> ClosedRange {
+        self.target
+    }
+
+    /// The caller reserves the original input and derived output sizes before
+    /// reading data. Cancellation is checked per source observation.
+    pub fn evaluate(
+        self,
+        bars: &[crate::stream::ClosedBar],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<crate::stream::ClosedBar>, AggregationFailure> {
+        use crate::stream::ClosedBar;
+        use AggregationFailure::*;
+        if u64::try_from(bars.len()).ok() != Some(self.source.expected_bars) {
+            return Err(IncompleteSource);
+        }
+        let mut output = Vec::with_capacity(bars.len() / self.bars_per_bucket);
+        for (bucket, rows) in bars.chunks_exact(self.bars_per_bucket).enumerate() {
+            let timestamp = self.target.start_ms + bucket as u64 * self.target.timeframe_ms;
+            let mut merged = ClosedBar {
+                timestamp_ms: timestamp as i64,
+                ..ClosedBar::default()
+            };
+            let mut volume = 0.0;
+            for (index, row) in rows.iter().enumerate() {
+                if cancelled() {
+                    return Err(Cancelled);
+                }
+                let expected = timestamp + index as u64 * self.source.timeframe_ms;
+                if i64::try_from(expected).ok() != Some(row.timestamp_ms) {
+                    return Err(IncompleteSource);
+                }
+                let (Some(open), Some(high), Some(low), Some(close), Some(size)) =
+                    (row.open, row.high, row.low, row.close, row.volume)
+                else {
+                    return Err(IncompleteSource);
+                };
+                if [open, high, low, close]
+                    .into_iter()
+                    .any(|value| !value.is_finite() || value <= 0.0)
+                    || high < open.max(close)
+                    || low > open.min(close)
+                    || high < low
+                    || !size.is_finite()
+                    || size < 0.0
+                {
+                    return Err(InvalidCandle);
+                }
+                if index == 0 {
+                    merged.open = Some(open);
+                }
+                merged.high = Some(merged.high.map_or(high, |value| value.max(high)));
+                merged.low = Some(merged.low.map_or(low, |value| value.min(low)));
+                merged.close = Some(close);
+                volume += size;
+                if !volume.is_finite() {
+                    return Err(NonfiniteVolume);
+                }
+            }
+            merged.volume = Some(volume);
+            output.push(merged);
+        }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod closed_aggregation_tests {
+    use super::*;
+    use crate::stream::ClosedBar;
+
+    #[test]
+    fn complete_ohlcv_oracle_and_fail_closed_grid() {
+        let grid = ClosedRange::strict(0, 3_600_000, 900_000).unwrap();
+        let checked = ClosedAggregation::compile(grid, 3_600_000).unwrap();
+        let bars = [
+            (100.0, 105.0, 99.0, 104.0, 2.0),
+            (104.0, 109.0, 103.0, 108.0, 3.0),
+            (108.0, 110.0, 101.0, 102.0, 5.0),
+            (102.0, 106.0, 98.0, 105.0, 7.0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (open, high, low, close, volume))| ClosedBar {
+            timestamp_ms: index as i64 * 900_000,
+            open: Some(open),
+            high: Some(high),
+            low: Some(low),
+            close: Some(close),
+            volume: Some(volume),
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            checked.evaluate(&bars, || false).unwrap(),
+            vec![ClosedBar {
+                timestamp_ms: 0,
+                open: Some(100.0),
+                high: Some(110.0),
+                low: Some(98.0),
+                close: Some(105.0),
+                volume: Some(17.0),
+            }]
+        );
+        assert_eq!(
+            checked.evaluate(&bars[..3], || false),
+            Err(AggregationFailure::IncompleteSource)
+        );
+        let mut gap = bars.clone();
+        gap[1].timestamp_ms += 900_000;
+        assert_eq!(
+            checked.evaluate(&gap, || false),
+            Err(AggregationFailure::IncompleteSource)
+        );
+        gap = bars.clone();
+        gap[1].close = None;
+        assert_eq!(
+            checked.evaluate(&gap, || false),
+            Err(AggregationFailure::IncompleteSource)
+        );
+        assert_eq!(
+            checked.evaluate(&bars, || true),
+            Err(AggregationFailure::Cancelled)
+        );
+        assert_eq!(
+            ClosedAggregation::compile(grid, 1_000_000),
+            Err(AggregationFailure::InvalidGrid)
+        );
+        let partial = ClosedRange::strict(900_000, 3_600_000, 900_000).unwrap();
+        assert_eq!(
+            ClosedAggregation::compile(partial, 3_600_000),
+            Err(AggregationFailure::InvalidGrid)
+        );
+    }
+}
+
 /// A persisted expected count is a claim about the grid, not an input that
 /// may override its actual size. This also protects direct JSON restores of
 /// plans that contain a ClosedRange.

@@ -19,9 +19,12 @@ use okx_research_protocol::{
     },
 };
 
+use okx_strategy_core::query_plan::CompositionRevisions;
+
 struct PreparedNamedGraph {
     evaluator: ClosedGraphProjectionEvaluator,
     graph_sha256: SignalSourceDigest,
+    operation_revisions: CompositionRevisions,
 }
 
 fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGraph, Outcome> {
@@ -40,11 +43,13 @@ fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGra
             CompileFailure::FingerprintHash => failure(GraphSignalReason::EvaluationFailed, None),
         })?;
     let graph_sha256 = digest(compiled.fingerprint.as_str())?;
+    let operation_revisions = CompositionRevisions::capture([&compiled.expanded.graph]);
     let checked = compiled.checked;
     let evaluator = ClosedGraphProjectionEvaluator::new(checked).map_err(compile_failure)?;
     Ok(PreparedNamedGraph {
         evaluator,
         graph_sha256,
+        operation_revisions,
     })
 }
 
@@ -176,6 +181,9 @@ fn replay(
         Err(detail) => return failure(GraphSignalReason::InvalidInput, Some(detail)),
     };
     let proposal = prepare(&capture.request).and_then(|prepared| {
+        capture
+            .require_revisions(&prepared.operation_revisions)
+            .map_err(|detail| failure(GraphSignalReason::InvalidGraph, Some(detail.into())))?;
         prepared.project(
             &capture.request,
             &capture.bars,
@@ -185,7 +193,8 @@ fn replay(
     });
     match proposal {
         Ok(proposal) if proposal == capture.proposal => evidence(request.artifact_id, capture),
-        _ => failure(
+        Err(outcome) => outcome,
+        Ok(_) => failure(
             GraphSignalReason::EvaluationFailed,
             Some("NAMED_GRAPH_ARTIFACT_REPLAY_MISMATCH".into()),
         ),
@@ -232,6 +241,7 @@ impl AnalyticsService {
         let result = self
             .cpu
             .run(Default::default(), move |_| {
+                let operation_revisions = prepared.operation_revisions.clone();
                 let proposal = match prepared.project(&request, &bars, available_at_ms, now_ms()) {
                     Ok(proposal) => proposal,
                     Err(outcome) => return Ok(outcome),
@@ -242,6 +252,7 @@ impl AnalyticsService {
                     .sort_by(|left, right| left.key.cmp(&right.key));
                 let capture = NamedGraphArtifact {
                     definition_snapshot_sha256: request.snapshot.content_sha256.clone(),
+                    operation_revisions: Some(operation_revisions),
                     request,
                     bars,
                     proposal,

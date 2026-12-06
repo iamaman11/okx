@@ -6,6 +6,7 @@ use okx_research::portfolio_replay::{
     BasketReplayRules, BasketReplaySummary, BasketTargetExposure, PortfolioReplayTrade,
     replay_basket,
 };
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::target_exposure::CheckedBasketAllocation;
 use serde::{Deserialize, Serialize};
 
@@ -239,6 +240,8 @@ pub(super) struct BasketRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
     study: BasketStudySpec,
     sources: Vec<PinnedPortEvidence>,
@@ -343,6 +346,9 @@ impl AnalyticsService {
                     kind: "basket_backtest".into(),
                     schema: SCHEMA.into(),
                     code_version: BASKET_REPLAY_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(
+                        study.assets.iter().map(|asset| &asset.graph),
+                    )),
                     quality: QUALITY.into(),
                     study: *study,
                     sources: evaluated.sources,
@@ -426,6 +432,10 @@ pub(super) fn project(
             (rows, root.total_rows)
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                root.study.assets.iter().map(|asset| &asset.graph),
+            )?;
             let steps = recipe(root);
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -447,9 +457,10 @@ pub(super) fn project(
             }
             header["schema"] = json!("okx.research.basket-export/v1");
             header["view"] = json!("export");
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,
             });
             let total = steps.len();
             (

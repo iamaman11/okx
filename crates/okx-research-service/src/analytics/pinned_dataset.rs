@@ -107,7 +107,7 @@ fn read_dataset_manifest(
             okx_research::ResearchError::Io(ref source)
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {
-                "PINNED_DATASET_EXPIRED".to_owned()
+                "PINNED_DATASET_UNAVAILABLE".to_owned()
             }
             _ => "PINNED_DATASET_INVALID".to_owned(),
         })?;
@@ -181,20 +181,19 @@ pub(super) fn read_dataset_pages(
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }
         for bar in &bars {
-            if strict_unfunded_ohlcv
-                && (![bar.open, bar.high, bar.low, bar.close, bar.volume]
-                    .iter()
-                    .all(|value| value.is_finite())
-                    || bar.open <= 0.0
-                    || bar.close <= 0.0
-                    || bar.low <= 0.0
-                    || bar.high < bar.low
-                    || bar.high < bar.open
-                    || bar.high < bar.close
-                    || bar.low > bar.open
-                    || bar.low > bar.close
-                    || bar.volume < 0.0
-                    || bar.funding_rate.is_some())
+            if ![bar.open, bar.high, bar.low, bar.close, bar.volume]
+                .iter()
+                .all(|value| value.is_finite())
+                || bar.open <= 0.0
+                || bar.close <= 0.0
+                || bar.low <= 0.0
+                || bar.high < bar.low
+                || bar.high < bar.open
+                || bar.high < bar.close
+                || bar.low > bar.open
+                || bar.low > bar.close
+                || bar.volume < 0.0
+                || (strict_unfunded_ohlcv && bar.funding_rate.is_some())
             {
                 return Err("DATASET_OHLCV_INVALID".into());
             }
@@ -380,7 +379,7 @@ fn checked_dataset_with_limit(
 
 fn pinned_error(error: String) -> String {
     if error == "DATASET_ARTIFACT_NOT_FOUND" {
-        "PINNED_DATASET_EXPIRED".into()
+        "PINNED_DATASET_UNAVAILABLE".into()
     } else {
         "PINNED_DATASET_INVALID".into()
     }
@@ -507,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_request_mismatch_expired_and_corrupted_pages() {
+    fn rejects_request_mismatch_unavailable_and_corrupted_pages() {
         let temp = tempfile::tempdir().unwrap();
         let store = ResearchArtifactStore::at(temp.path());
         let bars = closed_bars();
@@ -525,7 +524,7 @@ mod tests {
         let missing = format!("sha256:{}", "a".repeat(64));
         assert_eq!(
             verify_pinned_dataset(&store, &missing, &expected()).unwrap_err(),
-            "PINNED_DATASET_EXPIRED"
+            "PINNED_DATASET_UNAVAILABLE"
         );
         std::fs::write(&chunk_path, b"tampered").unwrap();
         assert_eq!(
@@ -555,7 +554,7 @@ mod tests {
         let store = ResearchArtifactStore::at(temp.path());
         let bars = closed_bars();
         // The page is intentionally unavailable. A missing-page read would be
-        // PINNED_DATASET_EXPIRED; the typed manifest cap must fire first.
+        // PINNED_DATASET_UNAVAILABLE; the typed manifest cap must fire first.
         let missing_page = format!("sha256:{}", "a".repeat(64));
         let mut manifest = manifest_for(&bars, missing_page);
         manifest["bar_count"] = json!(10_001);

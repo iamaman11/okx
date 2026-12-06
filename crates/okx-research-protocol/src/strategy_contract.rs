@@ -1,5 +1,6 @@
 //! Stable, serializable strategy requests; no operator implementation belongs here.
 //! Research owns this schema and its parameter validation.
+use crate::named_graph::Unit;
 use serde::{Deserialize, Serialize};
 
 pub const BREAKOUT_STRATEGY_ID: &str = "close_breakout_v1";
@@ -848,4 +849,168 @@ mod tests {
             "graph_signal.graph.steps[1].when:INVALID_ID"
         );
     }
+}
+
+/// Unit constraints are finite Rust variants, not caller-supplied strings.
+/// The compiler resolves each constraint against the actual `Unit` of every
+/// parent. Serialized names are discovery data, never admission authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeriesUnitRule {
+    Price,
+    Ratio,
+    Boolean,
+    PriceOrContractsOrNativeVolume,
+    PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
+    NumericOrBoolean,
+    PriceOrRatioOrNativeVolumeOrCoefficient,
+    CausalSeries,
+    SameAsInput,
+    Coefficient,
+    Event,
+    OutcomeRatio,
+}
+
+/// Admission locations are constructed by the compiler, never parsed from
+/// diagnostic strings or populated with arbitrary caller field names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositionField {
+    Id,
+    Input,
+    Other,
+    When,
+    Period,
+    Threshold,
+    Factor,
+    QuantileBps,
+}
+
+impl CompositionField {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::Input => "input",
+            Self::Other => "other",
+            Self::When => "when",
+            Self::Period => "period",
+            Self::Threshold => "threshold",
+            Self::Factor => "factor",
+            Self::QuantileBps => "quantile_bps",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompositionLocation {
+    Graph,
+    Version,
+    Steps,
+    Results,
+    Step {
+        index: usize,
+        field: Option<CompositionField>,
+    },
+    Result {
+        index: usize,
+    },
+}
+
+impl std::fmt::Display for CompositionLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Graph => f.write_str("composition"),
+            Self::Version => f.write_str("composition.version"),
+            Self::Steps => f.write_str("composition.steps"),
+            Self::Results => f.write_str("composition.result_steps"),
+            Self::Step { index, field } => {
+                write!(f, "composition.steps[{index}]")?;
+                if let Some(field) = field {
+                    write!(f, ".{}", field.name())?;
+                }
+                Ok(())
+            }
+            Self::Result { index } => write!(f, "composition.result_steps[{index}]"),
+        }
+    }
+}
+
+/// Exact admission facts. The expected rule is the actual registry predicate,
+/// not an approximate human-readable unit label. Raw input references are
+/// intentionally excluded from serialized diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "reason_code",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+pub enum CompositionFailureReason {
+    Unsupported,
+    CountLimit,
+    CellsOverflow,
+    CellsLimit,
+    Invalid,
+    Duplicate,
+    UnknownOrForwardStep,
+    Unexpected,
+    FiniteRequired,
+    QuantileRequired,
+    Required,
+    UnitMismatch {
+        expected_rule: SeriesUnitRule,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        same_as: Option<Unit>,
+        actual_unit: Unit,
+    },
+    DepthLimit,
+    InvalidPeriod {
+        minimum: u16,
+        maximum: u16,
+        actual: Option<u16>,
+    },
+    RequiredBoolean,
+    RequiredEvent,
+    WorkOverflow,
+    WorkLimit,
+    InvalidReference,
+    SourceCellsLimit,
+}
+
+impl CompositionFailureReason {
+    pub fn reason_code(self) -> &'static str {
+        match self {
+            Self::Unsupported => "UNSUPPORTED",
+            Self::CountLimit => "COUNT_LIMIT",
+            Self::CellsOverflow => "CELLS_OVERFLOW",
+            Self::CellsLimit => "CELLS_LIMIT",
+            Self::Invalid => "INVALID",
+            Self::Duplicate => "DUPLICATE",
+            Self::UnknownOrForwardStep => "UNKNOWN_OR_FORWARD_STEP",
+            Self::Unexpected => "UNEXPECTED",
+            Self::FiniteRequired => "FINITE_REQUIRED",
+            Self::QuantileRequired => "QUANTILE_REQUIRED",
+            Self::Required => "REQUIRED",
+            Self::UnitMismatch { .. } => "UNIT_MISMATCH",
+            Self::DepthLimit => "DEPTH_LIMIT",
+            Self::InvalidPeriod { .. } => "INVALID_PERIOD",
+            Self::RequiredBoolean => "REQUIRED_BOOLEAN",
+            Self::RequiredEvent => "REQUIRED_EVENT",
+            Self::WorkOverflow => "WORK_OVERFLOW",
+            Self::WorkLimit => "WORK_LIMIT",
+            Self::InvalidReference => "INVALID_REFERENCE",
+            Self::SourceCellsLimit => "SOURCE_CELLS_LIMIT",
+        }
+    }
+}
+
+/// Safe compiler facts carried by the existing Research failure envelope.
+/// Native port indices are independent of untrusted port names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompositionDiagnostic {
+    pub location: CompositionLocation,
+    pub reason: CompositionFailureReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port_index: Option<usize>,
 }

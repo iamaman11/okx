@@ -353,6 +353,15 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
         .unwrap();
     let proof = verify_export_manifest(&reopened.artifacts, &manifest).unwrap();
     assert_eq!(proof["semantic_reexecution_verified"], true);
+    let mut unavailable = evidence.clone();
+    unavailable.operation_revisions = None;
+    assert_eq!(
+        named_graph::replay_pinned_named_graph_backtest(&reopened.artifacts, &unavailable, &|| {
+            false
+        })
+        .unwrap_err(),
+        "COMPOSITION_REVISIONS_UNAVAILABLE"
+    );
     let mut tampered = evidence.clone();
     tampered.receipt.result_sha256 = tampered.receipt.graph_sha256.clone();
     assert_eq!(

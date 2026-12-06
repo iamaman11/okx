@@ -1,35 +1,36 @@
 use super::*;
+use okx_strategy_core::query_plan::CompositionRevisions;
 use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
         ResearchRequest::DatedBacktest { .. } => (
-            "analytics/684.dated-backtest-v1",
-            "analytics/semantic/684.dated-shared-cash-v1",
+            "analytics/684.dated-backtest-v2",
+            "analytics/semantic/684.dated-shared-cash-v2",
         ),
         ResearchRequest::MixedBacktest { .. } => (
-            "analytics/684.mixed-v1",
-            "analytics/semantic/684.mixed-shared-cash-v1",
+            "analytics/684.mixed-v2",
+            "analytics/semantic/684.mixed-shared-cash-v2",
         ),
         ResearchRequest::LinearBacktest { .. } => (
-            "analytics/684.linear-v1",
-            "analytics/semantic/684.linear-variation-cash-v1",
+            "analytics/684.linear-v2",
+            "analytics/semantic/684.linear-variation-cash-v2",
         ),
         ResearchRequest::BasketBacktest { .. } => (
-            "analytics/684.basket-v1",
-            "analytics/semantic/684.shared-cash-portfolio-v1",
+            "analytics/684.basket-v2",
+            "analytics/semantic/684.shared-cash-portfolio-v2",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
-            "analytics/684.hypothesis-v1",
-            "analytics/semantic/684.purged-horizon-conditional-outcome-v1",
+            "analytics/684.hypothesis-v2",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v2",
         ),
         ResearchRequest::MultivariateStudy { .. } => (
-            "analytics/684.multivariate-v1",
-            "analytics/semantic/684.native-grid-causal-composition-v1",
+            "analytics/684.multivariate-v2",
+            "analytics/semantic/684.native-grid-causal-composition-v2",
         ),
         ResearchRequest::EventStudy { .. } => (
-            "analytics/684.event-study-v1",
-            "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
+            "analytics/684.event-study-v2",
+            "analytics/semantic/684.closed-condition-endpoint-distribution-v2",
         ),
         ResearchRequest::DatedSource { .. } => (
             "analytics/684.dated-source-v1",
@@ -112,16 +113,16 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             input: GraphBacktestInput::PinnedDataset { .. },
             ..
         } => (
-            "analytics/518.9.graph-pinned-v1",
-            "analytics/semantic/518.9.graph-pinned-v1",
+            "analytics/518.9.graph-pinned-v2",
+            "analytics/semantic/518.9.graph-pinned-v2",
         ),
         ResearchRequest::GraphBacktest { .. } => (
-            "analytics/518.8.graph-single-oos-v1",
-            "analytics/semantic/518.8.graph-single-oos-v1",
+            "analytics/518.8.graph-single-oos-v2",
+            "analytics/semantic/518.8.graph-single-oos-v2",
         ),
         ResearchRequest::GraphGrid { .. } => (
-            "analytics/537.graph-grid-train-selection-v2",
-            "analytics/semantic/537.graph-grid-common-train-only-v2",
+            "analytics/537.graph-grid-train-selection-v3",
+            "analytics/semantic/537.graph-grid-common-train-only-v3",
         ),
         ResearchRequest::GraphGridCostStress { .. } => (
             "analytics/537.graph-grid-cost-stress-v1",
@@ -162,7 +163,10 @@ enum NamedHistoricalJob {
 }
 
 impl AnalyticsService {
-    pub(super) async fn submit(&self, request: ResearchRequest) -> Result<Value, String> {
+    pub(super) async fn submit(
+        &self,
+        request: ResearchRequest,
+    ) -> Result<Value, CompositionAdmissionError> {
         self.submit_with_named(request, None).await
     }
 
@@ -181,6 +185,7 @@ impl AnalyticsService {
             .await?;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
             .await
+            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_grid(
@@ -196,6 +201,7 @@ impl AnalyticsService {
             .await?;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
             .await
+            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_portfolio(
@@ -214,13 +220,14 @@ impl AnalyticsService {
             Some(NamedHistoricalJob::Portfolio(Box::new(named))),
         )
         .await
+        .map_err(Into::into)
     }
 
     async fn submit_with_named(
         &self,
         request: ResearchRequest,
         named: Option<NamedHistoricalJob>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CompositionAdmissionError> {
         // An unavailable data mode must fail before durable admission, resource
         // reservations or public market reads for every executable research kind.
         if matches!(
@@ -292,18 +299,18 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    event_study::preflight(&store, &dataset, &study)
+                    Ok(event_study::preflight(&store, &dataset, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::MultivariateStudy { study, .. } = &request {
             let study = study.clone();
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    multivariate::preflight(&store, &study)
+                    Ok(multivariate::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::DatedBacktest { study, .. } = &request {
             let study = study.clone();
@@ -346,9 +353,9 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    hypothesis::preflight(&store, &study)
+                    Ok(hypothesis::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         // A graph that cannot execute must not create a durable job or fetch
         // venue data. The same pure preflight is repeated against actual bars.
@@ -1737,6 +1744,9 @@ impl AnalyticsService {
                         }
                     }),
                     graph_spec: graph_spec.clone(),
+                    operation_revisions: graph_spec
+                        .as_ref()
+                        .map(|spec| CompositionRevisions::capture([&spec.graph.graph])),
                     graph_warmup_bars: graph_warmup,
                     graph_oos_policy,
                     named_graph_evidence: None,

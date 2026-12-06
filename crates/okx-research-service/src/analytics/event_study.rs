@@ -1,12 +1,12 @@
 //! Independent descriptive event research uses the existing pinned dataset,
 //! durable Research job, CPU lease, evidence store and authenticated cursor.
-use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use super::{cursor, graph_sources, graph_sources::GraphSourceEvidence, result, *};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{
         CheckedEventStudy, EVENT_STUDY_VERSION, EventDistribution, EventObservation, EventOutcome,
         EventStudyResult, EventStudySpec, EventStudySummary,
     },
-    stream::ClosedBar,
     time_series::ClosedRange,
 };
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,11 @@ const INVALID: &str = "EVENT_STUDY_RESULT_MANIFEST_INVALID";
 pub(super) fn capabilities() -> Value {
     json!({
         "action":"event_study",
+        "mcp_tool":"research.event_study",
         "version":EVENT_STUDY_VERSION,
         "result_schema":SCHEMA,
-        "source":"sha256_pinned_spot",
+        "source":"sha256_verified_analytical_inputs",
+        "products":["spot","linear_swap","linear_futures"],
         "condition":"one_causal_boolean_or_event_projection",
         "outcome":"future_close_to_close_return_ratio",
         "horizon_bars":{"min":1,"max":1000},
@@ -44,34 +46,16 @@ fn range(port: &JointPinnedPort) -> Result<ClosedRange, String> {
         .map_err(|reason| format!("event_study.range:{reason}"))
 }
 
-fn expected(port: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
-    pinned_dataset::PinnedExpected {
-        instrument: &port.instrument,
-        timeframe_ms: port.timeframe_ms,
-        start_ms: port.start_ms,
-        end_ms: port.end_ms,
-    }
-}
-
 /// Compile before any dataset access. Verify the SHA tree before admission
 /// without materializing all bars in a queued job.
 pub(super) fn preflight(
     store: &ResearchArtifactStore,
     port: &JointPinnedPort,
     spec: &EventStudySpec,
-) -> Result<(), String> {
+) -> Result<(), CompositionAdmissionError> {
     let range = range(port)?;
-    CheckedEventStudy::compile(spec, range)?;
-    let metadata = pinned_dataset::verify_pinned_graph_dataset(
-        store,
-        &port.artifact_id,
-        &expected(port),
-        10_000,
-    )?;
-    if metadata.bar_count as u64 != range.expected_bars {
-        return Err("PINNED_DATASET_MISMATCH".into());
-    }
-    Ok(())
+    CheckedEventStudy::compile_typed(spec, range)?;
+    graph_sources::verify(store, port).map_err(Into::into)
 }
 
 fn evaluate(
@@ -79,37 +63,13 @@ fn evaluate(
     port: &JointPinnedPort,
     spec: &EventStudySpec,
     mut cancelled: impl FnMut() -> bool,
-) -> Result<(PinnedPortEvidence, EventStudyResult), String> {
+) -> Result<(GraphSourceEvidence, EventStudyResult), String> {
     let range = range(port)?;
     let checked = CheckedEventStudy::compile(spec, range)?;
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let dataset = pinned_dataset::load_pinned_graph_dataset(
-        store,
-        &port.artifact_id,
-        &expected(port),
-        10_000,
-    )?;
-    if dataset.metadata.bar_count as u64 != range.expected_bars {
-        return Err("PINNED_DATASET_MISMATCH".into());
-    }
-    let source = PinnedPortEvidence::new(port, &dataset)?;
-    let bars = dataset
-        .bars
-        .iter()
-        .map(|bar| {
-            Ok(ClosedBar {
-                timestamp_ms: i64::try_from(bar.time)
-                    .map_err(|_| "EVENT_STUDY_TIMESTAMP_OVERFLOW")?,
-                open: Some(bar.open),
-                high: Some(bar.high),
-                low: Some(bar.low),
-                close: Some(bar.close),
-                volume: Some(bar.volume),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let (source, bars) = graph_sources::load(store, port)?;
     Ok((source, checked.evaluate(&bars, cancelled)?))
 }
 
@@ -119,8 +79,10 @@ pub(super) struct EventStudyRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
-    source: PinnedPortEvidence,
+    source: GraphSourceEvidence,
     study: EventStudySpec,
     summary: EventStudySummary,
     row_pages: Vec<ArtifactId>,
@@ -151,13 +113,7 @@ fn distribution_valid(value: &EventDistribution, count: usize) -> bool {
 
 impl EventStudyRoot {
     fn port(&self) -> JointPinnedPort {
-        JointPinnedPort {
-            instrument: self.source.instrument.clone(),
-            timeframe_ms: self.source.timeframe_ms,
-            start_ms: self.source.start_ms,
-            end_ms: self.source.end_ms,
-            artifact_id: self.source.dataset_artifact.as_str().into(),
-        }
+        self.source.port()
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -168,6 +124,7 @@ impl EventStudyRoot {
             || self.code_version != CODE_VERSION
             || self.quality != QUALITY
             || !(1..=10_000).contains(&count)
+            || !self.source.matches(&self.port())
             || summary.range != range(&self.port())?
             || summary.range.expected_bars != count as u64
             || summary.horizon_bars != self.study.horizon_bars
@@ -265,6 +222,7 @@ impl AnalyticsService {
                     kind: "event_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture([&study.graph])),
                     quality: QUALITY.into(),
                     source,
                     study: *study,
@@ -339,6 +297,7 @@ pub(super) fn project(
             }))
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(root.operation_revisions.as_ref(), [&root.study.graph])?;
             if cursor.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
@@ -364,11 +323,12 @@ pub(super) fn project(
                 "expires_at_ms":expires_at_ms,
                 "source":source,
                 "study":root.study,
+                "operation_revisions":root.operation_revisions,
                 "summary":root.summary,
                 "integrity":{
                     "source_checksum_verified":true,
                     "row_checksums_verified":true,
-                    "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,"semantic_reexecution_verified":true,
                     "historical_publication_verified":false,
                     "statistical_significance_verified":false,
                 },
@@ -456,6 +416,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exported["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(exported["integrity"]["operation_revisions_verified"], true);
+        assert_eq!(
+            exported["operation_revisions"]["operations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
         assert_eq!(
             exported["integrity"]["historical_publication_verified"],
             false
@@ -466,6 +434,24 @@ mod tests {
             &ArtifactId::try_from(artifact.clone()).unwrap(),
         )
         .unwrap();
+        let revisions = invalid.operation_revisions.take();
+        assert_eq!(
+            project(
+                &service.artifacts,
+                &job,
+                &artifact,
+                &artifact,
+                None,
+                &invalid,
+                None,
+                1,
+                ResearchResultView::Export,
+                b"test-signing-key",
+            )
+            .unwrap_err(),
+            "COMPOSITION_REVISIONS_UNAVAILABLE"
+        );
+        invalid.operation_revisions = revisions;
         invalid.summary.baseline.positive -= 1;
         invalid.summary.baseline.negative += 1;
         invalid.summary.baseline.positive_frequency = Some(
