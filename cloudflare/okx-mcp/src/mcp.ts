@@ -731,12 +731,29 @@ function exactKeys(value:Record<string,unknown>,keys:string[]):boolean{
 }
 const GRAPH_SIGNAL_REASONS=new Set(['insufficient_warmup','source_unavailable','resource_busy',
  'invalid_input','invalid_graph','evaluation_failed']);
+// Graph outcomes use the same finite compiler facts as failed job admission.
+ // Only deterministic errors may carry those facts, and the outer reason
+ // must agree with the canonical source/graph classification.
+function validGraphCompositionDiagnostic(data:Record<string,unknown>,kind:unknown):boolean{
+ const diagnostic=data.composition_diagnostic;
+ return kind==='error'&&validCompositionDiagnostic(diagnostic)&&
+   diagnostic.port_index===undefined&&diagnostic.variant_index===undefined&&
+   data.reason===(diagnostic.reason.reason_code==='SOURCE_UNAVAILABLE'?'source_unavailable':'invalid_graph');
+}
 const GRAPH_PROPOSAL_FIELDS=[
  'schema','strategy_id','strategy_version','instrument','timeframe_ms',
  'graph_sha256','source_sha256','last_closed_ms','available_at_ms',
  'produced_at_ms','observed_bars','signal_known','action',
 ];
 const graphDigest=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+function projectGraphCompositionDiagnostic(projected:Record<string,Json>,outcome:Record<string,unknown>):void{
+ const data=outcome.data;
+ if(!isObject(data)||!validGraphCompositionDiagnostic(data,outcome.kind)||
+    !validCompositionDiagnostic(data.composition_diagnostic))return;
+ const diagnostic=data.composition_diagnostic;
+ projected.diagnostic={stage:'graph_preflight',...diagnostic,field_path:compositionPath(diagnostic.location)};
+ projected.next_action='correct_composition';
+}
 function validGraphProposalAction(data:Record<string,unknown>,input?:Record<string,unknown>):boolean{
  const action=data.action;
  if(typeof data.signal_known!=='boolean'||!isObject(action))return false;
@@ -758,8 +775,9 @@ function validGraphSignalOutcome(outcome:Record<string,unknown>,input:Record<str
  if(!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return false;
  const data=outcome.data;
  if(outcome.kind==='unknown'||outcome.kind==='error')
-   return exactKeys(data,['reason'])&&typeof data.reason==='string'&&
-    GRAPH_SIGNAL_REASONS.has(data.reason);
+   return typeof data.reason==='string'&&GRAPH_SIGNAL_REASONS.has(data.reason)&&
+    (exactKeys(data,['reason'])||
+     exactKeys(data,['reason','composition_diagnostic'])&&validGraphCompositionDiagnostic(data,outcome.kind));
  if(outcome.kind!=='proposal'||!exactKeys(data,GRAPH_PROPOSAL_FIELDS))return false;
  const bars=Array.isArray(input.bars)?input.bars:[];
  const last=bars.at(-1);
@@ -799,6 +817,7 @@ function graphSignalToolResult(value:Json,input:Record<string,unknown>):Json{
      'RESEARCH_GRAPH_SIGNAL_POLICY_FALLBACK';
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
  }
+ projectGraphCompositionDiagnostic(projected,projected.data);
  if(bytes(projected)>NORMAL_RESULT_BYTES)return fail();
  return baseToolResult(projected);
 }
@@ -810,7 +829,9 @@ function capturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,gener
    const reasons=outcome.kind==='unknown'
      ?['insufficient_warmup','source_unavailable','resource_busy']
      :['invalid_input','invalid_graph','evaluation_failed','source_unavailable'];
-   return exactKeys(data,['reason'])&&typeof data.reason==='string'&&reasons.includes(data.reason)
+   return typeof data.reason==='string'&&reasons.includes(data.reason)&&
+     (exactKeys(data,['reason'])||
+      exactKeys(data,['reason','composition_diagnostic'])&&validGraphCompositionDiagnostic(data,outcome.kind))
      ?outcome.kind:null;
  }
  if(outcome.kind!=='proposal'||!exactKeys(data,['schema','source_kind','proposal'])||
@@ -859,8 +880,11 @@ function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
    const validDetail=typeof detail==='string'&&detail.length<=1024&&
      /^[a-zA-Z0-9_:.\[\]@/=, ()-]+$/.test(detail)&&
      /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:(?:REQUIRED_0\.\.10000|[A-Z][A-Z_0-9]*)(?::|$))/.test(detail);
-   return (exactKeys(data,['reason'])||(exactKeys(data,['reason','detail'])&&validDetail))&&
-    typeof data.reason==='string'&&reasons.includes(data.reason)
+   const typed=validGraphCompositionDiagnostic(data,outcome.kind);
+   return typeof data.reason==='string'&&reasons.includes(data.reason)&&
+    (exactKeys(data,['reason'])||exactKeys(data,['reason','detail'])&&validDetail||
+     exactKeys(data,['reason','composition_diagnostic'])&&typed||
+     exactKeys(data,['reason','detail','composition_diagnostic'])&&validDetail&&typed)
      ?outcome.kind:null;
  }
  const artifactDigest=(value:unknown)=>typeof value==='string'&&/^sha256:[0-9a-f]{64}$/.test(value);
@@ -910,6 +934,7 @@ function capturedGraphToolResult(value:Json,input:Record<string,unknown>,named?:
      outcome==='error'?'_EVALUATION_ERROR':'_POLICY_FALLBACK');
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
  }
+ if(isObject(value.result))projectGraphCompositionDiagnostic(projected,value.result);
  if(bytes(projected)>NORMAL_RESULT_BYTES)return invalid();
  return baseToolResult(projected);
 }

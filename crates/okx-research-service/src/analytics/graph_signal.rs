@@ -760,8 +760,14 @@ mod tests {
         };
         assert_eq!(diagnostic.reason, GraphSignalReason::SourceUnavailable);
         let composition = diagnostic.composition_diagnostic.unwrap();
-        assert_eq!(composition.reason, CompositionFailureReason::SourceUnavailable);
-        assert_eq!(composition.location.to_string(), "composition.steps[0].input");
+        assert_eq!(
+            composition.reason,
+            CompositionFailureReason::SourceUnavailable
+        );
+        assert_eq!(
+            composition.location.to_string(),
+            "composition.steps[0].input"
+        );
     }
 
     #[test]

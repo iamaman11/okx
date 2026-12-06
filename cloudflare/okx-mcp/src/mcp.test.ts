@@ -1560,6 +1560,28 @@ for(const bad of [
     invalidReply.result.structuredContent.reason_code!=='RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID')
   throw Error('Malformed native graph decision must fail closed even if quality is degraded');
 }
+const graphCompositionSource={
+ location:{kind:'step',index:0,field:'input'},reason:{reason_code:'SOURCE_UNAVAILABLE'}
+};
+signalNativeQuality='DEGRADED';
+signalNativeProduct={kind:'error',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}};
+const typedSignal=(await evalSignal(graphSignalRead)).result?.structuredContent;
+if(typedSignal?.reason_code!=='RESEARCH_GRAPH_SIGNAL_EVALUATION_ERROR'||
+ typedSignal.diagnostic?.reason?.reason_code!=='SOURCE_UNAVAILABLE'||
+ typedSignal.diagnostic?.field_path!=='composition.steps[0].input'||
+ typedSignal.next_action!=='correct_composition')
+ throw Error('Graph IPC compiler facts lost at MCP');
+for(const bad of [
+ {kind:'unknown',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}},
+ {kind:'error',data:{reason:'invalid_graph',composition_diagnostic:graphCompositionSource}},
+ {kind:'error',data:{reason:'source_unavailable',composition_diagnostic:{...graphCompositionSource,port_index:0}}},
+ {kind:'error',data:{reason:'source_unavailable',composition_diagnostic:{...graphCompositionSource,raw_reference:'private_payload'}}},
+]){
+ signalNativeProduct=bad;
+ const result=(await evalSignal(graphSignalRead)).result?.structuredContent;
+ if(result?.reason_code!=='RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID'||result.data!==null||result.diagnostic!==undefined)
+  throw Error('Contradictory or unsafe compiler facts crossed graph MCP');
+}
 signalNativeQuality='FRESH';
 signalNativeProduct={...matchedSignalProposal,data:{...matchedSignalProposal.data,
  signal_known:false,action:{action:'hold'}}};
@@ -1675,6 +1697,15 @@ for(const [result,status,code] of [
  if(projected?.status!==status||projected.reason_code!==code||projected.quality==='FRESH')
   throw Error('Captured unknown, errors, and policy fallback must not become fresh proposals');
 }
+captureReply={kind:'error',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}};
+const typedCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(typedCapture?.status!=='failed'||typedCapture.diagnostic?.reason?.reason_code!=='SOURCE_UNAVAILABLE'||
+ typedCapture.next_action!=='correct_composition')
+ throw Error('Captured graph compiler facts lost at MCP');
+captureReply={kind:'error',data:{reason:'invalid_graph',composition_diagnostic:graphCompositionSource}};
+const contradictoryCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(contradictoryCapture?.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID'||contradictoryCapture.data!==null)
+ throw Error('Captured graph accepted contradictory compiler facts');
 console.log('research_captured_graph_mcp_verified_identity_and_diagnostics PASS');
 
 const namedCaptureFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL+'_strict')!;
@@ -1729,6 +1760,20 @@ for(const badDetail of ['secret output','named_series:secret output',detail+'\n'
  if(result?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||result.data!==null)
   throw Error('Named graph diagnostic allowed unbounded or untyped native text');
 }
+const namedComposition={
+ location:typedCompositionDiagnostic.location,reason:typedCompositionDiagnostic.reason
+};
+captureReply={kind:'error',data:{reason:'invalid_graph',
+ detail:'composition.steps[0].other:UNIT_MISMATCH',composition_diagnostic:namedComposition}};
+const typedNamed=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+if(typedNamed?.status!=='failed'||typedNamed.diagnostic?.reason?.actual_unit!=='ratio'||
+ typedNamed.diagnostic?.field_path!=='composition.steps[0].other'||
+ typedNamed.next_action!=='correct_composition')
+ throw Error('Named graph compiler facts lost at MCP');
+captureReply={kind:'error',data:{reason:'invalid_graph',composition_diagnostic:{...namedComposition,variant_index:0}}};
+const invalidNamed=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+if(invalidNamed?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||invalidNamed.data!==null)
+ throw Error('Named captured graph accepted unrelated variant diagnostic');
 console.log('research_named_captured_graph_mcp_eval_replay_binding_and_diagnostics PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.
