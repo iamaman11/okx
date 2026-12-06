@@ -168,7 +168,39 @@ async fn execute(
         return Err("NO_SELECTED_WITNESSES");
     }
     let build_start = Instant::now();
-    let mut cmd = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let build_budget = Duration::from_secs(1800);
+    let guard_required = wanted.contains(&("repository".into(), repository_guards::WITNESS.into()));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // Resolve and fetch the complete locked workspace before timed witnesses.
+    // Architecture checks inspect all target dependencies, not only the
+    // packages compiled by the financial test build. No network resolution
+    // or competing Cargo subprocess belongs in the measured guard.
+    if guard_required {
+        let started = Instant::now();
+        let mut fetch = Command::new(&cargo);
+        fetch.current_dir(repo).args(["fetch", "--locked"]);
+        let result = command(fetch, build_budget).await;
+        report["dependency_fetch_ms"] = json!(started.elapsed().as_millis());
+        match &result {
+            Ok(out) if !out.success => failure(
+                report,
+                "dependency_fetch",
+                None,
+                out.failure.unwrap_or("LOCKED_DEPENDENCY_FETCH_FAILED"),
+                Some(out),
+            ),
+            Err(code) => failure(report, "dependency_fetch", None, code, None),
+            _ => {}
+        }
+        let fetched = result?;
+        if !fetched.success {
+            return Err(fetched.failure.unwrap_or("LOCKED_DEPENDENCY_FETCH_FAILED"));
+        }
+        if snapshot(repo).await? != *baseline {
+            return Err("GIT_TREE_CHANGED");
+        }
+    }
+    let mut cmd = Command::new(cargo);
     cmd.current_dir(repo).args([
         "test",
         "--locked",
@@ -179,7 +211,7 @@ async fn execute(
     for package in PACKAGES {
         cmd.args(["-p", package]);
     }
-    let built = command(cmd, Duration::from_secs(1800)).await;
+    let built = command(cmd, build_budget.saturating_sub(build_start.elapsed())).await;
     report["build_ms"] = json!(build_start.elapsed().as_millis());
     match &built {
         Ok(out) if !out.success => failure(
@@ -211,23 +243,22 @@ async fn execute(
     let mut observed = Witnesses::new();
     let runtime_start = Instant::now();
     let measurements = budgets::Measurements::new(report["run_id"].as_str().unwrap())?;
-    // Repository guards are read-only and already independently gated by CI.
-    // Run them on the same clean source tree while financial witnesses execute,
-    // retaining their individual exit status, outputs and resource receipts.
-    // Never overlap the two financial libtest groups with each other: the
-    // real-clock and SQLite acceptance witnesses still run in isolation.
-    let mut guard_task =
-        if wanted.contains(&("repository".into(), repository_guards::WITNESS.into())) {
-            let repo = repo.to_owned();
-            Some(tokio::spawn(async move {
-                let mut receipt = json!({"stages":[], "repository_guards":[], "failure":null});
-                let result = repository_guards::run(&repo, &mut receipt).await;
-                (result, receipt)
-            }))
-        } else {
-            None
-        };
+    // Run the same repository guards to completion before financial libtest.
+    // In particular, Cargo dependency traversal must not compete with SQL
+    // and real-clock source witnesses. Keep the guard inside the measured
+    // acceptance runtime and preserve every individual proof.
     let execution: Result<()> = async {
+        if guard_required {
+            if snapshot(repo).await? != *baseline {
+                return Err("GIT_TREE_CHANGED");
+            }
+            repository_guards::run(repo, report).await?;
+            if snapshot(repo).await? != *baseline {
+                return Err("GIT_TREE_CHANGED");
+            }
+            observed.insert(("repository".into(), repository_guards::WITNESS.into()));
+            reporting::record_verified(report, &observed);
+        }
         for package in PACKAGES {
             let names: BTreeSet<String> = wanted
                 .iter()
@@ -328,28 +359,6 @@ async fn execute(
                 reporting::record_verified(report, &observed);
             }
         }
-        if let Some(task) = guard_task.take() {
-            let (result, receipt) = task.await.map_err(|_| "REPOSITORY_GUARD_TASK_FAILED")?;
-            if snapshot(repo).await? != *baseline {
-                return Err("GIT_TREE_CHANGED");
-            }
-            let guard_stages = receipt["stages"]
-                .as_array()
-                .ok_or("RESOURCE_STAGES_MISSING")?;
-            report["stages"]
-                .as_array_mut()
-                .unwrap()
-                .extend(guard_stages.iter().cloned());
-            report["repository_guards"] = receipt["repository_guards"].clone();
-            if !receipt["failure"].is_null() {
-                report["failure"] = receipt["failure"].clone();
-            }
-            result?;
-            if snapshot(repo).await? != *baseline {
-                return Err("GIT_TREE_CHANGED");
-            }
-            observed.insert(("repository".into(), repository_guards::WITNESS.into()));
-        }
         if wanted.contains(&(
             "repository".into(),
             repository_guards::TRANSPORT_WITNESS.into(),
@@ -377,12 +386,6 @@ async fn execute(
         Ok(())
     }
     .await;
-    if execution.is_err()
-        && let Some(task) = guard_task.take()
-    {
-        task.abort();
-        let _ = task.await;
-    }
     let workload = if execution.is_ok() {
         measurements.finish(report["run_id"].as_str().unwrap())
     } else {
@@ -444,7 +447,7 @@ async fn main() {
     let mut report = json!({"schema":"okx.native-finance-acceptance/v1", "run_id":run_id,"mode":mode,
         "head":null,"tree":null,"git_clean":false,"build_ms":null,"runtime_setup_to_teardown_ms":null,
         "observed_witnesses":[],"repository_guards":[],"stages":[],"clock_sensitive_phase_timings":[],"contracts":[],"overall":"FAIL","timeout_guards_seconds":{"build":1800,"per_libtest_group":180},"test_threads":FINANCIAL_WITNESS_TEST_THREADS,"clock_sensitive_test_threads":CLOCK_SENSITIVE_TEST_THREADS,
-        "test_schedule":format!("parallel_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}")});
+        "test_schedule":format!("repository_then_parallel_{FINANCIAL_WITNESS_TEST_THREADS}_then_clock_sensitive_{CLOCK_SENSITIVE_TEST_THREADS}")});
     let result: Result<Witnesses> = async {
         collector_sources_match(repo)?;
         report["collector_source_binding"] = json!("VERIFIED");
@@ -473,6 +476,7 @@ async fn main() {
         for sample in 0..samples {
             report["run_id"] = json!(format!("{root_run_id}_{sample}"));
             report["stages"] = json!([]);
+            report["dependency_fetch_ms"] = Value::Null;
             report["clock_sensitive_phase_timings"] = json!([]);
             report["observed_witnesses"] = json!([]);
             report["failed_witnesses"] = json!([]);
