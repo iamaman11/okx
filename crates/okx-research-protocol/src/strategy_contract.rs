@@ -975,6 +975,7 @@ pub enum CompositionFailureReason {
     WorkLimit,
     InvalidReference,
     SourceCellsLimit,
+    SourceUnavailable,
 }
 
 impl CompositionFailureReason {
@@ -1000,6 +1001,7 @@ impl CompositionFailureReason {
             Self::WorkLimit => "WORK_LIMIT",
             Self::InvalidReference => "INVALID_REFERENCE",
             Self::SourceCellsLimit => "SOURCE_CELLS_LIMIT",
+            Self::SourceUnavailable => "SOURCE_UNAVAILABLE",
         }
     }
 }

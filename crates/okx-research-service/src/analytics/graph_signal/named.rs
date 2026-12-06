@@ -131,7 +131,7 @@ fn compile_failure(detail: String) -> Outcome {
     if detail == "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP" {
         return unknown(GraphSignalReason::InsufficientWarmup);
     }
-    let reason = if detail.contains("SOURCE_NOT_SUPPORTED") {
+    let reason = if detail.contains("SOURCE_UNAVAILABLE") {
         GraphSignalReason::SourceUnavailable
     } else {
         GraphSignalReason::InvalidGraph

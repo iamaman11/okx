@@ -439,10 +439,10 @@ fn compiled_graph_closed_typed(
 fn closed_projection_stream(
     checked: &CheckedGraphSignal,
     total_bars: u64,
-) -> Result<CausalGraphStream, String> {
+) -> Result<CausalGraphStream, CompositionAdmissionError> {
     // Admission-time proof that this graph has no unimplemented or unavailable
     // source/operator. Source acquisition is not allowed before this check.
-    let stream = CausalGraphStream::new(checked.graph())?;
+    let stream = CausalGraphStream::new_typed(checked.graph())?;
     check_projection_warmup(checked, total_bars)?;
     Ok(stream)
 }
@@ -474,8 +474,7 @@ pub fn preflight_graph_sources_typed(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(usize, Vec<SeriesSource>), CompositionAdmissionError> {
-    let (checked, _) = compiled_graph_typed(spec, total_bars)
-        .map_err(|error| fielded_admission_error(spec, error))?;
+    let (checked, _) = compiled_graph_typed(spec, total_bars)?;
     Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
 }
 
@@ -493,21 +492,8 @@ pub fn preflight_graph_sources_closed_typed(
     spec: &GraphSignalSpec,
     total_bars: u64,
 ) -> Result<(usize, Vec<SeriesSource>), CompositionAdmissionError> {
-    let (checked, _) = compiled_graph_closed_typed(spec, total_bars)
-        .map_err(|error| fielded_admission_error(spec, error))?;
+    let (checked, _) = compiled_graph_closed_typed(spec, total_bars)?;
     Ok((checked.warmup_bars(), physical_graph_sources(&checked)))
-}
-
-fn fielded_admission_error(
-    spec: &GraphSignalSpec,
-    error: CompositionAdmissionError,
-) -> CompositionAdmissionError {
-    match error {
-        CompositionAdmissionError::Contract(reason) => {
-            fielded_unavailable_source(spec, reason).into()
-        }
-        other => other,
-    }
 }
 
 fn physical_graph_sources(checked: &CheckedGraphSignal) -> Vec<SeriesSource> {
@@ -515,31 +501,6 @@ fn physical_graph_sources(checked: &CheckedGraphSignal) -> Vec<SeriesSource> {
         .into_iter()
         .filter(|source| checked.graph().uses_source(source.as_str()))
         .collect()
-}
-
-/// The streaming owner deliberately rejects non-candle sources. Convert its
-/// source-name diagnostic into a bounded field-indexed Research preflight
-/// failure, but only for a source from the single Rust contract catalog.
-/// Unknown internal errors remain opaque at the public Edge boundary.
-fn fielded_unavailable_source(spec: &GraphSignalSpec, error: String) -> String {
-    let Some(source_name) = error.strip_prefix("composition.stream:SOURCE_NOT_SUPPORTED:") else {
-        return error;
-    };
-    let Some(source) = SeriesSource::parse(source_name) else {
-        return error;
-    };
-    if source.contract().graph_backtest_supported {
-        return error;
-    }
-    for (index, step) in spec.graph.steps.iter().enumerate() {
-        if step.input == source_name {
-            return format!("composition.steps[{index}].input:SOURCE_UNAVAILABLE");
-        }
-        if step.other.as_deref() == Some(source_name) {
-            return format!("composition.steps[{index}].other:SOURCE_UNAVAILABLE");
-        }
-    }
-    error
 }
 
 impl CheckedGraphSignal {

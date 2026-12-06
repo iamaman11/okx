@@ -182,7 +182,7 @@ const compositionRules=['price','ratio','boolean','price_or_contracts_or_native_
 const compositionSimpleReasons=['UNSUPPORTED','COUNT_LIMIT','CELLS_OVERFLOW','CELLS_LIMIT',
  'INVALID','DUPLICATE','UNKNOWN_OR_FORWARD_STEP','UNEXPECTED','FINITE_REQUIRED','QUANTILE_REQUIRED',
  'REQUIRED','DEPTH_LIMIT','REQUIRED_BOOLEAN','REQUIRED_EVENT','WORK_OVERFLOW','WORK_LIMIT',
- 'INVALID_REFERENCE','SOURCE_CELLS_LIMIT'] as const;
+ 'INVALID_REFERENCE','SOURCE_CELLS_LIMIT','SOURCE_UNAVAILABLE'] as const;
 type CompositionLocation =
  {kind:'graph'|'version'|'steps'|'results'} |
  {kind:'step';index:number;field:typeof compositionFields[number]|null} |

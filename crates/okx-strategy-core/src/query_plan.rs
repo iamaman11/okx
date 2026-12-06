@@ -1135,7 +1135,7 @@ impl CompositionFailure {
         }
     }
 
-    fn step(index: usize, field: CompositionField, reason: CompositionFailureReason) -> Self {
+    pub(crate) fn step(index: usize, field: CompositionField, reason: CompositionFailureReason) -> Self {
         Self::at(
             CompositionLocation::Step {
                 index,
