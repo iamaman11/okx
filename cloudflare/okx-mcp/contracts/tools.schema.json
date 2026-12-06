@@ -920,7 +920,7 @@
     },
     {
       "name": "research",
-      "description": "Research",
+      "description": "Jobs; verified Research capture",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2812,9 +2812,11 @@
             "maximum": 10000
           },
           "E": {
-            "type": "integer",
-            "minimum": -1,
-            "maximum": 1
+            "enum": [
+              -1,
+              0,
+              1
+            ]
           },
           "o": {
             "type": "number",

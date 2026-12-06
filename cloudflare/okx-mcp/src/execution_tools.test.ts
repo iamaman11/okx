@@ -2329,6 +2329,10 @@ for(const action of ['backtest','grid','validate']){
 
 const graphSignalRead=payloadFixtures.find(x=>x.tool==='research'&&x.action==='evaluate_graph_signal')!.positive;
 fail(validTool('research',graphSignalRead),'bounded Research graph signal is a published strict action');
+const targetSchema=ACTION_SCHEMAS.research.find(s=>s.properties.action.const==='evaluate_graph_signal')!.properties.spec.properties.target_if_true;
+for(const value of [-2,-1,0,1,2,0.5,'1',null,true])
+ fail(matches(targetSchema,value)===matches({type:'integer',minimum:-1,maximum:1},value),
+  'discrete graph target admits exactly the original integer domain');
 fail(!isExecutionMutation('research','evaluate_graph_signal')&&
  !isExecutionMutation('evaluate_graph_signal'),'graph signal evaluation is observation, not a financial or Research mutation');
 const {action:_graphAction,...graphWireRequest}=graphSignalRead;

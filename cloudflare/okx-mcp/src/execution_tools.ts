@@ -54,8 +54,10 @@ const compositionStep=object({id:stepId,op:choice('returns_series','log_returns_
 const composition=object({version:choice('okx.market.composition/v1'),steps:{type:'array',items:compositionStep,minItems:1,maxItems:32},result_steps:{type:'array',items:stepId,minItems:1,maxItems:14}});
 // The same checked causal graph as market.screen, interpreted as a Research
 // target position. It never becomes a live strategy or a financial command.
+// The graph target domain is exactly short / flat / long, not an arbitrary number.
+const graphTarget:Schema={enum:[-1,0,1]};
 const graphSignal=object({version:choice('okx.graph-signal/v1'),graph:composition,
- signal_step:stepId,target_if_true:integer(-1,1),target_if_false:integer(-1,1),
+ signal_step:stepId,target_if_true:graphTarget,target_if_false:graphTarget,
  missing:choice('hold','flat')});
 const publicLegacyGraphSpec={type:'object',properties:{...graphSignal.properties,graph:{type:'object'}},
  required:graphSignal.required};
@@ -105,8 +107,8 @@ const namedSnapshot=object({definitions:{type:'array',items:namedDefinition,maxI
  content_sha256:artifactId});
 const namedGraph=object({nodes:{...namedNodes,minItems:1},
  result_steps:{...composition.properties.result_steps,uniqueItems:true}});
-const namedSpec=object({graph:namedGraph,signal_step:stepId,target_if_true:integer(-1,1),
- target_if_false:integer(-1,1),missing:choice('hold','flat')});
+const namedSpec=object({graph:namedGraph,signal_step:stepId,target_if_true:graphTarget,
+ target_if_false:graphTarget,missing:choice('hold','flat')});
 const capturedNamedGraphSignalRequest=object({...capturedGraphSignalRequest.properties,
  schema:{const:'okx.research.captured-named-graph-signal-request/v1'},spec:namedSpec,snapshot:namedSnapshot});
 const capturedNamedGraphSignalReplayRequest=object({
@@ -425,7 +427,7 @@ const TOOL_NOTES:Record<string,{description:string;readOnlyHint:boolean;destruct
  market:{description:'composition; screen may create job',readOnlyHint:false,destructiveHint:false},
  // Mixed Research actions: job creation and retention mutation share the
  // descriptor with harmless catalog/result reads. Never mark all as read-only.
- research:{description:'Research',readOnlyHint:false,destructiveHint:true},
+ research:{description:'Jobs; verified Research capture',readOnlyHint:false,destructiveHint:true},
  portfolio:{description:'Portfolio',readOnlyHint:true,destructiveHint:false},
  diagnostics:{description:'Trace',readOnlyHint:true,destructiveHint:false},
 };
@@ -464,7 +466,7 @@ const definitions:Record<string,Schema>={d:money,t:text(),s:text(64),b:text(16),
  if('G'in used){
   // Reuse exact scalar and result-reference constraints already present in
   // the Research catalogue, including nested $defs. No admission changes.
-  Object.assign(definitions,{E:integer(-1,1),Y:integer(2,4),
+  Object.assign(definitions,{E:graphTarget,Y:integer(2,4),
    X:{type:'array',minItems:2,maxItems:8,items:{type:'object'}}});
   for(const name of ['x','V','Q','E','o','Y','X'])used[name]=definitions[name];
  }
