@@ -356,8 +356,10 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
     let mut unavailable = evidence.clone();
     unavailable.operation_revisions = None;
     assert_eq!(
-        named_graph::replay_pinned_named_graph_backtest(&reopened.artifacts, &unavailable, &|| false)
-            .unwrap_err(),
+        named_graph::replay_pinned_named_graph_backtest(&reopened.artifacts, &unavailable, &|| {
+            false
+        })
+        .unwrap_err(),
         "COMPOSITION_REVISIONS_UNAVAILABLE"
     );
     let mut tampered = evidence.clone();

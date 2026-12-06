@@ -580,7 +580,10 @@ pub(super) fn verify_job_evidence(
 ) -> Result<(), String> {
     let request = &evidence.request;
     let (compiled, range) = prepare_pinned_graph(request)?;
-    CompositionRevisions::require(evidence.operation_revisions.as_ref(), [&compiled.expanded.graph])?;
+    CompositionRevisions::require(
+        evidence.operation_revisions.as_ref(),
+        [&compiled.expanded.graph],
+    )?;
     let input = NamedJobInput {
         request: normalized_request(request),
         operation_revisions: CompositionRevisions::capture([&compiled.expanded.graph]),
@@ -679,7 +682,10 @@ pub fn replay_pinned_named_graph_backtest(
         return Err("CANCELLED".into());
     }
     let (compiled, range) = prepare_pinned_graph(&evidence.request)?;
-    CompositionRevisions::require(evidence.operation_revisions.as_ref(), [&compiled.expanded.graph])?;
+    CompositionRevisions::require(
+        evidence.operation_revisions.as_ref(),
+        [&compiled.expanded.graph],
+    )?;
     let (result, actual) =
         execute_pinned_prepared(store, &evidence.request, compiled, range, cancel)?;
     if actual.receipt != evidence.receipt {
