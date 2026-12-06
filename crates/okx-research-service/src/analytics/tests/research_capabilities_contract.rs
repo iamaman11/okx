@@ -16,6 +16,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     assert_eq!(unique.len(), names.len());
     crate::edge_runtime::assert_catalog_fits_transport(&overview);
     assert!(names.iter().any(|value| value == "pin_dataset"));
+    assert!(names.iter().any(|value| value == "dated_source"));
     assert!(names.iter().any(|value| value == "event_study"));
     assert!(names.iter().any(|value| value == "multivariate_study"));
     assert!(names.iter().any(|value| value == "hypothesis_study"));
@@ -81,6 +82,9 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 reference["recipe_fields"]["named_portfolio_backtest"],
                 json!(["recipe.primary.artifact_id", "recipe.secondary.artifact_id"])
             );
+        } else if section == Section::DatedSource {
+            assert_eq!(response["descriptor"]["action"], "dated_source");
+            assert_eq!(response["descriptor"]["historical_publication_verified"], false);
         } else if section == Section::PinDataset {
             assert_eq!(
                 response["descriptor"]["artifact_schema"],

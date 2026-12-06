@@ -1248,6 +1248,7 @@ pub enum ResearchCapabilitySection {
     Overview,
     NamedHistorical,
     PinDataset,
+    DatedSource,
     Retention,
     StrategyIds,
     GraphBacktest,
@@ -1310,6 +1311,25 @@ fn default_retention_dry_run() -> bool {
     true
 }
 
+/// Public source-only jobs; no caller-supplied response bodies or candles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DatedSourceOperation {
+    Reference {
+        instrument: String,
+    },
+    Delivery {
+        reference_capture_artifact: String,
+    },
+    Dataset {
+        reference_capture_artifact: String,
+        delivery_capture_artifact: Option<String>,
+        timeframe_ms: u64,
+        start_ms: u64,
+        end_ms: u64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResearchRequest {
@@ -1359,6 +1379,10 @@ pub enum ResearchRequest {
         timeframe_ms: u64,
         start_ms: u64,
         end_ms: u64,
+    },
+    DatedSource {
+        idempotency_key: String,
+        operation: DatedSourceOperation,
     },
     /// Pure, bounded economic oracle. No market read, job, account or order.
     Economics {
@@ -1855,6 +1879,55 @@ impl ResearchRequest {
             }
             _ => Err("INVALID_RESEARCH_REQUEST".into()),
         }
+    }
+
+    pub fn validate_dated_source(&self) -> Result<(), String> {
+        let Self::DatedSource {
+            idempotency_key,
+            operation,
+        } = self
+        else {
+            return Err("INVALID_DATED_SOURCE_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.dated_source.idempotency_key:INVALID".into());
+        }
+        let valid = match operation {
+            DatedSourceOperation::Reference { instrument } => {
+                crate::research_ipc::dated_instrument_family(instrument).is_some()
+            }
+            DatedSourceOperation::Delivery {
+                reference_capture_artifact,
+            } => valid_artifact(reference_capture_artifact),
+            DatedSourceOperation::Dataset {
+                reference_capture_artifact,
+                delivery_capture_artifact,
+                timeframe_ms,
+                start_ms,
+                end_ms,
+            } => {
+                valid_artifact(reference_capture_artifact)
+                    && delivery_capture_artifact.as_ref().is_none_or(|id| valid_artifact(id))
+                    && matches!(
+                        *timeframe_ms,
+                        60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+                    )
+                    && *start_ms > 0
+                    && *end_ms <= i64::MAX as u64
+                    && start_ms < end_ms
+                    && start_ms.is_multiple_of(*timeframe_ms)
+                    && end_ms.is_multiple_of(*timeframe_ms)
+                    && (1..=8_192).contains(&((end_ms - start_ms) / timeframe_ms))
+            }
+        };
+        if !valid {
+            return Err("research.dated_source.operation:INVALID".into());
+        }
+        Ok(())
     }
 
     pub fn validate_pin_dataset(&self) -> Result<(), String> {
@@ -3101,6 +3174,7 @@ impl ResearchRequest {
                 ResearchRetentionOperation::Collect { limit, .. } => (1..=128).contains(limit),
             },
             Self::PinDataset { .. } => self.validate_pin_dataset().is_ok(),
+            Self::DatedSource { .. } => self.validate_dated_source().is_ok(),
             Self::Economics { cases, .. } => {
                 !cases.is_empty()
                     && cases.len() <= 8

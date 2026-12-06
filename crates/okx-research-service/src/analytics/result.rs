@@ -881,6 +881,7 @@ pub(super) enum ResultKind {
     Market,
     MarketPages,
     PinnedDataset,
+    DatedSource,
     GraphGrid,
     GraphGridCostStress,
     GraphGridOosCostStress,
@@ -924,6 +925,7 @@ impl ResultKind {
                 "market" => Self::Market,
                 "market_pages" => Self::MarketPages,
                 "pinned_dataset" => Self::PinnedDataset,
+                "dated_source" => Self::DatedSource,
                 "graph_grid" => Self::GraphGrid,
                 "graph_grid_cost_stress" => Self::GraphGridCostStress,
                 "graph_grid_oos_cost_stress" => Self::GraphGridOosCostStress,
@@ -1015,6 +1017,7 @@ pub(super) enum ResultBody {
     Replay(Box<ReplayManifest>),
     Batch(Box<BatchManifest>),
     PinnedDataset(Box<pin_dataset::PinResult>),
+    DatedSource(Box<super::dated_sources::SourceRoot>),
     MarketPages(Box<MarketPages>),
     GraphGrid(Box<GraphGridManifest>),
     GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
@@ -1049,6 +1052,7 @@ impl ResultBody {
             Self::Replay(_) => ResultKind::Replay,
             Self::Batch(_) => ResultKind::Batch,
             Self::PinnedDataset(_) => ResultKind::PinnedDataset,
+            Self::DatedSource(_) => ResultKind::DatedSource,
             Self::MarketPages(_) => ResultKind::MarketPages,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
@@ -1102,6 +1106,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "RESULT_MANIFEST_INVALID")?;
             batch.validate()?;
             Ok(ResultBody::Batch(Box::new(batch)))
+        }
+        ResultKind::DatedSource => {
+            let root: super::dated_sources::SourceRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "FUTURES_SOURCE_RESULT_INVALID")?;
+            root.validate(store)?;
+            Ok(ResultBody::DatedSource(Box::new(root)))
         }
         ResultKind::PinnedDataset => {
             let root: pin_dataset::PinResult =
@@ -2861,6 +2871,12 @@ impl AnalyticsService {
                     cursor.as_deref(),
                     view,
                 );
+            }
+            ResultBody::DatedSource(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                return super::dated_sources::result_page(&self.artifacts, root, cursor.as_deref(), view);
             }
             ResultBody::PinnedDataset(root) => {
                 if j.named_lineage.is_some() {

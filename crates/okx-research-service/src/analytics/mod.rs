@@ -6,8 +6,8 @@ pub mod cache;
 pub mod candidate_progress;
 pub mod cpu_executor;
 mod cursor;
-mod decision;
 pub mod dated_sources;
+mod decision;
 mod economic_basis;
 mod economic_scenario;
 mod event_study;
@@ -390,6 +390,8 @@ impl AnalyticsService {
             request.validate_joint_gate_portfolio_backtest()?;
         } else if matches!(&request, ResearchRequest::PortfolioAnchorTransfer { .. }) {
             request.validate_portfolio_anchor_transfer()?;
+        } else if matches!(&request, ResearchRequest::DatedSource { .. }) {
+            request.validate_dated_source()?;
         } else if matches!(&request, ResearchRequest::PinDataset { .. }) {
             request.validate_pin_dataset()?;
         } else if matches!(&request, ResearchRequest::PairResidualStudy { .. }) {
@@ -1441,6 +1443,11 @@ impl AnalyticsService {
         }
         // Dated roots have explicit typed reference/delivery ancestry.
         // Never treat their dataset digest as an artifact reference.
+        if value["kind"] == "dated_source" {
+            let root: dated_sources::SourceRoot =
+                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_SOURCE_RESULT_INVALID")?;
+            self.artifact_graph_bounded(root.artifact_id().as_str(), seen, depth + 1, walk)?;
+        }
         if value["schema"] == dated_sources::DATASET_SCHEMA {
             let source: dated_sources::DatedDataset =
                 serde_json::from_value(value.clone()).map_err(|_| "FUTURES_DATASET_INVALID")?;
@@ -1450,9 +1457,13 @@ impl AnalyticsService {
         }
         if value["schema"] == "okx.research.dated-delivery-capture/v1" {
             let capture: okx_research::economics::futures::source::DeliveryCapture =
-                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_DELIVERY_CAPTURE_INVALID")?;
+                serde_json::from_value(value.clone())
+                    .map_err(|_| "FUTURES_DELIVERY_CAPTURE_INVALID")?;
             self.artifact_graph_bounded(
-                capture.reference_capture_artifact().as_str(), seen, depth + 1, walk,
+                capture.reference_capture_artifact().as_str(),
+                seen,
+                depth + 1,
+                walk,
             )?;
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
@@ -1879,6 +1890,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
     };
     const SECTIONS: &[Section] = &[
         Section::PinDataset,
+        Section::DatedSource,
         Section::NamedHistorical,
         Section::Retention,
         Section::StrategyIds,
@@ -2073,6 +2085,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "statistical_significance_verified":false,
             "trading_authority":false,
         })
+    } else if section == Section::DatedSource {
+        dated_sources::capabilities()
     } else if section == Section::PinDataset {
         json!({
             "action":"pin_dataset",

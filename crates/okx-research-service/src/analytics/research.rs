@@ -27,6 +27,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.event-study-v1",
             "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
         ),
+        ResearchRequest::DatedSource { .. } => (
+            "analytics/684.dated-source-v1",
+            "analytics/semantic/684.dated-source-capture-v1",
+        ),
         ResearchRequest::PinDataset { .. } => (
             "analytics/684.p1c3.spot-pinned-source-v1",
             "analytics/semantic/684.p1c3.closed-public-ohlcv-v1",
@@ -265,6 +269,15 @@ impl AnalyticsService {
             }
         ) {
             return Err("HISTORICAL_RULES_AND_FEES_UNAVAILABLE".into());
+        }
+        if let ResearchRequest::DatedSource { operation, .. } = &request {
+            let operation = operation.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    dated_sources::preflight(&store, &operation)
+                })
+                .await?;
         }
         if let ResearchRequest::EventStudy { dataset, study, .. } = &request {
             let dataset = dataset.clone();
@@ -764,6 +777,9 @@ impl AnalyticsService {
             ResearchRequest::PinDataset {
                 idempotency_key, ..
             }
+            | ResearchRequest::DatedSource {
+                idempotency_key, ..
+            }
             | ResearchRequest::Backtest {
                 idempotency_key, ..
             }
@@ -944,6 +960,9 @@ impl AnalyticsService {
                             this.producer.clone(),
                         )
                         .await;
+                    }
+                    if matches!(&request, ResearchRequest::DatedSource { .. }) {
+                        return this.execute_dated_source(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::PinDataset { .. }) {
                         return this.execute_pin_dataset(request, cancel.clone()).await;

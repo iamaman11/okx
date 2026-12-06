@@ -5,12 +5,15 @@ use super::{AnalyticsService, cpu_executor, pin_dataset, pinned_dataset, result}
 use okx_research::{
     ArtifactId, ResearchArtifactStore,
     economics::futures::{
-        DatedLinearContract, SettlementObservation, source::{DeliveryCapture, ReferenceCapture},
+        DatedLinearContract, SettlementObservation,
+        source::{DeliveryCapture, ReferenceCapture},
     },
     portfolio_replay::MAX_PORTFOLIO_BARS,
     strategy_registry::Bar,
 };
+use okx_research_protocol::analytics::{DatedSourceOperation, ResearchRequest, ResearchResultView};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::sync::{Arc, atomic::Ordering};
 
 pub(super) const DATASET_SCHEMA: &str = "okx.research.dated-dataset/v1";
@@ -88,7 +91,10 @@ fn checked_window(
     if window.end_ms > contract.expiry_ms() {
         return Err("FUTURES_DATASET_AFTER_EXPIRY".into());
     }
-    let settlement = match (&window.delivery_capture_artifact, window.end_ms == contract.expiry_ms()) {
+    let settlement = match (
+        &window.delivery_capture_artifact,
+        window.end_ms == contract.expiry_ms(),
+    ) {
         (Some(id), true) => {
             let capture = DeliveryCapture::read(store, id)?;
             if capture.reference_capture_artifact() != &window.reference_capture_artifact {
@@ -170,7 +176,9 @@ fn publish(
         dataset_hash,
         chunks,
     };
-    let (id, _) = store.publish_evidence(&manifest).map_err(|error| error.to_string())?;
+    let (id, _) = store
+        .publish_evidence(&manifest)
+        .map_err(|error| error.to_string())?;
     let id = ArtifactId::try_from(id).map_err(|error| error.to_string())?;
     verify(store, &id, false)?;
     Ok(id)
@@ -186,10 +194,13 @@ impl AnalyticsService {
     ) -> Result<ArtifactId, String> {
         let store = self.artifacts.clone();
         let checked = window.clone();
-        let instrument = self.cpu.run(cancel.clone(), move |_| {
-            let (contract, _, _) = checked_window(&store, &checked)?;
-            Ok(contract.instrument().to_owned())
-        }).await?;
+        let instrument = self
+            .cpu
+            .run(cancel.clone(), move |_| {
+                let (contract, _, _) = checked_window(&store, &checked)?;
+                Ok(contract.instrument().to_owned())
+            })
+            .await?;
         let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
         if window.end_ms > now / window.timeframe_ms * window.timeframe_ms {
             return Err("FUTURES_DATASET_NOT_CLOSED".into());
@@ -201,9 +212,210 @@ impl AnalyticsService {
             _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
         };
         let store = self.artifacts.clone();
-        self.cpu.run(cancel, move |token| {
-            publish(&store, window, &bars, &|| token.load(Ordering::Acquire))
-        }).await
+        self.cpu
+            .run(cancel, move |token| {
+                publish(&store, window, &bars, &|| token.load(Ordering::Acquire))
+            })
+            .await
+    }
+}
+
+const RESULT_SCHEMA: &str = "okx.research.dated-source-result/v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceKind {
+    Reference,
+    Delivery,
+    Dataset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SourceRoot {
+    schema: String,
+    kind: String,
+    source_kind: SourceKind,
+    source_artifact: ArtifactId,
+    instrument: String,
+    historical_publication_verified: bool,
+    trading_authority: bool,
+}
+
+impl SourceRoot {
+    pub(super) fn artifact_id(&self) -> &ArtifactId {
+        &self.source_artifact
+    }
+
+    pub(super) fn validate(&self, store: &ResearchArtifactStore) -> Result<(), String> {
+        if self.schema != RESULT_SCHEMA
+            || self.kind != "dated_source"
+            || self.historical_publication_verified
+            || self.trading_authority
+        {
+            return Err("FUTURES_SOURCE_RESULT_INVALID".into());
+        }
+        let instrument = match self.source_kind {
+            SourceKind::Reference => ReferenceCapture::read(store, &self.source_artifact)?
+                .contract()?.instrument().to_owned(),
+            SourceKind::Delivery => DeliveryCapture::read(store, &self.source_artifact)?
+                .verify(store)?.instrument().to_owned(),
+            SourceKind::Dataset => verify(store, &self.source_artifact, false)?
+                .contract.instrument().to_owned(),
+        };
+        if instrument != self.instrument {
+            return Err("FUTURES_SOURCE_RESULT_INVALID".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn capabilities() -> Value {
+    json!({
+        "action":"dated_source",
+        "result_schema":RESULT_SCHEMA,
+        "dataset_schema":DATASET_SCHEMA,
+        "operations":["reference","delivery","dataset"],
+        "products":["linear_futures"],
+        "max_bars":MAX_PORTFOLIO_BARS,
+        "result_identity":"source_artifact",
+        "available_result_views":["summary","export"],
+        "historical_publication_verified":false,
+        "trading_authority":false
+    })
+}
+
+pub(super) fn result_page(
+    store: &ResearchArtifactStore,
+    root: &SourceRoot,
+    cursor: Option<&str>,
+    view: ResearchResultView,
+) -> Result<Value, String> {
+    if cursor.is_some() {
+        return Err("INVALID_CURSOR".into());
+    }
+    root.validate(store)?;
+    let view = match view {
+        ResearchResultView::Summary => "summary",
+        ResearchResultView::Export => "export",
+        _ => return Err("FUTURES_SOURCE_RESULT_VIEW_UNSUPPORTED".into()),
+    };
+    Ok(json!({
+        "schema":RESULT_SCHEMA,"kind":"dated_source","view":view,
+        "source_kind":root.source_kind,"source_artifact":root.source_artifact,
+        "instrument":root.instrument,"source_sha_verified":true,
+        "historical_publication_verified":false,"trading_authority":false,
+        "quality":"partial","semantic_reexecution":"not_applicable_source_capture_only"
+    }))
+}
+
+fn artifact(value: &str) -> Result<ArtifactId, String> {
+    ArtifactId::try_from(value).map_err(|error| error.to_string())
+}
+
+fn window(operation: &DatedSourceOperation) -> Result<DatedWindow, String> {
+    let DatedSourceOperation::Dataset {
+        reference_capture_artifact,
+        delivery_capture_artifact,
+        timeframe_ms,
+        start_ms,
+        end_ms,
+    } = operation
+    else {
+        return Err("INVALID_DATED_SOURCE_REQUEST".into());
+    };
+    Ok(DatedWindow {
+        reference_capture_artifact: artifact(reference_capture_artifact)?,
+        delivery_capture_artifact: delivery_capture_artifact.as_deref().map(artifact).transpose()?,
+        timeframe_ms: *timeframe_ms,
+        start_ms: *start_ms,
+        end_ms: *end_ms,
+    })
+}
+
+pub(super) fn preflight(
+    store: &ResearchArtifactStore,
+    operation: &DatedSourceOperation,
+) -> Result<(), String> {
+    let now = jiff::Timestamp::now().as_millisecond().max(0) as u64;
+    match operation {
+        DatedSourceOperation::Reference { .. } => {}
+        DatedSourceOperation::Delivery { reference_capture_artifact } => {
+            let contract = ReferenceCapture::read(store, &artifact(reference_capture_artifact)?)?
+                .contract()?;
+            if now < contract.expiry_ms() {
+                return Err("FUTURES_SETTLEMENT_NOT_AVAILABLE".into());
+            }
+        }
+        DatedSourceOperation::Dataset { .. } => {
+            let window = window(operation)?;
+            checked_window(store, &window)?;
+            if window.end_ms > now / window.timeframe_ms * window.timeframe_ms {
+                return Err("FUTURES_DATASET_NOT_CLOSED".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+impl AnalyticsService {
+    pub(super) async fn execute_dated_source(
+        &self,
+        request: ResearchRequest,
+        cancel: Arc<cpu_executor::Cancel>,
+    ) -> Result<String, String> {
+        request.validate_dated_source()?;
+        let ResearchRequest::DatedSource { operation, .. } = request else {
+            return Err("INVALID_DATED_SOURCE_REQUEST".into());
+        };
+        let (source_kind, source_artifact) = match &operation {
+            DatedSourceOperation::Reference { instrument } => {
+                let id = tokio::select! {
+                    value = self.sources.bootstrap.capture_dated_reference(&self.artifacts, instrument) => value?,
+                    _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
+                };
+                (SourceKind::Reference, id)
+            }
+            DatedSourceOperation::Delivery { reference_capture_artifact } => {
+                let reference_id = artifact(reference_capture_artifact)?;
+                let id = tokio::select! {
+                    value = self.sources.bootstrap.capture_dated_delivery(&self.artifacts, reference_id) => value?,
+                    _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
+                };
+                (SourceKind::Delivery, id)
+            }
+            DatedSourceOperation::Dataset { .. } => {
+                let id = self.pin_dated_dataset(window(&operation)?, cancel.clone()).await?;
+                (SourceKind::Dataset, id)
+            }
+        };
+        let store = self.artifacts.clone();
+        self.cpu
+            .run(cancel, move |token| {
+                let instrument = match source_kind {
+                    SourceKind::Reference => ReferenceCapture::read(&store, &source_artifact)?
+                        .contract()?.instrument().to_owned(),
+                    SourceKind::Delivery => DeliveryCapture::read(&store, &source_artifact)?
+                        .verify(&store)?.instrument().to_owned(),
+                    SourceKind::Dataset => verify(&store, &source_artifact, false)?
+                        .contract.instrument().to_owned(),
+                };
+                let root = SourceRoot {
+                    schema: RESULT_SCHEMA.into(),
+                    kind: "dated_source".into(),
+                    source_kind,
+                    source_artifact,
+                    instrument,
+                    historical_publication_verified: false,
+                    trading_authority: false,
+                };
+                root.validate(&store)?;
+                if token.load(Ordering::Acquire) {
+                    return Err("CANCELLED".into());
+                }
+                store.publish_evidence(&root).map(|(id, _)| id).map_err(|error| error.to_string())
+            })
+            .await
     }
 }
 
@@ -217,10 +429,7 @@ mod tests {
 
     #[test]
     fn dated_source_binds_reference_delivery_and_exact_unfunded_pages() {
-        let root = std::env::temp_dir().join(format!(
-            "okx-dated-dataset-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("okx-dated-dataset-{}", std::process::id()));
         let store = ResearchArtifactStore::at(&root);
         let reference = ReferenceCapture::from_response(
             SYMBOL,
@@ -229,17 +438,25 @@ mod tests {
                 "ctVal":"1","ctMult":"1","ctValCcy":"BTC","settleCcy":"USDT",
                 "listTime":(EXPIRY-86_400_000).to_string(),"expTime":EXPIRY.to_string(),
                 "lotSz":"1"
-            }]})).unwrap(),
+            }]}))
+            .unwrap(),
             EXPIRY - 1000,
-        ).unwrap().publish(&store).unwrap();
+        )
+        .unwrap()
+        .publish(&store)
+        .unwrap();
         let delivery = DeliveryCapture::from_response(
             &store,
             reference.clone(),
             serde_json::to_vec(&json!({"code":"0","data":[{
                 "ts":EXPIRY.to_string(),"details":[{"insId":SYMBOL,"type":"delivery","px":"125"}]
-            }]})).unwrap(),
+            }]}))
+            .unwrap(),
             EXPIRY + 1000,
-        ).unwrap().publish(&store).unwrap();
+        )
+        .unwrap()
+        .publish(&store)
+        .unwrap();
         let window = DatedWindow {
             reference_capture_artifact: reference,
             delivery_capture_artifact: Some(delivery),
@@ -261,16 +478,40 @@ mod tests {
         assert_eq!(verified.contract.instrument(), SYMBOL);
         assert_eq!(verified.manifest.bar_count(), 2);
         assert_eq!(verified.bars.unwrap().len(), 2);
-        assert_eq!(verified.settlement.unwrap().quote_per_base, rust_decimal::Decimal::from(125));
+        assert_eq!(
+            verified.settlement.unwrap().quote_per_base,
+            rust_decimal::Decimal::from(125)
+        );
         assert!(verify(&store, &id, false).unwrap().bars.is_none());
+        let receipt = SourceRoot {
+            schema: RESULT_SCHEMA.into(),
+            kind: "dated_source".into(),
+            source_kind: SourceKind::Dataset,
+            source_artifact: id.clone(),
+            instrument: SYMBOL.into(),
+            historical_publication_verified: false,
+            trading_authority: false,
+        };
+        let export = result_page(&store, &receipt, None, ResearchResultView::Export).unwrap();
+        assert_eq!(export["source_artifact"], id.as_str());
+        assert_eq!(export["source_sha_verified"], true);
+        let mut wrong = receipt;
+        wrong.source_kind = SourceKind::Delivery;
+        assert!(wrong.validate(&store).is_err());
         let mut bad = window.clone();
         bad.delivery_capture_artifact = None;
-        assert_eq!(publish(&store, bad, &bars, &|| false).unwrap_err(), "FUTURES_SETTLEMENT_REQUIRED");
+        assert_eq!(
+            publish(&store, bad, &bars, &|| false).unwrap_err(),
+            "FUTURES_SETTLEMENT_REQUIRED"
+        );
         let mut wrong_bars = bars.clone();
         wrong_bars[0].funding_rate = Some(0.0);
         assert!(publish(&store, window.clone(), &wrong_bars, &|| false).is_err());
         assert!(publish(&store, window.clone(), &bars[1..], &|| false).is_err());
-        assert_eq!(publish(&store, window, &bars, &|| true).unwrap_err(), "CANCELLED");
+        assert_eq!(
+            publish(&store, window, &bars, &|| true).unwrap_err(),
+            "CANCELLED"
+        );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
