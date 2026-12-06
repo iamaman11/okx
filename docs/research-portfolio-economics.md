@@ -137,3 +137,7 @@ typed paginated root, immutable source reachability and semantic reexecution
 use the existing Research owner. SPOT holdings are not margin collateral.
 No historical venue margin, mark or publication claim. Public Edge schema,
 cross-language parity and exact CI remain pending; no trading authority.
+
+## Dated FUTURES foundation
+
+A separate dated linear type validates YYMMDD against explicit UTC expiry, listing interval, base multiplier, settlement currency and contract lot. Explicit available-at delivery observations settle final variation without SWAP funding or an invented last-candle delivery price. Calendar spreads compare only aligned, same-base/same-quote active contracts with available observations. A roll emits exact signed base-equivalent target quantities, not fills. Indivisible lots and execution at or after expiry are rejected. Shared ledger execution, release of expiring margin, immutable capture verification, job/MCP and CI acceptance remain open. No new dependencies or Engine/CONTROL changes.
