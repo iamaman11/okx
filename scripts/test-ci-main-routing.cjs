@@ -1496,7 +1496,33 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
 
   for (const owner of ['research', 'engine']) {
     const ownerJob = job('publish_accepted_' + owner + '_component');
-    assert.match(ownerJob, new RegExp('^    name: publish-' + owner + '
+    assert.match(ownerJob, new RegExp('^    name: publish-' + owner + '$', 'm'));
+    assert.ok(ownerJob.includes('group: ' + owner + '-component-publication'));
+    assert.match(ownerJob, /^      contents: write$/m);
+    assert.ok(ownerJob.includes("needs.component_impact.outputs.component_scope == '" + owner + "' &&"));
+    assert.ok(ownerJob.includes('run: bash scripts/publish-accepted-component.sh ' + owner));
+    assert.match(ownerJob, /needs: \[dependency-audit, component_impact, required_ci\]/);
+    assert.match(ownerJob, /if: >-\n\s+\$\{\{\n\s+always\(\)/);
+    assert.match(ownerJob, /needs.component_impact.result == 'success'/);
+    assert.match(ownerJob, /needs.required_ci.result == 'success'/);
+    assert.match(ownerJob, /github\.event_name == 'push' &&/);
+    assert.match(ownerJob, /github\.ref == 'refs\/heads\/main' &&/);
+    assert.match(ownerJob, /needs.component_impact.outputs.build_required == 'false' &&/);
+    assert.match(ownerJob, /needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree'/);
+    assert.match(ownerJob, /needs\['dependency-audit'\]\.result == 'skipped' &&/);
+    assert.doesNotMatch(ownerJob, /workflow_dispatch|cargo build|gh release|actions\/artifacts/);
+    assert.match(ownerJob, /ACCEPTED_MAIN: \$\{\{ github.sha \}\}/);
+  }
+  const researchPublish = publisher;
+  const requiredByOwner = { research: ['plan','dependency-audit','architecture-checks','research-tests','research-ipc','research-lint','research-build','cloudflare-mcp','ci'], engine: ['plan','dependency-audit','architecture-checks','portable-tests','engine-finance','engine-isolation','windows-tests (engine)','windows-tests (execution)','windows-build','ci'] };
+  for (const [owner, gates] of Object.entries(requiredByOwner)) {
+    const roster = publisher.split('  ' + owner + ')\n')[1]?.split(';;')[0];
+    assert.ok(roster, 'MISSING_COMPONENT_ROSTER:' + owner);
+    assert.ok(roster.includes("required='" + JSON.stringify(gates) + "'"), 'COMPONENT_READY_ROSTER_DRIFT:' + owner);
+  }
+  assert.ok(publisher.includes("skipped='[\"draft-checks\",\"control-build\",\"control-tests\",\"research-tests\",\"research-ipc\",\"research-lint\",\"research-build\",\"cloudflare-mcp\"]'"));
+  assert.ok(publisher.includes('all($required[]; . as $needed | $ok | index($needed) != null)'));
+  assert.ok(publisher.includes('all($skipped[]; . as $needed | $omitted | index($needed) != null)'));
   assert.match(researchPublish, /-f head_sha="\$head" -f event=pull_request -f per_page=100/,
     'RESEARCH_PUBLISHER_MUST_QUERY_UNFILTERED_EXACT_HEAD');
   assert.doesNotMatch(researchPublish, /-f status=(?:completed|success)/,
@@ -1590,142 +1616,6 @@ function validate(yaml, fileNames, publisher = componentPublisher) {
     'RESEARCH_EXISTING_ASSET_MUST_NEVER_BE_DELETED_OR_REPLACED');
   assert.match(researchPublish, /\$\{owner\^\^\}_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY/);
   assert.match(researchPublish, /\$\{owner\^\^\}_RELEASE_PROVENANCE=IMMUTABLE/);
-  assert.doesNotMatch(researchPublish, /cargo build|native-base-|gh release delete|--cleanup-tag|actions\/attest/);
-
-, 'm'));
-    assert.ok(ownerJob.includes('group: ' + owner + '-component-publication'));
-    assert.match(ownerJob, /^      contents: write$/m);
-    assert.ok(ownerJob.includes("needs.component_impact.outputs.component_scope == '" + owner + "' &&"));
-    assert.ok(ownerJob.includes('run: bash scripts/publish-accepted-component.sh ' + owner));
-    assert.match(ownerJob, /needs: \[dependency-audit, component_impact, required_ci\]/);
-    assert.match(ownerJob, /if: >-\n\s+\$\{\{\n\s+always\(\)/);
-    assert.match(ownerJob, /needs.component_impact.result == 'success'/);
-    assert.match(ownerJob, /needs.required_ci.result == 'success'/);
-    assert.match(ownerJob, /github\.event_name == 'push' &&/);
-    assert.match(ownerJob, /github\.ref == 'refs\/heads\/main' &&/);
-    assert.match(ownerJob, /needs.component_impact.outputs.build_required == 'false' &&/);
-    assert.match(ownerJob, /needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree'/);
-    assert.match(ownerJob, /needs\['dependency-audit'\]\.result == 'skipped' &&/);
-    assert.doesNotMatch(ownerJob, /workflow_dispatch|cargo build|gh release|actions\/artifacts/);
-    assert.match(ownerJob, /ACCEPTED_MAIN: \$\{\{ github.sha \}\}/);
-  }
-  const researchPublish = publisher;
-  const requiredByOwner = { research: ['plan','dependency-audit','architecture-checks','research-tests','research-ipc','research-lint','research-build','cloudflare-mcp','ci'], engine: ['plan','dependency-audit','architecture-checks','portable-tests','engine-finance','engine-isolation','windows-tests (engine)','windows-tests (execution)','windows-build','ci'] };
-  for (const [owner, gates] of Object.entries(requiredByOwner)) {
-    const roster = publisher.split('  ' + owner + ')\n')[1]?.split(';;')[0];
-    assert.ok(roster, 'MISSING_COMPONENT_ROSTER:' + owner);
-    assert.ok(roster.includes("required='" + JSON.stringify(gates) + "'"), 'COMPONENT_READY_ROSTER_DRIFT:' + owner);
-  }
-  assert.ok(publisher.includes("skipped='[\"draft-checks\",\"control-build\",\"control-tests\",\"research-tests\",\"research-ipc\",\"research-lint\",\"research-build\",\"cloudflare-mcp\"]'"));
-  assert.ok(publisher.includes('all($required[]; . as $needed | $ok | index($needed) != null)'));
-  assert.ok(publisher.includes('all($skipped[]; . as $needed | $omitted | index($needed) != null)'));
-  assert.match(researchPublish, /^    name: publish-research$/m);
-  assert.match(researchPublish, /group: research-component-publication/);
-  assert.match(researchPublish, /^      contents: write$/m);
-  assert.match(researchPublish, /-f head_sha="\$head" -f event=pull_request -f per_page=100/,
-    'RESEARCH_PUBLISHER_MUST_QUERY_UNFILTERED_EXACT_HEAD');
-  assert.doesNotMatch(researchPublish, /-f status=(?:completed|success)/,
-    'RESEARCH_PUBLISHER_MUST_NOT_USE_BROKEN_GITHUB_STATUS_INDEX');
-  assert.match(researchPublish, /\.conclusion == "success" and \.status == "completed"/,
-    'RESEARCH_PUBLISHER_MUST_CHECK_RESULT_LOCALLY');
-  assert.match(researchPublish, /github.event_name == 'push' &&/);
-  assert.match(researchPublish, /needs.component_impact.outputs.component_scope == 'research' &&/);
-  assert.match(researchPublish, /needs.component_impact.outputs.build_required == 'false' &&/);
-  assert.match(researchPublish, /needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree'/);
-  assert.match(researchPublish, /needs\['dependency-audit'\]\.result == 'skipped' &&/,
-    'RESEARCH_MAIN_PUBLISH_REUSES_READY_AUDIT_ONLY');
-  assert.match(researchPublish, /needs.required_ci.result == 'success'/);
-  assert.match(researchPublish, /github.ref == 'refs\/heads\/main' &&/);
-  assert.doesNotMatch(researchPublish, /workflow_dispatch|RECOVER_660|recover_research_660/,
-    'RESEARCH_PUBLICATION_MUST_BE_ACCEPTED_MAIN_PUSH_ONLY');
-  assert.match(researchPublish, /ACCEPTED_MAIN: \$\{\{ github.sha \}\}/);
-  assert.match(researchPublish, /test "\$\((git rev-parse HEAD)\)" = "\$ACCEPTED_MAIN"/);
-  assert.equal(researchPublish.split('branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"').length - 1, 3,
-    'RESEARCH_PUBLISH_MUST_STOP_IF_MAIN_ADVANCES_BEFORE_ASSET_PUBLISH_OR_FINAL_READBACK');
-  assert.match(researchPublish, /\.merge_commit_sha == \$main and \.base.ref == "main"/);
-  assert.match(researchPublish, /test "\$main_tree" = "\$head_tree"/);
-  for (const name of ['plan', 'dependency-audit', 'architecture-checks',
-    'research-tests', 'research-ipc', 'research-lint',
-    'research-build', 'cloudflare-mcp', 'ci'])
-    assert.ok(researchPublish.includes(`"${name}"`), `RESEARCH_PUBLICATION_MISSING_READY_GATE:${name}`);
-  assert.match(researchPublish, /runs\/\$candidate\/attempts\/\$attempt\/jobs\?per_page=100/);
-  assert.match(researchPublish, /"\$attempt" == 1/);
-  assert.match(researchPublish, /\.head_sha == \$head and \.run_attempt == 1 and/);
-  assert.match(researchPublish, /all\(\.jobs\[\]; \.run_id == \$run and \.head_sha == \$head and \.run_attempt == 1\)/,
-    'RESEARCH_READY_JOBS_MUST_ALL_BE_FROM_FIRST_ATTEMPT');
-  assert.ok(researchPublish.includes(acceptedWorkflowPath), 'RESEARCH_PUBLISH_MUST_MATCH_EXACT_CI_WORKFLOW_PATH');
-  assert.match(researchPublish, /\.head_repository\.id == 1388071566/);
-  assert.match(researchPublish, /\.workflow_run\.id == \$run and \.workflow_run\.repository_id == 1388071566/);
-  assert.match(researchPublish, /\.workflow_run\.head_repository_id == 1388071566/);
-  assert.match(researchPublish, /\.workflow_run\.head_sha == \$head/);
-  assert.match(research, /RESEARCH_COMPONENT_NOT_EXACT_PR_HEAD/);
-  assert.match(researchComponent, /RESEARCH_COMPONENT_NOT_EXACT_PR_HEAD/);
-  assert.match(researchComponent, /RESEARCH_COMPONENT_PR_HEAD_CHANGED_BEFORE_BUILD/);
-  assert.match(researchPublish, /okx-\$owner-component-\$head/);
-  assert.match(researchPublish, /test "sha256:\$digest" = "\$artifact_digest"/);
-  assert.match(researchPublish, /verify_component_release\.py "\$zip" "\$digest"/);
-  assert.match(researchPublish, /tag="\$owner-component-\$ACCEPTED_MAIN"/);
-  assert.match(researchPublish, /https:\/\/api\.github\.com\/repos\/\$GITHUB_REPOSITORY\/git\/ref\/tags\/\$tag/);
-  assert.match(researchPublish, /object="\$\(gh api "\/repos\/\$GITHUB_REPOSITORY\/git\/tags\/\$sha"\)"/,
-    'ANNOTATED_TAGS_MUST_BE_PEELED_TO_COMMIT');
-  assert.match(researchPublish, /test "\$sha" = "\$ACCEPTED_MAIN"/);
-  assert.match(researchPublish, /verify_tag_target optional/);
-  assert.match(researchPublish, /verify_tag_target required/);
-  assert.match(researchPublish, /COMPONENT_TAG_REF_WRONG_COMMIT/);
-  assert.match(researchPublish, /COMPONENT_PUBLISHED_TAG_REF_MISSING/);
-  assert.match(researchPublish, /gh api --paginate "\/repos\/\$GITHUB_REPOSITORY\/releases\?per_page=100" \|/);
-  assert.match(researchPublish, /jq -sc --arg tag "\$tag"/,
-    'JQ_SLURP_MUST_SUPPORT_OLDER_GH_API_CLIENTS');
-  assert.match(researchPublish, /if \(\$matches \| length\) > 1 then error\("COMPONENT_RELEASE_TAG_COLLISION"\)/,
-    'DUPLICATE_DRAFT_TAG_MUST_FAIL_CLOSED');
-  assert.match(researchPublish, /if ! gh api --method POST "\/repos\/\$GITHUB_REPOSITORY\/releases"/);
-  assert.match(researchPublish, /-F draft=true -F prerelease=false/,
-    'RESEARCH_RELEASE_ASSETS_MUST_BE_VERIFIED_BEFORE_PUBLISHING');
-  assert.match(researchPublish, /COMPONENT_DRAFT_CREATE_AMBIGUOUS_VERIFY_ORIGIN/);
-  assert.match(researchPublish, /COMPONENT_DRAFT_ORIGIN_NOT_FOUND/);
-  assert.match(researchPublish, /\[\[ "\$release_id" =~ \^\[1-9\]\[0-9\]\*\$ \]\]/);
-  assert.match(researchPublish, /gh api "\/repos\/\$GITHUB_REPOSITORY\/releases\/\$release_id"/,
-    'UNPUBLISHED_DRAFT_MUST_BE_READ_BY_RELEASE_ID');
-  assert.match(researchPublish, /\.id == \$id and \.tag_name == \$tag and \.target_commitish == \$main/);
-  assert.match(researchPublish, /if jq -e '\.draft == true' <<<"\$release"/);
-  assert.equal((researchPublish.match(/-H "Authorization: Bearer \$GH_TOKEN"/g) || []).length, 2,
-    'GITHUB_TOKEN_REQUIRED_FOR_TAG_REF_AND_ASSET_UPLOAD');
-  assert.match(researchPublish, /--data-binary "@\$RUNNER_TEMP\/\$name"/);
-  assert.match(researchPublish, /https:\/\/uploads\.github\.com\/repos\/\$GITHUB_REPOSITORY\/releases\/\$release_id\/assets\?name=\$name/,
-    'UNPUBLISHED_DRAFT_ASSETS_MUST_UPLOAD_BY_RELEASE_ID');
-  assert.match(researchPublish, /test "\$present" = "\$expected"/,
-    'RESEARCH_DUPLICATE_UPLOAD_MUST_PROVE_EXACT_EXISTING_SHA');
-  assert.match(researchPublish, /COMPONENT_ASSET_UPLOAD_AMBIGUOUS_VERIFY_SHA:/);
-  assert.match(researchPublish, /if ! gh api --method PATCH "\/repos\/\$GITHUB_REPOSITORY\/releases\/\$release_id"/);
-  assert.match(researchPublish, /-F draft=false > "\$RUNNER_TEMP\/component-release-publish\.json"/);
-  assert.match(researchPublish, /COMPONENT_DRAFT_PUBLISH_AMBIGUOUS_VERIFY_RELEASE/);
-  assert.match(researchPublish, /\(\[\.assets\[\]\.name\] \| sort\) ==/,
-    'COMPONENT_DRAFT_MUST_CONTAIN_EXACT_THREE_ASSETS');
-  const shaReadback = researchPublish.indexOf('test "$present" = "$expected"');
-  const completeDraft = researchPublish.indexOf('jq -e \'([.assets[].name] | sort) ==');
-  const publishDraft = researchPublish.indexOf('gh api --method PATCH "/repos/$GITHUB_REPOSITORY/releases/$release_id"');
-  assert.ok(shaReadback > 0 && completeDraft > shaReadback && publishDraft > completeDraft,
-    'RESEARCH_ASSET_SHA_AND_EXACT_SET_REQUIRED_BEFORE_PUBLICATION');
-  assert.match(researchPublish, /\.tag_name == \$tag and \.target_commitish == \$main and \.prerelease == false and/);
-  assert.match(researchPublish, /\(\[\.assets\[\]\.name\] \| unique \| length\)/);
-  for (const [proof, count] of [['all(.assets[]; .state == "uploaded")', 2],
-    ['.assets[] | select(.name == $n) | .size', 3],
-    ['asset_id="$(jq -r --arg n "$name"', 3],
-    ['[[ "$asset_id" =~ ^[1-9][0-9]*$ ]]', 3]])
-    assert.equal(researchPublish.split(proof).length - 1, count,
-      `RESEARCH_ASSET_${proof}_REQUIRED_PRE_AND_POST_PUBLISH`);
-  assert.match(researchPublish, /published="\$\(gh api "\/repos\/\$GITHUB_REPOSITORY\/releases\/tags\/\$tag" 2>\/dev\/null\)"/);
-  assert.match(researchPublish, /COMPONENT_PUBLISHED_TAG_READBACK_NOT_VISIBLE/);
-  assert.match(researchPublish, /test "\$\(jq -r \.id <<<"\$published"\)" = "\$release_id"/,
-    'PUBLISHED_TAG_MUST_RESOLVE_SAME_RELEASE_ID');
-  assert.ok(researchPublish.indexOf('published="$(gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null)"') > publishDraft,
-    'DRAFT_MUST_NEVER_BE_READ_BY_PUBLISHED_TAG_ENDPOINT');
-  assert.doesNotMatch(researchPublish, /^\s*(?:if ! )?gh release (?:upload|edit|create|view)/m,
-    'DRAFT_GH_TAG_COMMANDS_ARE_UNRELIABLE');
-  assert.doesNotMatch(researchPublish, /^\s+(?:if ! )?gh release upload[^\n]*(?:--clobber|--force)/m,
-    'RESEARCH_EXISTING_ASSET_MUST_NEVER_BE_DELETED_OR_REPLACED');
-  assert.match(researchPublish, /RESEARCH_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY/);
-  assert.match(researchPublish, /RESEARCH_RELEASE_PROVENANCE=IMMUTABLE/);
   assert.doesNotMatch(researchPublish, /cargo build|native-base-|gh release delete|--cleanup-tag|actions\/attest/);
 
   for (const [id, block] of map) {
@@ -2616,7 +2506,7 @@ assert.throws(() => validate(changeJobInput(source, 'trading_engine_acceptance_w
 // create false positives, and YAML input order is irrelevant.
 function mutatePublisher(before, after) {
   assert.ok(componentPublisher.includes(before), 'MISSING_PUBLISHER_MUTATION_INPUT:' + before);
-  return componentPublisher.replace(before, after);
+  return componentPublisher.replace(before, () => after);
 }
 function changeJobInput(yaml, id, before, after) {
   const entries = [...yaml.matchAll(/^  ([a-zA-Z0-9_-]+):[ \t]*$/gm)];
