@@ -513,8 +513,7 @@ mod tests {
             artifact_id: dataset.as_str().into(),
         };
         super::super::graph_sources::verify(store, &analytical_port).unwrap();
-        let (source, closed) =
-            super::super::graph_sources::load(store, &analytical_port).unwrap();
+        let (source, closed) = super::super::graph_sources::load(store, &analytical_port).unwrap();
         assert!(source.matches(&analytical_port));
         assert_eq!(closed.len(), 12);
         assert!(closed.iter().all(|bar| bar.close == Some(105.0)));

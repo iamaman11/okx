@@ -470,8 +470,7 @@ impl MultivariateStudySpec {
             let (_, count) = port
                 .dataset
                 .validate_analytical("multivariate_study", &port.name)?;
-            if count > MAX_MULTIVARIATE_BARS || i64::try_from(port.dataset.end_ms).is_err()
-            {
+            if count > MAX_MULTIVARIATE_BARS || i64::try_from(port.dataset.end_ms).is_err() {
                 return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
             }
             port.validate_aggregation()?;

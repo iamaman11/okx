@@ -1,13 +1,11 @@
 //! Read-only analytical source binding. Reuse verified evidence for each
 //! product. No exchange fetch, account access or strategy execution.
 use super::{
-    contracts::ExperimentInputs,
-    dated_sources, economic_basis::EconomicBasis, experiment_sources, pinned_dataset, result,
+    contracts::ExperimentInputs, dated_sources, economic_basis::EconomicBasis, experiment_sources,
+    pinned_dataset, result,
 };
 use okx_research::{ArtifactId, ResearchArtifactStore, strategy_registry::Bar};
-use okx_research_protocol::analytics::{
-    AnalyticalProduct, JointPinnedPort, MAX_MULTIVARIATE_BARS,
-};
+use okx_research_protocol::analytics::{AnalyticalProduct, JointPinnedPort, MAX_MULTIVARIATE_BARS};
 use okx_strategy_core::stream::ClosedBar;
 use serde::{Deserialize, Serialize};
 
