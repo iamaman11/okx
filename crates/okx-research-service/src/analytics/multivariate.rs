@@ -69,6 +69,12 @@ pub(super) fn study_graphs(
 }
 
 pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivariate, String> {
+    compile_typed(study).map_err(Into::into)
+}
+
+pub(super) fn compile_typed(
+    study: &MultivariateStudySpec,
+) -> Result<CheckedMultivariate, CompositionAdmissionError> {
     study.validate()?;
     let ports = study
         .ports
@@ -90,7 +96,7 @@ pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivaria
         })
         .collect::<Result<Vec<_>, String>>()?;
     let mut checked =
-        CheckedMultivariate::compile(decision_range(study)?, ports, study.graph.clone())?;
+        CheckedMultivariate::compile_typed(decision_range(study)?, ports, study.graph.clone())?;
     for port in &study.ports {
         if let Some(aggregation) = aggregation(port)? {
             checked.reserve_source_transform(
@@ -131,9 +137,9 @@ pub(super) fn aggregation_recipe(
 pub(super) fn preflight(
     store: &ResearchArtifactStore,
     study: &MultivariateStudySpec,
-) -> Result<(), String> {
-    compile(study)?;
-    verify_sources(store, study)
+) -> Result<(), CompositionAdmissionError> {
+    compile_typed(study)?;
+    verify_sources(store, study).map_err(Into::into)
 }
 
 pub(super) fn verify_sources(

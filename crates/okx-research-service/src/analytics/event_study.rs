@@ -51,10 +51,10 @@ pub(super) fn preflight(
     store: &ResearchArtifactStore,
     port: &JointPinnedPort,
     spec: &EventStudySpec,
-) -> Result<(), String> {
+) -> Result<(), CompositionAdmissionError> {
     let range = range(port)?;
-    CheckedEventStudy::compile(spec, range)?;
-    graph_sources::verify(store, port)
+    CheckedEventStudy::compile_typed(spec, range)?;
+    graph_sources::verify(store, port).map_err(Into::into)
 }
 
 fn evaluate(

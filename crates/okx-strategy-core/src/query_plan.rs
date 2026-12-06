@@ -1339,6 +1339,55 @@ impl std::fmt::Display for CompositionFailure {
 
 impl std::error::Error for CompositionFailure {}
 
+/// A study may reject its own domain contract or the common composition.
+/// A native port is identified by its bounded position, not a caller label.
+#[derive(Debug)]
+pub enum CompositionAdmissionError {
+    Contract(String),
+    Composition {
+        port_index: Option<usize>,
+        failure: CompositionFailure,
+    },
+}
+
+impl std::fmt::Display for CompositionAdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Contract(reason) => f.write_str(reason),
+            Self::Composition { failure, .. } => failure.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CompositionAdmissionError {}
+
+impl From<String> for CompositionAdmissionError {
+    fn from(reason: String) -> Self {
+        Self::Contract(reason)
+    }
+}
+
+impl From<&str> for CompositionAdmissionError {
+    fn from(reason: &str) -> Self {
+        Self::Contract(reason.into())
+    }
+}
+
+impl From<CompositionFailure> for CompositionAdmissionError {
+    fn from(failure: CompositionFailure) -> Self {
+        Self::Composition {
+            port_index: None,
+            failure,
+        }
+    }
+}
+
+impl From<CompositionAdmissionError> for String {
+    fn from(error: CompositionAdmissionError) -> Self {
+        error.to_string()
+    }
+}
+
 impl From<CompositionFailure> for String {
     fn from(error: CompositionFailure) -> Self {
         error.to_string()

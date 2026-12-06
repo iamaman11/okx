@@ -56,17 +56,23 @@ enum CheckedCondition {
 }
 
 fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutcomeStudy), String> {
+    compile_typed(study).map_err(Into::into)
+}
+
+fn compile_typed(
+    study: &HypothesisStudySpec,
+) -> Result<(CheckedCondition, CheckedOutcomeStudy), CompositionAdmissionError> {
     study.validate()?;
     let range = range(&study.outcome_dataset)?;
     let outcome = CheckedOutcomeStudy::compile(study.outcome.clone(), range)?;
     let (condition, work) = match &study.condition {
         HypothesisConditionSpec::Native { graph, .. } => {
-            let checked = CheckedCausalCondition::compile(graph, range)?;
+            let checked = CheckedCausalCondition::compile_typed(graph, range)?;
             let work = checked.estimated_work_units();
             (CheckedCondition::Native(checked), work)
         }
         HypothesisConditionSpec::Multivariate { study } => {
-            let checked = multivariate::compile(study)?;
+            let checked = multivariate::compile_typed(study)?;
             if checked.output_units().len() != 1
                 || !checked
                     .output_units()
@@ -91,15 +97,15 @@ fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutc
 pub(super) fn preflight(
     store: &ResearchArtifactStore,
     study: &HypothesisStudySpec,
-) -> Result<(), String> {
-    compile(study)?;
+) -> Result<(), CompositionAdmissionError> {
+    compile_typed(study)?;
     match &study.condition {
         HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
         HypothesisConditionSpec::Multivariate { study } => {
             multivariate::verify_sources(store, study)?
         }
     }
-    graph_sources::verify(store, &study.outcome_dataset)
+    graph_sources::verify(store, &study.outcome_dataset).map_err(Into::into)
 }
 
 #[derive(Debug, PartialEq)]

@@ -7,8 +7,8 @@ use crate::{
         join_closed_series_with_cancel,
     },
     query_plan::{
-        CheckedComposition, CompositionRequest, DataAvailability, MAX_COMPOSITION_STEPS,
-        MAX_COMPOSITION_WORK_UNITS, SeriesOp, SeriesSource, Unit,
+        CheckedComposition, CompositionAdmissionError, CompositionRequest, DataAvailability,
+        MAX_COMPOSITION_STEPS, MAX_COMPOSITION_WORK_UNITS, SeriesOp, SeriesSource, Unit,
     },
     stream::{CausalGraphStream, ClosedBar},
     time_series::ClosedRange,
@@ -97,6 +97,14 @@ impl CheckedMultivariate {
         inputs: Vec<NativeGraphPort>,
         graph: CompositionRequest,
     ) -> Result<Self, String> {
+        Self::compile_typed(decision_range, inputs, graph).map_err(Into::into)
+    }
+
+    pub fn compile_typed(
+        decision_range: ClosedRange,
+        inputs: Vec<NativeGraphPort>,
+        graph: CompositionRequest,
+    ) -> Result<Self, CompositionAdmissionError> {
         check_range(decision_range)?;
         // Three input references per existing atomic step (input/other/when).
         // A larger input roster cannot contribute to this bounded graph.
@@ -108,7 +116,7 @@ impl CheckedMultivariate {
         let mut cells = 0u64;
         let mut ports = BTreeMap::new();
         let mut units = BTreeMap::new();
-        for input in inputs {
+        for (port_index, input) in inputs.into_iter().enumerate() {
             check_range(input.range)?;
             if !valid_identifier(&input.name)
                 || SeriesSource::parse(&input.name).is_some()
@@ -117,7 +125,7 @@ impl CheckedMultivariate {
                 return Err(format!(
                     "multivariate:INVALID_OR_DUPLICATE_PORT:{}",
                     input.name
-                ));
+                ).into());
             }
             add_budget(
                 &mut native_bars,
@@ -125,12 +133,19 @@ impl CheckedMultivariate {
                 MAX_JOINT_SERIES_BARS,
                 "multivariate:TOTAL_NATIVE_BARS_LIMIT",
             )?;
-            let checked = CheckedComposition::compile(input.graph, input.range.expected_bars)?;
+            let checked = CheckedComposition::compile_typed(
+                input.graph,
+                input.range.expected_bars,
+            )
+            .map_err(|failure| CompositionAdmissionError::Composition {
+                port_index: Some(port_index),
+                failure,
+            })?;
             if checked.result_steps().len() != 1 {
                 return Err(format!(
                     "multivariate:SINGLE_NATIVE_PROJECTION:{}",
                     input.name
-                ));
+                ).into());
             }
             let output = checked.result_steps()[0].clone();
             let unit = checked
@@ -146,14 +161,14 @@ impl CheckedMultivariate {
                 return Err(format!(
                     "multivariate:UNBOUND_DIMENSIONAL_PORT:{}",
                     input.name
-                ));
+                ).into());
             }
             // An event is an occurrence at one instant, not state to hold.
             if unit == Unit::Event && input.join != ClosedJoinPolicy::ExactClosed {
                 return Err(format!(
                     "multivariate:EVENT_REQUIRES_EXACT_CLOSE:{}",
                     input.name
-                ));
+                ).into());
             }
             add_budget(
                 &mut work,
@@ -192,7 +207,7 @@ impl CheckedMultivariate {
             CheckedComposition::compile_bound(graph, decision_range.expected_bars, Some(&units))?;
         for name in ports.keys() {
             if !checked.uses_source(name) {
-                return Err(format!("multivariate:UNUSED_PORT:{name}"));
+                return Err(format!("multivariate:UNUSED_PORT:{name}").into());
             }
         }
         // A repeated/as-of return is not another statistical sample. Until

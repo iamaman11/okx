@@ -4,7 +4,7 @@
 //! to that stream. No position, execution simulator, I/O or trading policy.
 
 use crate::{
-    query_plan::{CheckedComposition, Unit},
+    query_plan::{CheckedComposition, CompositionAdmissionError, Unit},
     statistics::sample::{frequency, summarize},
     stream::{CausalGraphStream, ClosedBar, simple_return},
     time_series::ClosedRange,
@@ -145,6 +145,13 @@ impl CheckedCausalCondition {
         graph: &crate::query_plan::CompositionRequest,
         range: ClosedRange,
     ) -> Result<Self, String> {
+        Self::compile_typed(graph, range).map_err(Into::into)
+    }
+
+    pub fn compile_typed(
+        graph: &crate::query_plan::CompositionRequest,
+        range: ClosedRange,
+    ) -> Result<Self, CompositionAdmissionError> {
         let checked_range = ClosedRange::strict(range.start_ms, range.end_ms, range.timeframe_ms)
             .map_err(|reason| format!("event_study.range:{reason}"))?;
         if checked_range != range
@@ -156,7 +163,7 @@ impl CheckedCausalCondition {
         if graph.result_steps.len() != 1 {
             return Err("event_study.graph:SINGLE_CONDITION_REQUIRED".into());
         }
-        let checked = CheckedComposition::compile(graph.clone(), range.expected_bars)?;
+        let checked = CheckedComposition::compile_typed(graph.clone(), range.expected_bars)?;
         let condition_step = checked.result_steps()[0].clone();
         let unit = checked
             .steps()
@@ -223,6 +230,13 @@ pub struct CheckedEventStudy {
 
 impl CheckedEventStudy {
     pub fn compile(spec: &EventStudySpec, range: ClosedRange) -> Result<Self, String> {
+        Self::compile_typed(spec, range).map_err(Into::into)
+    }
+
+    pub fn compile_typed(
+        spec: &EventStudySpec,
+        range: ClosedRange,
+    ) -> Result<Self, CompositionAdmissionError> {
         if spec.version != EVENT_STUDY_VERSION {
             return Err("event_study.version:UNSUPPORTED".into());
         }
@@ -232,7 +246,7 @@ impl CheckedEventStudy {
         Ok(Self {
             range,
             horizon_bars: spec.horizon_bars,
-            condition: CheckedCausalCondition::compile(&spec.graph, range)?,
+            condition: CheckedCausalCondition::compile_typed(&spec.graph, range)?,
         })
     }
 

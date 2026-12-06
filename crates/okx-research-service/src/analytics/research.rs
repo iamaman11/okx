@@ -163,7 +163,10 @@ enum NamedHistoricalJob {
 }
 
 impl AnalyticsService {
-    pub(super) async fn submit(&self, request: ResearchRequest) -> Result<Value, String> {
+    pub(super) async fn submit(
+        &self,
+        request: ResearchRequest,
+    ) -> Result<Value, CompositionAdmissionError> {
         self.submit_with_named(request, None).await
     }
 
@@ -182,6 +185,7 @@ impl AnalyticsService {
             .await?;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
             .await
+            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_grid(
@@ -197,6 +201,7 @@ impl AnalyticsService {
             .await?;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
             .await
+            .map_err(Into::into)
     }
 
     pub async fn submit_pinned_named_portfolio(
@@ -215,13 +220,14 @@ impl AnalyticsService {
             Some(NamedHistoricalJob::Portfolio(Box::new(named))),
         )
         .await
+        .map_err(Into::into)
     }
 
     async fn submit_with_named(
         &self,
         request: ResearchRequest,
         named: Option<NamedHistoricalJob>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CompositionAdmissionError> {
         // An unavailable data mode must fail before durable admission, resource
         // reservations or public market reads for every executable research kind.
         if matches!(
@@ -293,18 +299,18 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    event_study::preflight(&store, &dataset, &study)
+                    Ok(event_study::preflight(&store, &dataset, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::MultivariateStudy { study, .. } = &request {
             let study = study.clone();
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    multivariate::preflight(&store, &study)
+                    Ok(multivariate::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::DatedBacktest { study, .. } = &request {
             let study = study.clone();
@@ -347,9 +353,9 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    hypothesis::preflight(&store, &study)
+                    Ok(hypothesis::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         // A graph that cannot execute must not create a durable job or fetch
         // venue data. The same pure preflight is repeated against actual bars.
