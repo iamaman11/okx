@@ -238,7 +238,10 @@ async fn native_hourly_ema_gates_eth_only_after_closed_source_with_strict_null_a
     );
     let exported = result(&service, &job_id, ResearchResultView::Export).await;
     assert_eq!(exported["integrity"]["operation_revisions_verified"], true);
-    assert_eq!(exported["integrity"]["semantic_reexecution_verified"], false);
+    assert_eq!(
+        exported["integrity"]["semantic_reexecution_verified"],
+        false
+    );
     assert_eq!(
         exported["integrity"]["operation_revisions"],
         manifest["operation_revisions"]
