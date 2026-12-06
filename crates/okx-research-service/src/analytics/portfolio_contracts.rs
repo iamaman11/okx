@@ -150,7 +150,9 @@ pub(super) struct PortfolioRoot {
 
 /// All two-port portfolio paths use the same graph streams and external gate.
 /// Even the independent allocation route evaluates the fixed AND gate.
-pub(super) fn portfolio_revisions(request: &ResearchRequest) -> Result<CompositionRevisions, String> {
+pub(super) fn portfolio_revisions(
+    request: &ResearchRequest,
+) -> Result<CompositionRevisions, String> {
     let (primary, secondary, gate) = match request {
         ResearchRequest::PortfolioBacktest {
             primary_graph,
