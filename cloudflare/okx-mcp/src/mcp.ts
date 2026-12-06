@@ -235,7 +235,7 @@ function validCompositionReason(value:unknown):value is CompositionReason{
 function validCompositionDiagnostic(value:unknown):value is CompositionDiagnostic{
  return isObject(value)&&
    (exactKeys(value,['location','reason'])||
-    exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,96))&&
+    exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8))&&
    validCompositionLocation(value.location)&&validCompositionReason(value.reason);
 }
 type NativeFailure = {code:string;message:string;retryable:boolean;composition_diagnostic?:CompositionDiagnostic};

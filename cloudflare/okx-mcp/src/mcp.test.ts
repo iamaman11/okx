@@ -977,6 +977,7 @@ if(typedComposition.status!=='failed'||typedComposition.reason_code!=='GRAPH_PRE
  typedComposition.job_id!==undefined||typedComposition.data!==null)
  throw Error('typed composition diagnostic not projected');
 for(const diagnostic of [
+ {...typedCompositionDiagnostic,port_index:8},
  {...typedCompositionDiagnostic,port_index:96},
  {...typedCompositionDiagnostic,location:{kind:'step',index:0,field:'private_payload'}},
  {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,actual_unit:'secret'}},

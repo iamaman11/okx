@@ -1856,8 +1856,40 @@ mod tests {
                     "rejected",
                 ),
                 (
+                    "edge_research_invalid_graph",
+                    json!({"type":"research","request":{
+                        "action":"event_study",
+                        "idempotency_key":"edge-invalid-composition",
+                        "dataset":{
+                            "instrument":"BTC-USDT",
+                            "timeframe_ms":60000,
+                            "start_ms":0,
+                            "end_ms":3600000,
+                            "artifact_id":format!("sha256:{}", "a".repeat(64))
+                        },
+                        "data_mode":"counterfactual",
+                        "study":{
+                            "version":"okx.research.event-study/v1",
+                            "graph":{
+                                "version":"okx.market.composition/v1",
+                                "steps":[{"id":"event","op":"and","input":"close","other":"volume"}],
+                                "result_steps":["event"]
+                            },
+                            "horizon_bars":1
+                        }
+                    }}),
+                    serde_json::Value::Null,
+                    "failed",
+                ),
+                (
                     "edge_research_request_01",
                     json!({"type":"research","request":{"action":"capabilities"}}),
+                    serde_json::Value::Null,
+                    "completed",
+                ),
+                (
+                    "edge_research_empty_catalog",
+                    json!({"type":"research","request":{"action":"list","limit":10}}),
                     serde_json::Value::Null,
                     "completed",
                 ),
@@ -1896,9 +1928,30 @@ mod tests {
                         "RESEARCH_OPERATION_FORBIDDEN"
                     );
                     assert!(response["response"]["result"].is_null());
+                } else if status == "failed" {
+                    assert_eq!(
+                        response["response"]["failure"],
+                        json!({
+                            "code":"GRAPH_PREFLIGHT_UNIT_MISMATCH",
+                            "message":"composition.steps[0].input",
+                            "retryable":false,
+                            "composition_diagnostic":{
+                                "location":{"kind":"step","index":0,"field":"input"},
+                                "reason":{
+                                    "reason_code":"UNIT_MISMATCH",
+                                    "expected_rule":"boolean",
+                                    "actual_unit":"price"
+                                }
+                            }
+                        })
+                    );
+                    assert!(response["response"]["result"].is_null());
                 } else {
                     assert!(response["response"]["failure"].is_null());
                     assert!(response["response"]["result"].is_object());
+                    if id == "edge_research_empty_catalog" {
+                        assert_eq!(response["response"]["result"]["jobs"], json!([]));
+                    }
                 }
             }
         };
