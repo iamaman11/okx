@@ -1612,11 +1612,12 @@ impl HostExecutor {
         }
         let store = self.agent_provenance();
 
-        // Exact retry must not interrupt an already running Agent, replace
-        // its durable backup, or publish a new partially staged executable.
+        // Exact retry must not interrupt a running Agent or publish a
+        // partially staged executable.
         if current.is_file() && okx_host_launcher::sha256_file(&current)? == expected_hash {
             inspect_engine_contract(&current)?;
-            return store.save(provenance);
+            store.save(provenance)?;
+            return self.remove_obsolete_agent_image();
         }
 
         fs::create_dir_all(self.runtime_dir())?;
@@ -1638,23 +1639,9 @@ impl HostExecutor {
         let staged_provenance = store.stage(provenance)?;
 
         let should_start = self.desired_agent == AgentDesired::Running;
-        // Persist STOPPED before the first destructive transition. A crash
-        // or failed image/provenance publication cannot restart old bytes.
-        self.stop_agent()?;
-        crate::provenance::atomic_replace(&staging, &current)?;
-        if okx_host_launcher::sha256_file(&current)? != expected_hash {
-            return Err(HostControlError::ArtifactHashMismatch);
-        }
-        store.publish_staged(&staged_provenance)?;
+        self.publish_agent_candidate(&staging, &staged_provenance, &expected_hash)?;
         self.require_independent_agent()?;
-
-        // Remove the obsolete automatic-rollback image only after the new
-        // binary and its provenance have both been verified.
-        match fs::remove_file(self.runtime_dir().join("okx-agent.exe.previous")) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        self.remove_obsolete_agent_image()?;
 
         if should_start {
             // Do not set RUNNING until the verified new process starts.
@@ -1667,6 +1654,33 @@ impl HostExecutor {
         }
 
         Ok(())
+    }
+
+    fn publish_agent_candidate(
+        &mut self,
+        staging: &Path,
+        staged_provenance: &Path,
+        expected_hash: &str,
+    ) -> HostControlResult<()> {
+        // Persist STOPPED before the first destructive transition. A crash
+        // or failed image/provenance publication cannot restart old bytes.
+        self.stop_agent()?;
+        let current = self.agent_binary();
+        crate::provenance::atomic_replace(staging, &current)?;
+        if okx_host_launcher::sha256_file(&current)? != expected_hash {
+            return Err(HostControlError::ArtifactHashMismatch);
+        }
+        self.agent_provenance().publish_staged(staged_provenance)
+    }
+
+    fn remove_obsolete_agent_image(&self) -> HostControlResult<()> {
+        // Remove an obsolete automatic-rollback image only after the new
+        // binary and provenance have been verified.
+        match fs::remove_file(self.runtime_dir().join("okx-agent.exe.previous")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn start_agent_process(&mut self) -> HostControlResult<u32> {
@@ -3046,6 +3060,48 @@ mod tests {
         );
         assert!(!runtime.join("installed-agent.json").exists());
         assert!(!runtime.join("okx-agent.new.exe").exists());
+        drop(owner);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn engine_publication_failure_stays_stopped_without_restoring_old_bytes() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "okx-engine-forward-only-{}-{nonce}",
+            std::process::id()
+        ));
+        let control = root.join("control");
+        let runtime = root.join("runtime");
+        fs::create_dir_all(&control).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
+        let desired = DesiredStateStore::at(control.join("engine-state.pb"));
+        desired.save(AgentDesiredState::running()).unwrap();
+        let mut owner = HostExecutor::with_lifecycle(
+            runtime.clone(),
+            desired.clone(),
+            ResearchSupervisor::at(control, runtime.clone()).unwrap(),
+        )
+        .unwrap();
+        let current = runtime.join("okx-agent.exe");
+        let staged = runtime.join("okx-agent.new.exe");
+        let missing = runtime.join("missing-provenance.json");
+        fs::write(&current, b"old image").unwrap();
+        fs::write(&staged, b"new verified candidate").unwrap();
+        let hash = okx_host_launcher::sha256_bytes(b"new verified candidate");
+        assert!(
+            owner
+                .publish_agent_candidate(&staged, &missing, &hash)
+                .is_err()
+        );
+        assert_eq!(desired.load().unwrap(), AgentDesiredState::stopped());
+        assert_eq!(fs::read(&current).unwrap(), b"new verified candidate");
+        assert!(!runtime.join("okx-agent.exe.previous").exists());
+        owner.reconcile_engine_desired().unwrap();
+        assert!(owner.agent_child.is_none());
         drop(owner);
         fs::remove_dir_all(root).unwrap();
     }

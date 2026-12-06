@@ -64,6 +64,8 @@ def verify_bytes(archive_bytes, expected_digest, head, tree, owner="research"):
               binary: 128 * 1024 * 1024}
 
     def reject(code):
+        if owner == "engine":
+            code = code.replace("WORKER", "ENGINE")
         fail(f"{owner.upper()}_{code}")
 
     if not SHA64.fullmatch(expected_digest) or sha256(archive_bytes) != expected_digest:
@@ -85,7 +87,7 @@ def verify_bytes(archive_bytes, expected_digest, head, tree, owner="research"):
                     reject("ARCHIVE_ENTRY_UNSAFE_OR_OVERSIZED")
             contents = {entry.filename: archive.read(entry) for entry in entries}
     except (zipfile.BadZipFile, RuntimeError) as exc:
-        raise ValueError("RESEARCH_ARCHIVE_ZIP_UNVERIFIED") from exc
+        raise ValueError(f"{owner.upper()}_ARCHIVE_ZIP_UNVERIFIED") from exc
     manifest = parse_manifest(contents["manifest.json"])
     if type(manifest) is not dict or manifest.get("schema") != schema:
         reject("MANIFEST_SCHEMA_UNSUPPORTED")

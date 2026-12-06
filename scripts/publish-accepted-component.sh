@@ -35,8 +35,7 @@ run_id=''; run_attempt=''; artifact_id=''; artifact_digest=''
 while IFS=$'\t' read -r candidate attempt; do
   [[ "$candidate" =~ ^[1-9][0-9]*$ && "$attempt" == 1 ]] || continue
   jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$candidate/attempts/$attempt/jobs?per_page=100")"
-  # The same Ready attempt must contain every authentic required
-  # owner/gate success. Draft composition cannot satisfy this. The
+  # The same Ready attempt must contain every required owner/gate.
   # Each owner has one exact current Ready roster.
   if ! jq -e --arg head "$head" --argjson run "$candidate" --argjson required "$required" --argjson skipped "$skipped" '
     .total_count == (.jobs | length) and .total_count < 100 and
@@ -51,11 +50,13 @@ while IFS=$'\t' read -r candidate attempt; do
   fi
   artifacts="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100")"
   exact="$(jq -c --arg name "okx-$owner-component-$head" --arg head "$head" --argjson run "$candidate" '
-    [.artifacts[] | select(.name == $name and .expired == false and
+    if .total_count != (.artifacts | length) or .total_count >= 100 then
+      empty
+    else [.artifacts[] | select(.name == $name and .expired == false and
       .workflow_run.id == $run and .workflow_run.repository_id == 1388071566 and
       .workflow_run.head_repository_id == 1388071566 and
       .workflow_run.head_sha == $head)] |
-    if length == 1 then .[0] else empty end' <<<"$artifacts")"
+    if length == 1 then .[0] else empty end end' <<<"$artifacts")"
   [[ -n "$exact" ]] || continue
   id="$(jq -r .id <<<"$exact")"
   digest="$(jq -r .digest <<<"$exact")"
@@ -89,12 +90,12 @@ jq -n --slurpfile verified "$RUNNER_TEMP/component-validation.json" \
       schema: ("okx.published-" + $owner + "-origin/v1"), repository_id,
       source_head_sha, source_tree, merged_main_sha: $merge,
       run_id: $run, run_attempt: $attempt, artifact_id: $artifact,
-      archive_sha256, cargo_lock_sha256
+      archive_sha256
     } + (if $owner == "research" then
       {worker_sha256: $verified[0].worker_sha256, worker_size: $verified[0].worker_size}
     else
       {engine_sha256: $verified[0].engine_sha256, engine_size: $verified[0].engine_size}
-    end)' > "$RUNNER_TEMP/$origin_name"
+    end) + {cargo_lock_sha256: $verified[0].cargo_lock_sha256}' > "$RUNNER_TEMP/$origin_name"
 (cd "$RUNNER_TEMP" && sha256sum "$zip_name" "$origin_name") > "$RUNNER_TEMP/SHA256SUMS.txt"
 
 set -euo pipefail
