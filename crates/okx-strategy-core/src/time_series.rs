@@ -57,8 +57,8 @@ impl ClosedAggregation {
         }
         let target = ClosedRange::strict(source.start_ms, source.end_ms, target_ms)
             .map_err(|_| InvalidGrid)?;
-        let bars_per_bucket = usize::try_from(target_ms / source.timeframe_ms)
-            .map_err(|_| InvalidGrid)?;
+        let bars_per_bucket =
+            usize::try_from(target_ms / source.timeframe_ms).map_err(|_| InvalidGrid)?;
         Ok(Self {
             source,
             target,

@@ -3069,16 +3069,7 @@
                 ]
               },
               "decision_timeframe_ms": {
-                "enum": [
-                  60000,
-                  180000,
-                  300000,
-                  900000,
-                  1800000,
-                  3600000,
-                  14400000,
-                  86400000
-                ]
+                "$ref": "#/$defs/f"
               },
               "decision_start_ms": {
                 "type": "integer",
@@ -3107,16 +3098,7 @@
                           "maxLength": 65
                         },
                         "timeframe_ms": {
-                          "enum": [
-                            60000,
-                            180000,
-                            300000,
-                            900000,
-                            1800000,
-                            3600000,
-                            14400000,
-                            86400000
-                          ]
+                          "$ref": "#/$defs/f"
                         },
                         "start_ms": {
                           "type": "integer",
@@ -3283,6 +3265,24 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "aggregation": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "enum": [
+                            "okx.research.closed-ohlcv/v1"
+                          ]
+                        },
+                        "timeframe_ms": {
+                          "$ref": "#/$defs/f"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "timeframe_ms"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -3429,6 +3429,18 @@
         "additionalProperties": false,
         "type": "object",
         "$defs": {
+          "f": {
+            "enum": [
+              60000,
+              180000,
+              300000,
+              900000,
+              1800000,
+              3600000,
+              14400000,
+              86400000
+            ]
+          },
           "x": {
             "type": "string",
             "pattern": "^[a-z0-9_]{1,32}$"
@@ -3680,6 +3692,24 @@
                                       "additionalProperties": false
                                     }
                                   ]
+                                },
+                                "aggregation": {
+                                  "type": "object",
+                                  "properties": {
+                                    "version": {
+                                      "enum": [
+                                        "okx.research.closed-ohlcv/v1"
+                                      ]
+                                    },
+                                    "timeframe_ms": {
+                                      "$ref": "#/$defs/f"
+                                    }
+                                  },
+                                  "required": [
+                                    "version",
+                                    "timeframe_ms"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -3899,6 +3929,18 @@
             "minimum": 1,
             "maximum": 9007199254740991
           },
+          "f": {
+            "enum": [
+              60000,
+              180000,
+              300000,
+              900000,
+              1800000,
+              3600000,
+              14400000,
+              86400000
+            ]
+          },
           "y": {
             "type": "integer",
             "minimum": 1,
@@ -3986,18 +4028,6 @@
           "a": {
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$"
-          },
-          "f": {
-            "enum": [
-              60000,
-              180000,
-              300000,
-              900000,
-              1800000,
-              3600000,
-              14400000,
-              86400000
-            ]
           },
           "i": {
             "type": "integer",

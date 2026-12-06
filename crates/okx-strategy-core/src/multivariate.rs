@@ -44,6 +44,7 @@ pub struct CheckedMultivariate {
     stream: CausalGraphStream,
     output_units: BTreeMap<String, Unit>,
     work_units: u64,
+    cells: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,7 +237,32 @@ impl CheckedMultivariate {
             stream,
             output_units,
             work_units: work,
+            cells,
         })
+    }
+
+    /// Reserve the original closed bars and derived output before a source
+    /// transform. The ordinary graph budget already accounts for evaluation.
+    pub fn reserve_source_transform(
+        &mut self,
+        native_bars: u64,
+        derived_bars: u64,
+    ) -> Result<(), String> {
+        let extra = native_bars
+            .checked_add(derived_bars)
+            .ok_or("multivariate:WORK_LIMIT")?;
+        let mut work = self.work_units;
+        let mut cells = self.cells;
+        add_budget(
+            &mut work,
+            extra,
+            MAX_COMPOSITION_WORK_UNITS,
+            "multivariate:WORK_LIMIT",
+        )?;
+        add_budget(&mut cells, extra, 8_000_000, "multivariate:CELLS_LIMIT")?;
+        self.work_units = work;
+        self.cells = cells;
+        Ok(())
     }
 
     pub fn estimated_work_units(&self) -> u64 {

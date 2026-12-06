@@ -42,7 +42,13 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         // The pure compiler separately enforces aggregate cells and work.
         return budget_for(
             study.ports.len(),
-            native_bars + decision_bars * study.ports.len() as u64,
+            native_bars
+                + study
+                    .ports
+                    .iter()
+                    .map(|port| port.aggregation_output_bars())
+                    .sum::<u64>()
+                + decision_bars * study.ports.len() as u64,
             1,
         );
     }
@@ -81,7 +87,13 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
                     .sum();
                 budget_for(
                     study.ports.len(),
-                    native_bars + bars * study.ports.len() as u64,
+                    native_bars
+                        + study
+                    .ports
+                    .iter()
+                    .map(|port| port.aggregation_output_bars())
+                    .sum::<u64>()
+                        + bars * study.ports.len() as u64,
                     1,
                 )?
             }

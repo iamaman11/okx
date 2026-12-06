@@ -7,7 +7,7 @@ use okx_strategy_core::{
     multivariate::{CheckedMultivariate, NativeGraphPort},
     query_plan::{SeriesStep, Unit},
     stream::ClosedBar,
-    time_series::ClosedRange,
+    time_series::{ClosedAggregation, ClosedRange},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64};
@@ -32,7 +32,8 @@ pub(super) fn capabilities() -> Value {
         "port_units":["ratio","coefficient","boolean","event"],
         "join_policies":["exact_closed","last_completed"],
         "event_join":"exact_closed_only",
-        "bivariate":"equal_native_timeframes_exact_closed",
+        "bivariate":"equal_evaluation_timeframes_exact_closed",
+        "aggregation":"okx.research.closed-ohlcv/v1",
         "composition":"existing_causal_composition_v1",
         "data_mode":"counterfactual",
         "result_views":["summary","export"],
@@ -91,13 +92,49 @@ pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivaria
             };
             Ok(NativeGraphPort {
                 name: port.name.clone(),
-                range: native_range(&port.dataset)?,
+                range: evaluation_range(port)?,
                 graph: port.graph.clone(),
                 join,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    CheckedMultivariate::compile(decision_range(study)?, ports, study.graph.clone())
+    let mut checked =
+        CheckedMultivariate::compile(decision_range(study)?, ports, study.graph.clone())?;
+    for port in &study.ports {
+        if let Some(aggregation) = aggregation(port)? {
+            checked.reserve_source_transform(
+                native_range(&port.dataset)?.expected_bars,
+                aggregation.target().expected_bars,
+            )?;
+        }
+    }
+    Ok(checked)
+}
+
+fn aggregation(port: &MultivariateSourcePort) -> Result<Option<ClosedAggregation>, String> {
+    port.aggregation
+        .map(|spec| {
+            ClosedAggregation::compile(native_range(&port.dataset)?, spec.timeframe_ms)
+                .map_err(|error| error.reason_code().to_owned())
+        })
+        .transpose()
+}
+
+fn evaluation_range(port: &MultivariateSourcePort) -> Result<ClosedRange, String> {
+    match aggregation(port)? {
+        Some(checked) => Ok(checked.target()),
+        None => native_range(&port.dataset),
+    }
+}
+
+pub(super) fn aggregation_recipe(
+    study: &MultivariateStudySpec,
+) -> BTreeMap<&str, ClosedAggregationSpec> {
+    study
+        .ports
+        .iter()
+        .filter_map(|port| port.aggregation.map(|spec| (port.name.as_str(), spec)))
+        .collect()
 }
 
 pub(super) fn preflight(
@@ -201,6 +238,12 @@ pub(super) fn evaluate_checked(
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let native = match aggregation(port)? {
+            Some(checked) => checked
+                .evaluate(&native, &mut cancelled)
+                .map_err(|error| error.reason_code().to_owned())?,
+            None => native,
+        };
         bars.insert(port.name.clone(), native);
     }
     let inputs = bars
@@ -563,6 +606,7 @@ pub(super) fn project(
             header["view"] = json!("export");
             header["version"] = json!(root.study.version);
             header["composition_version"] = json!(root.study.graph.version);
+            header["aggregations"] = json!(aggregation_recipe(&root.study));
             header["joins"] = json!(
                 root.study
                     .ports
@@ -604,6 +648,76 @@ pub(super) fn project(
 mod tests {
     use super::*;
     use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn aggregation_is_an_explicit_verified_port_transform() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..60).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let (dataset, _) =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars);
+        let native = json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"}],
+            "result_steps":["ret"]
+        });
+        let mut wire = json!({
+            "action":"multivariate_study",
+            "idempotency_key":"aggregation-fixture",
+            "data_mode":"counterfactual",
+            "study":{
+                "version":MULTIVARIATE_STUDY_VERSION,
+                "decision_timeframe_ms":180000,
+                "decision_start_ms":0,
+                "decision_end_ms":3600000,
+                "ports":[{"name":"btc","dataset":dataset,"graph":native,
+                    "join":{"kind":"exact_closed"},
+                    "aggregation":{"version":"okx.research.closed-ohlcv/v1","timeframe_ms":180000}}],
+                "graph":{"version":"okx.market.composition/v1","steps":[
+                    {"id":"net","op":"scale_series","input":"btc","factor":1}
+                ],"result_steps":["net"]}
+            }
+        });
+        let request: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(request.valid());
+        let (job, artifact) =
+            super::super::joint_graph_tests::completed(&service, request).await;
+        let page = service
+            .research(ResearchRequest::Result {
+                job_id: job.clone(),
+                cursor: None,
+                limit: 50,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page["total_rows"], 20);
+        assert!(page["rows"][0]["outputs"]["net"].is_null());
+        let actual = page["rows"][1]["outputs"]["net"].as_f64().unwrap();
+        assert!((actual - (105.0 / 102.0 - 1.0)).abs() < 1e-12);
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: None,
+                limit: 50,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(export["aggregations"]["btc"]["timeframe_ms"], 180000);
+        let mut referenced = std::collections::BTreeSet::new();
+        service.artifact_graph(&artifact, &mut referenced).unwrap();
+        assert!(referenced.contains(&dataset.artifact_id));
+        wire["study"]["ports"][0]["aggregation"]["timeframe_ms"] = json!(900000);
+        wire["study"]["ports"][0]["dataset"]["start_ms"] = json!(60000);
+        let invalid: ResearchRequest = serde_json::from_value(wire).unwrap();
+        assert!(!invalid.valid());
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn pinned_multivariate_job_replays_pages_and_retains_all_sources() {
@@ -685,6 +799,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        assert!(export["aggregations"].as_object().unwrap().is_empty());
         assert_eq!(export["total_rows"], 5);
         let second = service
             .research(ResearchRequest::Result {

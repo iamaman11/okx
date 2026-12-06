@@ -226,7 +226,9 @@ const eventStudy=action('event_study',{idempotency_key:token,dataset:jointPort,
  study:eventStudySpec,data_mode:choice('counterfactual')});
 export const MULTIVARIATE_STUDY_ACTION='multivariate_study';
 const multivariatePort=object({name:stepId,dataset:jointPort,
- graph:eventStudySpec.properties.graph,join:jointJoin});
+ graph:eventStudySpec.properties.graph,join:jointJoin,
+ aggregation:object({version:choice('okx.research.closed-ohlcv/v1'),timeframe_ms:timeframe})
+},['name','dataset','graph','join']);
 const multivariateSpec=object({
  version:choice('okx.research.multivariate/v1'),
  decision_timeframe_ms:timeframe,decision_start_ms:integer(0),decision_end_ms:integer(1),
@@ -1121,6 +1123,11 @@ function validMultivariateStudy(args:Record<string,unknown>):boolean {
      !graph(port.graph))return false;
   const [base,quote]=port.dataset.instrument.split('-');
   if(base===quote||!range(port.dataset.timeframe_ms,port.dataset.start_ms,port.dataset.end_ms))return false;
+  if(port.aggregation!==undefined){
+   if(!isObject(port.aggregation)||!range(port.aggregation.timeframe_ms,port.dataset.start_ms,port.dataset.end_ms))return false;
+   const source=Number(port.dataset.timeframe_ms),target=Number(port.aggregation.timeframe_ms);
+   if(target<=source||target%source!==0)return false;
+  }
   names.add(port.name);
  }
  return true;

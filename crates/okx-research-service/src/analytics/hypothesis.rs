@@ -562,7 +562,8 @@ pub(super) fn project(
                 }
                 HypothesisConditionSpec::Multivariate { study } => json!({
                     "kind":"multivariate","version":study.version,"composition_version":study.graph.version,
-                    "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>()
+                    "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>(),
+                    "aggregations":multivariate::aggregation_recipe(study)
                 }),
             };
             header["operation_revisions"] = json!(root.operation_revisions);

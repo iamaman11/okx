@@ -369,6 +369,52 @@ pub struct MultivariateSourcePort {
     pub dataset: JointPinnedPort,
     pub graph: CompositionRequest,
     pub join: JointJoinPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggregation: Option<ClosedAggregationSpec>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedAggregationSpec {
+    pub version: ClosedAggregationVersion,
+    pub timeframe_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClosedAggregationVersion {
+    #[serde(rename = "okx.research.closed-ohlcv/v1")]
+    V1,
+}
+
+impl MultivariateSourcePort {
+    pub fn evaluation_timeframe_ms(&self) -> u64 {
+        self.aggregation
+            .map_or(self.dataset.timeframe_ms, |spec| spec.timeframe_ms)
+    }
+
+    pub fn aggregation_output_bars(&self) -> u64 {
+        self.aggregation.map_or(0, |spec| {
+            (self.dataset.end_ms - self.dataset.start_ms) / spec.timeframe_ms
+        })
+    }
+
+    fn validate_aggregation(&self) -> Result<(), String> {
+        let Some(spec) = self.aggregation else {
+            return Ok(());
+        };
+        let target = spec.timeframe_ms;
+        if !matches!(
+            target,
+            60_000 | 180_000 | 300_000 | 900_000 | 1_800_000 | 3_600_000 | 14_400_000 | 86_400_000
+        ) || target <= self.dataset.timeframe_ms
+            || !target.is_multiple_of(self.dataset.timeframe_ms)
+            || !self.dataset.start_ms.is_multiple_of(target)
+            || !self.dataset.end_ms.is_multiple_of(target)
+        {
+            return Err("AGGREGATION_INVALID_GRID".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,6 +472,7 @@ impl MultivariateStudySpec {
             {
                 return Err("research.multivariate_study.study.ports:RESOURCE_LIMIT".into());
             }
+            port.validate_aggregation()?;
             if !valid_graph(&port.graph, 1) {
                 return Err("research.multivariate_study.study.ports.graph:INVALID_SHAPE".into());
             }

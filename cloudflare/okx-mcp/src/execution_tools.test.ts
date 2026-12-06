@@ -507,6 +507,24 @@ for(const invalid of diagnosticAdversaries){
 const economic=payloadFixtures.find(x=>x.tool==='research'&&x.action==='economics')!.positive;
 const pinDatasetFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='pin_dataset')!;
 const pinDataset=pinDatasetFixture.positive;
+// Source transforms are optional explicit, versioned Research inputs. They
+// do not create another action or widen native range and bar limits.
+const aggregationCase=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
+ x.tool==='research'&&x.action===MULTIVARIATE_STUDY_ACTION)!.positive));
+aggregationCase.study.decision_timeframe_ms=180000;
+for(const port of aggregationCase.study.ports)port.aggregation={
+ version:'okx.research.closed-ohlcv/v1',timeframe_ms:180000};
+fail(validTool('research',aggregationCase),'complete closed OHLCV aggregation accepted');
+for(const [version,tf,start] of [
+ ['okx.research.closed-ohlcv/v2',180000,0],
+ ['okx.research.closed-ohlcv/v1',60000,0],
+ ['okx.research.closed-ohlcv/v1',180000,60000],
+] as const){
+ const invalid=JSON.parse(JSON.stringify(aggregationCase));
+ invalid.study.ports[0].aggregation={version,timeframe_ms:tf};
+ invalid.study.ports[0].dataset.start_ms=start;
+ fail(!validTool('research',invalid),'unsupported or partial aggregation rejected');
+}
 const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
