@@ -63,13 +63,20 @@ pub struct ClosedGraphReplayStream {
 
 impl ClosedGraphReplayStream {
     pub fn new(spec: &GraphSignalSpec, declared_bars: usize) -> Result<Self, String> {
+        Self::new_typed(spec, declared_bars).map_err(Into::into)
+    }
+
+    pub fn new_typed(
+        spec: &GraphSignalSpec,
+        declared_bars: usize,
+    ) -> Result<Self, CompositionAdmissionError> {
         if !(1..=10_000).contains(&declared_bars) {
             return Err("graph_signal:CLOSED_BARS_COUNT_OUT_OF_RANGE".into());
         }
         // The same versioned graph, causal-source and future-label checks as
         // batch replay are performed once, not for each incoming prefix.
-        let checked = CheckedGraphSignal::compile(spec.clone(), declared_bars as u64)?;
-        let stream = CausalGraphStream::new(checked.graph())?;
+        let checked = CheckedGraphSignal::compile_typed(spec.clone(), declared_bars as u64)?;
+        let stream = CausalGraphStream::new_typed(checked.graph())?;
         Ok(Self {
             checked,
             stream,
@@ -143,10 +150,16 @@ pub fn project_graph_closed(
     spec: &GraphSignalSpec,
     bars: &[ClosedBar],
 ) -> Result<ClosedGraphProjection, String> {
+    project_graph_closed_typed(spec, bars).map_err(Into::into)
+}
+
+pub fn project_graph_closed_typed(
+    spec: &GraphSignalSpec,
+    bars: &[ClosedBar],
+) -> Result<ClosedGraphProjection, CompositionAdmissionError> {
     validate_closed_bars(bars)?;
-    let checked = CheckedGraphSignal::compile(spec.clone(), bars.len() as u64)?;
-    let stream = closed_projection_stream(&checked, bars.len() as u64)?;
-    project_graph_stream(&checked, stream, bars)
+    let (checked, stream) = compiled_graph_closed_typed(spec, bars.len() as u64)?;
+    Ok(project_graph_stream(&checked, stream, bars)?)
 }
 
 /// An admitted graph and its matched stream, prepared before acquiring bars.
@@ -158,6 +171,10 @@ pub struct ClosedGraphProjectionEvaluator {
 
 impl ClosedGraphProjectionEvaluator {
     pub fn new(checked: CheckedGraphSignal) -> Result<Self, String> {
+        Self::new_typed(checked).map_err(Into::into)
+    }
+
+    pub fn new_typed(checked: CheckedGraphSignal) -> Result<Self, CompositionAdmissionError> {
         let max_bars = checked.graph().estimated_cells() / checked.graph().steps().len() as u64;
         let stream = closed_projection_stream(&checked, max_bars)?;
         Ok(Self {
@@ -209,10 +226,17 @@ pub fn replay_graph_closed(
     spec: &GraphSignalSpec,
     bars: &[ClosedBar],
 ) -> Result<Vec<ClosedGraphReplayRow>, String> {
+    replay_graph_closed_typed(spec, bars).map_err(Into::into)
+}
+
+pub fn replay_graph_closed_typed(
+    spec: &GraphSignalSpec,
+    bars: &[ClosedBar],
+) -> Result<Vec<ClosedGraphReplayRow>, CompositionAdmissionError> {
     validate_closed_bars(bars)?;
     // Both historical IPC batch replay and caller-owned incremental replay
     // use exactly one per-bar action interpreter, with no business JSON hop.
-    let mut stream = ClosedGraphReplayStream::new(spec, bars.len())?;
+    let mut stream = ClosedGraphReplayStream::new_typed(spec, bars.len())?;
     let mut rows = Vec::with_capacity(bars.len());
     for &bar in bars {
         rows.push(stream.on_closed_bar(bar)?);

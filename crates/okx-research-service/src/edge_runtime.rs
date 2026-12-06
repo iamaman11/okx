@@ -704,6 +704,7 @@ async fn dispatch(
                         request_id,
                         outcome = "error",
                         reason_code = graph_signal_reason_code(diagnostic.reason),
+                        composition_diagnostic = ?diagnostic.composition_diagnostic,
                         "Research graph projection failed"
                     );
                 }
@@ -1023,6 +1024,7 @@ fn named_graph_response(
                 outcome = "error",
                 reason_code = graph_signal_reason_code(diagnostic.reason),
                 detail = diagnostic.detail.as_deref().unwrap_or_default(),
+                composition_diagnostic = ?diagnostic.composition_diagnostic,
                 "Research named graph failed"
             );
         }
@@ -1085,6 +1087,7 @@ async fn evaluate_captured_graph(
                 request_id,
                 outcome = "error",
                 reason_code = graph_signal_reason_code(diagnostic.reason),
+                composition_diagnostic = ?diagnostic.composition_diagnostic,
                 "Research captured graph failed"
             );
             CapturedGraphSignalOutcome::Error(diagnostic)
@@ -1480,9 +1483,11 @@ mod tests {
         for outcome in [
             GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InsufficientWarmup,
+                composition_diagnostic: None,
             }),
             GraphSignalOutcome::Error(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InvalidGraph,
+                composition_diagnostic: None,
             }),
         ] {
             let typed_wire = serde_json::to_value(outcome).unwrap();
@@ -1600,6 +1605,7 @@ mod tests {
                 &GraphSignalOutcome::Unknown(
                     okx_research_protocol::research_ipc::GraphSignalDiagnostic {
                         reason: GraphSignalReason::InsufficientWarmup,
+                        composition_diagnostic: None,
                     }
                 )
             )

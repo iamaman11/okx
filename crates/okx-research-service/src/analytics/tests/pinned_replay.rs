@@ -258,7 +258,7 @@ async fn pinned_ohlcv_replays_two_graphs_and_after_restart_without_source_reques
             .submit_pinned_named_grid("named-grid-bad".into(), bad)
             .await
             .unwrap_err(),
-        "NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP"
+        "graph_grid.variants[0]:NAMED_GRID_OVERRIDE_NOT_AUTHORED_STEP"
     );
     assert_eq!(service.jobs.snapshot().len(), before);
     let grid_job = service

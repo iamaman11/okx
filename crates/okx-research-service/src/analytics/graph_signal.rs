@@ -17,7 +17,8 @@ use okx_research_protocol::research_ipc::{
     SignalDefinitionId, SignalDefinitionVersion, SignalInstrumentId, SignalSourceDigest,
     graph_source_preimage,
 };
-use okx_research_protocol::strategy_contract::GraphSignalSpec;
+use okx_research_protocol::strategy_contract::{CompositionFailureReason, GraphSignalSpec};
+use okx_strategy_core::query_plan::CompositionAdmissionError;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -261,19 +262,63 @@ fn now_ms() -> u64 {
 }
 
 fn unknown(reason: GraphSignalReason) -> GraphSignalOutcome {
-    GraphSignalOutcome::Unknown(GraphSignalDiagnostic { reason })
+    GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
+        reason,
+        composition_diagnostic: None,
+    })
 }
 
 fn error(reason: GraphSignalReason) -> GraphSignalOutcome {
-    GraphSignalOutcome::Error(GraphSignalDiagnostic { reason })
+    GraphSignalOutcome::Error(GraphSignalDiagnostic {
+        reason,
+        composition_diagnostic: None,
+    })
 }
 
 fn historical_error(reason: HistoricalGraphReason) -> HistoricalGraphSignalOutcome {
-    HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic { reason })
+    HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+        reason,
+        composition_diagnostic: None,
+    })
 }
 
 fn historical_unknown(reason: HistoricalGraphReason) -> HistoricalGraphSignalOutcome {
-    HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic { reason })
+    HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic {
+        reason,
+        composition_diagnostic: None,
+    })
+}
+
+fn projection_failure_reason(error: &CompositionAdmissionError) -> GraphSignalReason {
+    match error {
+        CompositionAdmissionError::Composition { failure, .. } => {
+            if failure.reason == CompositionFailureReason::SourceUnavailable {
+                GraphSignalReason::SourceUnavailable
+            } else {
+                GraphSignalReason::InvalidGraph
+            }
+        }
+        CompositionAdmissionError::Contract(reason) => {
+            if reason == "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP" {
+                GraphSignalReason::InsufficientWarmup
+            } else if reason.starts_with("graph_signal:") || reason.starts_with("composition.") {
+                GraphSignalReason::InvalidGraph
+            } else {
+                GraphSignalReason::EvaluationFailed
+            }
+        }
+    }
+}
+
+fn projection_failure(error: CompositionAdmissionError) -> GraphSignalOutcome {
+    let reason = projection_failure_reason(&error);
+    if reason == GraphSignalReason::InsufficientWarmup {
+        return unknown(reason);
+    }
+    GraphSignalOutcome::Error(GraphSignalDiagnostic {
+        reason,
+        composition_diagnostic: error.diagnostic(),
+    })
 }
 
 /// A pinned artifact's identity, graph recipe, and ordered OHLCV bytes are the
@@ -307,8 +352,8 @@ fn replay_pinned_graph_at(
         Ok(dataset) => dataset,
         Err(reason) => {
             return match reason.as_str() {
-                "PINNED_DATASET_EXPIRED" => {
-                    historical_unknown(HistoricalGraphReason::PinnedExpired)
+                "PINNED_DATASET_UNAVAILABLE" => {
+                    historical_unknown(HistoricalGraphReason::PinnedUnavailable)
                 }
                 "PINNED_DATASET_MISMATCH" => historical_error(HistoricalGraphReason::Mismatch),
                 "PINNED_GRAPH_BARS_LIMIT" => historical_error(HistoricalGraphReason::BarsLimit),
@@ -364,13 +409,20 @@ fn replay_pinned_graph_at(
     };
     // The graph compiler and causal stream are Research/Strategy Core-owned.
     // One pass over all bars is O(N), never one compilation per prefix.
-    let projections = match okx_research::graph_signal::replay_graph_closed(&request.spec, &bars) {
-        Ok(projections) => projections,
-        Err(reason) if reason.contains("graph_signal:") || reason.contains("composition.") => {
-            return historical_error(HistoricalGraphReason::InvalidGraph);
-        }
-        Err(_) => return historical_error(HistoricalGraphReason::EvaluationFailed),
-    };
+    let projections =
+        match okx_research::graph_signal::replay_graph_closed_typed(&request.spec, &bars) {
+            Ok(projections) => projections,
+            Err(error) => {
+                let reason = match projection_failure_reason(&error) {
+                    GraphSignalReason::EvaluationFailed => HistoricalGraphReason::EvaluationFailed,
+                    _ => HistoricalGraphReason::InvalidGraph,
+                };
+                return HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
+                    reason,
+                    composition_diagnostic: error.diagnostic(),
+                });
+            }
+        };
     let mut rows = Vec::with_capacity(projections.len());
     for projection in projections {
         let Ok(open_ms) = u64::try_from(projection.bar_time_ms) else {
@@ -472,24 +524,11 @@ fn evaluate_graph_at(request: &GraphSignalInput, produced_at_ms: u64) -> GraphSi
         Ok(bars) => bars,
         Err(_) => return error(GraphSignalReason::InvalidInput),
     };
-    let projection = match okx_research::graph_signal::project_graph_closed(&request.spec, &bars) {
-        Ok(projection) => projection,
-        Err(reason) if reason.contains("INSUFFICIENT_BARS_FOR_WARMUP") => {
-            return unknown(GraphSignalReason::InsufficientWarmup);
-        }
-        Err(reason)
-            if reason.contains("SOURCE_NOT_SUPPORTED") || reason.contains("SOURCE_UNAVAILABLE") =>
-        {
-            // This endpoint consumes supplied OHLCV only. An external source
-            // declaration cannot be fulfilled here, so the graph is not
-            // admissible; it is not a transient market-data observation.
-            return error(GraphSignalReason::SourceUnavailable);
-        }
-        Err(reason) if reason.contains("composition.") || reason.contains("graph_signal:") => {
-            return error(GraphSignalReason::InvalidGraph);
-        }
-        Err(_) => return error(GraphSignalReason::EvaluationFailed),
-    };
+    let projection =
+        match okx_research::graph_signal::project_graph_closed_typed(&request.spec, &bars) {
+            Ok(projection) => projection,
+            Err(error) => return projection_failure(error),
+        };
     let last_closed_ms = match u64::try_from(projection.last_closed_ms) {
         Ok(timestamp) => timestamp,
         Err(_) => return error(GraphSignalReason::EvaluationFailed),
@@ -708,6 +747,43 @@ mod tests {
         assert_eq!(flat.action, GraphAction::SetTarget(GraphPosition::Flat));
         assert!(!hold.signal_known);
         assert!(!flat.signal_known);
+    }
+
+    #[test]
+    fn projection_rejects_unavailable_source_with_canonical_diagnostic() {
+        let mut request = input(&[Some(100.0), Some(101.0)], MissingSignalPolicy::Hold);
+        request.spec.graph.steps[0].input = "open_interest".into();
+        let GraphSignalOutcome::Error(diagnostic) =
+            evaluate_graph_at(&request, request.available_at_ms + 1_000)
+        else {
+            panic!("expected typed source rejection");
+        };
+        assert_eq!(diagnostic.reason, GraphSignalReason::SourceUnavailable);
+        let composition = diagnostic.composition_diagnostic.unwrap();
+        assert_eq!(composition.reason, CompositionFailureReason::SourceUnavailable);
+        assert_eq!(composition.location.to_string(), "composition.steps[0].input");
+    }
+
+    #[test]
+    fn historical_missing_root_is_unavailable_not_invalid_or_expired() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = okx_research::ResearchArtifactStore::at(temp.path());
+        let request = HistoricalGraphSignalRequest {
+            schema: HistoricalGraphSignalRequest::SCHEMA.into(),
+            strategy_id: SignalDefinitionId::new("historical".into()).unwrap(),
+            strategy_version: SignalDefinitionVersion::new("v1".into()).unwrap(),
+            instrument: SignalInstrumentId::new("BTC-USDT".into()).unwrap(),
+            timeframe_ms: 60_000,
+            start_ms: 60_000,
+            end_ms: 240_000,
+            dataset_artifact_id: ResearchSha256Ref::new(format!("sha256:{}", "a".repeat(64)))
+                .unwrap(),
+            spec: spec(MissingSignalPolicy::Hold),
+        };
+        assert_eq!(
+            replay_pinned_graph_at(&store, request),
+            historical_unknown(HistoricalGraphReason::PinnedUnavailable)
+        );
     }
 
     #[test]

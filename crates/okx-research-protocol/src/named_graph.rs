@@ -6,7 +6,7 @@ use crate::research_ipc::{
     CapturedGraphSignalRequest, GraphSignalProposal, GraphSignalReason, ResearchSha256Ref,
     SignalDefinitionId, SignalDefinitionVersion, SignalInstrumentId, valid_public_source_symbol,
 };
-use crate::strategy_contract::{MissingSignalPolicy, SeriesOp, SeriesStep};
+use crate::strategy_contract::{CompositionDiagnostic, MissingSignalPolicy, SeriesOp, SeriesStep};
 
 pub const MAX_DEFINITIONS: usize = 32;
 pub const MAX_NODES: usize = 32;
@@ -295,6 +295,8 @@ pub struct NamedCapturedGraphSignalDiagnostic {
     pub reason: GraphSignalReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_diagnostic: Option<CompositionDiagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
