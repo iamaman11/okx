@@ -554,7 +554,10 @@ mod tests {
         let amount = |value: &Value| serde_json::from_value::<Decimal>(value.clone()).unwrap();
         assert_eq!(rows[0]["kind"], "phase");
         assert_eq!(rows[1]["kind"], "phase");
-        assert_eq!(amount(&rows[1]["summary"]["initial_cash"]), Decimal::from(1000));
+        assert_eq!(
+            amount(&rows[1]["summary"]["initial_cash"]),
+            Decimal::from(1000)
+        );
         // Independent arithmetic: one contract entered at 100, delivered
         // at 125, minus 1% of the 125 delivery notional.
         assert_eq!(
@@ -572,7 +575,10 @@ mod tests {
             amount(&expiries[0]["value"]["settlement_quote_per_base"]),
             Decimal::from(125)
         );
-        assert_eq!(amount(&expiries[0]["value"]["signed_contracts"]), Decimal::ONE);
+        assert_eq!(
+            amount(&expiries[0]["value"]["signed_contracts"]),
+            Decimal::ONE
+        );
         assert_eq!(amount(&expiries[0]["value"]["fee"]), Decimal::new(125, 2));
 
         let export = service
