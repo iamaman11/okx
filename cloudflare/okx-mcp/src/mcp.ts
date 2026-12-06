@@ -182,7 +182,7 @@ const compositionRules=['price','ratio','boolean','price_or_contracts_or_native_
 const compositionSimpleReasons=['UNSUPPORTED','COUNT_LIMIT','CELLS_OVERFLOW','CELLS_LIMIT',
  'INVALID','DUPLICATE','UNKNOWN_OR_FORWARD_STEP','UNEXPECTED','FINITE_REQUIRED','QUANTILE_REQUIRED',
  'REQUIRED','DEPTH_LIMIT','REQUIRED_BOOLEAN','REQUIRED_EVENT','WORK_OVERFLOW','WORK_LIMIT',
- 'INVALID_REFERENCE','SOURCE_CELLS_LIMIT','SOURCE_UNAVAILABLE'] as const;
+ 'INVALID_REFERENCE','SOURCE_CELLS_LIMIT','SOURCE_UNAVAILABLE','UNUSED_PORT'] as const;
 type CompositionLocation =
  {kind:'graph'|'version'|'steps'|'results'} |
  {kind:'step';index:number;field:typeof compositionFields[number]|null} |
@@ -191,7 +191,8 @@ type CompositionReason =
  {reason_code:typeof compositionSimpleReasons[number]} |
  {reason_code:'UNIT_MISMATCH';expected_rule:typeof compositionRules[number];
   same_as?:typeof compositionUnits[number];actual_unit:typeof compositionUnits[number]} |
- {reason_code:'INVALID_PERIOD';minimum:number;maximum:number;actual:number|null};
+ {reason_code:'INVALID_PERIOD';minimum:number;maximum:number;actual:number|null} |
+ {reason_code:'UNBOUND_DIMENSIONAL_PORT';actual_unit:typeof compositionUnits[number]};
 type CompositionDiagnostic={location:CompositionLocation;reason:CompositionReason;port_index?:number;variant_index?:number};
 const finiteCompositionMember=<T extends string>(values:readonly T[],value:unknown):value is T=>
  typeof value==='string'&&(values as readonly string[]).includes(value);
@@ -225,6 +226,9 @@ function validCompositionReason(value:unknown):value is CompositionReason{
       finiteCompositionMember(compositionUnits,value.same_as)&&value.same_as!==value.actual_unit
     :exactKeys(value,['reason_code','expected_rule','actual_unit']);
  }
+ if(value.reason_code==='UNBOUND_DIMENSIONAL_PORT')return exactKeys(value,['reason_code','actual_unit'])&&
+   finiteCompositionMember(compositionUnits,value.actual_unit)&&
+   !finiteCompositionMember(['ratio','coefficient','boolean','event'],value.actual_unit);
  if(value.reason_code==='INVALID_PERIOD')return exactKeys(value,['reason_code','minimum','maximum','actual'])&&
    boundedCompositionIndex(value.minimum,1001)&&value.minimum>0&&
    boundedCompositionIndex(value.maximum,1001)&&value.maximum>=value.minimum&&
@@ -233,11 +237,15 @@ function validCompositionReason(value:unknown):value is CompositionReason{
  return exactKeys(value,['reason_code'])&&finiteCompositionMember(compositionSimpleReasons,value.reason_code);
 }
 function validCompositionDiagnostic(value:unknown):value is CompositionDiagnostic{
- return isObject(value)&&
-   (exactKeys(value,['location','reason'])||
+ if(!isObject(value)||!validCompositionLocation(value.location)||!validCompositionReason(value.reason))return false;
+ if(value.reason.reason_code==='UNUSED_PORT'||value.reason.reason_code==='UNBOUND_DIMENSIONAL_PORT'){
+   return exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8)&&
+     (value.reason.reason_code==='UNUSED_PORT'?value.location.kind==='graph':
+       value.location.kind==='result'&&value.location.index===0);
+ }
+ return (exactKeys(value,['location','reason'])||
     exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8)||
-    exactKeys(value,['location','reason','variant_index'])&&boundedCompositionIndex(value.variant_index,100))&&
-   validCompositionLocation(value.location)&&validCompositionReason(value.reason);
+    exactKeys(value,['location','reason','variant_index'])&&boundedCompositionIndex(value.variant_index,100));
 }
 type NativeFailure = {code:string;message:string;retryable:boolean;composition_diagnostic?:CompositionDiagnostic};
 type NativeResponse = Record<string,unknown> & {

@@ -976,6 +976,10 @@ pub enum CompositionFailureReason {
     InvalidReference,
     SourceCellsLimit,
     SourceUnavailable,
+    UnusedPort,
+    UnboundDimensionalPort {
+        actual_unit: Unit,
+    },
 }
 
 impl CompositionFailureReason {
@@ -1002,6 +1006,8 @@ impl CompositionFailureReason {
             Self::InvalidReference => "INVALID_REFERENCE",
             Self::SourceCellsLimit => "SOURCE_CELLS_LIMIT",
             Self::SourceUnavailable => "SOURCE_UNAVAILABLE",
+            Self::UnusedPort => "UNUSED_PORT",
+            Self::UnboundDimensionalPort { .. } => "UNBOUND_DIMENSIONAL_PORT",
         }
     }
 }

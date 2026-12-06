@@ -1139,7 +1139,7 @@ impl CompositionFailure {
         self
     }
 
-    fn at(location: CompositionLocation, reason: CompositionFailureReason) -> Self {
+    pub(crate) fn at(location: CompositionLocation, reason: CompositionFailureReason) -> Self {
         Self {
             location,
             reason,
