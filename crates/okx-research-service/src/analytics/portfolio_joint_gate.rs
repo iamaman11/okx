@@ -268,6 +268,7 @@ pub(super) fn project(
             if signed.is_some() {
                 return Err("INVALID_CURSOR".into());
             }
+            root.require_revisions()?;
             let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
             let secondary =
                 result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
@@ -288,6 +289,8 @@ pub(super) fn project(
                     "train_result_artifact":root.train_result_artifact,
                     "oos_result_artifact":root.oos_result_artifact,
                     "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,
+                    "operation_revisions":root.operation_revisions,
                     "semantic_reexecution_windows_verified":2,
                     "source_checksums_verified":true,
                     "gate_provenance_verified":true,

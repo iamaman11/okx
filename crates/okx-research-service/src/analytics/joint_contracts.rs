@@ -6,7 +6,9 @@ use okx_research_protocol::{
     analytics::{JointBooleanGate, JointJoinPolicy, ResearchDataMode},
     strategy_contract::GraphSignalSpec,
 };
-use okx_strategy_core::{joint_series::ClosedJoinGap, time_series::ClosedRange};
+use okx_strategy_core::{
+    joint_series::ClosedJoinGap, query_plan::CompositionRevisions, time_series::ClosedRange,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 
 pub(super) const SAMPLE_LIMIT: usize = 50;
@@ -189,6 +191,8 @@ pub(super) struct JointGraphManifest {
     pub(super) publication_time_verified: bool,
     pub(super) primary_graph: GraphSignalSpec,
     pub(super) secondary_graph: GraphSignalSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) operation_revisions: Option<CompositionRevisions>,
     pub(super) primary: PinnedPortEvidence,
     pub(super) secondary: PinnedPortEvidence,
     pub(super) row_pages: [ArtifactId; 1],
@@ -312,7 +316,27 @@ impl JointSeriesManifest {
     }
 }
 
+pub(super) fn joint_graph_revisions(
+    primary: &GraphSignalSpec,
+    secondary: &GraphSignalSpec,
+    gate: JointBooleanGate,
+) -> CompositionRevisions {
+    let op = match gate {
+        JointBooleanGate::And => SeriesOp::And,
+        JointBooleanGate::Or => SeriesOp::Or,
+    };
+    CompositionRevisions::capture_with_operators([&primary.graph, &secondary.graph], [op])
+}
+
 impl JointGraphManifest {
+    pub(super) fn require_revisions(&self) -> Result<(), String> {
+        CompositionRevisions::require_exact(
+            self.operation_revisions.as_ref(),
+            &joint_graph_revisions(&self.primary_graph, &self.secondary_graph, self.gate),
+        )
+        .map_err(str::to_owned)
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         let summary = &self.summary;
         if self.kind != "joint_graph"

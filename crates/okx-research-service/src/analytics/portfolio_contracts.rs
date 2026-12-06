@@ -13,6 +13,7 @@ use okx_research_protocol::{
     },
     research_ipc::ResearchSha256Ref,
 };
+use okx_strategy_core::query_plan::{CompositionRevisions, SeriesOp};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +114,8 @@ pub(super) struct PortfolioRoot {
     #[serde(deserialize_with = "required_option")]
     pub(super) producer: Option<Producer>,
     pub(super) request: ResearchRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) operation_revisions: Option<CompositionRevisions>,
     pub(super) primary: PinnedPortEvidence,
     pub(super) secondary: PinnedPortEvidence,
     pub(super) split_index: usize,
@@ -145,7 +148,49 @@ pub(super) struct PortfolioRoot {
     pub(super) named_portfolio_evidence: Option<NamedPortfolioEvidence>,
 }
 
+/// All two-port portfolio paths use the same graph streams and external gate.
+/// Even the independent allocation route evaluates the fixed AND gate.
+pub(super) fn portfolio_revisions(request: &ResearchRequest) -> Result<CompositionRevisions, String> {
+    let (primary, secondary, gate) = match request {
+        ResearchRequest::PortfolioBacktest {
+            primary_graph,
+            secondary_graph,
+            ..
+        } => (primary_graph, secondary_graph, SeriesOp::And),
+        ResearchRequest::JointGatePortfolioBacktest {
+            primary_graph,
+            secondary_graph,
+            gate,
+            ..
+        } => (
+            primary_graph,
+            secondary_graph,
+            match gate {
+                JointBooleanGate::And => SeriesOp::And,
+                JointBooleanGate::Or => SeriesOp::Or,
+            },
+        ),
+        _ => return Err("PORTFOLIO_REQUEST_KIND_MISMATCH".into()),
+    };
+    Ok(CompositionRevisions::capture_with_operators(
+        [&primary.graph, &secondary.graph],
+        [gate],
+    ))
+}
+
+fn require_portfolio_revisions(
+    stored: Option<&CompositionRevisions>,
+    request: &ResearchRequest,
+) -> Result<(), String> {
+    CompositionRevisions::require_exact(stored, &portfolio_revisions(request)?)
+        .map_err(str::to_owned)
+}
+
 impl PortfolioRoot {
+    pub(super) fn require_revisions(&self) -> Result<(), String> {
+        require_portfolio_revisions(self.operation_revisions.as_ref(), &self.request)
+    }
+
     pub(super) fn bad_root(&self) -> &'static str {
         match self.kind {
             PortfolioKind::PortfolioBacktest => "PORTFOLIO_RESULT_MANIFEST_INVALID",
@@ -407,6 +452,8 @@ pub(super) struct ValidationRoot {
     #[serde(deserialize_with = "required_option")]
     pub(super) producer: Option<Producer>,
     pub(super) request: ResearchRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) operation_revisions: Option<CompositionRevisions>,
     pub(super) primary: PinnedPortEvidence,
     pub(super) secondary: PinnedPortEvidence,
     pub(super) computed: ValidationSummary,
@@ -432,6 +479,10 @@ fn port_matches(actual: &PinnedPortEvidence, expected: &JointPinnedPort) -> bool
 }
 
 impl ValidationRoot {
+    pub(super) fn require_revisions(&self) -> Result<(), String> {
+        require_portfolio_revisions(self.operation_revisions.as_ref(), &self.request)
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         use okx_research_protocol::analytics::PortfolioValidationSpec;
         use okx_strategy_core::portfolio_validation::expanding_portfolio_folds;

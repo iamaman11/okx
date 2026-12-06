@@ -721,9 +721,18 @@ struct OperationRevision {
 
 impl CompositionRevisions {
     pub fn capture<'a>(graphs: impl IntoIterator<Item = &'a CompositionRequest>) -> Self {
+        Self::capture_with_operators(graphs, [])
+    }
+
+    /// Bind operations evaluated outside a graph's step list (e.g. joint gate).
+    pub fn capture_with_operators<'a>(
+        graphs: impl IntoIterator<Item = &'a CompositionRequest>,
+        operators: impl IntoIterator<Item = SeriesOp>,
+    ) -> Self {
         let used: Vec<_> = graphs
             .into_iter()
             .flat_map(|graph| graph.steps.iter().map(|step| step.op))
+            .chain(operators)
             .collect();
         Self {
             operations: SeriesOp::ALL
@@ -742,8 +751,12 @@ impl CompositionRevisions {
         stored: Option<&Self>,
         graphs: impl IntoIterator<Item = &'a CompositionRequest>,
     ) -> Result<(), &'static str> {
+        Self::require_exact(stored, &Self::capture(graphs))
+    }
+
+    pub fn require_exact(stored: Option<&Self>, expected: &Self) -> Result<(), &'static str> {
         let stored = stored.ok_or("COMPOSITION_REVISIONS_UNAVAILABLE")?;
-        if *stored != Self::capture(graphs) {
+        if stored != expected {
             return Err("COMPOSITION_REVISION_MISMATCH");
         }
         Ok(())
@@ -768,6 +781,16 @@ mod composition_revision_tests {
         .unwrap();
         let evidence = CompositionRevisions::capture([&graph, &graph]);
         assert_eq!(evidence.operations.len(), 2);
+        let joint = CompositionRevisions::capture_with_operators([&graph], [SeriesOp::And]);
+        assert_eq!(joint.operations.len(), 3);
+        assert_eq!(
+            CompositionRevisions::require_exact(Some(&joint), &evidence),
+            Err("COMPOSITION_REVISION_MISMATCH")
+        );
+        assert_eq!(
+            CompositionRevisions::require_exact(Some(&joint), &joint),
+            Ok(())
+        );
         assert_eq!(evidence, CompositionRevisions::capture([&graph]));
         assert_eq!(
             CompositionRevisions::require(Some(&evidence), [&graph]),

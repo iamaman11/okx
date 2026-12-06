@@ -328,6 +328,7 @@ async fn named_two_spot_portfolio_preserves_shared_ledger_and_replays_both_recip
     );
     let export = view(&service, id, ResearchResultView::Export, None).await;
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["operation_revisions_verified"], true);
     assert_eq!(
         export["integrity"]["named_recipe_reexecution_verified"],
         true

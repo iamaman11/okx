@@ -83,27 +83,27 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/684.p1a3c3.prior-closed-bar-frozen-train-ols-v1",
         ),
         ResearchRequest::JointGraphStudy { .. } => (
-            "analytics/684.p1a2.two-native-graph-v1",
-            "analytics/semantic/684.p1a2.two-native-graph-v1",
+            "analytics/684.p1a2.two-native-graph-v2",
+            "analytics/semantic/684.p1a2.two-native-graph-v2",
         ),
         ResearchRequest::JointGatePortfolioBacktest { .. } => (
-            "analytics/684.p1d1.joint-gate-spot-portfolio-v1",
-            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v1",
+            "analytics/684.p1d1.joint-gate-spot-portfolio-v2",
+            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v2",
         ),
         ResearchRequest::PortfolioBacktest {
             validation: Some(_),
             ..
         } => (
-            "analytics/684.p1c1.spot-portfolio-validation-v1",
-            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v1",
+            "analytics/684.p1c1.spot-portfolio-validation-v2",
+            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v2",
         ),
         ResearchRequest::PortfolioBacktest { .. } => (
-            "analytics/684.p1b1.spot-portfolio-v1",
-            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v1",
+            "analytics/684.p1b1.spot-portfolio-v2",
+            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v2",
         ),
         ResearchRequest::PortfolioAnchorTransfer { .. } => (
-            "analytics/684.p1c2.spot-portfolio-anchor-transfer-v1",
-            "analytics/semantic/684.p1c2.frozen-anchor-native-target-replay-v1",
+            "analytics/684.p1c2.spot-portfolio-anchor-transfer-v2",
+            "analytics/semantic/684.p1c2.frozen-anchor-native-target-replay-v2",
         ),
         ResearchRequest::JointAnalysis { .. } => (
             "analytics/684.p1a1.joint-pinned-v1",
@@ -788,7 +788,7 @@ impl AnalyticsService {
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/537.pinned-named-portfolio-v1",
+                "analytics/537.pinned-named-portfolio-v2",
                 &request,
                 &named.request,
             )),
@@ -889,7 +889,7 @@ impl AnalyticsService {
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/semantic/537.pinned-named-portfolio-v1",
+                "analytics/semantic/537.pinned-named-portfolio-v2",
                 semantic,
                 &named.request,
             )),

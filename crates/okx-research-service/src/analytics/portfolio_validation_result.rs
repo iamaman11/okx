@@ -575,6 +575,7 @@ pub(super) fn project(
             // Full replay has its own heavy/4-GiB lease. Recompute once,
             // then verify each stored fold sequentially so the original
             // leaves are not all hydrated alongside every fresh replay.
+            root.require_revisions()?;
             let primary = result_integrity::checked_typed_port(&service.artifacts, &root.primary)?;
             let secondary =
                 result_integrity::checked_typed_port(&service.artifacts, &root.secondary)?;
@@ -600,6 +601,8 @@ pub(super) fn project(
                     "secondary_source":secondary,
                     "fold_result_artifacts":root.fold_artifacts,
                     "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,
+                    "operation_revisions":root.operation_revisions,
                     "semantic_reexecution_windows_verified":count,
                     "source_checksums_verified":true,
                     "train_only_candidate_selection_verified":true,

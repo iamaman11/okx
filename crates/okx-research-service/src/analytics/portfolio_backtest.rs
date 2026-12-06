@@ -468,6 +468,7 @@ impl ComputedPortfolio {
             kind,
             schema: schema.into(),
             producer,
+            operation_revisions: Some(portfolio_revisions(&request)?),
             request,
             primary: self.primary.clone(),
             secondary: self.secondary.clone(),
@@ -707,6 +708,9 @@ pub(super) fn project(
         return Err(BAD_ROOT.into());
     }
     let request = &root.request;
+    if view == ResearchResultView::Export {
+        root.require_revisions()?;
+    }
     let named = named_portfolio::verify_root(root, request)?;
     let train = checked_leaf(&service.artifacts, root, Phase::Train)?;
     let oos = checked_leaf(&service.artifacts, root, Phase::Oos)?;
@@ -769,6 +773,8 @@ pub(super) fn project(
                     "train_result_artifact":root.train_result_artifact,
                     "oos_result_artifact":root.oos_result_artifact,
                     "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,
+                    "operation_revisions":root.operation_revisions,
                     "semantic_reexecution_windows_verified":2,
                     "source_checksums_verified":true,
                     "historical_publication_verified":false,

@@ -453,6 +453,7 @@ impl AnalyticsService {
                     kind: "portfolio_validation".into(),
                     schema: ROOT_SCHEMA.into(),
                     producer,
+                    operation_revisions: Some(portfolio_revisions(&request)?),
                     request,
                     primary: computed.summary.primary.clone(),
                     secondary: computed.summary.secondary.clone(),
