@@ -208,7 +208,9 @@ async fn request_with_invocation(
     };
     let command = ResearchCommand::try_from(*request)?;
     match invocation {
-        Some(id) => dispatch_with_invocation(service, public, id, command).await,
+        Some(id) => dispatch_with_invocation(service, public, id, command)
+            .await
+            .map_err(Into::into),
         None => dispatch(service, public, command).await,
     }
 }

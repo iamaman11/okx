@@ -108,7 +108,9 @@ async fn invoke(
         "operation": {"type": operation, "request": request}
     }))
     .unwrap();
-    dispatch_with_invocation(service, public, ID, ResearchCommand::try_from(envelope)?).await
+    dispatch_with_invocation(service, public, ID, ResearchCommand::try_from(envelope)?)
+        .await
+        .map_err(Into::into)
 }
 
 #[tokio::test]
