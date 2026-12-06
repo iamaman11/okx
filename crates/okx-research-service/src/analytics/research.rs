@@ -432,11 +432,12 @@ impl AnalyticsService {
                 range.expected_bars,
             )?;
             for (index, candidate) in admission.candidates().iter().enumerate() {
-                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed_typed(
-                    candidate.graph(),
-                    range.expected_bars,
-                )
-                .map_err(|error| error.at_variant(index))?;
+                let (_, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        candidate.graph(),
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_variant(index))?;
                 for source in sources {
                     source.bind(&instruments[0], range, 0)?;
                 }
