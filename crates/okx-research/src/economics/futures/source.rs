@@ -55,7 +55,9 @@ fn positive_decimal(value: &str) -> Result<Decimal, String> {
 }
 
 fn timestamp(value: &str) -> Result<u64, String> {
-    let result = value.parse::<u64>().map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
+    let result = value
+        .parse::<u64>()
+        .map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
     if result == 0 {
         return Err("FUTURES_CAPTURE_TIME_INVALID".into());
     }
@@ -138,7 +140,9 @@ impl ReferenceCapture {
 
     pub fn publish(&self, store: &ResearchArtifactStore) -> Result<ArtifactId, String> {
         self.contract()?;
-        let (id, _) = store.publish_evidence(self).map_err(|error| error.to_string())?;
+        let (id, _) = store
+            .publish_evidence(self)
+            .map_err(|error| error.to_string())?;
         ArtifactId::try_from(id).map_err(|error| error.to_string())
     }
 
@@ -232,7 +236,8 @@ impl DeliveryCapture {
         if self.schema != DELIVERY_SCHEMA
             || self.instrument != contract.instrument()
             || self.settlement_ms != contract.expiry_ms()
-            || parse_delivery(&contract, &self.raw_body, self.acquired_at_ms)? != self.quote_per_base
+            || parse_delivery(&contract, &self.raw_body, self.acquired_at_ms)?
+                != self.quote_per_base
         {
             return Err("FUTURES_DELIVERY_CAPTURE_MISMATCH".into());
         }
@@ -279,7 +284,9 @@ impl DeliveryCapture {
 
     pub fn publish(&self, store: &ResearchArtifactStore) -> Result<ArtifactId, String> {
         self.verify(store)?;
-        let (id, _) = store.publish_evidence(self).map_err(|error| error.to_string())?;
+        let (id, _) = store
+            .publish_evidence(self)
+            .map_err(|error| error.to_string())?;
         ArtifactId::try_from(id).map_err(|error| error.to_string())
     }
 
@@ -324,10 +331,7 @@ mod tests {
 
     #[test]
     fn captured_reference_and_delivery_are_bound_and_reparsed_from_immutable_bytes() {
-        let path = std::env::temp_dir().join(format!(
-            "okx-dated-capture-{}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("okx-dated-capture-{}", std::process::id()));
         let store = ResearchArtifactStore::at(&path);
         let reference =
             ReferenceCapture::from_response(INSTRUMENT, bytes(&raw_reference()), EXPIRY - 1000)
@@ -355,18 +359,14 @@ mod tests {
         let mut forged = read;
         forged.quote_per_base = Decimal::ONE;
         let (forged_id, _) = store.publish_evidence(&forged).unwrap();
-        assert!(
-            DeliveryCapture::read(&store, &ArtifactId::try_from(forged_id).unwrap()).is_err()
-        );
+        assert!(DeliveryCapture::read(&store, &ArtifactId::try_from(forged_id).unwrap()).is_err());
         let mut bad = raw_delivery();
         bad["data"][0]["details"][0]["type"] = json!("exercised");
         assert!(
-            DeliveryCapture::from_response(&store, id.clone(), bytes(&bad), EXPIRY + 1000)
-                .is_err()
+            DeliveryCapture::from_response(&store, id.clone(), bytes(&bad), EXPIRY + 1000).is_err()
         );
         assert!(
-            DeliveryCapture::from_response(&store, id, bytes(&raw_delivery()), EXPIRY - 1)
-                .is_err()
+            DeliveryCapture::from_response(&store, id, bytes(&raw_delivery()), EXPIRY - 1).is_err()
         );
         drop(store);
         std::fs::remove_dir_all(path).unwrap();
