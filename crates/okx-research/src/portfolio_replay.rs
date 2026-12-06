@@ -8,7 +8,7 @@
 
 use crate::{
     canonical_sha256,
-    economics::{LinearContract, QuoteAmount, SpotPair},
+    economics::{LinearContract, QuoteAmount, SpotPair, futures::DatedLinearContract},
     strategy_registry::Bar,
 };
 use rust_decimal::{Decimal, prelude::ToPrimitive};
@@ -153,6 +153,13 @@ pub enum MarkedPortfolioPosition<'a> {
         mark_quote_per_base: Decimal,
         margin: LinearMarginAssumption,
     },
+    DatedLinear {
+        contract: &'a DatedLinearContract,
+        signed_contracts: Decimal,
+        reference_quote_per_base: Decimal,
+        mark_quote_per_base: Decimal,
+        margin: LinearMarginAssumption,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,28 +243,45 @@ pub fn mark_portfolio(
                 add_money(&mut spot_value, value)?;
                 (&pair.instrument, value)
             }
-            MarkedPortfolioPosition::Linear {
-                contract,
-                signed_contracts,
-                reference_quote_per_base,
-                mark_quote_per_base,
-                margin,
-            } => {
+            derivative => {
+                let (contract, signed_contracts, reference_quote_per_base, mark_quote_per_base, margin) =
+                    match derivative {
+                        MarkedPortfolioPosition::Linear {
+                            contract,
+                            signed_contracts,
+                            reference_quote_per_base,
+                            mark_quote_per_base,
+                            margin,
+                        } => {
+                            let multiplier = contract.base_per_contract.to_string();
+                            let checked = LinearContract::from_reference(
+                                &contract.instrument,
+                                Some("linear"),
+                                Some(&multiplier),
+                                Some(&contract.base_asset),
+                                Some(&contract.quote_currency),
+                            )?;
+                            if checked != *contract {
+                                return Err("PORTFOLIO_LINEAR_CONTRACT_INVALID".into());
+                            }
+                            (contract, signed_contracts, reference_quote_per_base, mark_quote_per_base, margin)
+                        }
+                        MarkedPortfolioPosition::DatedLinear {
+                            contract,
+                            signed_contracts,
+                            reference_quote_per_base,
+                            mark_quote_per_base,
+                            margin,
+                        } => {
+                            contract.validate_quantity(signed_contracts)?;
+                            (contract.linear_economics(), signed_contracts, reference_quote_per_base, mark_quote_per_base, margin)
+                        }
+                        MarkedPortfolioPosition::Spot { .. } => unreachable!(),
+                    };
                 if contract.quote_currency != cash.currency {
                     return Err("CURRENCY_MISMATCH_FX_REQUIRED".into());
                 }
                 margin.validate()?;
-                let multiplier = contract.base_per_contract.to_string();
-                let checked = LinearContract::from_reference(
-                    &contract.instrument,
-                    Some("linear"),
-                    Some(&multiplier),
-                    Some(&contract.base_asset),
-                    Some(&contract.quote_currency),
-                )?;
-                if checked != *contract {
-                    return Err("PORTFOLIO_LINEAR_CONTRACT_INVALID".into());
-                }
                 let pnl = contract.pnl_signed(
                     signed_contracts,
                     reference_quote_per_base,

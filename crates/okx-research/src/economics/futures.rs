@@ -37,20 +37,46 @@ fn expiry_day(suffix: &str) -> Result<u64, String> {
     if suffix.len() != 6 || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("FUTURES_INSTRUMENT_DATE_INVALID".into());
     }
-    let year = 2000 + suffix[..2].parse::<u64>().map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
-    let month = suffix[2..4].parse::<usize>().map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
-    let day = suffix[4..].parse::<u64>().map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
-    let months = [31, if leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let year = 2000
+        + suffix[..2]
+            .parse::<u64>()
+            .map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
+    let month = suffix[2..4]
+        .parse::<usize>()
+        .map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
+    let day = suffix[4..]
+        .parse::<u64>()
+        .map_err(|_| "FUTURES_INSTRUMENT_DATE_INVALID")?;
+    let months = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if !(1..=12).contains(&month) || day == 0 || day > months[month - 1] {
         return Err("FUTURES_INSTRUMENT_DATE_INVALID".into());
     }
-    let years: u64 = (1970..year).map(|value| if leap(value) { 366 } else { 365 }).sum();
+    let years: u64 = (1970..year)
+        .map(|value| if leap(value) { 366 } else { 365 })
+        .sum();
     Ok(years + months[..month - 1].iter().sum::<u64>() + day - 1)
 }
 
 impl DatedLinearContract {
     pub fn from_reference(reference: &DatedLinearReference) -> Result<Self, String> {
-        let suffix = reference.instrument.rsplit('-').next().ok_or("FUTURES_INSTRUMENT_DATE_INVALID")?;
+        let suffix = reference
+            .instrument
+            .rsplit('-')
+            .next()
+            .ok_or("FUTURES_INSTRUMENT_DATE_INVALID")?;
         if expiry_day(suffix)? != reference.expiry_ms / DAY_MS {
             return Err("FUTURES_EXPIRY_IDENTITY_MISMATCH".into());
         }
@@ -74,6 +100,10 @@ impl DatedLinearContract {
             expiry_ms: reference.expiry_ms,
             contract_lot: reference.contract_lot,
         })
+    }
+
+    pub(crate) fn linear_economics(&self) -> &LinearContract {
+        &self.economics
     }
 
     pub fn instrument(&self) -> &str {
@@ -130,7 +160,9 @@ impl DatedLinearContract {
         as_of_ms: u64,
     ) -> Result<QuotePnl, String> {
         self.validate_quantity(signed_contracts)?;
-        if observation.instrument != self.instrument() || observation.settlement_ms != self.expiry_ms {
+        if observation.instrument != self.instrument()
+            || observation.settlement_ms != self.expiry_ms
+        {
             return Err("FUTURES_SETTLEMENT_IDENTITY_MISMATCH".into());
         }
         if observation.available_at_ms < observation.settlement_ms
@@ -157,7 +189,8 @@ impl DatedLinearContract {
         self.validate_quantity(signed_contracts)?;
         self.validate_execution_time(at_ms)?;
         let zero = QuoteAmount::exact(self.quote_currency(), Decimal::ZERO)?;
-        self.economics.pnl_signed(signed_contracts, from, to, &zero, &zero)
+        self.economics
+            .pnl_signed(signed_contracts, from, to, &zero, &zero)
     }
 }
 
@@ -190,10 +223,7 @@ pub struct CalendarSpread {
     pub far_over_near_minus_one: Decimal,
 }
 
-fn compatible(
-    near: &DatedLinearContract,
-    far: &DatedLinearContract,
-) -> Result<(), String> {
+fn compatible(near: &DatedLinearContract, far: &DatedLinearContract) -> Result<(), String> {
     if near.instrument() == far.instrument() || near.expiry_ms >= far.expiry_ms {
         return Err("FUTURES_CALENDAR_ORDER_INVALID".into());
     }
@@ -220,17 +250,22 @@ pub fn calendar_spread(
     let closed_ms = near_price.closed_ms;
     near.validate_execution_time(closed_ms)?;
     far.validate_execution_time(closed_ms)?;
-    if [near_price, far_price].iter().any(|price| {
-        price.available_at_ms < closed_ms || price.available_at_ms > as_of_ms
-    }) {
+    if [near_price, far_price]
+        .iter()
+        .any(|price| price.available_at_ms < closed_ms || price.available_at_ms > as_of_ms)
+    {
         return Err("FUTURES_CALENDAR_PRICE_NOT_AVAILABLE".into());
     }
     if near_price.quote_per_base <= Decimal::ZERO || far_price.quote_per_base <= Decimal::ZERO {
         return Err("FUTURES_CALENDAR_PRICE_INVALID".into());
     }
-    let difference = far_price.quote_per_base.checked_sub(near_price.quote_per_base)
+    let difference = far_price
+        .quote_per_base
+        .checked_sub(near_price.quote_per_base)
         .ok_or("MONEY_OVERFLOW")?;
-    let ratio = difference.checked_div(near_price.quote_per_base).ok_or("MONEY_OVERFLOW")?;
+    let ratio = difference
+        .checked_div(near_price.quote_per_base)
+        .ok_or("MONEY_OVERFLOW")?;
     Ok(CalendarSpread {
         closed_ms,
         available_at_ms: near_price.available_at_ms.max(far_price.available_at_ms),
@@ -273,13 +308,19 @@ pub fn roll_targets(
     if execution_open_ms < known_at_ms {
         return Err("FUTURES_ROLL_LOOKAHEAD".into());
     }
-    let transferred_base = near_contracts.checked_mul(near.base_per_contract()).ok_or("MONEY_OVERFLOW")?;
-    let transfer = transferred_base.checked_div(far.base_per_contract()).ok_or("MONEY_OVERFLOW")?;
+    let transferred_base = near_contracts
+        .checked_mul(near.base_per_contract())
+        .ok_or("MONEY_OVERFLOW")?;
+    let transfer = transferred_base
+        .checked_div(far.base_per_contract())
+        .ok_or("MONEY_OVERFLOW")?;
     if transfer.checked_mul(far.base_per_contract()) != Some(transferred_base) {
         return Err("FUTURES_ROLL_BASE_NOT_EXACT".into());
     }
     far.validate_quantity(transfer)?;
-    let far_target = far_contracts.checked_add(transfer).ok_or("MONEY_OVERFLOW")?;
+    let far_target = far_contracts
+        .checked_add(transfer)
+        .ok_or("MONEY_OVERFLOW")?;
     far.validate_quantity(far_target)?;
     Ok(RollTargets {
         known_at_ms,
@@ -331,22 +372,45 @@ mod tests {
         assert!(expiry_day("270431").is_err());
         let contract = DatedLinearContract::from_reference(&valid).unwrap();
         assert_eq!(contract.expiry_ms(), valid.expiry_ms);
-        assert!(LinearContract::from_reference(
-            &valid.instrument, Some("linear"), Some("0.1"), Some("BTC"), Some("USDT"),
-        ).is_err());
+        assert!(
+            LinearContract::from_reference(
+                &valid.instrument,
+                Some("linear"),
+                Some("0.1"),
+                Some("BTC"),
+                Some("USDT"),
+            )
+            .is_err()
+        );
         let mut invalid = valid.clone();
         invalid.expiry_ms += DAY_MS;
-        assert_eq!(DatedLinearContract::from_reference(&invalid).unwrap_err(), "FUTURES_EXPIRY_IDENTITY_MISMATCH");
+        assert_eq!(
+            DatedLinearContract::from_reference(&invalid).unwrap_err(),
+            "FUTURES_EXPIRY_IDENTITY_MISMATCH"
+        );
         invalid = valid.clone();
         invalid.contract_value_currency = "USDT".into();
-        assert_eq!(DatedLinearContract::from_reference(&invalid).unwrap_err(), "CONTRACT_UNIT_MISMATCH");
+        assert_eq!(
+            DatedLinearContract::from_reference(&invalid).unwrap_err(),
+            "CONTRACT_UNIT_MISMATCH"
+        );
         invalid = valid.clone();
         invalid.settle_currency = "BTC".into();
-        assert_eq!(DatedLinearContract::from_reference(&invalid).unwrap_err(), "SETTLEMENT_UNIT_MISMATCH");
+        assert_eq!(
+            DatedLinearContract::from_reference(&invalid).unwrap_err(),
+            "SETTLEMENT_UNIT_MISMATCH"
+        );
         invalid = valid.clone();
         invalid.contract_lot = Decimal::ZERO;
-        assert_eq!(DatedLinearContract::from_reference(&invalid).unwrap_err(), "FUTURES_CONTRACT_LOT_INVALID");
-        assert!(contract.validate_execution_time(valid.listed_ms - 1).is_err());
+        assert_eq!(
+            DatedLinearContract::from_reference(&invalid).unwrap_err(),
+            "FUTURES_CONTRACT_LOT_INVALID"
+        );
+        assert!(
+            contract
+                .validate_execution_time(valid.listed_ms - 1)
+                .is_err()
+        );
         assert!(contract.validate_execution_time(valid.expiry_ms).is_err());
         assert!(contract.validate_quantity(d("0.5")).is_err());
     }
@@ -362,15 +426,26 @@ mod tests {
             quote_per_base: d("125"),
         };
         let fees = QuoteAmount::exact("USDT", d("0.5")).unwrap();
-        let long = near.settle(d("10"), d("100"), &event, &fees, expiry + 1000).unwrap();
+        let long = near
+            .settle(d("10"), d("100"), &event, &fees, expiry + 1000)
+            .unwrap();
         assert_eq!(long.gross_quote.value, d("25"));
         assert_eq!(long.net_quote.value, d("24.5"));
-        let short = near.settle(d("-10"), d("100"), &event, &fees, expiry + 1000).unwrap();
+        let short = near
+            .settle(d("-10"), d("100"), &event, &fees, expiry + 1000)
+            .unwrap();
         assert_eq!(short.net_quote.value, d("-25.5"));
-        assert_eq!(near.settle(d("10"), d("100"), &event, &fees, expiry).unwrap_err(), "FUTURES_SETTLEMENT_NOT_AVAILABLE");
+        assert_eq!(
+            near.settle(d("10"), d("100"), &event, &fees, expiry)
+                .unwrap_err(),
+            "FUTURES_SETTLEMENT_NOT_AVAILABLE"
+        );
         let mut wrong = event.clone();
         wrong.instrument = "BTC-USDT-SWAP".into();
-        assert!(near.settle(d("10"), d("100"), &wrong, &fees, expiry + 1000).is_err());
+        assert!(
+            near.settle(d("10"), d("100"), &wrong, &fees, expiry + 1000)
+                .is_err()
+        );
         assert!(near.variation(d("10"), d("100"), d("125"), expiry).is_err());
     }
 
