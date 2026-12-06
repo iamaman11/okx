@@ -291,7 +291,12 @@ impl PublicSourceClient {
             || capture.rows.len() > usize::from(limit)
             || capture.raw_body.is_empty()
             || capture.raw_body.len() > MAX_FRAME_BYTES / 8
-            || capture.acquired_at_ms.parse::<u64>().ok().filter(|ts| *ts > 0).is_none()
+            || capture
+                .acquired_at_ms
+                .parse::<u64>()
+                .ok()
+                .filter(|ts| *ts > 0)
+                .is_none()
             || capture.http_delivery.transport_send_invocations != 1
             || !(200..300).contains(&capture.http_delivery.response_status)
             || capture.http_delivery.response_body_bytes != capture.raw_body.len() as u64
@@ -316,10 +321,15 @@ impl PublicSourceClient {
         instrument: &str,
     ) -> Result<okx_research::ArtifactId, String> {
         use okx_research::economics::futures::source::ReferenceCapture;
-        let capture = self.dated_capture_page("dated_reference", instrument, None, 1).await?;
-        let acquired_at_ms = capture.acquired_at_ms.parse::<u64>()
+        let capture = self
+            .dated_capture_page("dated_reference", instrument, None, 1)
+            .await?;
+        let acquired_at_ms = capture
+            .acquired_at_ms
+            .parse::<u64>()
             .map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
-        ReferenceCapture::from_response(instrument, capture.raw_body, acquired_at_ms)?.publish(store)
+        ReferenceCapture::from_response(instrument, capture.raw_body, acquired_at_ms)?
+            .publish(store)
     }
 
     /// Exact expiry lookup by family and exclusive upper timestamp. The
@@ -332,14 +342,24 @@ impl PublicSourceClient {
         use okx_research::economics::futures::source::{DeliveryCapture, ReferenceCapture};
         let reference = ReferenceCapture::read(store, &reference_id)?;
         let contract = reference.contract()?;
-        let after = contract.expiry_ms().checked_add(1)
+        let after = contract
+            .expiry_ms()
+            .checked_add(1)
             .ok_or("FUTURES_CAPTURE_TIME_INVALID")?;
-        let capture = self.dated_capture_page(
-            "dated_delivery", contract.instrument(), Some(after.to_string()), 100,
-        ).await?;
-        let acquired_at_ms = capture.acquired_at_ms.parse::<u64>()
+        let capture = self
+            .dated_capture_page(
+                "dated_delivery",
+                contract.instrument(),
+                Some(after.to_string()),
+                100,
+            )
+            .await?;
+        let acquired_at_ms = capture
+            .acquired_at_ms
+            .parse::<u64>()
             .map_err(|_| "FUTURES_CAPTURE_TIME_INVALID")?;
-        DeliveryCapture::from_response(store, reference_id, capture.raw_body, acquired_at_ms)?.publish(store)
+        DeliveryCapture::from_response(store, reference_id, capture.raw_body, acquired_at_ms)?
+            .publish(store)
     }
 
     pub async fn research_current_reference(

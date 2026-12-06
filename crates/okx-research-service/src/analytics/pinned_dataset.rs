@@ -142,7 +142,7 @@ pub(super) fn read_dataset_pages(
     window: &PinnedExpected<'_>,
     funding_projection: Option<&[Option<f64>]>,
     collect: bool,
-    strict_spot_ohlcv: bool,
+    strict_unfunded_ohlcv: bool,
 ) -> Result<DatasetPages, String> {
     let PinnedExpected {
         timeframe_ms,
@@ -181,7 +181,7 @@ pub(super) fn read_dataset_pages(
             return Err("DATASET_PAGE_SIZE_INVALID".into());
         }
         for bar in &bars {
-            if strict_spot_ohlcv
+            if strict_unfunded_ohlcv
                 && (![bar.open, bar.high, bar.low, bar.close, bar.volume]
                     .iter()
                     .all(|value| value.is_finite())

@@ -160,7 +160,7 @@ pub(super) fn result_page(
     .map_err(|_| "PIN_DATASET_RESULT_INVALID".into())
 }
 
-fn exact_closed_grid(
+pub(super) fn exact_closed_grid(
     bars: &[Bar],
     timeframe_ms: u64,
     start_ms: u64,
@@ -206,6 +206,26 @@ fn exact_closed_grid(
     Ok(())
 }
 
+pub(super) fn publish_closed_pages(
+    store: &ResearchArtifactStore,
+    bars: &[Bar],
+    cancelled: &impl Fn() -> bool,
+) -> Result<(Vec<ArtifactId>, String), String> {
+    let mut digest = ChunkedDataHash::new(bars.len());
+    let mut chunks = Vec::with_capacity(bars.len().div_ceil(4096));
+    for part in bars.chunks(4096) {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        digest.update(part)?;
+        chunks.push(
+            ArtifactId::try_from(store.publish_evidence(&part).map_err(|e| e.to_string())?.0)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok((chunks, digest.finish()?))
+}
+
 impl AnalyticsService {
     pub(super) async fn execute_pin_dataset(
         &self,
@@ -242,21 +262,7 @@ impl AnalyticsService {
             .run(cancel, move |token| {
                 let cancelled = || token.load(Ordering::Acquire);
                 exact_closed_grid(&bars, timeframe_ms, start_ms, end_ms)?;
-                let mut digest = ChunkedDataHash::new(bars.len());
-                let mut chunks = Vec::with_capacity(bars.len().div_ceil(4096));
-                for part in bars.chunks(4096) {
-                    if cancelled() {
-                        return Err("CANCELLED".into());
-                    }
-                    digest.update(part)?;
-                    chunks.push(
-                        ArtifactId::try_from(
-                            store.publish_evidence(&part).map_err(|e| e.to_string())?.0,
-                        )
-                        .map_err(|e| e.to_string())?,
-                    );
-                }
-                let dataset_hash = digest.finish()?;
+                let (chunks, dataset_hash) = publish_closed_pages(&store, &bars, &cancelled)?;
                 let economic_basis = EconomicBasis::spot(pair);
                 if cancelled() {
                     return Err("CANCELLED".into());

@@ -7,6 +7,7 @@ pub mod candidate_progress;
 pub mod cpu_executor;
 mod cursor;
 mod decision;
+pub mod dated_sources;
 mod economic_basis;
 mod economic_scenario;
 mod event_study;
@@ -1437,6 +1438,22 @@ impl AnalyticsService {
                     walk,
                 )?;
             }
+        }
+        // Dated roots have explicit typed reference/delivery ancestry.
+        // Never treat their dataset digest as an artifact reference.
+        if value["schema"] == dated_sources::DATASET_SCHEMA {
+            let source: dated_sources::DatedDataset =
+                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_DATASET_INVALID")?;
+            for child in source.capture_ids() {
+                self.artifact_graph_bounded(child.as_str(), seen, depth + 1, walk)?;
+            }
+        }
+        if value["schema"] == "okx.research.dated-delivery-capture/v1" {
+            let capture: okx_research::economics::futures::source::DeliveryCapture =
+                serde_json::from_value(value.clone()).map_err(|_| "FUTURES_DELIVERY_CAPTURE_INVALID")?;
+            self.artifact_graph_bounded(
+                capture.reference_capture_artifact().as_str(), seen, depth + 1, walk,
+            )?;
         }
         for key in ["reference_capture_artifact", "funding_capture_artifact"] {
             if let Some(child) = value
