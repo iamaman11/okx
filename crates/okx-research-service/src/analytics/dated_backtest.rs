@@ -170,7 +170,7 @@ enum Row {
 }
 
 fn targets_for(
-    condition: &CheckedCausalCondition,
+    condition: CheckedCausalCondition,
     bars: &[replay::Bar],
     yes: &str,
     no: &str,
@@ -198,7 +198,7 @@ fn evaluate(
     let checked = conditions(study)?;
     let mut dated = Vec::new();
     let mut dated_targets = Vec::new();
-    for (leg, condition) in study.dated_legs.iter().zip(&checked.dated) {
+    for (leg, condition) in study.dated_legs.iter().zip(checked.dated) {
         if cancel() {
             return Err("CANCELLED".into());
         }
@@ -228,7 +228,7 @@ fn evaluate(
     let mut swaps = Vec::new();
     let mut swap_targets = Vec::new();
     let swap_recipe = study.swap_recipe();
-    for (leg, condition) in study.swap_legs.iter().zip(&checked.swaps) {
+    for (leg, condition) in study.swap_legs.iter().zip(checked.swaps) {
         if cancel() {
             return Err("CANCELLED".into());
         }
@@ -250,7 +250,7 @@ fn evaluate(
     let mut spot_pairs = Vec::new();
     let mut spot_targets = Vec::new();
     let mut spot_evidence = Vec::new();
-    for (leg, condition) in study.spot_legs.iter().zip(&checked.spot) {
+    for (leg, condition) in study.spot_legs.iter().zip(checked.spot) {
         if cancel() {
             return Err("CANCELLED".into());
         }
