@@ -43,8 +43,18 @@ pub(super) async fn run_transport(repo: &Path, report: &mut Value) -> Result<()>
     Ok(())
 }
 
-pub(super) async fn run(repo: &Path, report: &mut Value) -> Result<()> {
+fn guard_command(repo: &Path, arguments: &[&str]) -> Command {
     let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut cmd = Command::new(python);
+    // The collector has already fetched the locked graph. Prevent Cargo
+    // metadata/tree from introducing network waits into this proof.
+    cmd.current_dir(repo)
+        .args(arguments)
+        .env("CARGO_NET_OFFLINE", "true");
+    cmd
+}
+
+pub(super) async fn run(repo: &Path, report: &mut Value) -> Result<()> {
     for (arguments, marker) in [
         (
             vec!["scripts/check_architecture.py"],
@@ -59,8 +69,7 @@ pub(super) async fn run(repo: &Path, report: &mut Value) -> Result<()> {
             "ACCOUNT_SQLITE_SCHEMA_V2=PASS",
         ),
     ] {
-        let mut cmd = Command::new(python);
-        cmd.current_dir(repo).args(&arguments);
+        let cmd = guard_command(repo, &arguments);
         let started = Instant::now();
         let result = command(cmd, Duration::from_secs(30)).await;
         report["stages"].as_array_mut().unwrap().push(json!({
@@ -90,4 +99,26 @@ pub(super) async fn run(repo: &Path, report: &mut Value) -> Result<()> {
             .push(json!({"command":arguments,"marker":marker,"status":"PASS"}));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn architecture_guard_resolves_only_prefetched_locked_dependencies() {
+        let cmd = guard_command(Path::new("."), &["scripts/check_architecture.py"]);
+        let std = cmd.as_std();
+        assert_eq!(
+            std.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("scripts/check_architecture.py")]
+        );
+        assert_eq!(
+            std.get_envs()
+                .find(|(key, _)| *key == OsStr::new("CARGO_NET_OFFLINE"))
+                .and_then(|(_, value)| value),
+            Some(OsStr::new("true"))
+        );
+    }
 }
