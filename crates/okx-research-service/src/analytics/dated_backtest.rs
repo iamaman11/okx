@@ -24,7 +24,7 @@ const INVALID: &str = "DATED_RESULT_INVALID";
 
 pub(super) fn capabilities() -> Value {
     json!({
-        "action":"dated_backtest","version":DATED_STUDY_VERSION,
+        "action":"dated_backtest","mcp_tool":"research.dated_backtest","version":DATED_STUDY_VERSION,
         "result_schema":SCHEMA,"products":["linear_futures","linear_swap","spot"],
         "max_legs":MAX_MULTIVARIATE_PORTS,"max_bars":MAX_BASKET_BARS,
         "data_mode":"counterfactual","validation":"chronological_fresh_capital",

@@ -278,7 +278,7 @@ impl SourceRoot {
 
 pub(super) fn capabilities() -> Value {
     json!({
-        "action":"dated_source",
+        "action":"dated_source","mcp_tool":"research.dated_source",
         "result_schema":RESULT_SCHEMA,
         "dataset_schema":DATASET_SCHEMA,
         "operations":["reference","delivery","dataset"],

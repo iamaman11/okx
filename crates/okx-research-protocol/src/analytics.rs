@@ -4508,6 +4508,8 @@ mod pair_residual_study_contract_tests {
             "basket_backtest",
             "linear_backtest",
             "mixed_backtest",
+            "dated_source",
+            "dated_backtest",
         ] {
             let fixture = fixtures
                 .as_array()
