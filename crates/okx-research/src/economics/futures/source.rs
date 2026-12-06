@@ -79,7 +79,7 @@ fn parse_reference(
     if matched.next().is_some() || row.inst_type != "FUTURES" {
         return Err("FUTURES_REFERENCE_IDENTITY_INVALID".into());
     }
-    let identity = okx_research_domain::dated_identity::DatedIdentity::parse(instrument)
+    let identity = okx_analysis::DatedIdentity::parse(instrument)
         .ok_or("FUTURES_REFERENCE_IDENTITY_INVALID")?;
     if !identity.matches_reference(&row.inst_family, &row.uly, &row.rule_type) {
         return Err("FUTURES_REFERENCE_FAMILY_OR_RULE_MISMATCH".into());

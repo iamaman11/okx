@@ -13,6 +13,8 @@ mod tca;
 pub mod time_series;
 mod validation;
 
+pub use okx_research_domain::dated_identity::DatedIdentity;
+
 pub use candidate::{
     CANDIDATE_ORDER_ANALYSIS_SCHEMA_V1, CandidateOrderAnalysis, CandidateOrderAssumptions,
     SizingConstraint, analyze_candidate_order, linear_contract_notional_usd,

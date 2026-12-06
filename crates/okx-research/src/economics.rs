@@ -127,7 +127,7 @@ impl LinearContract {
             }
             (base, quote)
         } else {
-            let identity = okx_research_domain::dated_identity::DatedIdentity::parse(instrument)
+            let identity = okx_analysis::DatedIdentity::parse(instrument)
                 .filter(|identity| identity.expiry_suffix == suffix)
                 .ok_or("UNSUPPORTED_INSTRUMENT_TYPE")?;
             (identity.base_asset, identity.quote_currency)
