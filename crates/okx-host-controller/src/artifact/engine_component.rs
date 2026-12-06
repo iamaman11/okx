@@ -65,16 +65,9 @@ struct EngineManifest {
 
 fn validate_engine_ready_jobs(
     run: &WorkflowRun,
-    artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
 ) -> HostControlResult<()> {
-    validate_component_ready_jobs(
-        run,
-        artifact,
-        jobs,
-        "okx-engine-component-",
-        &ENGINE_READY_GATES,
-    )?;
+    validate_ready_run_jobs(run, jobs, &ENGINE_READY_GATES)?;
     let skipped = |job: &WorkflowJob| {
         job.status == "completed" && job.conclusion.as_deref() == Some("skipped")
     };
@@ -97,15 +90,60 @@ fn validate_engine_ready_jobs(
     Ok(())
 }
 
+pub(super) fn is_independent_ready(run: &WorkflowRun, jobs: &[WorkflowJob]) -> bool {
+    validate_engine_ready_jobs(run, jobs).is_ok()
+}
+
+#[derive(Deserialize)]
+enum PublishedEngineSchema {
+    #[serde(rename = "okx.published-engine-origin/v1")]
+    V1,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishedEngineOrigin {
+    #[serde(rename = "schema")]
+    _schema: PublishedEngineSchema,
+    repository_id: u64,
+    source_head_sha: String,
+    source_tree: String,
+    merged_main_sha: String,
+    run_id: u64,
+    run_attempt: u64,
+    artifact_id: u64,
+    archive_sha256: String,
+    engine_sha256: String,
+    engine_size: u64,
+    cargo_lock_sha256: String,
+}
+
 fn verify_archive(
     run: &WorkflowRun,
-    artifact: &WorkflowArtifact,
     jobs: &[WorkflowJob],
+    origin: &PublishedEngineOrigin,
     bytes: &[u8],
     expected_tree: &str,
+    accepted_main: &str,
+    artifact_id: u64,
 ) -> HostControlResult<(InstalledAgentProvenance, Vec<u8>)> {
-    validate_engine_ready_jobs(run, artifact, jobs)?;
-    verify_component_zip_digest(artifact, bytes)?;
+    validate_engine_ready_jobs(run, jobs)?;
+    if origin.repository_id != REPOSITORY_ID
+        || origin.source_head_sha != run.head_sha
+        || origin.source_tree != expected_tree
+        || origin.merged_main_sha != accepted_main
+        || !valid_hex(accepted_main, 40)
+        || origin.run_id != run.id
+        || origin.run_attempt != run.run_attempt
+        || origin.artifact_id != artifact_id
+        || artifact_id == 0
+        || !valid_hex(&origin.archive_sha256, 64)
+        || sha256_hex(bytes) != origin.archive_sha256
+    {
+        return Err(HostControlError::ArtifactVerification(
+            "published Engine origin does not bind the exact Ready archive",
+        ));
+    }
     let mut archive = validated_archive(bytes)?;
     if archive.len() != 3 {
         return Err(HostControlError::ArtifactVerification(
@@ -148,7 +186,10 @@ fn verify_archive(
         ));
     }
     let lock = read_entry(&mut archive, "Cargo.lock", MAX_LOCK_BYTES)?;
-    if lock.is_empty() || sha256_hex(&lock) != manifest.cargo_lock_sha256 {
+    if lock.is_empty()
+        || sha256_hex(&lock) != manifest.cargo_lock_sha256
+        || manifest.cargo_lock_sha256 != origin.cargo_lock_sha256
+    {
         return Err(HostControlError::ArtifactHashMismatch);
     }
     let binary = read_entry(&mut archive, ENGINE, MAX_AGENT_BYTES)?;
@@ -156,13 +197,15 @@ fn verify_archive(
         || !binary.starts_with(b"MZ")
         || binary.len() as u64 != manifest.engine.size
         || sha256_hex(&binary) != manifest.engine.sha256
+        || manifest.engine.sha256 != origin.engine_sha256
+        || manifest.engine.size != origin.engine_size
     {
         return Err(HostControlError::ArtifactHashMismatch);
     }
     Ok((
         InstalledAgentProvenance::verified(
             run.id,
-            artifact.id,
+            artifact_id,
             manifest.source_head_sha,
             manifest.source_tree,
             manifest.rust_version,
@@ -175,23 +218,52 @@ fn verify_archive(
 pub(super) async fn verify(
     github: &GitHubClient,
     run: &WorkflowRun,
-    artifact: &WorkflowArtifact,
+    jobs: &[WorkflowJob],
+    artifact_id: u64,
     expected_tree: &str,
 ) -> HostControlResult<(InstalledAgentProvenance, Vec<u8>)> {
+    validate_engine_ready_jobs(run, jobs)?;
     let source = ReleaseGitHub::new(github);
-    let jobs = source
-        .workflow_run_attempt_jobs(run.id, run.run_attempt)
+    let accepted_main = source
+        .current_accepted_component_main(&run.head_sha, expected_tree)
         .await?;
-    validate_engine_ready_jobs(run, artifact, &jobs)?;
-    if !valid_hex(expected_tree, 40)
-        || source.repository_commit_tree(&run.head_sha).await? != expected_tree
-        || source.repository_commit_tree("main").await? != expected_tree
-    {
-        return Err(HostControlError::ArtifactSourceTreeMismatch);
+    // The published Release is the only standalone installation source.
+    // The original Actions ZIP may have expired or disappeared entirely.
+    let release = source
+        .published_engine_release(&accepted_main)
+        .await?;
+    let origin_bytes = source
+        .download_release_asset(&release.origin, MAX_MANIFEST_BYTES as usize)
+        .await?;
+    let origin: PublishedEngineOrigin = serde_json::from_slice(&origin_bytes)?;
+    let bytes = source
+        .download_release_asset(&release.archive, 256 * 1024 * 1024)
+        .await?;
+    let sums = source.download_release_asset(&release.sums, 4096).await?;
+    let expected_sums = format!(
+        "{}  okx-engine-component.zip\n{}  published-engine-origin.json\n",
+        sha256_hex(&bytes),
+        sha256_hex(&origin_bytes),
+    );
+    if sums != expected_sums.as_bytes() {
+        return Err(HostControlError::ArtifactHashMismatch);
     }
-    let bytes = source.download_artifact_zip(artifact.id).await?;
-    let verified = verify_archive(run, artifact, &jobs, &bytes, expected_tree)?;
-    if source.repository_commit_tree("main").await? != expected_tree {
+    let verified = verify_archive(
+        run,
+        jobs,
+        &origin,
+        &bytes,
+        expected_tree,
+        &accepted_main,
+        artifact_id,
+    )?;
+    // Re-read the complete metadata and actual tag identity after download.
+    if source.published_engine_release(&accepted_main).await? != release
+        || source
+            .current_accepted_component_main(&run.head_sha, expected_tree)
+            .await?
+            != accepted_main
+    {
         return Err(HostControlError::ArtifactSourceTreeMismatch);
     }
     Ok(verified)
@@ -202,7 +274,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture() -> (WorkflowRun, WorkflowArtifact, Vec<WorkflowJob>, Vec<u8>) {
+    fn fixture() -> (WorkflowRun, PublishedEngineOrigin, Vec<WorkflowJob>, Vec<u8>) {
         let run = WorkflowRun {
             id: 11,
             name: "CI".into(),
@@ -240,17 +312,19 @@ mod tests {
             writer.write_all(data).unwrap();
         }
         let bytes = writer.finish().unwrap().into_inner();
-        let artifact = WorkflowArtifact {
-            id: 12,
-            name: format!("okx-engine-component-{}", run.head_sha),
-            expired: false,
-            digest: Some(format!("sha256:{}", sha256_hex(&bytes))),
-            workflow_run: Some(release_github::WorkflowArtifactRun {
-                id: run.id,
-                repository_id: REPOSITORY_ID,
-                head_repository_id: REPOSITORY_ID,
-                head_sha: run.head_sha.clone(),
-            }),
+        let origin = PublishedEngineOrigin {
+            _schema: PublishedEngineSchema::V1,
+            repository_id: REPOSITORY_ID,
+            source_head_sha: run.head_sha.clone(),
+            source_tree: "b".repeat(40),
+            merged_main_sha: "c".repeat(40),
+            run_id: run.id,
+            run_attempt: 1,
+            artifact_id: 12,
+            archive_sha256: sha256_hex(&bytes),
+            engine_sha256: sha256_hex(&engine),
+            engine_size: engine.len() as u64,
+            cargo_lock_sha256: sha256_hex(lock),
         };
         let jobs = ENGINE_READY_GATES
             .into_iter()
@@ -264,44 +338,54 @@ mod tests {
                 head_sha: run.head_sha.clone(),
             })
             .collect();
-        (run, artifact, jobs, bytes)
+        (run, origin, jobs, bytes)
     }
 
     #[test]
-    fn engine_component_admits_only_exact_ready_bytes() {
-        let (run, artifact, jobs, bytes) = fixture();
+    fn engine_component_admits_only_exact_published_ready_bytes() {
+        let (run, origin, jobs, bytes) = fixture();
+        let tree = "b".repeat(40);
+        let main = "c".repeat(40);
         let (record, binary) =
-            verify_archive(&run, &artifact, &jobs, &bytes, &"b".repeat(40)).unwrap();
-        assert_eq!(record.source_tree, "b".repeat(40));
+            verify_archive(&run, &jobs, &origin, &bytes, &tree, &main, 12).unwrap();
+        assert_eq!(record.source_tree, tree);
         assert_eq!(record.agent_sha256, sha256_hex(&binary));
-        assert_eq!(record.artifact_id, artifact.id);
-        assert!(verify_archive(&run, &artifact, &jobs, &bytes, &"c".repeat(40)).is_err());
+        assert_eq!(record.artifact_id, origin.artifact_id);
+        assert!(
+            verify_archive(&run, &jobs, &origin, &bytes, &"d".repeat(40), &main, 12)
+                .is_err()
+        );
+        assert!(verify_archive(&run, &jobs, &origin, &bytes, &tree, &main, 13).is_err());
+        assert!(
+            verify_archive(&run, &jobs, &origin, &bytes, &tree, &"d".repeat(40), 12)
+                .is_err()
+        );
 
         let mut tampered = bytes;
         tampered.push(0);
-        assert!(verify_archive(&run, &artifact, &jobs, &tampered, &"b".repeat(40)).is_err());
+        assert!(verify_archive(&run, &jobs, &origin, &tampered, &tree, &main, 12).is_err());
     }
 
     #[test]
     fn engine_component_rejects_missing_gates_reruns_and_foreign_owner_jobs() {
-        let (run, artifact, jobs, _) = fixture();
+        let (run, _, jobs, _) = fixture();
         for index in 0..jobs.len() {
             let mut missing = jobs.clone();
             missing.remove(index);
-            assert!(validate_engine_ready_jobs(&run, &artifact, &missing).is_err());
+            assert!(validate_engine_ready_jobs(&run, &missing).is_err());
         }
         let mut rerun = run.clone();
         rerun.run_attempt = 2;
-        assert!(validate_engine_ready_jobs(&rerun, &artifact, &jobs).is_err());
+        assert!(validate_engine_ready_jobs(&rerun, &jobs).is_err());
         let mut foreign = jobs.clone();
         foreign
             .iter_mut()
             .find(|job| job.name == "research-build")
             .unwrap()
             .conclusion = Some("success".into());
-        assert!(validate_engine_ready_jobs(&run, &artifact, &foreign).is_err());
+        assert!(validate_engine_ready_jobs(&run, &foreign).is_err());
         let mut duplicate = jobs.clone();
         duplicate.push(jobs[0].clone());
-        assert!(validate_engine_ready_jobs(&run, &artifact, &duplicate).is_err());
+        assert!(validate_engine_ready_jobs(&run, &duplicate).is_err());
     }
 }
