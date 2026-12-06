@@ -52,7 +52,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
     {id:'above',op:'greater_than',input:'ratio',threshold:0.97},
     {id:'event',op:'not',input:'above'}
    ],result_steps:['event']},horizon_bars:24};
-  good.dataset={...good.dataset,timeframe_ms:3600000,end_ms:120*3600000};
+  good.dataset={...good.dataset,instrument:'BTC-USDT',timeframe_ms:3600000,end_ms:120*3600000};
  }
  if(tool==='research'&&good.action===MULTIVARIATE_STUDY_ACTION){
   const graph={version:'okx.market.composition/v1',
