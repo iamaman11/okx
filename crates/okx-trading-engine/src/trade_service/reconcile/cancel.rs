@@ -30,11 +30,10 @@ impl TradeService {
             .await
             .map_err(err)?;
         if !fresh {
-            // Status may legitimately clean up a now-flat protective order.
-            // Do not hold this account's sole mutation permit across the
-            // independent reconciliation and emergency safety path.
-            drop(capacity);
-            return self.status_intent(r, &i.intent_id, None).await;
+            // A durable Cancel replay is reconciliation, not a new cancel.
+            // Share the existing Execute/Close/Replace replay lane; the
+            // helper releases mutation capacity before protective cleanup.
+            return self.replay_bound_intent(r, &i.intent_id, Some(capacity)).await;
         }
         if matches!(i.state, IntentState::Prepared | IntentState::Reserved) {
             let id = i.intent_id.clone();
