@@ -2009,6 +2009,17 @@ for(const text of ['\0'.repeat(2000),'"'.repeat(4096),'\\'.repeat(4096)]){
 }
 fail(validTool('research',{...decision,hypothesis:'я'.repeat(2048),reason:'r'.repeat(1900)}),'maximum UTF-8 annotation respects serialized budget');
 
+// JSON Schema const and a singleton enum admit exactly the same JSON value.
+// Canonicalize only that representation for structural equality witnesses;
+// retain every other constraint (including multi-value enums).
+function canonicalSingletonEnums(node:any):any{
+ if(Array.isArray(node))return node.map(canonicalSingletonEnums);
+ if(!node||typeof node!=='object')return node;
+ const entries=Object.entries(node).map(([key,value]):[string,any]=>
+  key==='enum'&&Array.isArray(value)&&value.length===1&&!Object.hasOwn(node,'const')
+   ?['const',canonicalSingletonEnums(value[0])]:[key,canonicalSingletonEnums(value)]);
+ return Object.fromEntries(entries);
+}
 function resolvePublicSchema(node:any,defs:Record<string,any>):any{
  if(Array.isArray(node))return node.map(x=>resolvePublicSchema(x,defs));
  if(node&&typeof node==='object'){
@@ -2118,9 +2129,9 @@ for(const tool of PUBLIC_TOOLS as any[]){
    for(const action of ['evaluate_graph_signal',EVALUATE_CAPTURED_GRAPH_SIGNAL]){
     const branch=expanded.oneOf.find((schema:any)=>schema.properties.action.const===action);
     const legacySpec=ACTION_SCHEMAS.research.find(schema=>schema.properties.action.const===action)!.properties.spec;
-    fail(JSON.stringify(branch?.properties.spec)===JSON.stringify({
+    fail(JSON.stringify(canonicalSingletonEnums(branch?.properties.spec))===JSON.stringify(canonicalSingletonEnums({
      type:'object',properties:{...legacySpec.properties,graph:{type:'object'}},required:legacySpec.required,
-    }),'legacy v1 published graph spec preserves its exact shallow schema through named discovery');
+    })),'legacy v1 published graph spec preserves its exact shallow schema through named discovery');
    }
    const stress=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='graph_grid_cost_stress')!;
    // With two derived GraphGrid actions the public compiler may factor the
@@ -2157,7 +2168,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
    fail(checkedJoin.oneOf.length===2
       &&checkedJoin.oneOf.every((s:any)=>s.additionalProperties===false),
       'published join is strictly discriminated with closed object branches');
-   fail(joint.data_mode.enum.length===1&&joint.data_mode.enum[0]==='counterfactual',
+   fail(canonicalSingletonEnums(joint.data_mode).const==='counterfactual',
       'published joint mode cannot imply historical availability');
    const rawJointGraph=tool.inputSchema.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
    const jointGraph=expanded.oneOf.find((branch:any)=>branch.properties.action.const==='joint_graph_study')!;
@@ -2220,7 +2231,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
      targetFalse.properties.secondary_bps.maximum===10000&&
      publicGateRules.additionalProperties===false&&
      !('account'in gp)&&!('order'in gp)&&
-     gp.data_mode.enum?.[0]==='counterfactual',
+     canonicalSingletonEnums(gp.data_mode).const==='counterfactual',
      'P1-D1 public contract advertises only bounded Boolean-gated two-SPOT cash targets');
    const validation=portfolio.properties.validation;
    const candidate=validation.properties.candidates.items;
@@ -2266,7 +2277,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
       sensitivity.properties.folds_start.maximum===4&&
       sensitivity.properties.folds_count.minimum===1&&
       sensitivity.properties.folds_count.maximum===3&&
-       pair.properties.data_mode.enum[0]==='counterfactual',
+       canonicalSingletonEnums(pair.properties.data_mode).const==='counterfactual',
       'P1-A3c3 public schema exposes bounded sensitivity and lagged OLS without trading authority');
    fail(pinned.oneOf?.length===2&&pinned.oneOf.every((s:any)=>s.additionalProperties===false),
       'published GraphBacktest pinned input is a strict discriminated union');
@@ -2276,7 +2287,7 @@ for(const tool of PUBLIC_TOOLS as any[]){
    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
   const admitted=tool.name==='research'?ACTION_SCHEMAS.research.filter(schema=>
     !isScopedResearchAction(schema.properties.action.const)):ACTION_SCHEMAS[tool.name];
-  fail(JSON.stringify(sorted(comparable))===JSON.stringify(sorted({oneOf:admitted})),
+  fail(JSON.stringify(sorted(canonicalSingletonEnums(comparable)))===JSON.stringify(sorted(canonicalSingletonEnums({oneOf:admitted}))),
     `exact public schema factoring ${tool.name}`);
   for(const fixture of payloadFixtures.filter(x=>x.tool===tool.name))
    for(const input of [fixture.positive,...fixture.negative])
