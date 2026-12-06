@@ -976,7 +976,16 @@ if(typedComposition.status!=='failed'||typedComposition.reason_code!=='GRAPH_PRE
  typedComposition.scope!=='research'||typedComposition.next_action!=='correct_composition'||
  typedComposition.job_id!==undefined||typedComposition.data!==null)
  throw Error('typed composition diagnostic not projected');
+const gridCompositionDiagnostic={
+ location:typedCompositionDiagnostic.location,reason:typedCompositionDiagnostic.reason,variant_index:99
+};
+const gridComposition:any=projectNativeResponse({...typedCompositionFailure,
+ failure:{...typedCompositionFailure.failure,composition_diagnostic:gridCompositionDiagnostic}});
+if(gridComposition.diagnostic?.variant_index!==99||gridComposition.diagnostic?.port_index!==undefined)
+ throw Error('grid variant diagnostic not projected');
 for(const diagnostic of [
+ {...gridCompositionDiagnostic,variant_index:100},
+ {...gridCompositionDiagnostic,port_index:1},
  {...typedCompositionDiagnostic,port_index:8},
  {...typedCompositionDiagnostic,port_index:96},
  {...typedCompositionDiagnostic,location:{kind:'step',index:0,field:'private_payload'}},

@@ -133,10 +133,7 @@ impl CheckedMultivariate {
                 "multivariate:TOTAL_NATIVE_BARS_LIMIT",
             )?;
             let checked = CheckedComposition::compile_typed(input.graph, input.range.expected_bars)
-                .map_err(|failure| CompositionAdmissionError::Composition {
-                    port_index: Some(port_index),
-                    failure,
-                })?;
+                .map_err(|failure| CompositionAdmissionError::from(failure).at_port(port_index))?;
             if checked.result_steps().len() != 1 {
                 return Err(format!("multivariate:SINGLE_NATIVE_PROJECTION:{}", input.name).into());
             }

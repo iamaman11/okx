@@ -7,10 +7,12 @@
 //! receives the bars. Each candidate reuses the normal next-open replay.
 use crate::{
     canonical_sha256,
-    graph_signal::{GraphSignalSpec, preflight_graph},
+    graph_signal::{GraphSignalSpec, preflight_graph_sources_typed},
     strategy_registry::{self, Bar, GraphOosResult, GraphReplaySpec, Mechanics, ReplayExecution},
 };
-use okx_analysis::query_plan::{CheckedComposition, GraphVariant, MAX_GRAPH_GRID_VARIANTS};
+use okx_analysis::query_plan::{
+    CheckedComposition, CompositionAdmissionError, GraphVariant, MAX_GRAPH_GRID_VARIANTS,
+};
 use std::{cmp::Ordering, collections::BTreeSet};
 
 /// Aggregate admission, in addition to the single-graph compiler's budget.
@@ -85,6 +87,14 @@ pub fn preflight_graph_grid(
     variants: &[GraphVariant],
     declared_bars: u64,
 ) -> Result<GraphGridAdmission, String> {
+    preflight_graph_grid_typed(template, variants, declared_bars).map_err(Into::into)
+}
+
+pub fn preflight_graph_grid_typed(
+    template: &GraphSignalSpec,
+    variants: &[GraphVariant],
+    declared_bars: u64,
+) -> Result<GraphGridAdmission, CompositionAdmissionError> {
     if variants.is_empty() || variants.len() > MAX_GRAPH_GRID_VARIANTS {
         return Err("graph_grid.variants:INVALID_COUNT".into());
     }
@@ -99,13 +109,13 @@ pub fn preflight_graph_grid(
     let mut candidates = Vec::with_capacity(variants.len());
     for (index, variant) in variants.iter().enumerate() {
         if !ids.insert(variant.id.as_str()) {
-            return Err(format!("graph_grid.variants[{index}].id:DUPLICATE"));
+            return Err(format!("graph_grid.variants[{index}].id:DUPLICATE").into());
         }
         let graph = variant
             .instantiate(template)
             .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
-        let warmup_bars = preflight_graph(&graph, declared_bars)
-            .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
+        let (warmup_bars, _) = preflight_graph_sources_typed(&graph, declared_bars)
+            .map_err(|error| error.at_variant(index))?;
         strategy_registry::graph_oos_policy(declared_bars as usize, warmup_bars)
             .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
         // The same graph can occur only once per batch, so a result identity
@@ -113,7 +123,7 @@ pub fn preflight_graph_grid(
         let graph_hash = canonical_sha256(&graph)
             .map_err(|_| "graph_grid:GRAPH_FINGERPRINT_FAILED".to_string())?;
         if !graph_hashes.insert(graph_hash.clone()) {
-            return Err(format!("graph_grid.variants[{index}]:DUPLICATE_GRAPH"));
+            return Err(format!("graph_grid.variants[{index}]:DUPLICATE_GRAPH").into());
         }
         let cells = declared_bars
             .checked_mul(graph.graph.steps.len() as u64)
@@ -124,8 +134,8 @@ pub fn preflight_graph_grid(
         if declared_cells > MAX_GRAPH_GRID_DECLARED_CELLS {
             return Err("graph_grid:AGGREGATE_WORK_BUDGET_EXCEEDED".into());
         }
-        let checked = CheckedComposition::compile(graph.graph.clone(), declared_bars)
-            .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
+        let checked = CheckedComposition::compile_typed(graph.graph.clone(), declared_bars)
+            .map_err(|failure| CompositionAdmissionError::from(failure).at_variant(index))?;
         let work = checked
             .estimated_work_units(declared_bars)
             .map_err(|reason| format!("graph_grid.variants[{index}]:{reason}"))?;
@@ -2035,6 +2045,17 @@ mod tests {
             short_result.no_selection_reason.as_deref(),
             Some("INSUFFICIENT_COMMON_TRAIN_BARS")
         );
+    }
+
+    #[test]
+    fn variant_admission_preserves_typed_location() {
+        let mut graph = template();
+        graph.graph.steps[0].input = "funding_rate".into();
+        let error = preflight_graph_grid_typed(&graph, &[variant(0, 0.1)], 120).unwrap_err();
+        let diagnostic = error.diagnostic().unwrap();
+        assert_eq!(diagnostic.variant_index, Some(0));
+        assert_eq!(diagnostic.port_index, None);
+        assert_eq!(diagnostic.reason.reason_code(), "UNIT_MISMATCH");
     }
 
     #[test]

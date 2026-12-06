@@ -192,7 +192,7 @@ type CompositionReason =
  {reason_code:'UNIT_MISMATCH';expected_rule:typeof compositionRules[number];
   same_as?:typeof compositionUnits[number];actual_unit:typeof compositionUnits[number]} |
  {reason_code:'INVALID_PERIOD';minimum:number;maximum:number;actual:number|null};
-type CompositionDiagnostic={location:CompositionLocation;reason:CompositionReason;port_index?:number};
+type CompositionDiagnostic={location:CompositionLocation;reason:CompositionReason;port_index?:number;variant_index?:number};
 const finiteCompositionMember=<T extends string>(values:readonly T[],value:unknown):value is T=>
  typeof value==='string'&&(values as readonly string[]).includes(value);
 const boundedCompositionIndex=(value:unknown,limit:number):value is number=>
@@ -235,7 +235,8 @@ function validCompositionReason(value:unknown):value is CompositionReason{
 function validCompositionDiagnostic(value:unknown):value is CompositionDiagnostic{
  return isObject(value)&&
    (exactKeys(value,['location','reason'])||
-    exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8))&&
+    exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8)||
+    exactKeys(value,['location','reason','variant_index'])&&boundedCompositionIndex(value.variant_index,100))&&
    validCompositionLocation(value.location)&&validCompositionReason(value.reason);
 }
 type NativeFailure = {code:string;message:string;retryable:boolean;composition_diagnostic?:CompositionDiagnostic};

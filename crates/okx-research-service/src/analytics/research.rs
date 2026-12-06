@@ -426,16 +426,17 @@ impl AnalyticsService {
             {
                 return Err("GRAPH_FRAGMENT_HASH_MISMATCH".into());
             }
-            let admission = okx_research::graph_grid::preflight_graph_grid(
+            let admission = okx_research::graph_grid::preflight_graph_grid_typed(
                 graph_signal,
                 variants,
                 range.expected_bars,
             )?;
-            for candidate in admission.candidates() {
-                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
+            for (index, candidate) in admission.candidates().iter().enumerate() {
+                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed_typed(
                     candidate.graph(),
                     range.expected_bars,
-                )?;
+                )
+                .map_err(|error| error.at_variant(index))?;
                 for source in sources {
                     source.bind(&instruments[0], range, 0)?;
                 }

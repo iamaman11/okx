@@ -1187,6 +1187,8 @@ fn response_for_admission(
                     reason_code = %reason,
                     field_path = %path,
                     port_index = diagnostic.port_index,
+                    variant_index = diagnostic.variant_index,
+                    diagnostic_reason = ?diagnostic.reason,
                     "Research composition admission rejected"
                 );
                 let mut response = response_for(id, Err(reason));

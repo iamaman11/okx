@@ -1013,4 +1013,6 @@ pub struct CompositionDiagnostic {
     pub reason: CompositionFailureReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_index: Option<usize>,
 }

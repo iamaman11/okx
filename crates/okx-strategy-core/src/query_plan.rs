@@ -1227,6 +1227,7 @@ pub enum CompositionAdmissionError {
     Contract(String),
     Composition {
         port_index: Option<usize>,
+        variant_index: Option<usize>,
         failure: CompositionFailure,
     },
 }
@@ -1235,7 +1236,16 @@ impl std::fmt::Display for CompositionAdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Contract(reason) => f.write_str(reason),
-            Self::Composition { failure, .. } => std::fmt::Display::fmt(failure, f),
+            Self::Composition {
+                failure,
+                variant_index,
+                ..
+            } => {
+                if let Some(index) = variant_index {
+                    write!(f, "graph_grid.variants[{index}]:")?;
+                }
+                std::fmt::Display::fmt(failure, f)
+            }
         }
     }
 }
@@ -1245,9 +1255,23 @@ impl CompositionAdmissionError {
         match self {
             Self::Composition { failure, .. } => Self::Composition {
                 port_index: Some(index),
+                variant_index: None,
                 failure,
             },
             other => other,
+        }
+    }
+
+    pub fn at_variant(self, index: usize) -> Self {
+        match self {
+            Self::Composition { failure, .. } => Self::Composition {
+                port_index: None,
+                variant_index: Some(index),
+                failure,
+            },
+            Self::Contract(reason) => {
+                Self::Contract(format!("graph_grid.variants[{index}]:{reason}"))
+            }
         }
     }
 
@@ -1255,11 +1279,13 @@ impl CompositionAdmissionError {
         match self {
             Self::Composition {
                 port_index,
+                variant_index,
                 failure,
             } => Some(CompositionDiagnostic {
                 location: failure.location,
                 reason: failure.reason,
                 port_index: *port_index,
+                variant_index: *variant_index,
             }),
             Self::Contract(_) => None,
         }
@@ -1284,6 +1310,7 @@ impl From<CompositionFailure> for CompositionAdmissionError {
     fn from(failure: CompositionFailure) -> Self {
         Self::Composition {
             port_index: None,
+            variant_index: None,
             failure,
         }
     }
