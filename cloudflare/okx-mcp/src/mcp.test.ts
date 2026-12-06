@@ -270,7 +270,7 @@ const firstTools=firstPage.result.tools,secondTools=secondPage.result.tools,
 if(!Array.isArray(firstTools)||!Array.isArray(secondTools)||!Array.isArray(thirdTools)||
  JSON.stringify(firstTools.map((tool:any)=>tool.name))!==JSON.stringify(['accounts','strategies','market'])||
  JSON.stringify(secondTools.map((tool:any)=>tool.name))!==JSON.stringify(['research'])||
- JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
+ JSON.stringify(thirdTools.map((tool:any)=>tool.name))!==JSON.stringify(['research.event_study','research.'+MULTIVARIATE_STUDY_ACTION,'research.'+HYPOTHESIS_STUDY_ACTION,'research.'+BASKET_BACKTEST_ACTION,'research.'+LINEAR_BACKTEST_ACTION])||
  !Array.isArray(fourthTools)||JSON.stringify(fourthTools.slice(0,5).map((tool:any)=>tool.name))!==JSON.stringify(['research.'+MIXED_BACKTEST_ACTION,'research.'+DATED_SOURCE_ACTION,'research.'+DATED_BACKTEST_ACTION,'portfolio','diagnostics'])||
  fourthTools.slice(5).some((tool:any)=>!tool.name.startsWith('trade.')))
  throw Error('tools/list pagination must preserve four fixed owner partitions');
@@ -957,6 +957,50 @@ if(inconsistentGraphResponse.diagnostic!==undefined||
  throw Error('retryable native error was promoted to a deterministic graph preflight');
 console.log('mcp_research_graph_preflight_safe_diagnostic PASS');
 
+const typedCompositionDiagnostic={
+ location:{kind:'step',index:0,field:'other'},
+ reason:{reason_code:'UNIT_MISMATCH',expected_rule:'same_as_input',same_as:'price',actual_unit:'ratio'},
+ port_index:1
+};
+const typedCompositionFailure={
+ ...graphPreflightFailure('GRAPH_PREFLIGHT_UNIT_MISMATCH','composition.steps[0].other'),
+ quality:'NOT_READY',
+ failure:{code:'GRAPH_PREFLIGHT_UNIT_MISMATCH',message:'composition.steps[0].other',retryable:false,
+  composition_diagnostic:typedCompositionDiagnostic}
+};
+const typedComposition:any=projectNativeResponse(typedCompositionFailure);
+if(typedComposition.status!=='failed'||typedComposition.reason_code!=='GRAPH_PREFLIGHT_UNIT_MISMATCH'||
+ typedComposition.diagnostic?.reason?.same_as!=='price'||
+ typedComposition.diagnostic?.reason?.actual_unit!=='ratio'||typedComposition.diagnostic?.port_index!==1||
+ typedComposition.diagnostic?.field_path!=='composition.steps[0].other'||
+ typedComposition.scope!=='research'||typedComposition.next_action!=='correct_composition'||
+ typedComposition.job_id!==undefined||typedComposition.data!==null)
+ throw Error('typed composition diagnostic not projected');
+const gridCompositionDiagnostic={
+ location:typedCompositionDiagnostic.location,reason:typedCompositionDiagnostic.reason,variant_index:99
+};
+const gridComposition:any=projectNativeResponse({...typedCompositionFailure,
+ failure:{...typedCompositionFailure.failure,composition_diagnostic:gridCompositionDiagnostic}});
+if(gridComposition.diagnostic?.variant_index!==99||gridComposition.diagnostic?.port_index!==undefined)
+ throw Error('grid variant diagnostic not projected');
+for(const diagnostic of [
+ {...gridCompositionDiagnostic,variant_index:100},
+ {...gridCompositionDiagnostic,port_index:1},
+ {...typedCompositionDiagnostic,port_index:8},
+ {...typedCompositionDiagnostic,port_index:96},
+ {...typedCompositionDiagnostic,location:{kind:'step',index:0,field:'private_payload'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,actual_unit:'secret'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,raw_reference:'private_payload'}},
+ {...typedCompositionDiagnostic,reason:{...typedCompositionDiagnostic.reason,same_as:'ratio'}}
+]){
+ const rejected:any=projectNativeResponse({...typedCompositionFailure,
+  failure:{...typedCompositionFailure.failure,composition_diagnostic:diagnostic}});
+ if(rejected.reason_code!=='INVALID_NATIVE_ENVELOPE'||rejected.diagnostic!==undefined||
+    JSON.stringify(rejected).includes('private_payload'))
+  throw Error('unsafe composition diagnostic escaped strict envelope validation');
+}
+console.log('mcp_research_typed_composition_diagnostic PASS');
+
 // A parent batch summary is an instrument index; its detailed views need the
 // exact cursor returned by summary. Native exposes no instrument-specific data
 // on this failure, and Edge supplies only a fixed, bounded navigation hint.
@@ -1516,6 +1560,28 @@ for(const bad of [
     invalidReply.result.structuredContent.reason_code!=='RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID')
   throw Error('Malformed native graph decision must fail closed even if quality is degraded');
 }
+const graphCompositionSource={
+ location:{kind:'step',index:0,field:'input'},reason:{reason_code:'SOURCE_UNAVAILABLE'}
+};
+signalNativeQuality='DEGRADED';
+signalNativeProduct={kind:'error',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}};
+const typedSignal=(await evalSignal(graphSignalRead)).result?.structuredContent;
+if(typedSignal?.reason_code!=='RESEARCH_GRAPH_SIGNAL_EVALUATION_ERROR'||
+ typedSignal.diagnostic?.reason?.reason_code!=='SOURCE_UNAVAILABLE'||
+ typedSignal.diagnostic?.field_path!=='composition.steps[0].input'||
+ typedSignal.next_action!=='correct_composition')
+ throw Error('Graph IPC compiler facts lost at MCP');
+for(const bad of [
+ {kind:'unknown',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}},
+ {kind:'error',data:{reason:'invalid_graph',composition_diagnostic:graphCompositionSource}},
+ {kind:'error',data:{reason:'source_unavailable',composition_diagnostic:{...graphCompositionSource,port_index:0}}},
+ {kind:'error',data:{reason:'source_unavailable',composition_diagnostic:{...graphCompositionSource,raw_reference:'private_payload'}}},
+]){
+ signalNativeProduct=bad;
+ const result=(await evalSignal(graphSignalRead)).result?.structuredContent;
+ if(result?.reason_code!=='RESEARCH_GRAPH_SIGNAL_OUTCOME_INVALID'||result.data!==null||result.diagnostic!==undefined)
+  throw Error('Contradictory or unsafe compiler facts crossed graph MCP');
+}
 signalNativeQuality='FRESH';
 signalNativeProduct={...matchedSignalProposal,data:{...matchedSignalProposal.data,
  signal_known:false,action:{action:'hold'}}};
@@ -1631,6 +1697,15 @@ for(const [result,status,code] of [
  if(projected?.status!==status||projected.reason_code!==code||projected.quality==='FRESH')
   throw Error('Captured unknown, errors, and policy fallback must not become fresh proposals');
 }
+captureReply={kind:'error',data:{reason:'source_unavailable',composition_diagnostic:graphCompositionSource}};
+const typedCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(typedCapture?.status!=='failed'||typedCapture.diagnostic?.reason?.reason_code!=='SOURCE_UNAVAILABLE'||
+ typedCapture.next_action!=='correct_composition')
+ throw Error('Captured graph compiler facts lost at MCP');
+captureReply={kind:'error',data:{reason:'invalid_graph',composition_diagnostic:graphCompositionSource}};
+const contradictoryCapture=(await callCapture(capturedArgs)).result?.structuredContent;
+if(contradictoryCapture?.reason_code!=='RESEARCH_CAPTURED_GRAPH_OUTCOME_INVALID'||contradictoryCapture.data!==null)
+ throw Error('Captured graph accepted contradictory compiler facts');
 console.log('research_captured_graph_mcp_verified_identity_and_diagnostics PASS');
 
 const namedCaptureFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action===EVALUATE_CAPTURED_NAMED_GRAPH_SIGNAL+'_strict')!;
@@ -1685,6 +1760,34 @@ for(const badDetail of ['secret output','named_series:secret output',detail+'\n'
  if(result?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||result.data!==null)
   throw Error('Named graph diagnostic allowed unbounded or untyped native text');
 }
+const namedComposition={
+ location:typedCompositionDiagnostic.location,reason:typedCompositionDiagnostic.reason
+};
+captureReply={kind:'error',data:{reason:'invalid_graph',
+ detail:'composition.steps[0].other:UNIT_MISMATCH',composition_diagnostic:namedComposition}};
+const typedNamed=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+if(typedNamed?.status!=='failed'||typedNamed.diagnostic?.reason?.actual_unit!=='ratio'||
+ typedNamed.diagnostic?.field_path!=='composition.steps[0].other'||
+ typedNamed.next_action!=='correct_composition')
+ throw Error('Named graph compiler facts lost at MCP');
+captureReply={kind:'error',data:{reason:'invalid_graph',composition_diagnostic:{...namedComposition,variant_index:0}}};
+const invalidNamed=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+if(invalidNamed?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||invalidNamed.data!==null)
+ throw Error('Named captured graph accepted unrelated variant diagnostic');
+for(const revisionFailure of ['COMPOSITION_REVISIONS_UNAVAILABLE','COMPOSITION_REVISION_MISMATCH']){
+ captureReply={kind:'error',data:{reason:'invalid_graph',detail:revisionFailure}};
+ const replayError=(await callCapture(namedReplayArgs)).result?.structuredContent;
+ if(replayError?.status!=='failed'||replayError.reason_code!==revisionFailure||
+    replayError.data?.data?.detail!==revisionFailure||replayError.retryable!==false)
+  throw Error('Named replay lost its exact semantic revision refusal');
+ const wrongRoute=(await callCapture(namedCaptureArgs)).result?.structuredContent;
+ if(wrongRoute?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||wrongRoute.data!==null)
+  throw Error('Named evaluation accepted a replay-only revision refusal');
+}
+captureReply={kind:'error',data:{reason:'source_unavailable',detail:'COMPOSITION_REVISION_MISMATCH'}};
+const wrongRevisionReason=(await callCapture(namedReplayArgs)).result?.structuredContent;
+if(wrongRevisionReason?.reason_code!=='RESEARCH_CAPTURED_NAMED_GRAPH_OUTCOME_INVALID'||wrongRevisionReason.data!==null)
+ throw Error('Named replay accepted contradictory revision refusal');
 console.log('research_named_captured_graph_mcp_eval_replay_binding_and_diagnostics PASS');
 // Exercise the real Worker MCP projection/dispatch for 100 independent read-only
 // requests. The Durable Object is a deterministic fixture, not a physical network SLA.

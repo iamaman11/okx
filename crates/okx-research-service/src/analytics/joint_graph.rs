@@ -173,6 +173,11 @@ impl AnalyticsService {
                     summary,
                     source_proof: SOURCE_PROOF.into(),
                     publication_time_verified: false,
+                    operation_revisions: Some(joint_graph_revisions(
+                        &primary_graph,
+                        &secondary_graph,
+                        gate,
+                    )),
                     primary_graph,
                     secondary_graph,
                     primary: PinnedPortEvidence::new(&primary, &first)?,

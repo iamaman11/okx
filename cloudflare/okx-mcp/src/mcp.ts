@@ -170,7 +170,76 @@ function invalidRuntimeResult(request:Record<string,unknown>,reason:string):Json
 // Match the native Rust status/result/failure invariant at the single Edge
 // boundary. The product stays opaque until its operation-specific consumer.
 type NativeQuality='NOT_READY'|'FRESH'|'STALE'|'DEGRADED';
-type NativeFailure = {code:string;message:string;retryable:boolean};
+// The native Research compiler owns these finite diagnostic facts. Validate
+// the entire closed DTO before projecting it; never recover them from message.
+const compositionFields=['id','input','other','when','period','threshold','factor','quantile_bps'] as const;
+const compositionUnits=['price','contracts','native_volume','ratio','boolean','event',
+ 'outcome_ratio','annualized_ratio','coefficient','index','bps','quantity','quote_currency'] as const;
+const compositionRules=['price','ratio','boolean','price_or_contracts_or_native_volume',
+ 'price_or_ratio_or_contracts_or_native_volume_or_coefficient','numeric_or_boolean',
+ 'price_or_ratio_or_native_volume_or_coefficient','causal_series','same_as_input',
+ 'coefficient','event','outcome_ratio'] as const;
+const compositionSimpleReasons=['UNSUPPORTED','COUNT_LIMIT','CELLS_OVERFLOW','CELLS_LIMIT',
+ 'INVALID','DUPLICATE','UNKNOWN_OR_FORWARD_STEP','UNEXPECTED','FINITE_REQUIRED','QUANTILE_REQUIRED',
+ 'REQUIRED','DEPTH_LIMIT','REQUIRED_BOOLEAN','REQUIRED_EVENT','WORK_OVERFLOW','WORK_LIMIT',
+ 'INVALID_REFERENCE','SOURCE_CELLS_LIMIT','SOURCE_UNAVAILABLE'] as const;
+type CompositionLocation =
+ {kind:'graph'|'version'|'steps'|'results'} |
+ {kind:'step';index:number;field:typeof compositionFields[number]|null} |
+ {kind:'result';index:number};
+type CompositionReason =
+ {reason_code:typeof compositionSimpleReasons[number]} |
+ {reason_code:'UNIT_MISMATCH';expected_rule:typeof compositionRules[number];
+  same_as?:typeof compositionUnits[number];actual_unit:typeof compositionUnits[number]} |
+ {reason_code:'INVALID_PERIOD';minimum:number;maximum:number;actual:number|null};
+type CompositionDiagnostic={location:CompositionLocation;reason:CompositionReason;port_index?:number;variant_index?:number};
+const finiteCompositionMember=<T extends string>(values:readonly T[],value:unknown):value is T=>
+ typeof value==='string'&&(values as readonly string[]).includes(value);
+const boundedCompositionIndex=(value:unknown,limit:number):value is number=>
+ typeof value==='number'&&Number.isInteger(value)&&value>=0&&value<limit;
+function validCompositionLocation(value:unknown):value is CompositionLocation{
+ if(!isObject(value))return false;
+ if(value.kind==='step')return exactKeys(value,['kind','index','field'])&&
+   boundedCompositionIndex(value.index,32)&&
+   (value.field===null||finiteCompositionMember(compositionFields,value.field));
+ if(value.kind==='result')return exactKeys(value,['kind','index'])&&boundedCompositionIndex(value.index,14);
+ return exactKeys(value,['kind'])&&finiteCompositionMember(['graph','version','steps','results'],value.kind);
+}
+function compositionPath(location:CompositionLocation):string{
+ switch(location.kind){
+  case 'graph':return 'composition';
+  case 'version':return 'composition.version';
+  case 'steps':return 'composition.steps';
+  case 'results':return 'composition.result_steps';
+  case 'step':return 'composition.steps['+location.index+']'+(location.field?'.'+location.field:'');
+  case 'result':return 'composition.result_steps['+location.index+']';
+ }
+}
+function validCompositionReason(value:unknown):value is CompositionReason{
+ if(!isObject(value))return false;
+ if(value.reason_code==='UNIT_MISMATCH'){
+   if(!finiteCompositionMember(compositionRules,value.expected_rule)||
+      !finiteCompositionMember(compositionUnits,value.actual_unit))return false;
+   return value.expected_rule==='same_as_input'
+    ?exactKeys(value,['reason_code','expected_rule','actual_unit','same_as'])&&
+      finiteCompositionMember(compositionUnits,value.same_as)&&value.same_as!==value.actual_unit
+    :exactKeys(value,['reason_code','expected_rule','actual_unit']);
+ }
+ if(value.reason_code==='INVALID_PERIOD')return exactKeys(value,['reason_code','minimum','maximum','actual'])&&
+   boundedCompositionIndex(value.minimum,1001)&&value.minimum>0&&
+   boundedCompositionIndex(value.maximum,1001)&&value.maximum>=value.minimum&&
+   (value.actual===null||boundedCompositionIndex(value.actual,65536)&&
+     (value.actual<value.minimum||value.actual>value.maximum));
+ return exactKeys(value,['reason_code'])&&finiteCompositionMember(compositionSimpleReasons,value.reason_code);
+}
+function validCompositionDiagnostic(value:unknown):value is CompositionDiagnostic{
+ return isObject(value)&&
+   (exactKeys(value,['location','reason'])||
+    exactKeys(value,['location','reason','port_index'])&&boundedCompositionIndex(value.port_index,8)||
+    exactKeys(value,['location','reason','variant_index'])&&boundedCompositionIndex(value.variant_index,100))&&
+   validCompositionLocation(value.location)&&validCompositionReason(value.reason);
+}
+type NativeFailure = {code:string;message:string;retryable:boolean;composition_diagnostic?:CompositionDiagnostic};
 type NativeResponse = Record<string,unknown> & {
  schema:'okx.agent.response/v1';request_id:string;generated_at:string;
  quality:NativeQuality;result_schema:'okx.product/v1';warnings:string[];
@@ -196,10 +265,17 @@ function validNativeResult(value:Record<string,unknown>):value is NativeResponse
  if(value.status==='completed')return value.failure===null;
  if(value.status!=='failed'&&value.status!=='rejected')return false;
  // A failure carrying business data is contradictory, just as in Rust.
- return value.result===null&&isObject(value.failure)&&
-   exactKeys(value.failure,['code','message','retryable'])&&
-   publicReason(value.failure.code)!==undefined&&
-   typeof value.failure.message==='string'&&typeof value.failure.retryable==='boolean';
+ if(value.result!==null||!isObject(value.failure)||
+    publicReason(value.failure.code)===undefined||
+    typeof value.failure.message!=='string'||typeof value.failure.retryable!=='boolean')return false;
+ const failure=value.failure;
+ if(exactKeys(failure,['code','message','retryable']))return true;
+ const diagnostic=failure.composition_diagnostic;
+ return value.status==='failed'&&failure.retryable===false&&
+   exactKeys(failure,['code','message','retryable','composition_diagnostic'])&&
+   validCompositionDiagnostic(diagnostic)&&
+   failure.code==='GRAPH_PREFLIGHT_'+diagnostic.reason.reason_code&&
+   failure.message===compositionPath(diagnostic.location);
 }
 type DirectFailure = Record<string,unknown> & {
  schema:'okx.direct-transport.result/v1';status:'FAILED'|'UNKNOWN';
@@ -430,6 +506,12 @@ export function projectNativeResponse(value:Json):Record<string,Json>{
    projected.retryable=untrustedOwnerFailure||status==='unknown'?false:
      (native?failure?.retryable:frame.retryable)===true;
    projected.next_action=unknownReceipt?.next_action??publicFailureAction(frame.next_action,status);
+   const composition=failure?.composition_diagnostic;
+   if(native&&validCompositionDiagnostic(composition)){
+     projected.diagnostic={stage:'graph_preflight',...composition,field_path:compositionPath(composition.location)};
+     projected.scope='research';
+     projected.next_action='correct_composition';
+   }
    if(graphRejection){
      projected.diagnostic={stage:'graph_preflight',step_id:graphRejection[1],operator:graphRejection[2]};
      projected.next_action='choose_supported_graph_operator';
@@ -649,12 +731,29 @@ function exactKeys(value:Record<string,unknown>,keys:string[]):boolean{
 }
 const GRAPH_SIGNAL_REASONS=new Set(['insufficient_warmup','source_unavailable','resource_busy',
  'invalid_input','invalid_graph','evaluation_failed']);
+// Graph outcomes use the same finite compiler facts as failed job admission.
+ // Only deterministic errors may carry those facts, and the outer reason
+ // must agree with the canonical source/graph classification.
+function validGraphCompositionDiagnostic(data:Record<string,unknown>,kind:unknown):boolean{
+ const diagnostic=data.composition_diagnostic;
+ return kind==='error'&&validCompositionDiagnostic(diagnostic)&&
+   diagnostic.port_index===undefined&&diagnostic.variant_index===undefined&&
+   data.reason===(diagnostic.reason.reason_code==='SOURCE_UNAVAILABLE'?'source_unavailable':'invalid_graph');
+}
 const GRAPH_PROPOSAL_FIELDS=[
  'schema','strategy_id','strategy_version','instrument','timeframe_ms',
  'graph_sha256','source_sha256','last_closed_ms','available_at_ms',
  'produced_at_ms','observed_bars','signal_known','action',
 ];
 const graphDigest=(value:unknown)=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+function projectGraphCompositionDiagnostic(projected:Record<string,Json>,outcome:Record<string,unknown>):void{
+ const data=outcome.data;
+ if(!isObject(data)||!validGraphCompositionDiagnostic(data,outcome.kind)||
+    !validCompositionDiagnostic(data.composition_diagnostic))return;
+ const diagnostic=data.composition_diagnostic;
+ projected.diagnostic={stage:'graph_preflight',...diagnostic,field_path:compositionPath(diagnostic.location)};
+ projected.next_action='correct_composition';
+}
 function validGraphProposalAction(data:Record<string,unknown>,input?:Record<string,unknown>):boolean{
  const action=data.action;
  if(typeof data.signal_known!=='boolean'||!isObject(action))return false;
@@ -676,8 +775,9 @@ function validGraphSignalOutcome(outcome:Record<string,unknown>,input:Record<str
  if(!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return false;
  const data=outcome.data;
  if(outcome.kind==='unknown'||outcome.kind==='error')
-   return exactKeys(data,['reason'])&&typeof data.reason==='string'&&
-    GRAPH_SIGNAL_REASONS.has(data.reason);
+   return typeof data.reason==='string'&&GRAPH_SIGNAL_REASONS.has(data.reason)&&
+    (exactKeys(data,['reason'])||
+     exactKeys(data,['reason','composition_diagnostic'])&&validGraphCompositionDiagnostic(data,outcome.kind));
  if(outcome.kind!=='proposal'||!exactKeys(data,GRAPH_PROPOSAL_FIELDS))return false;
  const bars=Array.isArray(input.bars)?input.bars:[];
  const last=bars.at(-1);
@@ -717,6 +817,7 @@ function graphSignalToolResult(value:Json,input:Record<string,unknown>):Json{
      'RESEARCH_GRAPH_SIGNAL_POLICY_FALLBACK';
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
  }
+ projectGraphCompositionDiagnostic(projected,projected.data);
  if(bytes(projected)>NORMAL_RESULT_BYTES)return fail();
  return baseToolResult(projected);
 }
@@ -728,7 +829,9 @@ function capturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,gener
    const reasons=outcome.kind==='unknown'
      ?['insufficient_warmup','source_unavailable','resource_busy']
      :['invalid_input','invalid_graph','evaluation_failed','source_unavailable'];
-   return exactKeys(data,['reason'])&&typeof data.reason==='string'&&reasons.includes(data.reason)
+   return typeof data.reason==='string'&&reasons.includes(data.reason)&&
+     (exactKeys(data,['reason'])||
+      exactKeys(data,['reason','composition_diagnostic'])&&validGraphCompositionDiagnostic(data,outcome.kind))
      ?outcome.kind:null;
  }
  if(outcome.kind!=='proposal'||!exactKeys(data,['schema','source_kind','proposal'])||
@@ -763,6 +866,8 @@ function capturedGraphProposal(proposal:Record<string,unknown>,generatedAt:numbe
     produced-captured>CAPTURED_GRAPH_NATIVE_WORK_MS)return null;
  return proposal.signal_known?'known':'fallback';
 }
+const namedReplayRevisionFailure=(detail:unknown):detail is string=>
+ detail==='COMPOSITION_REVISIONS_UNAVAILABLE'||detail==='COMPOSITION_REVISION_MISMATCH';
 function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
  generatedAt:number,replay:boolean):CapturedGraphOutcome{
  if(!isObject(outcome)||!exactKeys(outcome,['kind','data'])||!isObject(outcome.data))return null;
@@ -774,11 +879,18 @@ function namedCapturedGraphOutcome(outcome:unknown,input:Record<string,unknown>,
    // Native diagnostics contain bounded schema paths, validated identifiers and
    // reason codes. Reject keys or characters outside that diagnostic grammar.
    const detail=data.detail;
+   if(namedReplayRevisionFailure(detail)){
+     return replay&&outcome.kind==='error'&&data.reason==='invalid_graph'&&
+       exactKeys(data,['reason','detail'])?'error':null;
+   }
    const validDetail=typeof detail==='string'&&detail.length<=1024&&
      /^[a-zA-Z0-9_:.\[\]@/=, ()-]+$/.test(detail)&&
      /^(?:INVALID_CAPTURED_NAMED_GRAPH_SIGNAL_(?:REPLAY_)?INPUT$|NAMED_GRAPH_ARTIFACT_(?:INVALID|NOT_FOUND|REPLAY_MISMATCH|PUBLISH_FAILED|QUOTA)$|(?:snapshot|spec|named_series|composition|graph_signal)[a-z0-9_.\[\]]*:(?:REQUIRED_0\.\.10000|[A-Z][A-Z_0-9]*)(?::|$))/.test(detail);
-   return (exactKeys(data,['reason'])||(exactKeys(data,['reason','detail'])&&validDetail))&&
-    typeof data.reason==='string'&&reasons.includes(data.reason)
+   const typed=validGraphCompositionDiagnostic(data,outcome.kind);
+   return typeof data.reason==='string'&&reasons.includes(data.reason)&&
+    (exactKeys(data,['reason'])||exactKeys(data,['reason','detail'])&&validDetail||
+     exactKeys(data,['reason','composition_diagnostic'])&&typed||
+     exactKeys(data,['reason','detail','composition_diagnostic'])&&validDetail&&typed)
      ?outcome.kind:null;
  }
  const artifactDigest=(value:unknown)=>typeof value==='string'&&/^sha256:[0-9a-f]{64}$/.test(value);
@@ -827,6 +939,12 @@ function capturedGraphToolResult(value:Json,input:Record<string,unknown>,named?:
    projected.reason_code=reasonPrefix+(outcome==='unknown'?'_UNKNOWN':
      outcome==='error'?'_EVALUATION_ERROR':'_POLICY_FALLBACK');
    projected.scope='research';projected.retryable=false;projected.next_action='inspect_diagnostics';
+ }
+ if(isObject(value.result)){
+   projectGraphCompositionDiagnostic(projected,value.result);
+   if(named?.replay&&outcome==='error'&&isObject(value.result.data)&&
+      namedReplayRevisionFailure(value.result.data.detail))
+     projected.reason_code=value.result.data.detail;
  }
  if(bytes(projected)>NORMAL_RESULT_BYTES)return invalid();
  return baseToolResult(projected);

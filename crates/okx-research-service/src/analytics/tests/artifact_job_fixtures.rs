@@ -1472,6 +1472,7 @@ pub(super) fn proof_experiment(
         result_role: ExperimentRole::CounterfactualResearchOnly,
         graph_input: None,
         graph_spec: None,
+        operation_revisions: None,
         graph_warmup_bars: None,
         graph_oos_policy: None,
         named_graph_evidence: None,

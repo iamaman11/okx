@@ -245,6 +245,7 @@ impl AnalyticsService {
                 &root,
                 index,
             )?;
+            lineage.experiment.require_graph_revisions()?;
             if lineage.leaf.code_version != replay::CAUSAL_REPLAY_VERSION {
                 return Err("GRAPH_GRID_COST_STRESS_REPLAY_VERSION_UNSUPPORTED".into());
             }

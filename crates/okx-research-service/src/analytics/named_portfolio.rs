@@ -7,6 +7,7 @@ use okx_research_protocol::{
     analytics::{JointPinnedPort, ResearchDataMode, ResearchRequest},
     research_ipc::ResearchSha256Ref,
 };
+use okx_strategy_core::query_plan::CompositionAdmissionError;
 use serde::{Deserialize, Serialize};
 
 const SCHEMA: &str = "okx.research.pinned-named-portfolio/v1";
@@ -23,7 +24,7 @@ pub(super) struct NamedPortfolioJobInput {
 pub(super) fn prepare_job_input(
     idempotency_key: String,
     mut request: PinnedNamedPortfolioSpec,
-) -> Result<(ResearchRequest, NamedPortfolioJobInput), String> {
+) -> Result<(ResearchRequest, NamedPortfolioJobInput), CompositionAdmissionError> {
     let range = |port: &JointPinnedPort| {
         ClosedRange::strict(port.start_ms, port.end_ms, port.timeframe_ms)
             .map_err(|_| "PORTFOLIO_RANGE_INVALID".to_owned())
@@ -41,13 +42,13 @@ pub(super) fn prepare_job_input(
         &request.snapshot,
         primary_range.expected_bars,
     )
-    .map_err(|failure| failure.detail())?;
+    .map_err(|failure| CompositionAdmissionError::from(failure).at_port(0))?;
     let secondary = compile_named_graph(
         &request.secondary_graph,
         &request.snapshot,
         secondary_range.expected_bars,
     )
-    .map_err(|failure| failure.detail())?;
+    .map_err(|failure| CompositionAdmissionError::from(failure).at_port(1))?;
     let execution = ResearchRequest::PortfolioBacktest {
         idempotency_key,
         primary: request.primary.clone(),

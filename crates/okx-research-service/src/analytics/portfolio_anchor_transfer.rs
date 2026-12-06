@@ -40,6 +40,7 @@ struct AnchorBinding {
 }
 
 pub(super) struct TransferComputed {
+    pub operation_revisions: okx_strategy_core::query_plan::CompositionRevisions,
     pub anchor: TransferAnchor,
     pub summary: TransferSummary,
     pub target_evidence: Vec<TransferPeriodEvidence>,
@@ -71,6 +72,7 @@ fn typed_anchor(
     let id = ArtifactId::try_from(reference.result_id.as_str()).map_err(|_| bad_anchor())?;
     let root: ValidationRoot = read_bounded_evidence(&service.artifacts, &id)?;
     root.validate().map_err(|_| bad_anchor())?;
+    root.require_revisions()?;
     let request = root.request.clone();
     let ResearchRequest::PortfolioBacktest {
         primary_weights,
@@ -539,6 +541,7 @@ pub(super) fn recompute_transfer(
         selection_basis: "last_fold_train_only".into(),
     };
     Ok(TransferComputed {
+        operation_revisions: portfolio_revisions(&binding.request)?,
         anchor: anchor_data,
         summary: TransferSummary {
             schema: "okx.research.spot-portfolio-anchor-transfer-computed/v1".into(),

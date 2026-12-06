@@ -398,6 +398,7 @@ async fn typed_multi_fold_train_only_selection_and_full_semantic_export_no_sourc
     assert_compact_wire_view(&export, "three-fold export");
     assert_compact_fold_economics(&export, 3, 3);
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["operation_revisions_verified"], true);
     assert_eq!(
         export["integrity"]["semantic_reexecution_windows_verified"],
         3

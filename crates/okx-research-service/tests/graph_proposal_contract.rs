@@ -207,9 +207,11 @@ fn typed_descriptive_proposal_is_independently_bound_to_research_evidence() {
 fn unknown_error_and_proposal_are_distinct_typed_research_results() {
     let unknown = GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
         reason: GraphSignalReason::InsufficientWarmup,
+        composition_diagnostic: None,
     });
     let error = GraphSignalOutcome::Error(GraphSignalDiagnostic {
         reason: GraphSignalReason::EvaluationFailed,
+        composition_diagnostic: None,
     });
     assert_eq!(
         serde_json::to_value(&unknown).unwrap(),
@@ -537,6 +539,7 @@ async fn captured_graph_warmup_is_unknown_not_a_financial_hold_or_flat() {
         outcome,
         GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
             reason: GraphSignalReason::InsufficientWarmup,
+            composition_diagnostic: None,
         })
     );
 }
@@ -775,6 +778,7 @@ async fn multi_page_conflicts_and_missing_history_never_become_financial_targets
                 outcome,
                 GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                     reason: GraphSignalReason::SourceUnavailable,
+                    composition_diagnostic: None,
                 }),
                 "an absent confirmed interval is missing source, never an implicit target"
             );

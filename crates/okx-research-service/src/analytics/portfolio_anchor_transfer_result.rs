@@ -307,6 +307,8 @@ pub(super) fn project(
                     "source_checksums_verified":true,
                     "anchor_semantic_reexecution_verified":true,
                     "semantic_reexecution_verified":true,
+                    "operation_revisions_verified":true,
+                    "operation_revisions":fresh.operation_revisions,
                     "semantic_reexecution_windows_verified":periods.len(),
                     "train_only_frozen_selection_verified":true,
                     "buy_hold_and_cash_baselines_verified":true,

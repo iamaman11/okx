@@ -283,6 +283,15 @@ pub(super) fn verify_grid_train_selection_semantics(
     for index in 0..admission.candidates().len() {
         let lineage =
             verify_graph_grid_variant_lineage(store, root, index).map_err(|_| mismatch())?;
+        match lineage.experiment.require_graph_revisions() {
+            Ok(()) => {}
+            Err("COMPOSITION_REVISIONS_UNAVAILABLE") => {
+                return Ok(TrainSelectionSemanticProof::NotPerformed(
+                    "COMPOSITION_REVISIONS_UNAVAILABLE",
+                ));
+            }
+            Err(reason) => return Err(reason.into()),
+        }
         if lineage.leaf.code_version != strategy_registry::CAUSAL_REPLAY_VERSION {
             return Ok(TrainSelectionSemanticProof::NotPerformed(
                 "TRAIN_SELECTION_REPLAY_CODE_VERSION_UNSUPPORTED",

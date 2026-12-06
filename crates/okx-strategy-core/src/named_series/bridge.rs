@@ -1,6 +1,8 @@
 use super::expansion::{Expansion, expand};
 use super::model::{FunctionSnapshot, NamedComposition};
-use crate::query_plan::{CheckedComposition, SeriesSource};
+use crate::query_plan::{
+    CheckedComposition, CompositionAdmissionError, CompositionLocation, SeriesSource,
+};
 use std::collections::BTreeMap;
 
 /// A checked v1 graph and the mapping from native projection names to its steps.
@@ -32,20 +34,27 @@ pub fn compile_named_composition(
     snapshot: &FunctionSnapshot,
     total_bars: u64,
 ) -> Result<CompiledNamedComposition, String> {
+    compile_named_composition_typed(request, snapshot, total_bars).map_err(Into::into)
+}
+
+pub fn compile_named_composition_typed(
+    request: NamedComposition,
+    snapshot: &FunctionSnapshot,
+    total_bars: u64,
+) -> Result<CompiledNamedComposition, CompositionAdmissionError> {
     let Expansion {
         request,
         checks,
         projections,
         step_paths,
     } = expand(request, snapshot)?;
-    let checked = CheckedComposition::compile(request, total_bars).map_err(|error| {
-        let path = error
-            .strip_prefix("composition.steps[")
-            .and_then(|rest| rest.split_once(']'))
-            .and_then(|(index, _)| index.parse::<usize>().ok())
-            .and_then(|index| step_paths.get(index));
+    let checked = CheckedComposition::compile_typed(request, total_bars).map_err(|error| {
+        let path = match error.location {
+            CompositionLocation::Step { index, .. } => step_paths.get(index),
+            _ => None,
+        };
         match path {
-            Some(path) => format!("{error}:path={path}"),
+            Some(path) => error.with_display_path(path),
             None => error,
         }
     })?;
@@ -71,7 +80,7 @@ pub fn compile_named_composition(
                 check.reference,
                 check.expected,
                 check.path,
-            ));
+            ).into());
         }
     }
     Ok(CompiledNamedComposition {

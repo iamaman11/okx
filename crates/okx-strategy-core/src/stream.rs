@@ -4,7 +4,8 @@
 //! trading authority remain with the caller. Restoring means replaying closed
 //! observations once, **without** replaying previously emitted orders.
 use crate::query_plan::{
-    BivariateStatistic, CheckedComposition, CompositionValues, RollingBivariateWindow,
+    BivariateStatistic, CheckedComposition, CompositionAdmissionError, CompositionFailure,
+    CompositionFailureReason, CompositionField, CompositionValues, RollingBivariateWindow,
     RollingDispersionWindow, SeriesOp, SeriesSource,
 };
 use std::collections::{BTreeMap, VecDeque};
@@ -97,6 +98,10 @@ pub struct CausalGraphStream {
 
 impl CausalGraphStream {
     pub fn new(plan: &CheckedComposition) -> Result<Self, String> {
+        Self::new_typed(plan).map_err(Into::into)
+    }
+
+    pub fn new_typed(plan: &CheckedComposition) -> Result<Self, CompositionAdmissionError> {
         Self::new_with_ports(plan, &[])
     }
 
@@ -105,7 +110,7 @@ impl CausalGraphStream {
     pub(crate) fn new_with_ports(
         plan: &CheckedComposition,
         port_names: &[&str],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, CompositionAdmissionError> {
         let ports = port_names
             .iter()
             .enumerate()
@@ -118,20 +123,28 @@ impl CausalGraphStream {
         let mut nodes = Vec::with_capacity(plan.steps().len());
         for (index, checked) in plan.steps().iter().enumerate() {
             let step = &checked.step;
-            let input = resolve_input(&bindings, &ports, &step.input)?;
+            let locate = |field, reason| CompositionFailure::step(index, field, reason);
+            let input = resolve_input(&bindings, &ports, &step.input)
+                .map_err(|reason| locate(CompositionField::Input, reason))?;
             let other = step
                 .other
                 .as_deref()
-                .map(|name| resolve_input(&bindings, &ports, name))
+                .map(|name| {
+                    resolve_input(&bindings, &ports, name)
+                        .map_err(|reason| locate(CompositionField::Other, reason))
+                })
                 .transpose()?;
             // `when` is the Boolean selector of `if_else` (it remains the
             // Event selector of the non-streamable forward label elsewhere).
             let when = if step.op == SeriesOp::IfElse {
-                Some(resolve_input(
-                    &bindings,
-                    &ports,
-                    step.when.as_deref().expect("checked if_else condition"),
-                )?)
+                Some(
+                    resolve_input(
+                        &bindings,
+                        &ports,
+                        step.when.as_deref().expect("checked if_else condition"),
+                    )
+                    .map_err(|reason| locate(CompositionField::When, reason))?,
+                )
             } else {
                 None
             };
@@ -369,7 +382,7 @@ fn resolve_input(
     bindings: &BTreeMap<&str, usize>,
     ports: &BTreeMap<&str, usize>,
     name: &str,
-) -> Result<Input, String> {
+) -> Result<Input, CompositionFailureReason> {
     if let Some(&index) = ports.get(name) {
         return Ok(Input::Port(index));
     }
@@ -382,13 +395,13 @@ fn resolve_input(
             .contract()
             .graph_backtest_supported
             .then_some(Input::Source(source))
-            .ok_or_else(|| format!("composition.stream:SOURCE_NOT_SUPPORTED:{name}"));
+            .ok_or(CompositionFailureReason::SourceUnavailable);
     }
     bindings
         .get(name)
         .copied()
         .map(Input::Step)
-        .ok_or_else(|| format!("composition.stream:SOURCE_NOT_SUPPORTED:{name}"))
+        .ok_or(CompositionFailureReason::InvalidReference)
 }
 
 /// Multiplication by a dimensionless constant preserves the input unit.
@@ -1315,7 +1328,7 @@ mod tests {
             if !supported {
                 assert_eq!(
                     CausalGraphStream::new(&compiled).unwrap_err(),
-                    format!("composition.stream:SOURCE_NOT_SUPPORTED:{name}")
+                    "composition.steps[0].input:SOURCE_UNAVAILABLE"
                 );
             }
         }

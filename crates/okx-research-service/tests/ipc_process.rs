@@ -373,7 +373,10 @@ async fn child_round_trip_source_and_eof_restart() {
         WorkerFrame::Response {
             id,
             result: Ok(WorkerReply::GraphSignal(GraphSignalOutcome::Error(
-                GraphSignalDiagnostic { reason: GraphSignalReason::InvalidInput }
+                GraphSignalDiagnostic {
+                    reason: GraphSignalReason::InvalidInput,
+                    composition_diagnostic: None
+                }
             ))),
             ..
         } if id == invalid_id
@@ -718,7 +721,8 @@ async fn child_round_trip_source_and_eof_restart() {
             id,
             result: Ok(WorkerReply::HistoricalGraphSignal(
                 HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
-                    reason: HistoricalGraphReason::Invalid
+                    reason: HistoricalGraphReason::Invalid,
+                    composition_diagnostic: None
                 })
             )),
             ..

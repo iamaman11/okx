@@ -27,6 +27,7 @@ use okx_research_protocol::{
         ResearchScope, SignalSourceDigest,
     },
 };
+use okx_strategy_core::query_plan::CompositionAdmissionError;
 use std::{
     collections::HashMap,
     io::{self, Write},
@@ -569,17 +570,17 @@ async fn run_session<S: AsyncRead + AsyncWrite + Unpin>(
                                     dispatch_with_invocation(&executor, &public_data, &id, command)
                                 ).await.unwrap_or_else(|_| Err("RESEARCH_REQUEST_TIMEOUT".into()));
                                 let response = if graph_signal {
-                                    response_for_graph_signal(&id, result)
+                                    response_for_graph_signal(&id, result.map_err(Into::into))
                                 } else if captured_graph_signal {
-                                    response_for_captured_graph_signal(&id, result)
+                                    response_for_captured_graph_signal(&id, result.map_err(Into::into))
                                 } else if captured_graph_replay {
-                                    let mut response = response_for_captured_graph_signal(&id, result);
+                                    let mut response = response_for_captured_graph_signal(&id, result.map_err(Into::into));
                                     if response.quality == DataQuality::Fresh {
                                         response.quality = DataQuality::Stale;
                                     }
                                     response
                                 } else {
-                                    response_for(&id, result)
+                                    response_for_admission(&id, result)
                                 };
                                 (id.clone(), response)
                             }));
@@ -600,9 +601,34 @@ async fn dispatch_with_invocation(
     public_data: &IndependentOkxPublicSource,
     request_id: &str,
     command: ResearchCommand,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, CompositionAdmissionError> {
     let invocation = InvocationId::new(request_id.to_owned()).map_err(str::to_owned)?;
-    crate::invocation::scope(Some(invocation), dispatch(service, public_data, command)).await
+    crate::invocation::scope(Some(invocation), async {
+        match command {
+            ResearchCommand::Research(request) => dispatch_research(service, request).await,
+            other => dispatch(service, public_data, other)
+                .await
+                .map_err(Into::into),
+        }
+    })
+    .await
+}
+
+async fn dispatch_research(
+    service: &AnalyticsService,
+    request: ResearchRequest,
+) -> Result<serde_json::Value, CompositionAdmissionError> {
+    let overview = matches!(
+        &request,
+        ResearchRequest::Capabilities {
+            section: Some(ResearchCapabilitySection::Overview)
+        }
+    );
+    let mut result = service.research_typed(request).await?;
+    if overview {
+        result["synchronous_reads"] = captured_graph_capability();
+    }
+    Ok(result)
 }
 
 async fn dispatch(
@@ -613,19 +639,9 @@ async fn dispatch(
     match command {
         ResearchCommand::Market(request) => service.market_standalone(request, public_data).await,
         ResearchCommand::MarketCapabilities => Ok(service.market_capabilities()),
-        ResearchCommand::Research(request) => {
-            let overview = matches!(
-                &request,
-                ResearchRequest::Capabilities {
-                    section: Some(ResearchCapabilitySection::Overview)
-                }
-            );
-            let mut result = service.research(request).await?;
-            if overview {
-                result["synchronous_reads"] = captured_graph_capability();
-            }
-            Ok(result)
-        }
+        ResearchCommand::Research(request) => dispatch_research(service, request)
+            .await
+            .map_err(Into::into),
         ResearchCommand::EvaluateCapturedGraphSignal(request) => {
             evaluate_captured_graph(service, request).await
         }
@@ -688,6 +704,7 @@ async fn dispatch(
                         request_id,
                         outcome = "error",
                         reason_code = graph_signal_reason_code(diagnostic.reason),
+                        composition_diagnostic = ?diagnostic.composition_diagnostic,
                         "Research graph projection failed"
                     );
                 }
@@ -1007,6 +1024,7 @@ fn named_graph_response(
                 outcome = "error",
                 reason_code = graph_signal_reason_code(diagnostic.reason),
                 detail = diagnostic.detail.as_deref().unwrap_or_default(),
+                composition_diagnostic = ?diagnostic.composition_diagnostic,
                 "Research named graph failed"
             );
         }
@@ -1069,6 +1087,7 @@ async fn evaluate_captured_graph(
                 request_id,
                 outcome = "error",
                 reason_code = graph_signal_reason_code(diagnostic.reason),
+                composition_diagnostic = ?diagnostic.composition_diagnostic,
                 "Research captured graph failed"
             );
             CapturedGraphSignalOutcome::Error(diagnostic)
@@ -1155,6 +1174,39 @@ fn response_for_captured_graph_signal(
     response
 }
 
+fn response_for_admission(
+    id: &str,
+    result: Result<serde_json::Value, CompositionAdmissionError>,
+) -> AgentResponse {
+    match result {
+        Ok(value) => response_for(id, Ok(value)),
+        Err(error) => {
+            if let Some(diagnostic) = error.diagnostic() {
+                let reason = format!("GRAPH_PREFLIGHT_{}", diagnostic.reason.reason_code());
+                let path = diagnostic.location.to_string();
+                tracing::warn!(
+                    request_id = id,
+                    stage = "graph_preflight",
+                    reason_code = %reason,
+                    field_path = %path,
+                    port_index = diagnostic.port_index,
+                    variant_index = diagnostic.variant_index,
+                    diagnostic_reason = ?diagnostic.reason,
+                    "Research composition admission rejected"
+                );
+                let mut response = response_for(id, Err(reason));
+                if let Some(failure) = &mut response.failure {
+                    failure.message = path;
+                    failure.composition_diagnostic = Some(diagnostic);
+                }
+                response
+            } else {
+                response_for(id, Err(error.into()))
+            }
+        }
+    }
+}
+
 fn response_for(id: &str, result: Result<serde_json::Value, String>) -> AgentResponse {
     let quality = match &result {
         Ok(value)
@@ -1213,6 +1265,7 @@ fn response_for(id: &str, result: Result<serde_json::Value, String>) -> AgentRes
                     retryable,
                     message,
                     code: safe_code,
+                    composition_diagnostic: None,
                 }),
             )
         }
@@ -1430,9 +1483,11 @@ mod tests {
         for outcome in [
             GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InsufficientWarmup,
+                composition_diagnostic: None,
             }),
             GraphSignalOutcome::Error(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InvalidGraph,
+                composition_diagnostic: None,
             }),
         ] {
             let typed_wire = serde_json::to_value(outcome).unwrap();
@@ -1550,6 +1605,7 @@ mod tests {
                 &GraphSignalOutcome::Unknown(
                     okx_research_protocol::research_ipc::GraphSignalDiagnostic {
                         reason: GraphSignalReason::InsufficientWarmup,
+                        composition_diagnostic: None,
                     }
                 )
             )
@@ -1808,8 +1864,40 @@ mod tests {
                     "rejected",
                 ),
                 (
+                    "edge_research_invalid_graph",
+                    json!({"type":"research","request":{
+                        "action":"event_study",
+                        "idempotency_key":"edge-invalid-composition",
+                        "dataset":{
+                            "instrument":"BTC-USDT",
+                            "timeframe_ms":60000,
+                            "start_ms":0,
+                            "end_ms":3600000,
+                            "artifact_id":format!("sha256:{}", "a".repeat(64))
+                        },
+                        "data_mode":"counterfactual",
+                        "study":{
+                            "version":"okx.research.event-study/v1",
+                            "graph":{
+                                "version":"okx.market.composition/v1",
+                                "steps":[{"id":"event","op":"and","input":"close","other":"volume"}],
+                                "result_steps":["event"]
+                            },
+                            "horizon_bars":1
+                        }
+                    }}),
+                    serde_json::Value::Null,
+                    "failed",
+                ),
+                (
                     "edge_research_request_01",
                     json!({"type":"research","request":{"action":"capabilities"}}),
+                    serde_json::Value::Null,
+                    "completed",
+                ),
+                (
+                    "edge_research_empty_catalog",
+                    json!({"type":"research","request":{"action":"list","limit":10}}),
                     serde_json::Value::Null,
                     "completed",
                 ),
@@ -1848,9 +1936,30 @@ mod tests {
                         "RESEARCH_OPERATION_FORBIDDEN"
                     );
                     assert!(response["response"]["result"].is_null());
+                } else if status == "failed" {
+                    assert_eq!(
+                        response["response"]["failure"],
+                        json!({
+                            "code":"GRAPH_PREFLIGHT_UNIT_MISMATCH",
+                            "message":"composition.steps[0].input",
+                            "retryable":false,
+                            "composition_diagnostic":{
+                                "location":{"kind":"step","index":0,"field":"input"},
+                                "reason":{
+                                    "reason_code":"UNIT_MISMATCH",
+                                    "expected_rule":"boolean",
+                                    "actual_unit":"price"
+                                }
+                            }
+                        })
+                    );
+                    assert!(response["response"]["result"].is_null());
                 } else {
                     assert!(response["response"]["failure"].is_null());
                     assert!(response["response"]["result"].is_object());
+                    if id == "edge_research_empty_catalog" {
+                        assert_eq!(response["response"]["result"]["jobs"], json!([]));
+                    }
                 }
             }
         };

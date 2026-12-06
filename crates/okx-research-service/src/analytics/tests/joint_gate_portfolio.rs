@@ -418,6 +418,7 @@ async fn strict_and_or_shift_fills_to_next_open_and_reconstruct_every_decimal_ba
         assert!(!equity_page["rows"][0]["next_open_gate_decision"].is_null());
         let export = view(&service, job, ResearchResultView::Export, None, 8).await;
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(export["integrity"]["operation_revisions_verified"], true);
         assert_eq!(export["integrity"]["gate_decisions_verified"], true);
         assert_eq!(
             export["integrity"]["semantic_reexecution_windows_verified"],

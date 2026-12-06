@@ -218,6 +218,10 @@ impl AnalyticsService {
         {
             return Err(invalid());
         }
+        // A matching graph hash alone does not establish matching operator
+        // semantics across periods. Require the exact retained revisions
+        // before admitting a new comparison of historical OOS outcomes.
+        lineage.experiment.require_graph_revisions()?;
         let oos = lineage.leaf.graph_oos.as_ref().ok_or_else(invalid)?;
         let metrics = &oos.holdout.summary;
         let pnl = metrics.pnl;

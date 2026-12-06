@@ -60,6 +60,7 @@ pub(super) fn project(
             }))
         }
         ResearchResultView::Export => {
+            root.require_revisions()?;
             let a = result_integrity::checked_typed_port(store, &root.primary)?;
             let b = result_integrity::checked_typed_port(store, &root.secondary)?;
             let sample = bounded_sample(store, root)?;
@@ -75,6 +76,8 @@ pub(super) fn project(
                     "sample_rows_checksum_verified":true,
                     "sample_rows":sample.len(),
                     "semantic_reexecution_verified":false,
+                    "operation_revisions_verified":true,
+                    "operation_revisions":root.operation_revisions,
                     "historical_publication_verified":false,
                     "semantics":"descriptive_two_native_graphs_no_trades_or_portfolio",
                 },

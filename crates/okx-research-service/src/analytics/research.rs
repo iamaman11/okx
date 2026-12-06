@@ -1,35 +1,36 @@
 use super::*;
+use okx_strategy_core::query_plan::CompositionRevisions;
 use tracing::Instrument;
 
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
         ResearchRequest::DatedBacktest { .. } => (
-            "analytics/684.dated-backtest-v1",
-            "analytics/semantic/684.dated-shared-cash-v1",
+            "analytics/684.dated-backtest-v2",
+            "analytics/semantic/684.dated-shared-cash-v2",
         ),
         ResearchRequest::MixedBacktest { .. } => (
-            "analytics/684.mixed-v1",
-            "analytics/semantic/684.mixed-shared-cash-v1",
+            "analytics/684.mixed-v2",
+            "analytics/semantic/684.mixed-shared-cash-v2",
         ),
         ResearchRequest::LinearBacktest { .. } => (
-            "analytics/684.linear-v1",
-            "analytics/semantic/684.linear-variation-cash-v1",
+            "analytics/684.linear-v2",
+            "analytics/semantic/684.linear-variation-cash-v2",
         ),
         ResearchRequest::BasketBacktest { .. } => (
-            "analytics/684.basket-v1",
-            "analytics/semantic/684.shared-cash-portfolio-v1",
+            "analytics/684.basket-v2",
+            "analytics/semantic/684.shared-cash-portfolio-v2",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
-            "analytics/684.hypothesis-v1",
-            "analytics/semantic/684.purged-horizon-conditional-outcome-v1",
+            "analytics/684.hypothesis-v2",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v2",
         ),
         ResearchRequest::MultivariateStudy { .. } => (
-            "analytics/684.multivariate-v1",
-            "analytics/semantic/684.native-grid-causal-composition-v1",
+            "analytics/684.multivariate-v2",
+            "analytics/semantic/684.native-grid-causal-composition-v2",
         ),
         ResearchRequest::EventStudy { .. } => (
-            "analytics/684.event-study-v1",
-            "analytics/semantic/684.closed-condition-endpoint-distribution-v1",
+            "analytics/684.event-study-v2",
+            "analytics/semantic/684.closed-condition-endpoint-distribution-v2",
         ),
         ResearchRequest::DatedSource { .. } => (
             "analytics/684.dated-source-v1",
@@ -82,27 +83,27 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/684.p1a3c3.prior-closed-bar-frozen-train-ols-v1",
         ),
         ResearchRequest::JointGraphStudy { .. } => (
-            "analytics/684.p1a2.two-native-graph-v1",
-            "analytics/semantic/684.p1a2.two-native-graph-v1",
+            "analytics/684.p1a2.two-native-graph-v2",
+            "analytics/semantic/684.p1a2.two-native-graph-v2",
         ),
         ResearchRequest::JointGatePortfolioBacktest { .. } => (
-            "analytics/684.p1d1.joint-gate-spot-portfolio-v1",
-            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v1",
+            "analytics/684.p1d1.joint-gate-spot-portfolio-v2",
+            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v2",
         ),
         ResearchRequest::PortfolioBacktest {
             validation: Some(_),
             ..
         } => (
-            "analytics/684.p1c1.spot-portfolio-validation-v1",
-            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v1",
+            "analytics/684.p1c1.spot-portfolio-validation-v2",
+            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v2",
         ),
         ResearchRequest::PortfolioBacktest { .. } => (
-            "analytics/684.p1b1.spot-portfolio-v1",
-            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v1",
+            "analytics/684.p1b1.spot-portfolio-v2",
+            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v2",
         ),
         ResearchRequest::PortfolioAnchorTransfer { .. } => (
-            "analytics/684.p1c2.spot-portfolio-anchor-transfer-v1",
-            "analytics/semantic/684.p1c2.frozen-anchor-native-target-replay-v1",
+            "analytics/684.p1c2.spot-portfolio-anchor-transfer-v2",
+            "analytics/semantic/684.p1c2.frozen-anchor-native-target-replay-v2",
         ),
         ResearchRequest::JointAnalysis { .. } => (
             "analytics/684.p1a1.joint-pinned-v1",
@@ -112,16 +113,16 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             input: GraphBacktestInput::PinnedDataset { .. },
             ..
         } => (
-            "analytics/518.9.graph-pinned-v1",
-            "analytics/semantic/518.9.graph-pinned-v1",
+            "analytics/518.9.graph-pinned-v2",
+            "analytics/semantic/518.9.graph-pinned-v2",
         ),
         ResearchRequest::GraphBacktest { .. } => (
-            "analytics/518.8.graph-single-oos-v1",
-            "analytics/semantic/518.8.graph-single-oos-v1",
+            "analytics/518.8.graph-single-oos-v2",
+            "analytics/semantic/518.8.graph-single-oos-v2",
         ),
         ResearchRequest::GraphGrid { .. } => (
-            "analytics/537.graph-grid-train-selection-v2",
-            "analytics/semantic/537.graph-grid-common-train-only-v2",
+            "analytics/537.graph-grid-train-selection-v3",
+            "analytics/semantic/537.graph-grid-common-train-only-v3",
         ),
         ResearchRequest::GraphGridCostStress { .. } => (
             "analytics/537.graph-grid-cost-stress-v1",
@@ -162,7 +163,10 @@ enum NamedHistoricalJob {
 }
 
 impl AnalyticsService {
-    pub(super) async fn submit(&self, request: ResearchRequest) -> Result<Value, String> {
+    pub(super) async fn submit(
+        &self,
+        request: ResearchRequest,
+    ) -> Result<Value, CompositionAdmissionError> {
         self.submit_with_named(request, None).await
     }
 
@@ -173,12 +177,22 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_graph::PinnedNamedGraphBacktestSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_graph_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_graph_typed(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphBacktestSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_graph::prepare_job_input(idempotency_key, request)
+                Ok(named_graph::prepare_job_input(idempotency_key, request))
             })
-            .await?;
+            .await??;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Backtest(named)))
             .await
     }
@@ -188,12 +202,25 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_graph::PinnedNamedGraphGridSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_grid_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_grid_typed(
+        &self,
+        idempotency_key: String,
+        request: named_graph::PinnedNamedGraphGridSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_graph::prepare_grid_job_input(idempotency_key, request)
+                Ok(named_graph::prepare_grid_job_input(
+                    idempotency_key,
+                    request,
+                ))
             })
-            .await?;
+            .await??;
         self.submit_with_named(execution, Some(NamedHistoricalJob::Grid(named)))
             .await
     }
@@ -203,12 +230,22 @@ impl AnalyticsService {
         idempotency_key: String,
         request: named_portfolio::PinnedNamedPortfolioSpec,
     ) -> Result<Value, String> {
+        self.submit_pinned_named_portfolio_typed(idempotency_key, request)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn submit_pinned_named_portfolio_typed(
+        &self,
+        idempotency_key: String,
+        request: named_portfolio::PinnedNamedPortfolioSpec,
+    ) -> Result<Value, CompositionAdmissionError> {
         let (execution, named) = self
             .cpu
             .run(Default::default(), move |_| {
-                named_portfolio::prepare_job_input(idempotency_key, request)
+                Ok(named_portfolio::prepare_job_input(idempotency_key, request))
             })
-            .await?;
+            .await??;
         self.submit_with_named(
             execution,
             Some(NamedHistoricalJob::Portfolio(Box::new(named))),
@@ -220,7 +257,7 @@ impl AnalyticsService {
         &self,
         request: ResearchRequest,
         named: Option<NamedHistoricalJob>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CompositionAdmissionError> {
         // An unavailable data mode must fail before durable admission, resource
         // reservations or public market reads for every executable research kind.
         if matches!(
@@ -292,18 +329,18 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    event_study::preflight(&store, &dataset, &study)
+                    Ok(event_study::preflight(&store, &dataset, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::MultivariateStudy { study, .. } = &request {
             let study = study.clone();
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    multivariate::preflight(&store, &study)
+                    Ok(multivariate::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         if let ResearchRequest::DatedBacktest { study, .. } = &request {
             let study = study.clone();
@@ -346,9 +383,9 @@ impl AnalyticsService {
             let store = self.artifacts.clone();
             self.cpu
                 .run(Default::default(), move |_| {
-                    hypothesis::preflight(&store, &study)
+                    Ok(hypothesis::preflight(&store, &study))
                 })
-                .await?;
+                .await??;
         }
         // A graph that cannot execute must not create a durable job or fetch
         // venue data. The same pure preflight is repeated against actual bars.
@@ -366,7 +403,7 @@ impl AnalyticsService {
                 .and_then(|range| range.checked_div(*timeframe_ms))
                 .ok_or("INVALID_GRAPH_RANGE")?;
             let (warmup, graph_sources) =
-                okx_research::graph_signal::preflight_graph_sources(graph_signal, bars)?;
+                okx_research::graph_signal::preflight_graph_sources_typed(graph_signal, bars)?;
             let policy = replay::graph_oos_policy(
                 usize::try_from(bars).map_err(|_| "graph_oos.range:RESOURCE_LIMIT")?,
                 warmup,
@@ -376,7 +413,7 @@ impl AnalyticsService {
             let replay_bars = bars
                 .checked_add(policy.split_index as u64)
                 .ok_or("graph_oos.range:RESOURCE_LIMIT")?;
-            okx_research::graph_signal::preflight_graph(graph_signal, replay_bars)?;
+            okx_research::graph_signal::preflight_graph_sources_typed(graph_signal, replay_bars)?;
             // Bind exactly the projected candle sources for each instrument
             // to the same typed contract as Market, before job/source I/O.
             let range = okx_analysis::time_series::ClosedRange::normalize(
@@ -419,16 +456,18 @@ impl AnalyticsService {
             {
                 return Err("GRAPH_FRAGMENT_HASH_MISMATCH".into());
             }
-            let admission = okx_research::graph_grid::preflight_graph_grid(
+            let admission = okx_research::graph_grid::preflight_graph_grid_typed(
                 graph_signal,
                 variants,
                 range.expected_bars,
             )?;
-            for candidate in admission.candidates() {
-                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    candidate.graph(),
-                    range.expected_bars,
-                )?;
+            for (index, candidate) in admission.candidates().iter().enumerate() {
+                let (_, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        candidate.graph(),
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_variant(index))?;
                 for source in sources {
                     source.bind(&instruments[0], range, 0)?;
                 }
@@ -459,10 +498,12 @@ impl AnalyticsService {
                 // including warmup and projected candle sources. The checked
                 // cells estimate is the same bars × graph steps contract as
                 // the protocol, without compiling this graph a second time.
-                let (_, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    graph,
-                    range.expected_bars,
-                )?;
+                let (_, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        graph,
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_port(index))?;
                 let cells = range
                     .expected_bars
                     .checked_mul(graph.graph.steps.len() as u64)
@@ -525,10 +566,12 @@ impl AnalyticsService {
                 .into_iter()
                 .enumerate()
             {
-                let (needed, sources) = okx_research::graph_signal::preflight_graph_sources_closed(
-                    graph,
-                    range.expected_bars,
-                )?;
+                let (needed, sources) =
+                    okx_research::graph_signal::preflight_graph_sources_closed_typed(
+                        graph,
+                        range.expected_bars,
+                    )
+                    .map_err(|error| error.at_port(index))?;
                 warmup = warmup.max(needed);
                 cells = cells
                     .checked_add(
@@ -781,7 +824,7 @@ impl AnalyticsService {
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/537.pinned-named-portfolio-v1",
+                "analytics/537.pinned-named-portfolio-v2",
                 &request,
                 &named.request,
             )),
@@ -882,7 +925,7 @@ impl AnalyticsService {
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/semantic/537.pinned-named-portfolio-v1",
+                "analytics/semantic/537.pinned-named-portfolio-v2",
                 semantic,
                 &named.request,
             )),
@@ -1737,6 +1780,9 @@ impl AnalyticsService {
                         }
                     }),
                     graph_spec: graph_spec.clone(),
+                    operation_revisions: graph_spec
+                        .as_ref()
+                        .map(|spec| CompositionRevisions::capture([&spec.graph.graph])),
                     graph_warmup_bars: graph_warmup,
                     graph_oos_policy,
                     named_graph_evidence: None,

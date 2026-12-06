@@ -1,6 +1,8 @@
 //! Local research IPC data only; no financial commands or credentials.
 use crate::analytics::{MarketRequest, ResearchRequest};
-use crate::strategy_contract::{GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy};
+use crate::strategy_contract::{
+    CompositionDiagnostic, GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy,
+};
 pub use okx_research_domain::observation_model::{FundingHistoryEvent, HistoryCandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -524,6 +526,8 @@ pub enum GraphSignalReason {
 #[serde(deny_unknown_fields)]
 pub struct GraphSignalDiagnostic {
     pub reason: GraphSignalReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_diagnostic: Option<CompositionDiagnostic>,
 }
 
 /// A missing/unknown projection cannot be mistaken for Flat or success.
@@ -792,7 +796,7 @@ impl HistoricalGraphSignalEvidence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoricalGraphReason {
-    PinnedExpired,
+    PinnedUnavailable,
     Invalid,
     Mismatch,
     ResourceBusy,
@@ -805,6 +809,8 @@ pub enum HistoricalGraphReason {
 #[serde(deny_unknown_fields)]
 pub struct HistoricalGraphDiagnostic {
     pub reason: HistoricalGraphReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_diagnostic: Option<CompositionDiagnostic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1216,6 +1222,7 @@ mod graph_signal_contract_tests {
         assert!(serde_json::from_value::<CapturedGraphSignalOutcome>(forged).is_err());
         let diagnostic = CapturedGraphSignalOutcome::Unknown(GraphSignalDiagnostic {
             reason: GraphSignalReason::SourceUnavailable,
+            composition_diagnostic: None,
         });
         let mut diagnostic_wire = serde_json::to_value(&diagnostic).unwrap();
         assert_eq!(
@@ -1280,9 +1287,11 @@ mod graph_signal_contract_tests {
             GraphSignalOutcome::Proposal(flat),
             GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InsufficientWarmup,
+                composition_diagnostic: None,
             }),
             GraphSignalOutcome::Error(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InvalidGraph,
+                composition_diagnostic: None,
             }),
         ] {
             let reply = WorkerReply::GraphSignal(outcome.clone());
@@ -1348,6 +1357,7 @@ mod graph_signal_contract_tests {
         let mut malformed =
             serde_json::to_value(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::SourceUnavailable,
+                composition_diagnostic: None,
             }))
             .unwrap();
         malformed["data"]["extra"] = serde_json::json!(true);
@@ -1502,25 +1512,32 @@ mod historical_graph_replay_contract_tests {
         let outcomes = [
             HistoricalGraphSignalOutcome::Evidence(Box::new(sample.clone())),
             HistoricalGraphSignalOutcome::Unknown(HistoricalGraphDiagnostic {
-                reason: HistoricalGraphReason::PinnedExpired,
+                reason: HistoricalGraphReason::PinnedUnavailable,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::Invalid,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::Mismatch,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::ResourceBusy,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::BarsLimit,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::InvalidGraph,
+                composition_diagnostic: None,
             }),
             HistoricalGraphSignalOutcome::Error(HistoricalGraphDiagnostic {
                 reason: HistoricalGraphReason::EvaluationFailed,
+                composition_diagnostic: None,
             }),
         ];
         for outcome in outcomes {
@@ -1554,6 +1571,7 @@ mod historical_graph_replay_contract_tests {
         assert!(
             WorkerReply::GraphSignal(GraphSignalOutcome::Unknown(GraphSignalDiagnostic {
                 reason: GraphSignalReason::InsufficientWarmup,
+                composition_diagnostic: None,
             }))
             .historical_graph_signal()
             .is_err()

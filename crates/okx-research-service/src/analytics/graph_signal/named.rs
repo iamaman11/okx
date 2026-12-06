@@ -2,7 +2,7 @@ use super::super::named_graph::{CompileFailure, compile_named_graph};
 use super::{
     AnalyticsService, acquire_verified_graph_capture, bars_from_verified_capture,
     named_artifact::{NamedGraphArtifact, load_named_graph_artifact, publish_named_graph_artifact},
-    now_ms,
+    now_ms, projection_failure_reason,
 };
 use okx_analysis::query_plan::ClosedBar;
 use okx_research::graph_signal::ClosedGraphProjectionEvaluator;
@@ -19,9 +19,12 @@ use okx_research_protocol::{
     },
 };
 
+use okx_strategy_core::query_plan::{CompositionAdmissionError, CompositionRevisions};
+
 struct PreparedNamedGraph {
     evaluator: ClosedGraphProjectionEvaluator,
     graph_sha256: SignalSourceDigest,
+    operation_revisions: CompositionRevisions,
 }
 
 fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGraph, Outcome> {
@@ -36,15 +39,18 @@ fn prepare(request: &NamedCapturedGraphSignalRequest) -> Result<PreparedNamedGra
     let compiled = compile_named_graph(&request.spec, &request.snapshot, u64::from(request.limit))
         .map_err(|error| match error {
             CompileFailure::SnapshotHash => failure(GraphSignalReason::InvalidGraph, None),
-            CompileFailure::Graph(detail) => compile_failure(detail),
+            CompileFailure::Graph(detail) => compile_failure(detail.into()),
+            CompileFailure::Admission(error) => compile_failure(error),
             CompileFailure::FingerprintHash => failure(GraphSignalReason::EvaluationFailed, None),
         })?;
     let graph_sha256 = digest(compiled.fingerprint.as_str())?;
+    let operation_revisions = CompositionRevisions::capture([&compiled.expanded.graph]);
     let checked = compiled.checked;
-    let evaluator = ClosedGraphProjectionEvaluator::new(checked).map_err(compile_failure)?;
+    let evaluator = ClosedGraphProjectionEvaluator::new_typed(checked).map_err(compile_failure)?;
     Ok(PreparedNamedGraph {
         evaluator,
         graph_sha256,
+        operation_revisions,
     })
 }
 
@@ -112,31 +118,40 @@ impl PreparedNamedGraph {
 }
 
 fn failure(reason: GraphSignalReason, detail: Option<String>) -> Outcome {
-    Outcome::Error(NamedCapturedGraphSignalDiagnostic { reason, detail })
+    Outcome::Error(NamedCapturedGraphSignalDiagnostic {
+        reason,
+        detail,
+        composition_diagnostic: None,
+    })
 }
 
 fn unknown(reason: GraphSignalReason) -> Outcome {
     Outcome::Unknown(NamedCapturedGraphSignalDiagnostic {
         reason,
         detail: None,
+        composition_diagnostic: None,
     })
 }
 
-fn compile_failure(detail: String) -> Outcome {
-    if detail == "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP" {
-        return unknown(GraphSignalReason::InsufficientWarmup);
-    }
-    let reason = if detail.contains("SOURCE_NOT_SUPPORTED") {
-        GraphSignalReason::SourceUnavailable
-    } else {
-        GraphSignalReason::InvalidGraph
+fn compile_failure(error: CompositionAdmissionError) -> Outcome {
+    let reason = match projection_failure_reason(&error) {
+        GraphSignalReason::EvaluationFailed => GraphSignalReason::InvalidGraph,
+        reason => reason,
     };
-    // References and identifiers are bounded by the protocol. Keep public
-    // diagnostics bounded independently of any compiler message changes.
+    if reason == GraphSignalReason::InsufficientWarmup {
+        return unknown(reason);
+    }
+    let composition_diagnostic = error.diagnostic();
+    let detail = error.to_string();
+    // Named signature/structure diagnostics remain independently bounded.
     let detail = detail
         .is_ascii()
         .then(|| detail.chars().take(1024).collect());
-    failure(reason, detail)
+    Outcome::Error(NamedCapturedGraphSignalDiagnostic {
+        reason,
+        detail,
+        composition_diagnostic,
+    })
 }
 
 fn cpu_failure(code: &str) -> Outcome {
@@ -175,7 +190,16 @@ fn replay(
         Ok(capture) => capture,
         Err(detail) => return failure(GraphSignalReason::InvalidInput, Some(detail)),
     };
+    if capture.operation_revisions.is_none() {
+        return failure(
+            GraphSignalReason::InvalidGraph,
+            Some("COMPOSITION_REVISIONS_UNAVAILABLE".into()),
+        );
+    }
     let proposal = prepare(&capture.request).and_then(|prepared| {
+        capture
+            .require_revisions(&prepared.operation_revisions)
+            .map_err(|detail| failure(GraphSignalReason::InvalidGraph, Some(detail.into())))?;
         prepared.project(
             &capture.request,
             &capture.bars,
@@ -185,7 +209,8 @@ fn replay(
     });
     match proposal {
         Ok(proposal) if proposal == capture.proposal => evidence(request.artifact_id, capture),
-        _ => failure(
+        Err(outcome) => outcome,
+        Ok(_) => failure(
             GraphSignalReason::EvaluationFailed,
             Some("NAMED_GRAPH_ARTIFACT_REPLAY_MISMATCH".into()),
         ),
@@ -232,6 +257,7 @@ impl AnalyticsService {
         let result = self
             .cpu
             .run(Default::default(), move |_| {
+                let operation_revisions = prepared.operation_revisions.clone();
                 let proposal = match prepared.project(&request, &bars, available_at_ms, now_ms()) {
                     Ok(proposal) => proposal,
                     Err(outcome) => return Ok(outcome),
@@ -242,6 +268,7 @@ impl AnalyticsService {
                     .sort_by(|left, right| left.key.cmp(&right.key));
                 let capture = NamedGraphArtifact {
                     definition_snapshot_sha256: request.snapshot.content_sha256.clone(),
+                    operation_revisions: Some(operation_revisions),
                     request,
                     bars,
                     proposal,

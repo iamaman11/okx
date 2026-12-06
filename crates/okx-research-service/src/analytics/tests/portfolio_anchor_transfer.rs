@@ -453,6 +453,7 @@ async fn two_later_pairs_freeze_last_train_winner_even_when_eth_wins_in_target()
         .unwrap();
     assert_eq!(export["view"], "export");
     assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+    assert_eq!(export["integrity"]["operation_revisions_verified"], true);
     assert_eq!(
         export["integrity"]["historical_publication_verified"],
         false

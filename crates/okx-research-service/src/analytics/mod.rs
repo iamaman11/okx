@@ -25,6 +25,7 @@ mod graph_grid_oos_multi_period_robustness;
 mod graph_grid_oos_temporal_attribution;
 mod graph_grid_selection;
 mod graph_signal;
+mod graph_sources;
 mod hypothesis;
 mod multivariate;
 pub use graph_signal::CapturedGraphRequest;
@@ -78,6 +79,7 @@ use okx_research::{
 };
 use okx_research_protocol::analytics::*;
 use okx_research_protocol::research_ipc::{SignalDecision, SignalPosition, SignalRequest};
+use okx_strategy_core::query_plan::CompositionAdmissionError;
 use retention_dto::{RetentionCollectionCounts, RetentionCollectionReceipt, RetentionStorageStats};
 use serde_json::{Value, json};
 use std::{
@@ -337,6 +339,13 @@ impl AnalyticsService {
         })
     }
     pub async fn research(&self, request: ResearchRequest) -> Result<Value, String> {
+        self.research_typed(request).await.map_err(Into::into)
+    }
+
+    pub(crate) async fn research_typed(
+        &self,
+        request: ResearchRequest,
+    ) -> Result<Value, CompositionAdmissionError> {
         // Graph structural failure must retain its typed path before any
         // job/source I/O. Other Research operations keep their established
         // request admission and error contract.
@@ -402,27 +411,30 @@ impl AnalyticsService {
         } else if !request.valid() {
             return Err("INVALID_RESEARCH_REQUEST".into());
         }
-        match request {
+        let result: Result<Value, String> = match request {
             ResearchRequest::NamedGraphBacktest {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_graph(idempotency_key, *recipe)
-                    .await
+                return self
+                    .submit_pinned_named_graph_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::NamedGraphGrid {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_grid(idempotency_key, *recipe)
-                    .await
+                return self
+                    .submit_pinned_named_grid_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::NamedPortfolioBacktest {
                 idempotency_key,
                 recipe,
             } => {
-                self.submit_pinned_named_portfolio(idempotency_key, *recipe)
-                    .await
+                return self
+                    .submit_pinned_named_portfolio_typed(idempotency_key, *recipe)
+                    .await;
             }
             ResearchRequest::CompareResults { results } => {
                 let service = self.clone();
@@ -463,7 +475,7 @@ impl AnalyticsService {
                         job_created: false,
                         quality: ValidationQuality::Partial,
                     })
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| error.to_string().into());
                 }
                 // Validate the canonical window before any venue I/O.
                 let validation_range = match range_mode {
@@ -667,7 +679,8 @@ impl AnalyticsService {
                             service.validate_prepared_job(&prepared)?;
                             service.result_page_prepared(job_id, cursor, limit, view, prepared)
                         })
-                        .await;
+                        .await
+                        .map_err(Into::into);
                 }
                 let service = self.clone();
                 self.cpu
@@ -676,8 +689,9 @@ impl AnalyticsService {
                     })
                     .await
             }
-            other => self.submit(other).await,
-        }
+            other => return self.submit(other).await,
+        };
+        result.map_err(Into::into)
     }
 }
 
@@ -1288,9 +1302,11 @@ impl AnalyticsService {
             }
         }
         if value["kind"] == "event_study" {
-            let child = value
-                .pointer("/source/dataset_artifact")
-                .and_then(Value::as_str)
+            let source = &value["source"];
+            let child = source
+                .get("experiment_artifact")
+                .unwrap_or(&source["dataset_artifact"])
+                .as_str()
                 .ok_or("EVENT_STUDY_RESULT_MANIFEST_INVALID")?;
             self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
         }
@@ -1300,7 +1316,10 @@ impl AnalyticsService {
                 .filter(|sources| (1..=MAX_MULTIVARIATE_PORTS).contains(&sources.len()))
                 .ok_or("MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
             for source in sources.values() {
-                let child = source["source"]["dataset_artifact"]
+                let evidence = &source["source"];
+                let child = evidence
+                    .get("experiment_artifact")
+                    .unwrap_or(&evidence["dataset_artifact"])
                     .as_str()
                     .ok_or("MULTIVARIATE_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
@@ -1368,7 +1387,9 @@ impl AnalyticsService {
                 .values()
                 .chain(std::iter::once(&value["outcome_source"]))
             {
-                let child = source["dataset_artifact"]
+                let child = source
+                    .get("experiment_artifact")
+                    .unwrap_or(&source["dataset_artifact"])
                     .as_str()
                     .ok_or("HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;

@@ -1,12 +1,12 @@
 //! Verified pinned sources, native composition and immutable Research results.
 //! No venue fetch, trading account, second evaluator or position model.
-use super::{cursor, pair_sources::PinnedPortEvidence, pinned_dataset, result, *};
+use super::{cursor, graph_sources, graph_sources::GraphSourceEvidence, result, *};
+use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     joint_series::{ClosedJoinCoverage, ClosedJoinGap, ClosedJoinPolicy},
     multivariate::{CheckedMultivariate, NativeGraphPort},
     query_plan::{SeriesStep, Unit},
-    stream::ClosedBar,
-    time_series::ClosedRange,
+    time_series::{ClosedAggregation, ClosedRange},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, num::NonZeroU64};
@@ -24,14 +24,16 @@ pub(super) fn capabilities() -> Value {
         "mcp_tool":"research.multivariate_study",
         "version":MULTIVARIATE_STUDY_VERSION,
         "result_schema":SCHEMA,
-        "source":"sha256_pinned_spot",
+        "source":"sha256_verified_analytical_sources",
+        "products":["spot","linear_swap","linear_futures"],
         "max_ports":MAX_MULTIVARIATE_PORTS,
         "max_bars_each":MAX_MULTIVARIATE_BARS,
         "max_decision_bars":MAX_MULTIVARIATE_BARS,
         "port_units":["ratio","coefficient","boolean","event"],
         "join_policies":["exact_closed","last_completed"],
         "event_join":"exact_closed_only",
-        "bivariate":"equal_native_timeframes_exact_closed",
+        "bivariate":"equal_evaluation_timeframes_exact_closed",
+        "aggregation":"okx.research.closed-ohlcv/v1",
         "composition":"existing_causal_composition_v1",
         "data_mode":"counterfactual",
         "result_views":["summary","export"],
@@ -56,16 +58,23 @@ fn decision_range(study: &MultivariateStudySpec) -> Result<ClosedRange, String> 
     .map_err(str::to_owned)
 }
 
-fn expected(dataset: &JointPinnedPort) -> pinned_dataset::PinnedExpected<'_> {
-    pinned_dataset::PinnedExpected {
-        instrument: &dataset.instrument,
-        timeframe_ms: dataset.timeframe_ms,
-        start_ms: dataset.start_ms,
-        end_ms: dataset.end_ms,
-    }
+pub(super) fn study_graphs(
+    study: &MultivariateStudySpec,
+) -> impl Iterator<Item = &okx_strategy_core::query_plan::CompositionRequest> {
+    study
+        .ports
+        .iter()
+        .map(|port| &port.graph)
+        .chain(std::iter::once(&study.graph))
 }
 
 pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivariate, String> {
+    compile_typed(study).map_err(Into::into)
+}
+
+pub(super) fn compile_typed(
+    study: &MultivariateStudySpec,
+) -> Result<CheckedMultivariate, CompositionAdmissionError> {
     study.validate()?;
     let ports = study
         .ports
@@ -80,21 +89,57 @@ pub(super) fn compile(study: &MultivariateStudySpec) -> Result<CheckedMultivaria
             };
             Ok(NativeGraphPort {
                 name: port.name.clone(),
-                range: native_range(&port.dataset)?,
+                range: evaluation_range(port)?,
                 graph: port.graph.clone(),
                 join,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    CheckedMultivariate::compile(decision_range(study)?, ports, study.graph.clone())
+    let mut checked =
+        CheckedMultivariate::compile_typed(decision_range(study)?, ports, study.graph.clone())?;
+    for port in &study.ports {
+        if let Some(aggregation) = aggregation(port)? {
+            checked.reserve_source_transform(
+                native_range(&port.dataset)?.expected_bars,
+                aggregation.target().expected_bars,
+            )?;
+        }
+    }
+    Ok(checked)
+}
+
+fn aggregation(port: &MultivariateSourcePort) -> Result<Option<ClosedAggregation>, String> {
+    port.aggregation
+        .map(|spec| {
+            ClosedAggregation::compile(native_range(&port.dataset)?, spec.timeframe_ms)
+                .map_err(|error| error.reason_code().to_owned())
+        })
+        .transpose()
+}
+
+fn evaluation_range(port: &MultivariateSourcePort) -> Result<ClosedRange, String> {
+    match aggregation(port)? {
+        Some(checked) => Ok(checked.target()),
+        None => native_range(&port.dataset),
+    }
+}
+
+pub(super) fn aggregation_recipe(
+    study: &MultivariateStudySpec,
+) -> BTreeMap<&str, ClosedAggregationSpec> {
+    study
+        .ports
+        .iter()
+        .filter_map(|port| port.aggregation.map(|spec| (port.name.as_str(), spec)))
+        .collect()
 }
 
 pub(super) fn preflight(
     store: &ResearchArtifactStore,
     study: &MultivariateStudySpec,
-) -> Result<(), String> {
-    compile(study)?;
-    verify_sources(store, study)
+) -> Result<(), CompositionAdmissionError> {
+    compile_typed(study)?;
+    verify_sources(store, study).map_err(Into::into)
 }
 
 pub(super) fn verify_sources(
@@ -102,15 +147,7 @@ pub(super) fn verify_sources(
     study: &MultivariateStudySpec,
 ) -> Result<(), String> {
     for port in &study.ports {
-        let metadata = pinned_dataset::verify_pinned_graph_dataset(
-            store,
-            &port.dataset.artifact_id,
-            &expected(&port.dataset),
-            MAX_MULTIVARIATE_BARS as usize,
-        )?;
-        if metadata.bar_count as u64 != native_range(&port.dataset)?.expected_bars {
-            return Err("PINNED_DATASET_MISMATCH".into());
-        }
+        graph_sources::verify(store, &port.dataset)?;
     }
     Ok(())
 }
@@ -118,7 +155,7 @@ pub(super) fn verify_sources(
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceEvidence {
-    pub(super) source: PinnedPortEvidence,
+    pub(super) source: GraphSourceEvidence,
     pub(super) unit: Unit,
     pub(super) coverage: ClosedJoinCoverage,
 }
@@ -165,31 +202,14 @@ pub(super) fn evaluate_checked(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        let dataset = pinned_dataset::load_pinned_graph_dataset(
-            store,
-            &port.dataset.artifact_id,
-            &expected(&port.dataset),
-            MAX_MULTIVARIATE_BARS as usize,
-        )?;
-        verified.insert(
-            port.name.clone(),
-            PinnedPortEvidence::new(&port.dataset, &dataset)?,
-        );
-        let native = dataset
-            .bars
-            .iter()
-            .map(|bar| {
-                Ok(ClosedBar {
-                    timestamp_ms: i64::try_from(bar.time)
-                        .map_err(|_| "MULTIVARIATE_TIMESTAMP_OVERFLOW")?,
-                    open: Some(bar.open),
-                    high: Some(bar.high),
-                    low: Some(bar.low),
-                    close: Some(bar.close),
-                    volume: Some(bar.volume),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let (source, native) = graph_sources::load(store, &port.dataset)?;
+        verified.insert(port.name.clone(), source);
+        let native = match aggregation(port)? {
+            Some(checked) => checked
+                .evaluate(&native, &mut cancelled)
+                .map_err(|error| error.reason_code().to_owned())?,
+            None => native,
+        };
         bars.insert(port.name.clone(), native);
     }
     let inputs = bars
@@ -257,6 +277,8 @@ pub(super) struct MultivariateRoot {
     kind: String,
     schema: String,
     code_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_revisions: Option<CompositionRevisions>,
     quality: String,
     study: MultivariateStudySpec,
     sources: BTreeMap<String, SourceEvidence>,
@@ -300,11 +322,7 @@ impl MultivariateRoot {
                 coverage.stale,
             ];
             if Some(&source.unit) != units.get(&port.name)
-                || evidence.instrument != port.dataset.instrument
-                || evidence.timeframe_ms != port.dataset.timeframe_ms
-                || evidence.start_ms != port.dataset.start_ms
-                || evidence.end_ms != port.dataset.end_ms
-                || evidence.dataset_artifact.as_str() != port.dataset.artifact_id
+                || !evidence.matches(&port.dataset)
                 || coverage.decisions != self.total_rows
                 || counts.iter().any(|&count| count > self.total_rows)
                 || counts.iter().sum::<usize>() != self.total_rows
@@ -375,6 +393,7 @@ impl AnalyticsService {
                     kind: "multivariate_study".into(),
                     schema: SCHEMA.into(),
                     code_version: CODE_VERSION.into(),
+                    operation_revisions: Some(CompositionRevisions::capture(study_graphs(&study))),
                     quality: QUALITY.into(),
                     study: *study,
                     sources: evaluated.sources,
@@ -521,6 +540,10 @@ pub(super) fn project(
             )
         }
         ResearchResultView::Export => {
+            CompositionRevisions::require(
+                root.operation_revisions.as_ref(),
+                study_graphs(&root.study),
+            )?;
             let steps = recipe_steps(&root.study);
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
@@ -545,6 +568,7 @@ pub(super) fn project(
             header["view"] = json!("export");
             header["version"] = json!(root.study.version);
             header["composition_version"] = json!(root.study.graph.version);
+            header["aggregations"] = json!(aggregation_recipe(&root.study));
             header["joins"] = json!(
                 root.study
                     .ports
@@ -552,10 +576,11 @@ pub(super) fn project(
                     .map(|port| (&port.name, port.join))
                     .collect::<BTreeMap<_, _>>()
             );
+            header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,
                 "row_checksums_verified":true,
-                "semantic_reexecution_verified":true,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,
                 "historical_publication_verified":false,
             });
             header["total_observations"] = json!(root.total_rows);
@@ -585,6 +610,75 @@ pub(super) fn project(
 mod tests {
     use super::*;
     use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn aggregation_is_an_explicit_verified_port_transform() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..60).map(|i| 100.0 + f64::from(i)).collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let (dataset, _) =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars);
+        let native = json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"}],
+            "result_steps":["ret"]
+        });
+        let mut wire = json!({
+            "action":"multivariate_study",
+            "idempotency_key":"aggregation-fixture",
+            "data_mode":"counterfactual",
+            "study":{
+                "version":MULTIVARIATE_STUDY_VERSION,
+                "decision_timeframe_ms":180000,
+                "decision_start_ms":0,
+                "decision_end_ms":3600000,
+                "ports":[{"name":"btc","dataset":dataset,"graph":native,
+                    "join":{"kind":"exact_closed"},
+                    "aggregation":{"version":"okx.research.closed-ohlcv/v1","timeframe_ms":180000}}],
+                "graph":{"version":"okx.market.composition/v1","steps":[
+                    {"id":"net","op":"scale_series","input":"btc","factor":1}
+                ],"result_steps":["net"]}
+            }
+        });
+        let request: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(request.valid());
+        let (job, artifact) = super::super::joint_graph_tests::completed(&service, request).await;
+        let page = service
+            .research(ResearchRequest::Result {
+                job_id: job.clone(),
+                cursor: None,
+                limit: 50,
+                view: ResearchResultView::Summary,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page["total_rows"], 20);
+        assert!(page["rows"][0]["outputs"]["net"].is_null());
+        let actual = page["rows"][1]["outputs"]["net"].as_f64().unwrap();
+        assert!((actual - (105.0 / 102.0 - 1.0)).abs() < 1e-12);
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: None,
+                limit: 50,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        assert_eq!(export["aggregations"]["btc"]["timeframe_ms"], 180000);
+        let mut referenced = std::collections::BTreeSet::new();
+        service.artifact_graph(&artifact, &mut referenced).unwrap();
+        assert!(referenced.contains(&dataset.artifact_id));
+        wire["study"]["ports"][0]["aggregation"]["timeframe_ms"] = json!(900000);
+        wire["study"]["ports"][0]["dataset"]["start_ms"] = json!(60000);
+        let invalid: ResearchRequest = serde_json::from_value(wire).unwrap();
+        assert!(!invalid.valid());
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn pinned_multivariate_job_replays_pages_and_retains_all_sources() {
@@ -666,6 +760,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        assert!(export["aggregations"].as_object().unwrap().is_empty());
         assert_eq!(export["total_rows"], 5);
         let second = service
             .research(ResearchRequest::Result {
