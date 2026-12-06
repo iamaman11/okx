@@ -59,6 +59,34 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         "99.9995",
     )
     .await;
+    // A lost ACK leaves one durable intent. Repeated Close must share the
+    // existing Execute replay owner and must not read the venue or send again
+    // while that owner's reconciliation is in flight.
+    let replay_owner = account.execute_replay_reconciliation.try_acquire().unwrap();
+    let replay = fixture
+        .trade
+        .trade(&fixture.config.alias, &first_request, None)
+        .await
+        .unwrap();
+    assert_eq!(replay["status"], "unknown", "{replay}");
+    assert_eq!(replay["intent_id"], first);
+    assert_eq!(
+        replay["reason_code"],
+        "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT"
+    );
+    let conflicting = close_request("native_multi_close_first", "different-intent");
+    assert_eq!(
+        fixture
+            .trade
+            .trade(&fixture.config.alias, &conflicting, None)
+            .await
+            .unwrap_err(),
+        "IDEMPOTENCY_CONFLICT"
+    );
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 2);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+    drop(replay_owner);
     let first_at = jiff::Timestamp::now().as_millisecond();
     snapshot(&fixture.feed, "99.9993", "0.06");
     history_amount(

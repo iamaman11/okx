@@ -108,9 +108,9 @@ pub struct AccountResources {
     /// One risk-increasing admission planner per account. Cancellation,
     /// protective recovery and close do NOT share this gate.
     pub new_risk_admission: Semaphore,
-    /// Coalesce only concurrent idempotent Execute replays. An explicit
-    /// trade.status, protection check, Close or emergency action never waits
-    /// on this permit. Source/SQL/Worker financial owners stay unchanged.
+    /// Coalesce existing-intent replays of Execute, Close and Replace.
+    /// Explicit trade.status, protection, new Close and emergency actions
+    /// never acquire this permit. Financial owners stay unchanged.
     pub execute_replay_reconciliation: Semaphore,
     source_shutdown: watch::Sender<bool>,
     verified_source_generation: AtomicU64,

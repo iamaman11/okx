@@ -39,7 +39,9 @@ impl TradeService {
             if old.request_hash != hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            return self.status_intent(r, &old.intent_id, None).await;
+            return self
+                .replay_bound_intent(r, &old.intent_id, r.mutation_capacity.try_acquire().ok())
+                .await;
         }
         let reference = order
             .reference

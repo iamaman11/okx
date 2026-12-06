@@ -34,7 +34,9 @@ impl TradeService {
             if prior.request_hash != bound_hash {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            return self.status_intent(r, &prior.intent_id, None).await;
+            return self
+                .replay_bound_intent(r, &prior.intent_id, r.mutation_capacity.try_acquire().ok())
+                .await;
         }
         let original = self.find_intent(r, reference).await?;
         if activation
