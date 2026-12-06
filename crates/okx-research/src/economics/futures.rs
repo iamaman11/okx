@@ -4,6 +4,8 @@ use super::{LinearContract, QuoteAmount, QuotePnl};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+pub mod source;
+
 const DAY_MS: u64 = 86_400_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
