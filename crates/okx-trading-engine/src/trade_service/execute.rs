@@ -817,6 +817,34 @@ impl TradeService {
         self.execute_inner(r, request, supplied, bound_hash, None, None)
             .await
     }
+    /// Existing intent replays never admit another POST. All execution
+    /// aliases share the same bounded reconciliation lane; explicit Status
+    /// and new safety reductions do not acquire this permit.
+    pub(super) async fn replay_bound_intent(
+        &self,
+        r: &Arc<AccountResources>,
+        intent_id: &str,
+        capacity: Option<tokio::sync::SemaphorePermit<'_>>,
+    ) -> Result<TradeOutcome, String> {
+        if capacity.is_none() {
+            return Ok(uncertain(
+                intent_id,
+                "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT",
+            ));
+        }
+        drop(capacity);
+        let _replay_owner = match r.execute_replay_reconciliation.try_acquire() {
+            Ok(owner) => owner,
+            Err(_) => {
+                return Ok(uncertain(
+                    intent_id,
+                    "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT",
+                ));
+            }
+        };
+        self.status_intent(r, intent_id, None).await
+    }
+
     pub(super) async fn execute_inner(
         &self,
         r: &Arc<AccountResources>,
@@ -892,32 +920,7 @@ impl TradeService {
             if !existing_request_hash_matches(&i.request_hash, &body_hash, &historical_raw_hash) {
                 return Err("IDEMPOTENCY_CONFLICT".into());
             }
-            // A concurrent mutation may be legitimately in progress. The
-            // original durable intent remains the ONLY identity; do not
-            // pretend a current exchange or financial state was read.
-            if capacity.is_none() {
-                return Ok(uncertain(
-                    &i.intent_id,
-                    "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT",
-                ));
-            }
-            drop(capacity);
-            // A repeated Execute is not an instruction to run 100 concurrent
-            // independent finance/venue Status reconciliations. Keep exactly
-            // one replay readback in flight for this account, and return the
-            // persisted intent identity without authorizing a re-POST to all
-            // other callers. Explicit trade.status remains fully available
-            // to verify partial fills, protection and terminal finance.
-            let _replay_owner = match r.execute_replay_reconciliation.try_acquire() {
-                Ok(owner) => owner,
-                Err(_) => {
-                    return Ok(uncertain(
-                        &i.intent_id,
-                        "ACCOUNT_MUTATION_BUSY_STATUS_NOT_EVALUATED_NO_RESUBMIT",
-                    ));
-                }
-            };
-            return self.status_intent(r, &i.intent_id, None).await;
+            return self.replay_bound_intent(r, &i.intent_id, capacity).await;
         }
         // If this key is NEW, an unavailable semaphore remains a strict
         // no-send rejection. A concurrent task that created the intent
