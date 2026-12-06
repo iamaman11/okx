@@ -119,25 +119,29 @@ impl<'a> ReplayLeg<'a> {
                     }
                     if let Some(rate) = observed {
                         events.push((
-                            bar.time.checked_add(timeframe_ms).ok_or("LINEAR_GRID_OVERFLOW")?,
+                            bar.time
+                                .checked_add(timeframe_ms)
+                                .ok_or("LINEAR_GRID_OVERFLOW")?,
                             *rate,
                         ));
                     }
                 }
                 let opens = leg.bars.iter().map(|bar| bar.time).collect::<Vec<_>>();
-                let allocation = crate::economics::allocate_funding_at_bar_close(
-                    &opens,
-                    timeframe_ms,
-                    &events,
-                )?;
+                let allocation =
+                    crate::economics::allocate_funding_at_bar_close(&opens, timeframe_ms, &events)?;
                 if allocation.observed_bar_rates != leg.observed_funding {
                     return Err("LINEAR_FUNDING_PROJECTION_MISMATCH".into());
                 }
             }
             Self::Dated(leg) => {
                 let start = leg.bars.first().ok_or("FUTURES_GRID_INVALID")?.time;
-                let end = leg.bars.last().ok_or("FUTURES_GRID_INVALID")?.time
-                    .checked_add(timeframe_ms).ok_or("FUTURES_GRID_INVALID")?;
+                let end = leg
+                    .bars
+                    .last()
+                    .ok_or("FUTURES_GRID_INVALID")?
+                    .time
+                    .checked_add(timeframe_ms)
+                    .ok_or("FUTURES_GRID_INVALID")?;
                 leg.contract.validate_execution_time(start)?;
                 if end > leg.contract.expiry_ms()
                     || leg.bars.iter().any(|bar| bar.funding_rate.is_some())
@@ -149,7 +153,8 @@ impl<'a> ReplayLeg<'a> {
                         if delivery.settlement_fee_bps > BPS as u16 {
                             return Err("FUTURES_SETTLEMENT_FEE_INVALID".into());
                         }
-                        let zero = QuoteAmount::exact(leg.contract.quote_currency(), Decimal::ZERO)?;
+                        let zero =
+                            QuoteAmount::exact(leg.contract.quote_currency(), Decimal::ZERO)?;
                         leg.contract.settle(
                             Decimal::ZERO,
                             delivery.observation.quote_per_base,
@@ -173,14 +178,19 @@ impl<'a> ReplayLeg<'a> {
         from: Decimal,
         closed_ms: u64,
     ) -> Result<Option<ExpiryReceipt>, String> {
-        let Self::Dated(leg) = self else { return Ok(None); };
+        let Self::Dated(leg) = self else {
+            return Ok(None);
+        };
         if closed_ms != leg.contract.expiry_ms() {
             return Ok(None);
         }
         let delivery = leg.delivery.as_ref().ok_or("FUTURES_SETTLEMENT_REQUIRED")?;
         let price = delivery.observation.quote_per_base;
         let base = checked_mul(quantity.abs(), leg.contract.base_per_contract())?;
-        let rate = checked_div(Decimal::from(delivery.settlement_fee_bps), Decimal::from(BPS))?;
+        let rate = checked_div(
+            Decimal::from(delivery.settlement_fee_bps),
+            Decimal::from(BPS),
+        )?;
         let fee = quote_payment(base, price, rate)?.fee;
         let pnl = leg.contract.settle(
             quantity,
@@ -414,9 +424,9 @@ fn variation(
 ) -> Result<Decimal, String> {
     let mut total = Decimal::ZERO;
     for (index, leg) in legs.iter().enumerate() {
-        let pnl = leg
-            .contract()
-            .pnl_signed(quantities[index], from[index], to[index], zero, zero)?;
+        let pnl =
+            leg.contract()
+                .pnl_signed(quantities[index], from[index], to[index], zero, zero)?;
         add_money(&mut total, pnl.gross_quote.value)?;
     }
     Ok(total)
@@ -461,7 +471,11 @@ pub fn replay_linear(
             LinearTarget::Unknown => MixedTarget::Unknown,
         })
         .collect::<Vec<_>>();
-    let legs = legs.iter().cloned().map(ReplayLeg::Swap).collect::<Vec<_>>();
+    let legs = legs
+        .iter()
+        .cloned()
+        .map(ReplayLeg::Swap)
+        .collect::<Vec<_>>();
     let result = replay_joint(
         capital,
         &[],
@@ -473,7 +487,8 @@ pub fn replay_linear(
         score_start,
         score_end,
         cancel,
-    )?.portfolio;
+    )?
+    .portfolio;
     Ok(LinearReplay {
         rows: result.rows.into_iter().map(|row| row.valuation).collect(),
         initial_cash: result.initial_cash,
@@ -505,7 +520,11 @@ pub fn replay_mixed(
     if spot.is_empty() || legs.is_empty() {
         return Err("MIXED_PRODUCT_ROSTER_REQUIRED".into());
     }
-    let legs = legs.iter().cloned().map(ReplayLeg::Swap).collect::<Vec<_>>();
+    let legs = legs
+        .iter()
+        .cloned()
+        .map(ReplayLeg::Swap)
+        .collect::<Vec<_>>();
     replay_joint(
         capital,
         spot,
@@ -517,7 +536,8 @@ pub fn replay_mixed(
         score_start,
         score_end,
         cancel,
-    ).map(|result| result.portfolio)
+    )
+    .map(|result| result.portfolio)
 }
 
 /// Shared-clock dated scenario. The first release stops its source grid at
@@ -537,14 +557,32 @@ pub fn replay_dated(
     score_end: usize,
     cancel: &impl Fn() -> bool,
 ) -> Result<DatedReplay, String> {
-    if dated.is_empty() || spot.len().saturating_add(swaps.len()).saturating_add(dated.len()) > MAX_PORTFOLIO_ASSETS {
+    if dated.is_empty()
+        || spot
+            .len()
+            .saturating_add(swaps.len())
+            .saturating_add(dated.len())
+            > MAX_PORTFOLIO_ASSETS
+    {
         return Err("FUTURES_ROSTER_INVALID".into());
     }
-    let legs = swaps.iter().cloned().map(ReplayLeg::Swap)
-        .chain(dated.iter().cloned().map(ReplayLeg::Dated)).collect::<Vec<_>>();
+    let legs = swaps
+        .iter()
+        .cloned()
+        .map(ReplayLeg::Swap)
+        .chain(dated.iter().cloned().map(ReplayLeg::Dated))
+        .collect::<Vec<_>>();
     replay_joint(
-        capital, spot, &legs, targets, taker_fee_bps, slippage_bps,
-        timeframe_ms, score_start, score_end, cancel,
+        capital,
+        spot,
+        &legs,
+        targets,
+        taker_fee_bps,
+        slippage_bps,
+        timeframe_ms,
+        score_start,
+        score_end,
+        cancel,
     )
 }
 
@@ -597,9 +635,10 @@ fn replay_joint(
             signed_contracts,
         } = target
             && (signed_contracts.len() != legs.len()
-                || signed_contracts.iter().zip(legs).any(|(&quantity, leg)| {
-                    quantity.checked_rem(leg.lot()) != Some(Decimal::ZERO)
-                })
+                || signed_contracts
+                    .iter()
+                    .zip(legs)
+                    .any(|(&quantity, leg)| quantity.checked_rem(leg.lot()) != Some(Decimal::ZERO))
                 || spot_base.len() != spot.len()
                 || spot_base.iter().zip(spot).any(|(&quantity, leg)| {
                     quantity < Decimal::ZERO
@@ -908,7 +947,8 @@ mod tests {
                 listed_ms: expiry - 90 * 86_400_000,
                 expiry_ms,
                 contract_lot: Decimal::ONE,
-            }).unwrap()
+            })
+            .unwrap()
         };
         let near = make("BTC-USDT-270326", expiry, "1");
         let far = make("BTC-USDT-270625", expiry + 91 * 86_400_000, "0.5");
@@ -918,45 +958,155 @@ mod tests {
             value.funding_rate = None;
             value
         };
-        let near_bars = [make_bar(0, 100.0, 100.0), make_bar(1, 100.0, 110.0), make_bar(2, 115.0, 120.0)];
-        let far_bars = [make_bar(0, 110.0, 110.0), make_bar(1, 110.0, 115.0), make_bar(2, 120.0, 125.0)];
+        let near_bars = [
+            make_bar(0, 100.0, 100.0),
+            make_bar(1, 100.0, 110.0),
+            make_bar(2, 115.0, 120.0),
+        ];
+        let far_bars = [
+            make_bar(0, 110.0, 110.0),
+            make_bar(1, 110.0, 115.0),
+            make_bar(2, 120.0, 125.0),
+        ];
         let event = SettlementObservation {
             instrument: near.instrument().into(),
             settlement_ms: expiry,
             available_at_ms: expiry,
             quote_per_base: d(130),
         };
-        let margin = LinearMarginAssumption { initial_bps: 1000, maintenance_bps: 500 };
+        let margin = LinearMarginAssumption {
+            initial_bps: 1000,
+            maintenance_bps: 500,
+        };
         let legs = [
-            DatedLeg { contract: &near, bars: &near_bars, margin, delivery: Some(DatedDelivery { observation: &event, settlement_fee_bps: 100 }) },
-            DatedLeg { contract: &far, bars: &far_bars, margin, delivery: None },
+            DatedLeg {
+                contract: &near,
+                bars: &near_bars,
+                margin,
+                delivery: Some(DatedDelivery {
+                    observation: &event,
+                    settlement_fee_bps: 100,
+                }),
+            },
+            DatedLeg {
+                contract: &far,
+                bars: &far_bars,
+                margin,
+                delivery: None,
+            },
         ];
         let capital = QuoteAmount::exact("USDT", d(1000)).unwrap();
-        let entry = MixedTarget::Positions { spot_base: vec![], signed_contracts: vec![d(2), d(0)] };
+        let entry = MixedTarget::Positions {
+            spot_base: vec![],
+            signed_contracts: vec![d(2), d(0)],
+        };
         let targets = [entry.clone(), MixedTarget::Hold, MixedTarget::Hold];
-        let result = replay_dated(&capital, &[], &[], &legs, &targets, 0.0, 0.0, 60_000, 1, 3, &|| false).unwrap();
+        let result = replay_dated(
+            &capital,
+            &[],
+            &[],
+            &legs,
+            &targets,
+            0.0,
+            0.0,
+            60_000,
+            1,
+            3,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(result.portfolio.gross_pnl, d(60));
         assert_eq!(result.portfolio.fees, Decimal::from_str("2.6").unwrap());
-        assert_eq!(result.portfolio.final_equity, Decimal::from_str("1057.4").unwrap());
+        assert_eq!(
+            result.portfolio.final_equity,
+            Decimal::from_str("1057.4").unwrap()
+        );
         assert_eq!(result.portfolio.funding_paid, Decimal::ZERO);
-        assert_eq!(result.portfolio.rows[1].valuation.signed_contracts, vec![d(0), d(0)]);
-        assert_eq!(result.portfolio.rows[1].valuation.initial_requirement, Decimal::ZERO);
+        assert_eq!(
+            result.portfolio.rows[1].valuation.signed_contracts,
+            vec![d(0), d(0)]
+        );
+        assert_eq!(
+            result.portfolio.rows[1].valuation.initial_requirement,
+            Decimal::ZERO
+        );
         assert_eq!(result.expiries[0].gross_variation, d(30));
         let at = near_bars[2].time;
         let roll = roll_targets(&near, &far, d(2), d(0), at, at).unwrap();
-        let rolled = [entry, MixedTarget::Positions { spot_base: vec![], signed_contracts: vec![roll.near_target, roll.far_target] }, MixedTarget::Hold];
-        let result = replay_dated(&capital, &[], &[], &legs, &rolled, 0.0, 0.0, 60_000, 1, 3, &|| false).unwrap();
+        let rolled = [
+            entry,
+            MixedTarget::Positions {
+                spot_base: vec![],
+                signed_contracts: vec![roll.near_target, roll.far_target],
+            },
+            MixedTarget::Hold,
+        ];
+        let result = replay_dated(
+            &capital,
+            &[],
+            &[],
+            &legs,
+            &rolled,
+            0.0,
+            0.0,
+            60_000,
+            1,
+            3,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(result.portfolio.final_equity, d(1040));
-        assert_eq!(result.portfolio.rows[1].valuation.signed_contracts, vec![d(0), d(4)]);
-        assert_eq!(result.portfolio.rows[1].valuation.initial_requirement, d(25));
+        assert_eq!(
+            result.portfolio.rows[1].valuation.signed_contracts,
+            vec![d(0), d(4)]
+        );
+        assert_eq!(
+            result.portfolio.rows[1].valuation.initial_requirement,
+            d(25)
+        );
         assert_eq!(result.expiries[0].fee, Decimal::ZERO);
         let mut missing = legs.clone();
         missing[0].delivery = None;
-        assert_eq!(replay_dated(&capital, &[], &[], &missing, &targets, 0.0, 0.0, 60_000, 1, 3, &|| false).unwrap_err(), "FUTURES_SETTLEMENT_REQUIRED");
+        assert_eq!(
+            replay_dated(
+                &capital,
+                &[],
+                &[],
+                &missing,
+                &targets,
+                0.0,
+                0.0,
+                60_000,
+                1,
+                3,
+                &|| false
+            )
+            .unwrap_err(),
+            "FUTURES_SETTLEMENT_REQUIRED"
+        );
         let mut delayed = event.clone();
         delayed.available_at_ms += 1;
-        missing[0].delivery = Some(DatedDelivery { observation: &delayed, settlement_fee_bps: 0 });
-        assert_eq!(replay_dated(&capital, &[], &[], &missing, &targets, 0.0, 0.0, 60_000, 1, 3, &|| false).unwrap_err(), "FUTURES_SETTLEMENT_NOT_AVAILABLE");
+        missing[0].delivery = Some(DatedDelivery {
+            observation: &delayed,
+            settlement_fee_bps: 0,
+        });
+        assert_eq!(
+            replay_dated(
+                &capital,
+                &[],
+                &[],
+                &missing,
+                &targets,
+                0.0,
+                0.0,
+                60_000,
+                1,
+                3,
+                &|| false
+            )
+            .unwrap_err(),
+            "FUTURES_SETTLEMENT_NOT_AVAILABLE"
+        );
     }
 
     #[test]
