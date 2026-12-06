@@ -122,10 +122,9 @@ impl CheckedMultivariate {
                 || SeriesSource::parse(&input.name).is_some()
                 || ports.contains_key(&input.name)
             {
-                return Err(format!(
-                    "multivariate:INVALID_OR_DUPLICATE_PORT:{}",
-                    input.name
-                ).into());
+                return Err(
+                    format!("multivariate:INVALID_OR_DUPLICATE_PORT:{}", input.name).into(),
+                );
             }
             add_budget(
                 &mut native_bars,
@@ -133,19 +132,13 @@ impl CheckedMultivariate {
                 MAX_JOINT_SERIES_BARS,
                 "multivariate:TOTAL_NATIVE_BARS_LIMIT",
             )?;
-            let checked = CheckedComposition::compile_typed(
-                input.graph,
-                input.range.expected_bars,
-            )
-            .map_err(|failure| CompositionAdmissionError::Composition {
-                port_index: Some(port_index),
-                failure,
-            })?;
+            let checked = CheckedComposition::compile_typed(input.graph, input.range.expected_bars)
+                .map_err(|failure| CompositionAdmissionError::Composition {
+                    port_index: Some(port_index),
+                    failure,
+                })?;
             if checked.result_steps().len() != 1 {
-                return Err(format!(
-                    "multivariate:SINGLE_NATIVE_PROJECTION:{}",
-                    input.name
-                ).into());
+                return Err(format!("multivariate:SINGLE_NATIVE_PROJECTION:{}", input.name).into());
             }
             let output = checked.result_steps()[0].clone();
             let unit = checked
@@ -158,17 +151,13 @@ impl CheckedMultivariate {
                 unit,
                 Unit::Ratio | Unit::Coefficient | Unit::Boolean | Unit::Event
             ) {
-                return Err(format!(
-                    "multivariate:UNBOUND_DIMENSIONAL_PORT:{}",
-                    input.name
-                ).into());
+                return Err(format!("multivariate:UNBOUND_DIMENSIONAL_PORT:{}", input.name).into());
             }
             // An event is an occurrence at one instant, not state to hold.
             if unit == Unit::Event && input.join != ClosedJoinPolicy::ExactClosed {
-                return Err(format!(
-                    "multivariate:EVENT_REQUIRES_EXACT_CLOSE:{}",
-                    input.name
-                ).into());
+                return Err(
+                    format!("multivariate:EVENT_REQUIRES_EXACT_CLOSE:{}", input.name).into(),
+                );
             }
             add_budget(
                 &mut work,
