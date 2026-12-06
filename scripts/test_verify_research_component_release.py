@@ -8,7 +8,7 @@ import unittest
 import warnings
 import zipfile
 
-from verify_research_component_release import verify_bytes
+from verify_component_release import verify_bytes
 
 HEAD, TREE = "a" * 40, "b" * 40
 WORKER = b"MZ" + b"\0" * 2048

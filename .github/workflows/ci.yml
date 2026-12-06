@@ -145,6 +145,9 @@ jobs:
           # A Host-only component is never an installable 4-EXE ReleaseSet.
           # These exact-byte negative controls run even on a Full workflow edit.
           python3 -B scripts/test_verify_host_component_release.py
+          python3 -B scripts/test_verify_research_component_release.py
+          python3 -B scripts/test_verify_engine_component_release.py
+          bash -n scripts/publish-accepted-component.sh
       - name: Classify complete changed-file impact
         id: file_scope
         shell: bash
@@ -3201,291 +3204,42 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Select exact merged Research Ready PR and artifact
-        id: select
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$ACCEPTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$ACCEPTED_MAIN"
-          current="$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
-          if [[ "$current" != "$ACCEPTED_MAIN" ]]; then
-            echo 'Main advanced; the newer accepted run owns publication.'
-            exit 0
-          fi
-          prs="$(gh api "/repos/$GITHUB_REPOSITORY/commits/$ACCEPTED_MAIN/pulls")"
-          test "$(jq -r --arg main "$ACCEPTED_MAIN" '[.[] | select(.merged_at != null and .merge_commit_sha == $main and .base.ref == "main")] | length' <<<"$prs")" = 1
-          head="$(jq -r --arg main "$ACCEPTED_MAIN" '[.[] | select(.merged_at != null and .merge_commit_sha == $main and .base.ref == "main")] | .[0].head.sha' <<<"$prs")"
-          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
-          main_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$ACCEPTED_MAIN" --jq .tree.sha)"
-          head_tree="$(gh api "/repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)"
-          [[ "$main_tree" =~ ^[0-9a-f]{40}$ ]]
-          test "$main_tree" = "$head_tree"
-          runs="$(gh api --method GET "/repos/$GITHUB_REPOSITORY/actions/runs" \
-            -f head_sha="$head" -f event=pull_request -f per_page=100)"
-          run_id=''; run_attempt=''; artifact_id=''; artifact_digest=''
-          while IFS=$'\t' read -r candidate attempt; do
-            [[ "$candidate" =~ ^[1-9][0-9]*$ && "$attempt" == 1 ]] || continue
-            jobs="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$candidate/attempts/$attempt/jobs?per_page=100")"
-            # The same Ready attempt must contain every authentic required
-            # owner/gate success. Draft composition cannot satisfy this. The
-            # Research Ready v4 is the only roster for new publications;
-            # no legacy display aliases or green placeholders are accepted.
-            if ! jq -e --arg head "$head" --argjson run "$candidate" '
-              .total_count == (.jobs | length) and .total_count < 100 and
-              ([.jobs[].name] | unique | length) == .total_count and
-              all(.jobs[]; .run_id == $run and .head_sha == $head and .run_attempt == 1) and
-              ([.jobs[] | select(.conclusion == "success") | .name] as $ok |
-                all(["plan", "dependency-audit", "architecture-checks",
-                     "research-tests", "research-ipc", "research-lint",
-                     "research-build", "cloudflare-mcp", "ci"][];
-                    . as $needed | $ok | index($needed) != null))
-            ' <<<"$jobs" >/dev/null; then
-              continue
-            fi
-            artifacts="$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100")"
-            exact="$(jq -c --arg name "okx-research-component-$head" --arg head "$head" --argjson run "$candidate" '
-              [.artifacts[] | select(.name == $name and .expired == false and
-                .workflow_run.id == $run and .workflow_run.repository_id == 1388071566 and
-                .workflow_run.head_repository_id == 1388071566 and
-                .workflow_run.head_sha == $head)] |
-              if length == 1 then .[0] else empty end' <<<"$artifacts")"
-            [[ -n "$exact" ]] || continue
-            id="$(jq -r .id <<<"$exact")"
-            digest="$(jq -r .digest <<<"$exact")"
-            if [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              run_id="$candidate"; run_attempt="$attempt"; artifact_id="$id"; artifact_digest="$digest"
-              break
-            fi
-          done < <(jq -r --arg head "$head" '
-            .workflow_runs[] | select(.name == "CI" and
-              (.path | test("^\\.github/workflows/ci\\.yml(@[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)?$")) and
-              .event == "pull_request" and .conclusion == "success" and .status == "completed" and
-              .head_sha == $head and .run_attempt == 1 and
-              .repository.id == 1388071566 and
-              .head_repository.id == 1388071566) |
-            [.id, .run_attempt] | @tsv' <<<"$runs")
-          [[ "$run_id" =~ ^[1-9][0-9]*$ && "$artifact_id" =~ ^[1-9][0-9]*$ ]] || {
-            echo 'NO_EXACT_SUCCESSFUL_RESEARCH_READY_PR_ARTIFACT' >&2; exit 1;
-          }
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-          echo "head=$head" >> "$GITHUB_OUTPUT"
-          echo "tree=$head_tree" >> "$GITHUB_OUTPUT"
-          echo "run=$run_id" >> "$GITHUB_OUTPUT"
-          echo "attempt=$run_attempt" >> "$GITHUB_OUTPUT"
-          echo "artifact=$artifact_id" >> "$GITHUB_OUTPUT"
-          echo "digest=$artifact_digest" >> "$GITHUB_OUTPUT"
-
-      - name: Verify immutable Research ZIP bytes and origin
-        id: verify
-        if: steps.select.outputs.publish == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          zip="$RUNNER_TEMP/okx-research-component.zip"
-          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.select.outputs.artifact }}/zip" > "$zip"
-          digest="$(sha256sum "$zip" | cut -d' ' -f1)"
-          test "sha256:$digest" = '${{ steps.select.outputs.digest }}'
-          python3 -B scripts/test_verify_research_component_release.py
-          python3 -B scripts/verify_research_component_release.py "$zip" "$digest" \
-            '${{ steps.select.outputs.head }}' '${{ steps.select.outputs.tree }}' \
-            > "$RUNNER_TEMP/research-component-validation.json"
-          jq -n --slurpfile verified "$RUNNER_TEMP/research-component-validation.json" \
-            --arg merge "$ACCEPTED_MAIN" --argjson run '${{ steps.select.outputs.run }}' \
-            --argjson attempt '${{ steps.select.outputs.attempt }}' \
-            --argjson artifact '${{ steps.select.outputs.artifact }}' '
-            $verified[0] | {
-              schema: "okx.published-research-origin/v1", repository_id,
-              source_head_sha, source_tree, merged_main_sha: $merge,
-              run_id: $run, run_attempt: $attempt, artifact_id: $artifact,
-              archive_sha256, worker_sha256, worker_size, cargo_lock_sha256
-            }' > "$RUNNER_TEMP/published-research-origin.json"
-          (cd "$RUNNER_TEMP" && sha256sum okx-research-component.zip published-research-origin.json) \
-            > "$RUNNER_TEMP/SHA256SUMS.txt"
-          echo "zip=$zip" >> "$GITHUB_OUTPUT"
-
       - name: Publish exact Research component and immutable origin
-        if: steps.select.outputs.publish == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
-          tag="research-component-$ACCEPTED_MAIN"
-          # target_commitish is ignored if the tag already exists. Bind the
-          # actual Git ref (including peeled annotated tags) to accepted main.
-          tag_ref() {
-            local response status body
-            response="$(curl --silent --show-error \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H 'Accept: application/vnd.github+json' \
-              -w '\n%{http_code}' \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
-            status="${response##*$'\n'}"
-            body="${response%$'\n'*}"
-            case "$status" in
-              200) printf '%s\n' "$body" ;;
-              404) printf 'null\n' ;;
-              *) echo "RESEARCH_TAG_LOOKUP_FAILED_HTTP_$status" >&2; return 1 ;;
-            esac
-          }
-          verify_tag_target() {
-            local required="$1" ref kind sha object
-            ref="$(tag_ref)"
-            if [[ "$ref" == null ]]; then
-              [[ "$required" == optional ]] || { echo 'RESEARCH_PUBLISHED_TAG_REF_MISSING' >&2; return 1; }
-              return 0
-            fi
-            kind="$(jq -r .object.type <<<"$ref")"
-            sha="$(jq -r .object.sha <<<"$ref")"
-            for peel in 1 2 3 4 5; do
-              [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-              if [[ "$kind" == commit ]]; then
-                test "$sha" = "$ACCEPTED_MAIN" || { echo 'RESEARCH_TAG_REF_WRONG_COMMIT' >&2; return 1; }
-                return 0
-              fi
-              [[ "$kind" == tag ]] || { echo 'RESEARCH_TAG_REF_INVALID_TYPE' >&2; return 1; }
-              object="$(gh api "/repos/$GITHUB_REPOSITORY/git/tags/$sha")"
-              kind="$(jq -r .object.type <<<"$object")"
-              sha="$(jq -r .object.sha <<<"$object")"
-            done
-            echo 'RESEARCH_TAG_REF_ANNOTATION_DEPTH_EXCEEDED' >&2
-            return 1
-          }
-          verify_tag_target optional
-          # Draft releases are untagged: GitHub's /releases/tags/{tag}
-          # endpoint only resolves published releases. Locate the one draft
-          # through the authenticated paginated list, then use its numeric ID
-          # for ALL draft reads, uploads and the publish transition.
-          find_release() {
-            gh api --paginate "/repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-              jq -sc --arg tag "$tag" '
-                [.[][] | select(.tag_name == $tag)] as $matches |
-                if ($matches | length) > 1 then error("RESEARCH_RELEASE_TAG_COLLISION")
-                elif ($matches | length) == 1 then $matches[0]
-                else null end'
-          }
-          existing="$(find_release)"
-          if [[ "$existing" == null ]]; then
-            # Never retry creation after an ambiguous 422/500. Read back the
-            # unique tag; if it is absent or mismatched, stop fail-closed.
-            if ! gh api --method POST "/repos/$GITHUB_REPOSITORY/releases" \
-              -f tag_name="$tag" -f target_commitish="$ACCEPTED_MAIN" \
-              -f name="OKX accepted standalone Research $ACCEPTED_MAIN" \
-              -f body='Exact Research-only PR CI bytes and provenance. No Engine/CONTROL binaries; no automatic Windows installation or financial actions.' \
-              -F draft=true -F prerelease=false > "$RUNNER_TEMP/research-release-create.json"; then
-              echo 'RESEARCH_DRAFT_CREATE_AMBIGUOUS_VERIFY_ORIGIN' >&2
-            fi
-            # List replication can lag creation; never create a second draft.
-            for poll in 1 2 3 4 5; do
-              existing="$(find_release)"
-              [[ "$existing" != null ]] && break
-              [[ "$poll" == 5 ]] || sleep 2
-            done
-          fi
-          release_id="$(jq -r .id <<<"$existing")"
-          [[ "$release_id" =~ ^[1-9][0-9]*$ ]] || { echo 'RESEARCH_DRAFT_ORIGIN_NOT_FOUND' >&2; exit 1; }
-          read_release() {
-            gh api "/repos/$GITHUB_REPOSITORY/releases/$release_id"
-          }
-          verify_release_identity() {
-            jq -e --argjson id "$release_id" --arg tag "$tag" --arg main "$ACCEPTED_MAIN" '
-            .id == $id and .tag_name == $tag and .target_commitish == $main and .prerelease == false and
-            ([.assets[].name] | length) == ([.assets[].name] | unique | length) and
-            all(.assets[].name; . as $n |
-              ["SHA256SUMS.txt", "okx-research-component.zip", "published-research-origin.json"] |
-              index($n) != null)
-            ' >/dev/null
-          }
-          release="$(read_release)"
-          verify_release_identity <<<"$release"
-          if jq -e '.draft == true' <<<"$release" >/dev/null; then
-            for name in okx-research-component.zip published-research-origin.json SHA256SUMS.txt; do
-              expected="sha256:$(sha256sum "$RUNNER_TEMP/$name" | cut -d' ' -f1)"
-              present="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")"
-              if [[ -z "$present" ]]; then
-                # Never --clobber: a duplicate 422 or uncertain upload result
-                # is accepted only after the server returns the SAME bytes.
-                # Upload by release ID: gh release upload TAG fails on drafts.
-                if ! curl --fail-with-body --silent --show-error \
-                  -H "Authorization: Bearer $GH_TOKEN" \
-                  -H 'Accept: application/vnd.github+json' \
-                  -H 'Content-Type: application/octet-stream' \
-                  --data-binary "@$RUNNER_TEMP/$name" \
-                  "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets?name=$name" \
-                  > "$RUNNER_TEMP/research-release-upload.json"; then
-                  echo "RESEARCH_ASSET_UPLOAD_AMBIGUOUS_VERIFY_SHA:$name" >&2
-                fi
-              fi
-              # Also wait for the server's uploaded state (not `starter`).
-              # An existing partial asset must never be uploaded over again.
-              for poll in 1 2 3 4 5; do
-                release="$(read_release)"
-                verify_release_identity <<<"$release"
-                present="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // ""' <<<"$release")"
-                state="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .state // ""' <<<"$release")"
-                size="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .size // -1' <<<"$release")"
-                asset_id="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .id // 0' <<<"$release")"
-                [[ -z "$present" || "$present" == "$expected" ]] || { echo 'RESEARCH_EXISTING_ASSET_SHA_MISMATCH' >&2; exit 1; }
-                if [[ "$present" == "$expected" && "$state" == uploaded && "$size" == "$(stat -c %s "$RUNNER_TEMP/$name")" && "$asset_id" =~ ^[1-9][0-9]*$ ]]; then
-                  break
-                fi
-                [[ "$poll" == 5 ]] || sleep 2
-              done
-              test "$present" = "$expected"
-              test "$state" = uploaded
-              test "$size" = "$(stat -c %s "$RUNNER_TEMP/$name")"
-              [[ "$asset_id" =~ ^[1-9][0-9]*$ ]]
-            done
-            # No partial draft becomes an installable release; the complete
-            # origin set is read back before the single publish transition.
-            release="$(read_release)"
-            verify_release_identity <<<"$release"
-            jq -e '([.assets[].name] | sort) ==
-              ["SHA256SUMS.txt", "okx-research-component.zip", "published-research-origin.json"] and
-              all(.assets[]; .state == "uploaded")' <<<"$release" >/dev/null
-            for name in okx-research-component.zip published-research-origin.json SHA256SUMS.txt; do
-              expected="sha256:$(sha256sum "$RUNNER_TEMP/$name" | cut -d' ' -f1)"
-              test "$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest' <<<"$release")" = "$expected"
-              test "$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .state' <<<"$release")" = uploaded
-              test "$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .size' <<<"$release")" = "$(stat -c %s "$RUNNER_TEMP/$name")"
-              asset_id="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .id' <<<"$release")"
-              [[ "$asset_id" =~ ^[1-9][0-9]*$ ]]
-            done
-            verify_tag_target optional
-            test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
-            if ! gh api --method PATCH "/repos/$GITHUB_REPOSITORY/releases/$release_id" \
-              -F draft=false > "$RUNNER_TEMP/research-release-publish.json"; then
-              echo 'RESEARCH_DRAFT_PUBLISH_AMBIGUOUS_VERIFY_RELEASE' >&2
-            fi
-          fi
-          release="$(read_release)"
-          verify_release_identity <<<"$release"
-          jq -e '
-            .draft == false and .prerelease == false and
-            ([.assets[].name] | sort) ==
-            ["SHA256SUMS.txt", "okx-research-component.zip", "published-research-origin.json"] and
-            all(.assets[]; .state == "uploaded")
-          ' <<<"$release" >/dev/null
-          for name in okx-research-component.zip published-research-origin.json SHA256SUMS.txt; do
-            expected="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest' <<<"$release")"
-            actual="$(sha256sum "$RUNNER_TEMP/$name" | cut -d' ' -f1)"
-            test "$expected" = "sha256:$actual"
-            test "$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .state' <<<"$release")" = uploaded
-            test "$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .size' <<<"$release")" = "$(stat -c %s "$RUNNER_TEMP/$name")"
-            asset_id="$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .id' <<<"$release")"
-            [[ "$asset_id" =~ ^[1-9][0-9]*$ ]]
-          done
-          # The public tag endpoint must now resolve to this very same ID,
-          # never to another release with an alias/collision. The new tag can
-          # briefly lag the completed PATCH; retry reads only, never publish.
-          published=''
-          for poll in 1 2 3 4 5; do
-            if published="$(gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>/dev/null)"; then break; fi
-            [[ "$poll" == 5 ]] || sleep 2
-          done
-          [[ -n "$published" ]] || { echo 'RESEARCH_PUBLISHED_TAG_READBACK_NOT_VISIBLE' >&2; exit 1; }
-          test "$(jq -r .id <<<"$published")" = "$release_id"
-          verify_tag_target required
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" = "$ACCEPTED_MAIN"
-          echo 'RESEARCH_COMPONENT_RELEASE=VERIFIED_APPEND_ONLY' >> "$GITHUB_STEP_SUMMARY"
-          echo 'RESEARCH_RELEASE_PROVENANCE=IMMUTABLE' >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/publish-accepted-component.sh research
+
+  # Preserve the exact PR-tested Engine-only bytes beyond Actions retention.
+  # This is publication, not an installation or Research release. No recompile,
+  # native-base lookup, or ZIP repack is permitted on main.
+  publish_accepted_engine_component:
+    name: publish-engine
+    needs: [dependency-audit, component_impact, required_ci]
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    concurrency:
+      group: engine-component-publication
+      cancel-in-progress: false
+    if: >-
+      ${{
+        always() &&
+        github.ref == 'refs/heads/main' &&
+        github.event_name == 'push' &&
+        needs.component_impact.outputs.component_scope == 'engine' &&
+        needs.component_impact.outputs.build_required == 'false' &&
+        needs.component_impact.outputs.reason == 'merged tree exactly matches successful PR head tree' &&
+        needs['dependency-audit'].result == 'skipped' &&
+        needs.component_impact.result == 'success' &&
+        needs.required_ci.result == 'success'
+      }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACCEPTED_MAIN: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish exact Engine component and immutable origin
+        run: bash scripts/publish-accepted-component.sh engine
