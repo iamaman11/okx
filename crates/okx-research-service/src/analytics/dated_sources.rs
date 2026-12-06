@@ -451,6 +451,152 @@ mod tests {
     const EXPIRY: u64 = 1_806_048_000_000;
     const SYMBOL: &str = "BTC-USDT-270326";
 
+    #[tokio::test]
+    async fn dated_portfolio_job_settles_expiry_and_replays_immutable_sources() {
+        use super::super::{artifact_job_fixtures::service, joint_graph_tests::completed};
+        use rust_decimal::Decimal;
+
+        let (root, service) = service();
+        let store = &service.artifacts;
+        let reference = ReferenceCapture::from_response(
+            SYMBOL,
+            serde_json::to_vec(&json!({"code":"0","data":[{
+                "instType":"FUTURES","instId":SYMBOL,"ctType":"linear",
+                "ctVal":"1","ctMult":"1","ctValCcy":"BTC","settleCcy":"USDT",
+                "listTime":(EXPIRY-86_400_000).to_string(),"expTime":EXPIRY.to_string(),
+                "lotSz":"1"
+            }]}))
+            .unwrap(),
+            EXPIRY - 1000,
+        )
+        .unwrap()
+        .publish(store)
+        .unwrap();
+        let delivery = DeliveryCapture::from_response(
+            store,
+            reference.clone(),
+            serde_json::to_vec(&json!({"code":"0","data":[{
+                "ts":EXPIRY.to_string(),"details":[{"insId":SYMBOL,"type":"delivery","px":"125"}]
+            }]}))
+            .unwrap(),
+            EXPIRY + 1000,
+        )
+        .unwrap()
+        .publish(store)
+        .unwrap();
+        let start = EXPIRY - 720_000;
+        let window = DatedWindow {
+            reference_capture_artifact: reference.clone(),
+            delivery_capture_artifact: Some(delivery.clone()),
+            timeframe_ms: 60_000,
+            start_ms: start,
+            end_ms: EXPIRY,
+        };
+        let bars = (0..12)
+            .map(|index| Bar {
+                time: start + index * 60_000,
+                open: 100.0,
+                high: 110.0,
+                low: 90.0,
+                close: 105.0,
+                volume: 1.0,
+                funding_rate: None,
+            })
+            .collect::<Vec<_>>();
+        let dataset = publish(store, window, &bars, &|| false).unwrap();
+        let request: ResearchRequest = serde_json::from_value(json!({
+            "action":"dated_backtest","idempotency_key":"dated-portfolio-fixture",
+            "data_mode":"counterfactual","study":{
+                "version":okx_research_protocol::analytics::DATED_STUDY_VERSION,
+                "capital":{"currency":"USDT","amount":"1000"},
+                "start_ms":start,"end_ms":EXPIRY,"timeframe_ms":60000,
+                "train_end_closed_ms":start+360000,
+                "costs":{"maker_fee_bps":0,"taker_fee_bps":0,"slippage_bps":0,
+                    "funding_mode":"zero_assumption"},
+                "dated_legs":[{"instrument":SYMBOL,"dataset_artifact":dataset.as_str(),
+                    "start_ms":start,"end_ms":EXPIRY,
+                    "graph":{"version":"okx.market.composition/v1","steps":[
+                        {"id":"ret","op":"returns_series","input":"close"},
+                        {"id":"event","op":"greater_than","input":"ret","threshold":0}
+                    ],"result_steps":["event"]},
+                    "on_true_contracts":"1","on_false_contracts":"1",
+                    "initial_margin_bps":2000,"maintenance_margin_bps":1000,
+                    "settlement_fee_bps":100}],
+                "swap_legs":[],"spot_legs":[]
+            }
+        }))
+        .unwrap();
+        assert!(request.valid());
+        let (job, artifact) = completed(&service, request.clone()).await;
+        let mut cursor = None;
+        let mut rows = Vec::new();
+        loop {
+            let page = service
+                .research(ResearchRequest::Result {
+                    job_id: job.clone(),
+                    cursor,
+                    limit: 3,
+                    view: ResearchResultView::Summary,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page["schema"], "okx.research.dated-result/v1");
+            assert_eq!(page["trading_authority"], false);
+            assert_eq!(page["historical_publication_verified"], false);
+            rows.extend(page["rows"].as_array().unwrap().iter().cloned());
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                assert_eq!(rows.len() as u64, page["total_rows"].as_u64().unwrap());
+                break;
+            }
+            assert!(rows.len() < 30);
+        }
+        let amount = |value: &Value| serde_json::from_value::<Decimal>(value.clone()).unwrap();
+        assert_eq!(rows[0]["kind"], "phase");
+        assert_eq!(rows[1]["kind"], "phase");
+        assert_eq!(amount(&rows[1]["summary"]["initial_cash"]), Decimal::from(1000));
+        // Independent arithmetic: one contract entered at 100, delivered
+        // at 125, minus 1% of the 125 delivery notional.
+        assert_eq!(
+            amount(&rows[1]["summary"]["final_equity"]),
+            Decimal::new(102375, 2)
+        );
+        let expiries = rows
+            .iter()
+            .filter(|row| row["kind"] == "expiry")
+            .collect::<Vec<_>>();
+        assert_eq!(expiries.len(), 1);
+        assert_eq!(expiries[0]["phase"], 1);
+        assert_eq!(expiries[0]["value"]["expiry_ms"], EXPIRY);
+        assert_eq!(
+            amount(&expiries[0]["value"]["settlement_quote_per_base"]),
+            Decimal::from(125)
+        );
+        assert_eq!(amount(&expiries[0]["value"]["signed_contracts"]), Decimal::ONE);
+        assert_eq!(amount(&expiries[0]["value"]["fee"]), Decimal::new(125, 2));
+
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(export["schema"], "okx.research.dated-export/v1");
+        assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+        let mut reachable = std::collections::BTreeSet::new();
+        service.artifact_graph(&artifact, &mut reachable).unwrap();
+        for id in [&dataset, &reference, &delivery] {
+            assert!(reachable.contains(id.as_str()));
+        }
+        let (_, repeated) = completed(&service, request).await;
+        assert_eq!(artifact, repeated);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn dated_source_binds_reference_delivery_and_exact_unfunded_pages() {
         let root = std::env::temp_dir().join(format!("okx-dated-dataset-{}", std::process::id()));
