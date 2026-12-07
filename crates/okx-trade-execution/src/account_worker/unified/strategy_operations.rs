@@ -20,17 +20,62 @@ pub struct StrategyMutationCommand {
 pub struct StrategyDecisionClaimCommand {
     pub instance_id: String,
     pub decision_key: String,
+    pub instrument: String,
+    pub timeframe_ms: u64,
+    pub last_closed_ms: u64,
     pub input_digest: String,
     pub policy_revision: i64,
     pub expected_version: String,
     pub activation_revision: i64,
     pub time: i64,
 }
+impl StrategyDecisionClaimCommand {
+    /// Canonical existing v1 key preimage. The SQL owner verifies the same
+    /// identity against the active persisted definition on claim/completion.
+    pub fn key_for(
+        account: &str,
+        instance: &StrategyInstance,
+        instrument: &str,
+        timeframe_ms: u64,
+        last_closed_ms: u64,
+    ) -> StoreResult<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&(
+            account,
+            &instance.instance_id,
+            &instance.definition_id,
+            &instance.definition_version,
+            &instance.parameters,
+            instrument,
+            timeframe_ms,
+            last_closed_ms,
+        ))
+        .map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_IDENTITY_ENCODE"))?;
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        Ok(format!("bar_{}", &hash[..40]))
+    }
+
+    pub(crate) fn require_fresh_boundary(&self, time: i64) -> StoreResult<()> {
+        let now = u64::try_from(time)
+            .map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_TIME_INVALID"))?;
+        if self.timeframe_ms == 0
+            || self.last_closed_ms == 0
+            || self.last_closed_ms >= now
+            || self.last_closed_ms != now / self.timeframe_ms * self.timeframe_ms
+        {
+            return Err(StoreError::Invalid(
+                "STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Completion is not another claim or a new venue action.
 #[derive(Clone)]
 pub enum StrategyDecisionCompletion {
     NoTrade,
-    Flat { instrument: String },
+    Flat,
 }
 
 #[derive(Clone)]
@@ -167,11 +212,10 @@ impl UnifiedFinanceHandle {
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             super::finance_authority::require_preparation_authority(&tx, &installation)?;
-            AccountStore::verify_strategy_activation_sql(
+            AccountStore::verify_strategy_claim_binding_sql(
                 &tx,
                 (&installation, &account),
-                &command.instance_id,
-                command.activation_revision,
+                &command,
             )?;
             let result = AccountStore::claim_strategy_decision_sql(
                 &tx,

@@ -1,8 +1,5 @@
 //! Closed-bar decisions and durable identities for installed Engine strategies.
 use okx_ipc_contracts::trading::{PositionSide, StrategyParametersV1};
-use okx_trade_execution::StrategyInstance;
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StrategyDecision {
@@ -68,7 +65,7 @@ pub(super) fn evaluate(
     }
 
     // V1 never requests an explicit exit on an equal or neutral signal.
-    // Hold is distinct from a future, explicitly versioned flat target.
+    // Hold is distinct from the explicitly versioned flat target.
     let decision = match (definition_id, bars) {
         ("no_trade", _) => StrategyDecision::Hold,
         ("close_momentum", [.., (_, previous), (_, close)]) => direction(*close, *previous),
@@ -156,35 +153,6 @@ pub(super) fn require_fresh_close(
         return Err("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL");
     }
     Ok(())
-}
-
-/// Preserve the persisted key preimage so a previously processed bar cannot
-/// acquire a second SQL claim during the transition to local evaluation.
-pub(super) fn scoped_decision_key(
-    authenticated_account_key: &str,
-    instance: &StrategyInstance,
-    instrument: &str,
-    timeframe_ms: u64,
-    last_closed_ms: u64,
-) -> Result<String, &'static str> {
-    Ok(format!(
-        "bar_{}",
-        &digest(&(
-            authenticated_account_key,
-            &instance.instance_id,
-            &instance.definition_id,
-            &instance.definition_version,
-            &instance.parameters,
-            instrument,
-            timeframe_ms,
-            last_closed_ms,
-        ))?[..40]
-    ))
-}
-
-fn digest(value: &impl Serialize) -> Result<String, &'static str> {
-    let bytes = serde_json::to_vec(value).map_err(|_| "STRATEGY_SIGNAL_IDENTITY_ENCODE")?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 #[cfg(test)]

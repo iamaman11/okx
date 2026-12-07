@@ -2,7 +2,7 @@ use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
 use okx_trade_execution::account_worker::{
-    StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
 };
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
@@ -992,12 +992,16 @@ impl TradeService {
             let account = r.configuration.account_key.wire();
             let decision_time = now();
             strategy_signal::require_fresh_close(last, timeframe, decision_time)?;
-            let decision_key = strategy_signal::scoped_decision_key(
+            let decision_key = StrategyDecisionClaimCommand::key_for(
                 &account, instance, instrument, timeframe, last,
-            )?;
-            let claim = okx_trade_execution::account_worker::StrategyDecisionClaimCommand {
+            )
+            .map_err(err)?;
+            let claim = StrategyDecisionClaimCommand {
                 instance_id: instance.instance_id.clone(),
                 decision_key: decision_key.clone(),
+                instrument: instrument.to_owned(),
+                timeframe_ms: timeframe,
+                last_closed_ms: last,
                 input_digest: decision_digest,
                 policy_revision: revision,
                 expected_version: instance.definition_version.clone(),
@@ -1085,9 +1089,7 @@ impl TradeService {
                     .store
                     .finish_strategy_decision(
                         deadline(),
-                        completion(StrategyDecisionCompletion::Flat {
-                            instrument: instrument.to_owned(),
-                        }),
+                        completion(StrategyDecisionCompletion::Flat),
                     )
                     .await
                     .map_err(err)?;
