@@ -80,3 +80,22 @@ first-crossing durations are measured in bars, but crossing-probability
 differences remain ratios. This prevents reading a probability contrast as a
 time difference. Retention uses the existing SHA evidence reachability,
 independent of the current numerical result schema.
+
+## Next linked slice: frozen descriptive hypothesis family
+
+The first native family contract freezes 2–8 distinct ordered member IDs and
+exact condition recipes on one common immutable outcome dataset and outcome
+recipe (including the closed chronological split and horizon). The bound
+matches the existing Research comparison width; it is an explicit product
+scope for this initial family, not a statistical minimum. Each member is
+validated by the existing HypothesisStudy contract. A repeated exact recipe,
+missing member, reordered evaluated roster, invalid grid, excessive total
+outcome work or cancellation refuses the family. Unknown and insufficient
+observations remain members; no successful-subset result is constructed.
+The checked family reuses the same immutable outcome plan and existing
+mathematics. All per-member outcome evaluation work counts toward admission.
+This internal code is not yet a public Research job: condition graph aggregate
+admission, source evidence, durable execution, result/retention/export and
+MCP routing must be completed in the same linked PR before Ready. No p-values,
+Holm adjustment or statistical significance is claimed until calibrated
+individual tests and the explicit inference contract are implemented.

@@ -1113,6 +1113,80 @@ impl HypothesisStudySpec {
     }
 }
 
+pub const HYPOTHESIS_FAMILY_VERSION: &str = "okx.research.hypothesis-family/v1";
+/// The same bounded comparison width as existing Research result comparison.
+/// The complete ordered roster is frozen, not selected from completed jobs.
+pub const MAX_HYPOTHESIS_FAMILY_MEMBERS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisFamilyMemberSpec {
+    pub id: String,
+    pub condition: HypothesisConditionSpec,
+}
+
+/// One common future outcome, immutable outcome dataset and chronological
+/// split. A family is not a list of existing result IDs; each member must
+/// be specified before evaluation. No inference is claimed by this contract.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisFamilySpec {
+    pub version: String,
+    pub members: Vec<HypothesisFamilyMemberSpec>,
+    pub outcome_dataset: JointPinnedPort,
+    pub outcome: HypothesisOutcomeSpec,
+}
+
+impl HypothesisFamilySpec {
+    /// Materialize the existing checked single-hypothesis recipe; no second
+    /// condition language, source type, outcome evaluator or split policy.
+    pub fn member_study(&self, index: usize) -> Option<HypothesisStudySpec> {
+        self.members.get(index).map(|member| HypothesisStudySpec {
+            version: HYPOTHESIS_STUDY_VERSION.into(),
+            condition: member.condition.clone(),
+            outcome_dataset: self.outcome_dataset.clone(),
+            outcome: self.outcome.clone(),
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version != HYPOTHESIS_FAMILY_VERSION {
+            return Err("hypothesis_family.version:UNSUPPORTED".into());
+        }
+        if !(2..=MAX_HYPOTHESIS_FAMILY_MEMBERS).contains(&self.members.len()) {
+            return Err("hypothesis_family.members:INVALID_COUNT".into());
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for (index, member) in self.members.iter().enumerate() {
+            if !(1..=32).contains(&member.id.len())
+                || !member.id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                })
+            {
+                return Err(format!("hypothesis_family.members[{index}].id:INVALID"));
+            }
+            if !ids.insert(member.id.as_str()) {
+                return Err(format!("hypothesis_family.members[{index}].id:DUPLICATE"));
+            }
+            // Exact repeated recipes cannot count as separate hypotheses.
+            // This does not claim semantic equivalence detection for different
+            // algebraic graphs or differently named intermediate nodes.
+            if self.members[..index]
+                .iter()
+                .any(|previous| previous.condition == member.condition)
+            {
+                return Err(format!(
+                    "hypothesis_family.members[{index}].condition:DUPLICATE_RECIPE"
+                ));
+            }
+            self.member_study(index)
+                .ok_or("hypothesis_family.members:INVALID_INDEX")?
+                .validate()?;
+        }
+        Ok(())
+    }
+}
+
 /// A typed, three-valued gate over two independently evaluated *native*
 /// signal graphs. An unavailable operand always makes the decision unknown;
 /// this cannot synthesize a position, an order or a historical publication.
@@ -4569,6 +4643,75 @@ mod pair_residual_study_contract_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hypothesis_family_freezes_exact_members_and_shared_outcome() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        let original = fixtures
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["tool"] == "research" && entry["action"] == "hypothesis_study")
+            .unwrap()["positive"]["study"]
+            .clone();
+        let mut alternate = original["condition"].clone();
+        alternate["graph"]["steps"][1]["threshold"] = json!(0.01);
+        let wire = json!({
+            "version": HYPOTHESIS_FAMILY_VERSION,
+            "members": [
+                {"id":"up","condition":original["condition"]},
+                {"id":"large_up","condition":alternate}
+            ],
+            "outcome_dataset":original["outcome_dataset"],
+            "outcome":original["outcome"]
+        });
+        let family: HypothesisFamilySpec = serde_json::from_value(wire.clone()).unwrap();
+        family.validate().unwrap();
+        let first = family.member_study(0).unwrap();
+        let second = family.member_study(1).unwrap();
+        assert_eq!(first.outcome, second.outcome);
+        assert_eq!(first.outcome_dataset, second.outcome_dataset);
+        assert_ne!(first.condition, second.condition);
+        assert!(family.member_study(2).is_none());
+        let mut invalid = family.clone();
+        invalid.members[1].id = invalid.members[0].id.clone();
+        assert_eq!(
+            invalid.validate().unwrap_err(),
+            "hypothesis_family.members[1].id:DUPLICATE"
+        );
+        let mut invalid = family.clone();
+        invalid.members[1].condition = invalid.members[0].condition.clone();
+        assert_eq!(
+            invalid.validate().unwrap_err(),
+            "hypothesis_family.members[1].condition:DUPLICATE_RECIPE"
+        );
+        let mut invalid = family.clone();
+        invalid.members.pop();
+        assert_eq!(
+            invalid.validate().unwrap_err(),
+            "hypothesis_family.members:INVALID_COUNT"
+        );
+        let mut invalid = family.clone();
+        invalid.members[1].id = "invalid id".into();
+        assert_eq!(
+            invalid.validate().unwrap_err(),
+            "hypothesis_family.members[1].id:INVALID"
+        );
+        let mut invalid = wire.clone();
+        invalid["members"][1]["condition"]["dataset"]["end_ms"] = json!(3660000);
+        assert!(
+            serde_json::from_value::<HypothesisFamilySpec>(invalid)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let mut invalid = wire;
+        invalid["members"][0]["result_id"] = json!("not_a_recipe");
+        assert!(serde_json::from_value::<HypothesisFamilySpec>(invalid).is_err());
     }
 
     #[test]
