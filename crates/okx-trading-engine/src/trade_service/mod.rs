@@ -361,8 +361,14 @@ pub(in crate::trade_service) enum RejectionOrigin {
 impl RejectionOrigin {
     fn strategy_failure(&self) -> StrategyTurnFailure {
         let (kind, reason) = match self {
-            Self::Central => (StrategyFailureKind::RiskRejected, "STRATEGY_CENTRAL_REJECTED"),
-            Self::Local => (StrategyFailureKind::LocalRejected, "STRATEGY_LOCAL_REJECTED"),
+            Self::Central => (
+                StrategyFailureKind::RiskRejected,
+                "STRATEGY_CENTRAL_REJECTED",
+            ),
+            Self::Local => (
+                StrategyFailureKind::LocalRejected,
+                "STRATEGY_LOCAL_REJECTED",
+            ),
         };
         StrategyTurnFailure::new(kind, reason)
     }

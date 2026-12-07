@@ -114,18 +114,27 @@ fn strategy_dispatch_does_not_confuse_transport_ok_with_financial_completion() {
         )
         .unwrap();
         assert_eq!(
-            outcome.require_strategy_dispatch_completion().unwrap_err().kind,
+            outcome
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
             expected
         );
     }
     let rejected = completed_bound_exchange_rejection("intent-1", "51000", None).unwrap();
     assert_eq!(
-        rejected.require_strategy_dispatch_completion().unwrap_err().kind,
+        rejected
+            .require_strategy_dispatch_completion()
+            .unwrap_err()
+            .kind,
         StrategyFailureKind::ExchangeRejected
     );
     let unknown = uncertain("intent-1", "EXCHANGE_POST_OUTCOME_UNKNOWN");
     assert_eq!(
-        unknown.require_strategy_dispatch_completion().unwrap_err().kind,
+        unknown
+            .require_strategy_dispatch_completion()
+            .unwrap_err()
+            .kind,
         StrategyFailureKind::Unknown
     );
 }

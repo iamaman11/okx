@@ -1478,7 +1478,10 @@ mod wire_tests {
         );
         assert!(pending.is_partial());
         assert_eq!(
-            pending.require_strategy_dispatch_completion().unwrap_err().kind,
+            pending
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
             StrategyFailureKind::LocalRejected
         );
         let wire = serde_json::to_value(pending).unwrap();
@@ -1499,7 +1502,10 @@ mod wire_tests {
             RejectionOrigin::Central,
         );
         assert_eq!(
-            central.require_strategy_dispatch_completion().unwrap_err().kind,
+            central
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
             StrategyFailureKind::RiskRejected
         );
         assert_eq!(
