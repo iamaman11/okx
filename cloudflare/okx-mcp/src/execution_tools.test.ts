@@ -645,10 +645,13 @@ fail(executionProfilePermitsOperation('research',{type:'research',request:collec
 fail(!executionProfilePermitsOperation('research',{type:'trade',request:collect}),
  'P1-E1 retention cannot enter the trading owner');
 fail(validTool('research',pinDataset),'Research pin_dataset admits strict confirmed SPOT source window');
+fail(validTool('research',{...pinDataset,instrument:'BTC-USDT-SWAP'}),
+ 'Research pin_dataset admits SWAP candidate; native reference determines linear eligibility');
 fail(isExecutionMutation('research','pin_dataset'),
  'pin_dataset creates immutable Research evidence and must not use a read-only execution lane');
 for(const [index,bad] of [
- {...pinDataset, instrument:'BTC-USDT-SWAP'},
+ {...pinDataset, instrument:'BTC-USDT-261225'},
+ {...pinDataset, instrument:'BTC-BTC-SWAP'},
  {...pinDataset, instrument:'BTC-BTC'},
  {...pinDataset, instrument:'btc-usdt'},
  {...pinDataset, timeframe_ms:120000},

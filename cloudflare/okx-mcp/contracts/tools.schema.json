@@ -1115,7 +1115,9 @@
               },
               "idempotency_key": {},
               "instrument": {
-                "$ref": "#/$defs/M"
+                "type": "string",
+                "pattern": "^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}(?:-SWAP)?$",
+                "maxLength": 70
               },
               "timeframe_ms": {
                 "$ref": "#/$defs/f"
