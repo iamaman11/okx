@@ -38,6 +38,8 @@ pub(super) fn capabilities() -> Value {
         "validation":"fixed_closed_time_split_full_horizon_purge",
         "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
             "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "minimum_effect_bps":{"optional":true,"min":1,"unit":"basis_points_of_contrast_ratio",
+            "crossing_probability_max":10000,"purpose":"descriptive_nominal_interval_band"},
         "inference":{"method":MARGINAL_INFERENCE_METHOD,"partition":"pooled_holdout",
             "null":"observed_case_contrast_equals_zero","alternative":"two_sided",
             "assumptions_verified":false,"confidence_intervals":"marginal_95"},
@@ -578,6 +580,11 @@ pub(super) fn project(
         "inference":root.summary.holdout_inference,
         "inference_assumptions_verified":false,
         "holdout_period_count":root.summary.holdout_periods.len(),
+        "practical_effect":root.study.outcome.minimum_effect_bps.map(|bps| json!({
+            "minimum_effect_bps":bps,
+            "status":root.summary.holdout_inference.estimate.practical_effect(bps),
+            "equivalence_test_performed":false
+        })),
         "period_inference":"descriptive_only_pooled_inference_unchanged",
         "multiple_testing_control":"not_performed",
         "trading_authority":false,
@@ -722,6 +729,8 @@ pub(super) fn family_capabilities() -> Value {
         "validation":"complete_frozen_ordered_roster",
         "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
             "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "minimum_effect_bps":{"optional":true,"min":1,"unit":"basis_points_of_contrast_ratio",
+            "crossing_probability_max":10000,"purpose":"descriptive_nominal_interval_band"},
         "summary_order":"all_cohorts_and_periods_then_observations",
         "result_views":["summary","export"],
         "data_mode":"counterfactual","historical_publication_verified":false,
@@ -955,6 +964,13 @@ pub(super) fn project_family(
         },
         "inference_method":FAMILY_INFERENCE_METHOD,"inference":root.inference,
         "holdout_period_count":root.study.outcome.holdout_periods.unwrap_or(0),
+        "practical_effect":root.study.outcome.minimum_effect_bps.map(|bps| json!({
+            "minimum_effect_bps":bps,
+            "members":root.members.iter().zip(&root.inference.marginals).map(|(member, marginal)| json!({
+                "member_id":member.member_id,"status":marginal.estimate.practical_effect(bps)
+            })).collect::<Vec<_>>(),
+            "equivalence_test_performed":false,"simultaneous_intervals":false
+        })),
         "period_inference":"descriptive_only_pooled_inference_unchanged",
         "inference_assumptions_verified":false,"trading_authority":false,
     });
@@ -1337,7 +1353,7 @@ mod tests {
                 "outcome_dataset":target,
                 "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
                     "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"},
-                    "holdout_periods":4}}
+                    "holdout_periods":4,"minimum_effect_bps":25}}
         }))
         .unwrap();
         let ResearchRequest::HypothesisFamily { study, .. } = &request else {
@@ -1410,6 +1426,12 @@ mod tests {
             "conditional_asymptotic"
         );
         assert_eq!(single_export["integrity"]["inference_reexecuted"], true);
+        assert_eq!(single_export["practical_effect"]["minimum_effect_bps"], 25);
+        assert_eq!(single_export["practical_effect"]["equivalence_test_performed"], false);
+        assert_eq!(
+            single_export["practical_effect"]["status"],
+            json!(stored.inference.marginals[0].estimate.practical_effect(25))
+        );
         assert_eq!(
             single_export["integrity"]["holdout_periods_reexecuted"],
             true

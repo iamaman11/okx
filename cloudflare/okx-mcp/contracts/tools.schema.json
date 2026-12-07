@@ -4073,6 +4073,11 @@
                     "type": "integer",
                     "minimum": 2,
                     "maximum": 4
+                  },
+                  "minimum_effect_bps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
                   }
                 },
                 "required": [
@@ -4692,6 +4697,11 @@
                     "type": "integer",
                     "minimum": 2,
                     "maximum": 4
+                  },
+                  "minimum_effect_bps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
                   }
                 },
                 "required": [

@@ -563,6 +563,17 @@ for(const action of [HYPOTHESIS_STUDY_ACTION,HYPOTHESIS_FAMILY_ACTION]){
   candidate.study.outcome.holdout_periods=count;
   fail(!validTool('research',candidate),'invalid period count refused');
  }
+ const effect=structuredClone(base);
+ effect.study.outcome.minimum_effect_bps=25;
+ fail(validTool('research',effect),'frozen practical effect admitted');
+ effect.study.outcome.outcome={kind:'first_level_crossing',direction:'up',threshold_bps:25};
+ effect.study.outcome.minimum_effect_bps=10001;
+ fail(!validTool('research',effect),'probability contrast cannot exceed one');
+ for(const bps of [0,-1,1.5,null,'25',4294967296]){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.minimum_effect_bps=bps;
+  fail(!validTool('research',candidate),'invalid practical threshold refused');
+ }
 }
 for(const [version,tf,start] of [
  ['okx.research.closed-ohlcv/v2',180000,0],
