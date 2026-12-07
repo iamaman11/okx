@@ -33,6 +33,32 @@ impl std::fmt::Debug for GraphGridVariantLineage {
     }
 }
 
+/// Structural readers may inspect a missing historical revision only under
+/// their existing checks; no such evidence grants semantic replay. A known
+/// mismatch, unlike a missing record, must never reach current compilation.
+fn reject_incompatible_graph_revisions(inputs: &ExperimentInputs) -> Result<(), String> {
+    match inputs.require_graph_revisions() {
+        Ok(()) | Err("COMPOSITION_REVISIONS_UNAVAILABLE") => Ok(()),
+        Err(reason) => Err(reason.into()),
+    }
+}
+
+/// Check the finite, SHA-bound leaf roster before any current graph admission.
+/// This reads only existing evidence manifests, never market-data pages.
+pub(super) fn reject_incompatible_grid_revisions(
+    store: &ResearchArtifactStore,
+    root: &GraphGridManifest,
+) -> Result<(), String> {
+    root.validate()?;
+    for leaf_id in &root.variant_artifacts {
+        let leaf: ReplayManifest = read_bounded_evidence(store, leaf_id)?;
+        let experiment_id = leaf.experiment_artifact.as_ref().ok_or_else(mismatch)?;
+        let experiment: ExperimentInputs = read_bounded_evidence(store, experiment_id)?;
+        reject_incompatible_graph_revisions(&experiment)?;
+    }
+    Ok(())
+}
+
 fn mismatch() -> String {
     "GRAPH_GRID_VARIANT_LINEAGE_MISMATCH".into()
 }
@@ -132,6 +158,9 @@ pub(super) fn verify_graph_grid_variant_lineage(
         .ok_or_else(mismatch)?;
     let typed: ExperimentInputs =
         read_bounded_evidence(store, experiment_id).map_err(|_| mismatch())?;
+    // A known incompatible revision is not corrupt evidence and must be
+    // diagnosed before the current compiler recomputes its warmup.
+    reject_incompatible_graph_revisions(&typed)?;
     let graph_spec = typed.graph_spec.as_ref().ok_or_else(mismatch)?;
     let oos = typed_leaf.graph_oos.as_ref().ok_or_else(mismatch)?;
     super::named_graph::verify_grid_candidate_lineage(&grid_input, &typed, declared_variant)

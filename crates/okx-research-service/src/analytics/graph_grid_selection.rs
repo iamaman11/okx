@@ -6,7 +6,7 @@
 //! establish historical venue publication time.
 use super::{
     contracts::{GraphGridInputs, GraphGridManifest, GraphGridTrainReport},
-    graph_grid_lineage::verify_graph_grid_variant_lineage,
+    graph_grid_lineage::{reject_incompatible_grid_revisions, verify_graph_grid_variant_lineage},
     pinned_dataset,
     result::{graph_grid_rows, read_bounded_evidence},
 };
@@ -126,6 +126,9 @@ pub(super) fn verify_grid_train_selection(
     {
         return Err(mismatch());
     }
+    // Validate retained revisions before reconstructing warmups. Bound reads
+    // to the already checked roster; no source candle pages are opened.
+    reject_incompatible_grid_revisions(store, root)?;
     // Reconstruct *admitted* warmups from the typed grid declaration, not from
     // the self-reported common-start or scored rows. A self-consistent forged
     // row page must not be able to move the common train horizon earlier.

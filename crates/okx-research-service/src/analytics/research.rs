@@ -5,32 +5,32 @@ use tracing::Instrument;
 fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static str) {
     match request {
         ResearchRequest::DatedBacktest { .. } => (
-            "analytics/684.dated-backtest-v2",
-            "analytics/semantic/684.dated-shared-cash-v2",
+            "analytics/684.dated-backtest-v3",
+            "analytics/semantic/684.dated-shared-cash-v3",
         ),
         ResearchRequest::MixedBacktest { .. } => (
-            "analytics/684.mixed-v2",
-            "analytics/semantic/684.mixed-shared-cash-v2",
+            "analytics/684.mixed-v3",
+            "analytics/semantic/684.mixed-shared-cash-v3",
         ),
         ResearchRequest::LinearBacktest { .. } => (
-            "analytics/684.linear-v2",
-            "analytics/semantic/684.linear-variation-cash-v2",
+            "analytics/684.linear-v3",
+            "analytics/semantic/684.linear-variation-cash-v3",
         ),
         ResearchRequest::BasketBacktest { .. } => (
-            "analytics/684.basket-v2",
-            "analytics/semantic/684.shared-cash-portfolio-v2",
+            "analytics/684.basket-v3",
+            "analytics/semantic/684.shared-cash-portfolio-v3",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
-            "analytics/684.hypothesis-v2",
-            "analytics/semantic/684.purged-horizon-conditional-outcome-v2",
+            "analytics/684.hypothesis-v3",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v3",
         ),
         ResearchRequest::MultivariateStudy { .. } => (
-            "analytics/684.multivariate-v2",
-            "analytics/semantic/684.native-grid-causal-composition-v2",
+            "analytics/684.multivariate-v3",
+            "analytics/semantic/684.native-grid-causal-composition-v3",
         ),
         ResearchRequest::EventStudy { .. } => (
-            "analytics/684.event-study-v2",
-            "analytics/semantic/684.closed-condition-endpoint-distribution-v2",
+            "analytics/684.event-study-v3",
+            "analytics/semantic/684.closed-condition-endpoint-distribution-v3",
         ),
         ResearchRequest::DatedSource { .. } => (
             "analytics/684.dated-source-v1",
@@ -83,23 +83,23 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/684.p1a3c3.prior-closed-bar-frozen-train-ols-v1",
         ),
         ResearchRequest::JointGraphStudy { .. } => (
-            "analytics/684.p1a2.two-native-graph-v2",
-            "analytics/semantic/684.p1a2.two-native-graph-v2",
+            "analytics/684.p1a2.two-native-graph-v3",
+            "analytics/semantic/684.p1a2.two-native-graph-v3",
         ),
         ResearchRequest::JointGatePortfolioBacktest { .. } => (
-            "analytics/684.p1d1.joint-gate-spot-portfolio-v2",
-            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v2",
+            "analytics/684.p1d1.joint-gate-spot-portfolio-v3",
+            "analytics/semantic/684.p1d1.strict-null-joint-gate-shared-cash-next-open-v3",
         ),
         ResearchRequest::PortfolioBacktest {
             validation: Some(_),
             ..
         } => (
-            "analytics/684.p1c1.spot-portfolio-validation-v2",
-            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v2",
+            "analytics/684.p1c1.spot-portfolio-validation-v3",
+            "analytics/semantic/684.p1c1.frozen-train-selection-multifold-stress-v3",
         ),
         ResearchRequest::PortfolioBacktest { .. } => (
-            "analytics/684.p1b1.spot-portfolio-v2",
-            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v2",
+            "analytics/684.p1b1.spot-portfolio-v3",
+            "analytics/semantic/684.p1b1.shared-cash-next-open-oos-v3",
         ),
         ResearchRequest::PortfolioAnchorTransfer { .. } => (
             "analytics/684.p1c2.spot-portfolio-anchor-transfer-v2",
@@ -113,16 +113,16 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             input: GraphBacktestInput::PinnedDataset { .. },
             ..
         } => (
-            "analytics/518.9.graph-pinned-v2",
-            "analytics/semantic/518.9.graph-pinned-v2",
+            "analytics/518.9.graph-pinned-v3",
+            "analytics/semantic/518.9.graph-pinned-v3",
         ),
         ResearchRequest::GraphBacktest { .. } => (
-            "analytics/518.8.graph-single-oos-v2",
-            "analytics/semantic/518.8.graph-single-oos-v2",
+            "analytics/518.8.graph-single-oos-v3",
+            "analytics/semantic/518.8.graph-single-oos-v3",
         ),
         ResearchRequest::GraphGrid { .. } => (
-            "analytics/537.graph-grid-train-selection-v3",
-            "analytics/semantic/537.graph-grid-common-train-only-v3",
+            "analytics/537.graph-grid-train-selection-v4",
+            "analytics/semantic/537.graph-grid-common-train-only-v4",
         ),
         ResearchRequest::GraphGridCostStress { .. } => (
             "analytics/537.graph-grid-cost-stress-v1",
@@ -814,17 +814,17 @@ impl AnalyticsService {
         let (job_version, semantic_version) = research_job_versions(&request);
         let hash = match &named {
             Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
-                "analytics/537.pinned-named-graph-v1",
+                "analytics/537.pinned-named-graph-v2",
                 &request,
                 &named.request,
             )),
             Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
-                "analytics/537.pinned-named-grid-v1",
+                "analytics/537.pinned-named-grid-v2",
                 &request,
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/537.pinned-named-portfolio-v2",
+                "analytics/537.pinned-named-portfolio-v3",
                 &request,
                 &named.request,
             )),
@@ -915,17 +915,17 @@ impl AnalyticsService {
             .remove("idempotency_key");
         let semantic_hash = match &named {
             Some(NamedHistoricalJob::Backtest(named)) => okx_research::canonical_sha256(&(
-                "analytics/semantic/537.pinned-named-graph-v1",
+                "analytics/semantic/537.pinned-named-graph-v2",
                 semantic,
                 &named.request,
             )),
             Some(NamedHistoricalJob::Grid(named)) => okx_research::canonical_sha256(&(
-                "analytics/semantic/537.pinned-named-grid-v1",
+                "analytics/semantic/537.pinned-named-grid-v2",
                 semantic,
                 &named.request,
             )),
             Some(NamedHistoricalJob::Portfolio(named)) => okx_research::canonical_sha256(&(
-                "analytics/semantic/537.pinned-named-portfolio-v2",
+                "analytics/semantic/537.pinned-named-portfolio-v3",
                 semantic,
                 &named.request,
             )),

@@ -414,6 +414,7 @@ impl SeriesUnitPredicate for SeriesUnitRule {
 pub enum WarmupPolicy {
     None,
     PeriodClosedBars,
+    PeriodPriorClosedBars,
     OnePriorClosedBar,
 }
 
@@ -625,7 +626,8 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         // Dimensional arithmetic admits matching numeric units; division
         // returns a ratio, while addition and subtraction preserve the unit.
         version: match op {
-            AddSeries | SubtractSeries | DivideSeries | RollingMax | RollingMin => 2,
+            AddSeries | SubtractSeries | DivideSeries | RollingMax | RollingMin
+            | LogReturnsSeries | RollingSum | WilderSeries | RollingBeta | Lag => 2,
             _ => 1,
         },
         input_unit,
@@ -642,7 +644,9 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
             ForwardReturnLabel => Some(ParameterRequirement::PriorEventStepInWhen),
             _ => None,
         },
-        warmup: if period.is_some() && op != Cooldown {
+        warmup: if op == Lag {
+            WarmupPolicy::PeriodPriorClosedBars
+        } else if period.is_some() && op != Cooldown {
             WarmupPolicy::PeriodClosedBars
         } else if matches!(
             op,
@@ -845,6 +849,11 @@ mod typed_operation_catalog_tests {
                         | SeriesOp::DivideSeries
                         | SeriesOp::RollingMax
                         | SeriesOp::RollingMin
+                        | SeriesOp::LogReturnsSeries
+                        | SeriesOp::RollingSum
+                        | SeriesOp::WilderSeries
+                        | SeriesOp::RollingBeta
+                        | SeriesOp::Lag
                 ) {
                     2
                 } else {
@@ -949,6 +958,61 @@ mod typed_operation_catalog_tests {
                     "outcome_future_horizon"
                 }
             );
+        }
+    }
+
+    #[test]
+    fn causal_warmup_policy_covers_the_exact_operation_roster() {
+        use SeriesOp::*;
+        use WarmupPolicy as W;
+        let expected = [
+            (ReturnsSeries, W::OnePriorClosedBar),
+            (LogReturnsSeries, W::OnePriorClosedBar),
+            (RollingMean, W::PeriodClosedBars),
+            (RollingSum, W::PeriodClosedBars),
+            (RollingMax, W::PeriodClosedBars),
+            (RollingMin, W::PeriodClosedBars),
+            (RollingRange, W::PeriodClosedBars),
+            (RollingQuantile, W::PeriodClosedBars),
+            (RollingFrequency, W::PeriodClosedBars),
+            (RollingPearson, W::PeriodClosedBars),
+            (RollingBeta, W::PeriodClosedBars),
+            (RollingZscore, W::PeriodClosedBars),
+            (RollingStddev, W::PeriodClosedBars),
+            (EmaSeries, W::PeriodClosedBars),
+            (WilderSeries, W::PeriodClosedBars),
+            (ScaleSeries, W::None),
+            (AddSeries, W::None),
+            (SubtractSeries, W::None),
+            (DivideSeries, W::None),
+            (MultiplySeries, W::None),
+            (AbsSeries, W::None),
+            (SignSeries, W::None),
+            (LogSeries, W::None),
+            (ExpSeries, W::None),
+            (SqrtSeries, W::None),
+            (And, W::None),
+            (Or, W::None),
+            (Not, W::None),
+            (IfElse, W::None),
+            (Lag, W::PeriodPriorClosedBars),
+            (GreaterThan, W::None),
+            (GreaterThanSeries, W::None),
+            (LessThan, W::None),
+            (LessThanSeries, W::None),
+            (RisingEdge, W::OnePriorClosedBar),
+            (FallingEdge, W::OnePriorClosedBar),
+            (Cooldown, W::None),
+        ];
+        assert_eq!(
+            expected.iter().map(|(op, _)| *op).collect::<Vec<_>>(),
+            SeriesOp::ALL
+                .into_iter()
+                .filter(|op| *op != ForwardReturnLabel)
+                .collect::<Vec<_>>()
+        );
+        for (op, policy) in expected {
+            assert_eq!(series_operation_contract(op).warmup, policy, "{op:?}");
         }
     }
 
@@ -1362,6 +1426,53 @@ impl CheckedComposition {
 
     pub fn result_steps(&self) -> &[String] {
         &self.result_steps
+    }
+
+    /// Number of complete closed bars required for a causal projection under
+    /// the conservative longest dependency path, before any next-open action.
+    /// Missing data can delay eligibility further; all declared branches must
+    /// be ready even when an if_else could select the faster branch.
+    pub fn causal_projection_warmup_bars(&self, result: &str) -> Result<usize, String> {
+        let mut first_known = BTreeMap::<&str, usize>::new();
+        for checked in &self.steps {
+            let step = &checked.step;
+            let contract = series_operation_contract(step.op);
+            if !contract.causal {
+                return Err("graph_signal:FORWARD_LABEL_FORBIDDEN".into());
+            }
+            let from = first_known.get(step.input.as_str()).copied().unwrap_or(0);
+            let other = step
+                .other
+                .as_deref()
+                .and_then(|input| first_known.get(input).copied())
+                .unwrap_or(0);
+            let condition = step
+                .when
+                .as_deref()
+                .and_then(|input| first_known.get(input).copied())
+                .unwrap_or(0);
+            let delay = match contract.warmup {
+                WarmupPolicy::None => 0,
+                WarmupPolicy::OnePriorClosedBar => 1,
+                WarmupPolicy::PeriodClosedBars => {
+                    usize::from(step.period.expect("checked warmup period")) - 1
+                }
+                WarmupPolicy::PeriodPriorClosedBars => {
+                    usize::from(step.period.expect("checked prior-bar period"))
+                }
+            };
+            let start = from
+                .max(other)
+                .max(condition)
+                .checked_add(delay)
+                .ok_or("graph_signal:WARMUP_OVERFLOW")?;
+            first_known.insert(&step.id, start);
+        }
+        first_known
+            .get(result)
+            .ok_or("graph_signal:UNKNOWN_SIGNAL_STEP")?
+            .checked_add(1)
+            .ok_or_else(|| "graph_signal:WARMUP_OVERFLOW".into())
     }
 
     pub fn estimated_cells(&self) -> u64 {

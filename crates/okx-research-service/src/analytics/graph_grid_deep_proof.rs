@@ -6,7 +6,7 @@
 //! It does not introduce another replay implementation or change any artifact.
 use super::{
     contracts::{GraphGridInputs, GraphGridManifest},
-    graph_grid_lineage::verify_graph_grid_variant_lineage,
+    graph_grid_lineage::{reject_incompatible_grid_revisions, verify_graph_grid_variant_lineage},
     graph_grid_selection::TrainSelectionSemanticProof,
     result::{read_bounded_evidence, verify_replay_with_input},
 };
@@ -66,6 +66,7 @@ pub(super) fn verify_grid_semantics(
         .map(|n| n / step)
         .ok_or_else(mismatch)?;
     let variants = &input.variants;
+    reject_incompatible_grid_revisions(store, root)?;
     let admission =
         preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
     if root.total_rows != variants.len() || root.declared_graph_cells != admission.declared_cells()
