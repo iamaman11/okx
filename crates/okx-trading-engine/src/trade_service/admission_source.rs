@@ -62,7 +62,10 @@ impl ProducedPost {
     }
     pub(crate) fn into_parts(
         self,
-    ) -> (RiskCommand, Option<okx_trade_execution::FinancialAdmissionRequest>) {
+    ) -> (
+        RiskCommand,
+        Option<okx_trade_execution::FinancialAdmissionRequest>,
+    ) {
         (self.command, self.strategy_finance)
     }
 }

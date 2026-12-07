@@ -330,14 +330,9 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
     );
     // The final POST gate uses the same original risk calculation with the
     // exact persisted strategy/loss identity, never a caller-selected amount.
-    let mut post_intent = AccountStore::find_intent_sql(
-        &tx,
-        a_scope,
-        "intent_id",
-        "same-fill",
-    )
-    .unwrap()
-    .unwrap();
+    let mut post_intent = AccountStore::find_intent_sql(&tx, a_scope, "intent_id", "same-fill")
+        .unwrap()
+        .unwrap();
     // Model the already reserved, immutable original plan. The native
     // integration scenario separately exercises the live reservation owner.
     post_intent.state = IntentState::Reserved;
@@ -355,26 +350,16 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
         .is_none()
     );
     assert!(matches!(
-        AccountStore::check_strategy_post_admission_sql(
-            &tx,
-            scope,
-            &post_intent,
-            None,
-            5,
-        ),
+        AccountStore::check_strategy_post_admission_sql(&tx, scope, &post_intent, None, 5,),
         Err(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))
     ));
     let mut wrong = admission.clone();
     wrong.candidate_loss_usd = Decimal::ZERO;
     assert!(matches!(
-        AccountStore::check_strategy_post_admission_sql(
-            &tx,
-            scope,
-            &post_intent,
-            Some(&wrong),
-            5,
-        ),
-        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"))
+        AccountStore::check_strategy_post_admission_sql(&tx, scope, &post_intent, Some(&wrong), 5,),
+        Err(StoreError::Invalid(
+            "POST_STRATEGY_FINANCE_BINDING_MISMATCH"
+        ))
     ));
     assert!(matches!(
         AccountStore::check_strategy_post_admission_sql(

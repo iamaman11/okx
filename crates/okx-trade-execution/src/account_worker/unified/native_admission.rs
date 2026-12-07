@@ -409,7 +409,9 @@ pub(super) fn begin_post_reported_on_connection(
             }
         }
         _ if request.strategy_finance.is_some() => {
-            return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"));
+            return Err(StoreError::Invalid(
+                "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+            ));
         }
         _ => {}
     }

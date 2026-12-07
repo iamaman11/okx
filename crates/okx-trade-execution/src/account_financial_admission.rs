@@ -41,7 +41,9 @@ impl AccountStore {
     ) -> StoreResult<Option<String>> {
         if intent.plan.strategy_instance == "manual" {
             if request.is_some() {
-                return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"));
+                return Err(StoreError::Invalid(
+                    "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+                ));
             }
             return Ok(None);
         }
@@ -58,7 +60,9 @@ impl AccountStore {
             || request.strategy_instance != intent.plan.strategy_instance
             || request.candidate_loss_usd != intent.plan.planned_loss_usd
         {
-            return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"));
+            return Err(StoreError::Invalid(
+                "POST_STRATEGY_FINANCE_BINDING_MISMATCH",
+            ));
         }
         Self::check_financial_admission_sql(db, Some(scope), request, now)
     }
