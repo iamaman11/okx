@@ -4785,6 +4785,51 @@ mod pair_residual_study_contract_tests {
     }
 
     #[test]
+    fn hypothesis_period_and_effect_options_are_strict_and_frozen() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        for action in ["hypothesis_study", "hypothesis_family"] {
+            let fixture = fixtures
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == "research" && entry["action"] == action)
+                .unwrap()["positive"]
+                .clone();
+            let valid = |wire: Value| {
+                serde_json::from_value::<ResearchRequest>(wire).is_ok_and(|r| r.valid())
+            };
+            for count in [2, 3, 4] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["holdout_periods"] = json!(count);
+                wire["study"]["outcome"]["minimum_effect_bps"] = json!(25);
+                assert!(valid(wire.clone()));
+                wire["study"]["outcome"]["horizon_bars"] = json!(15);
+                assert!(!valid(wire));
+            }
+            for bad in [json!(0), json!(1), json!(5), json!(2.5), json!(null), json!("3")] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["holdout_periods"] = bad;
+                assert!(!valid(wire));
+            }
+            for bad in [json!(0), json!(-1), json!(1.5), json!(null), json!("25")] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["minimum_effect_bps"] = bad;
+                assert!(!valid(wire));
+            }
+            let mut wire = fixture.clone();
+            wire["study"]["outcome"]["outcome"] =
+                json!({"kind":"first_level_crossing","direction":"up","threshold_bps":25});
+            wire["study"]["outcome"]["minimum_effect_bps"] = json!(10000);
+            assert!(valid(wire.clone()));
+            wire["study"]["outcome"]["minimum_effect_bps"] = json!(10001);
+            assert!(!valid(wire));
+        }
+    }
+
+    #[test]
     fn rust_and_mcp_share_all_versioned_pair_model_golden_inputs() {
         // MCP is deliberately a strict transport; Rust still performs the
         // authoritative semantic admission. Check the exact golden JSON
