@@ -2,7 +2,8 @@ use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
 use okx_trade_execution::account_worker::{
-    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+    StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
+    StrategyDecisionCompletionCommand, StrategyOpenOrigin,
 };
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
@@ -222,6 +223,7 @@ struct ObservedRuntimeObservation {
     last_success_ms: Option<i64>,
     last_failure_ms: Option<i64>,
     last_failure_reason: Option<String>,
+    last_failure_kind: Option<StrategyFailureKind>,
 }
 
 fn safe_strategy_reason(reason: &str) -> String {
@@ -266,6 +268,7 @@ impl TradeService {
             last_success_ms: value.last_success_ms,
             last_failure_ms: value.last_failure_ms,
             last_failure_reason: value.last_failure_reason.clone(),
+            last_failure_kind: value.last_failure_kind,
         })
     }
 
@@ -274,11 +277,12 @@ impl TradeService {
         account: &str,
         instance: &str,
         policy_revision: i64,
-        failure: Option<&str>,
+        failure: Option<&StrategyTurnFailure>,
     ) {
         let observed_at = now();
         let observed_instant = Instant::now();
-        let reason = failure.map(safe_strategy_reason);
+        let reason = failure.map(|failure| safe_strategy_reason(&failure.reason));
+        let kind = failure.map(|failure| failure.kind);
         let mut observations = self.strategy_observations.lock().await;
         let key = (account.to_owned(), instance.to_owned());
         if observations.len() >= MAX_STRATEGY_OBSERVATIONS && !observations.contains_key(&key) {
@@ -290,12 +294,14 @@ impl TradeService {
             last_success_ms: None,
             last_turn_ok: false,
             last_failure_reason: None,
+            last_failure_kind: None,
             last_failure_ms: None,
             next_log_at: observed_instant,
         });
         let report = reason.as_ref().is_some_and(|current| {
             value.last_turn_ok
                 || value.last_failure_reason.as_ref() != Some(current)
+                || value.last_failure_kind != kind
                 || observed_instant >= value.next_log_at
         });
         value.last_attempt_ms = observed_at;
@@ -303,6 +309,7 @@ impl TradeService {
         value.last_turn_ok = reason.is_none();
         if let Some(current) = reason.as_ref() {
             value.last_failure_reason = Some(current.clone());
+            value.last_failure_kind = kind;
             value.last_failure_ms = Some(observed_at);
             if report {
                 value.next_log_at = observed_instant + STRATEGY_ERROR_LOG_INTERVAL;
@@ -317,6 +324,7 @@ impl TradeService {
                 instance,
                 policy_revision,
                 reason = %reason.unwrap_or_default(),
+                failure_kind = ?kind,
                 "live strategy turn failed"
             );
         }
@@ -935,7 +943,7 @@ impl TradeService {
                                 &account,
                                 &instance.instance_id,
                                 instance.policy_revision,
-                                result.as_ref().err().map(String::as_str),
+                                result.as_ref().err(),
                             )
                             .await;
                         }
@@ -945,7 +953,7 @@ impl TradeService {
                             &account,
                             "__strategy_catalog__",
                             0,
-                            Some("STRATEGY_SQL_READ_FAILED"),
+                            Some(&StrategyTurnFailure::from("STRATEGY_SQL_READ_FAILED")),
                         )
                         .await;
                     }
@@ -958,7 +966,7 @@ impl TradeService {
         &self,
         r: &Arc<AccountResources>,
         instance: &StrategyInstance,
-    ) -> Result<(), String> {
+    ) -> Result<(), StrategyTurnFailure> {
         let live_source = self
             .live_source
             .read()
@@ -986,7 +994,6 @@ impl TradeService {
             if !control.access_enabled() {
                 return Err("ACCOUNT_NEW_RISK_PAUSED".into());
             }
-            let input_for_execute = decision_digest.clone();
             let revision = i64::try_from(state.state.revision)
                 .map_err(|_| "STRATEGY_POLICY_REVISION_INVALID")?;
             let account = r.configuration.account_key.wire();
@@ -1064,20 +1071,22 @@ impl TradeService {
                     .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
                 for reference in references {
                     strategy_signal::require_fresh_close(last, timeframe, now())?;
-                    let close_key = format!(
-                        "auto_close_{}",
-                        &digest(&(decision_key.as_str(), reference))?[..32]
-                    );
-                    self.close(
-                        r,
-                        &close_key,
-                        reference,
-                        10000,
-                        Some(&state),
-                        Some(instance),
-                    )
-                    .await?
-                    .require_strategy_dispatch_completion()?;
+                    let origin = StrategyCloseOrigin {
+                        claim: claim.clone(),
+                        claimed_decision_id: claimed_decision_id.clone(),
+                        original_intent_id: reference.to_owned(),
+                        predecessor_intent_id: None,
+                    };
+                    let (owner, account) = r.execution.store.scope();
+                    let origin = owner
+                        .next_strategy_close_origin(deadline(), account.to_owned(), origin)
+                        .await
+                        .map_err(err)?;
+                    let close_key = origin.close_key().map_err(err)?;
+                    self.close(r, &close_key, reference, 10000, Some(&state), Some(origin))
+                        .await
+                        .map_err(StrategyTurnFailure::unknown_dispatch)?
+                        .require_strategy_dispatch_completion()?;
                 }
                 // A close receipt is not a target-position receipt. Re-read
                 // actual exposure on the next turn before any new opening.
@@ -1140,11 +1149,16 @@ impl TradeService {
                 Some(super::execute::StrategyDispatch {
                     revision: instance.policy_revision,
                     definition_version: instance.definition_version.clone(),
-                    opening_claim: Some((input_for_execute, claimed_decision_id)),
+                    opening_claim: Some(StrategyOpenOrigin {
+                        claim,
+                        claimed_decision_id,
+                    }),
+                    close_origin: None,
                 }),
                 None,
             )
-            .await?
+            .await
+            .map_err(StrategyTurnFailure::unknown_dispatch)?
             .require_strategy_dispatch_completion()?;
         }
         Ok(())

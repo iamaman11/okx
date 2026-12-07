@@ -4,19 +4,13 @@ use super::*;
 pub(super) struct StrategyDispatch {
     pub revision: i64,
     pub definition_version: String,
-    pub opening_claim: Option<(String, String)>,
+    pub opening_claim: Option<okx_trade_execution::account_worker::StrategyOpenOrigin>,
+    pub close_origin: Option<okx_trade_execution::account_worker::StrategyCloseOrigin>,
 }
 
 // These finite operation receipts stay typed until the public TradeService
 // response boundary. In particular, a local no-send rejection is never a
 // venue POST result and cannot be reinterpreted as permission to retry.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum ExecuteRejectionOrigin {
-    Central,
-    Local,
-}
-
 #[derive(serde::Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum ExecuteRiskReleaseState {
@@ -29,7 +23,7 @@ pub(super) struct ExecuteNoSendRejection {
     #[serde(skip_serializing_if = "Option::is_none")]
     intent_id: Option<String>,
     state: &'static str,
-    rejection_origin: ExecuteRejectionOrigin,
+    rejection_origin: RejectionOrigin,
     send_state: &'static str,
     primary_reason: String,
     risk_release_state: ExecuteRiskReleaseState,
@@ -37,7 +31,7 @@ pub(super) struct ExecuteNoSendRejection {
 
 fn completed_no_send_rejection(
     intent_id: Option<&str>,
-    rejection_origin: ExecuteRejectionOrigin,
+    rejection_origin: RejectionOrigin,
     primary_reason: &str,
     risk_release_state: ExecuteRiskReleaseState,
 ) -> Result<TradeOutcome, String> {
@@ -88,13 +82,13 @@ pub(super) enum ExecuteOutcome {
 }
 
 impl ExecuteOutcome {
-    pub(super) fn require_strategy_dispatch_completion(&self) -> Result<(), &'static str> {
+    pub(super) fn require_strategy_dispatch_completion(&self) -> Result<(), StrategyTurnFailure> {
         match self {
-            Self::NoSend(report) => match &report.data.rejection_origin {
-                ExecuteRejectionOrigin::Central => Err("STRATEGY_CENTRAL_REJECTED"),
-                ExecuteRejectionOrigin::Local => Err("STRATEGY_LOCAL_REJECTED"),
-            },
-            Self::ExchangeRejected(_) => Err("STRATEGY_EXCHANGE_REJECTED"),
+            Self::NoSend(report) => Err(report.data.rejection_origin.strategy_failure()),
+            Self::ExchangeRejected(_) => Err(StrategyTurnFailure::new(
+                StrategyFailureKind::ExchangeRejected,
+                "STRATEGY_EXCHANGE_REJECTED",
+            )),
         }
     }
 
@@ -109,8 +103,8 @@ impl ExecuteOutcome {
 #[test]
 fn strategy_dispatch_does_not_confuse_transport_ok_with_financial_completion() {
     for (origin, expected) in [
-        (ExecuteRejectionOrigin::Central, "STRATEGY_CENTRAL_REJECTED"),
-        (ExecuteRejectionOrigin::Local, "STRATEGY_LOCAL_REJECTED"),
+        (RejectionOrigin::Central, StrategyFailureKind::RiskRejected),
+        (RejectionOrigin::Local, StrategyFailureKind::LocalRejected),
     ] {
         let outcome = completed_no_send_rejection(
             None,
@@ -120,19 +114,28 @@ fn strategy_dispatch_does_not_confuse_transport_ok_with_financial_completion() {
         )
         .unwrap();
         assert_eq!(
-            outcome.require_strategy_dispatch_completion(),
-            Err(expected)
+            outcome
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
+            expected
         );
     }
     let rejected = completed_bound_exchange_rejection("intent-1", "51000", None).unwrap();
     assert_eq!(
-        rejected.require_strategy_dispatch_completion(),
-        Err("STRATEGY_EXCHANGE_REJECTED")
+        rejected
+            .require_strategy_dispatch_completion()
+            .unwrap_err()
+            .kind,
+        StrategyFailureKind::ExchangeRejected
     );
     let unknown = uncertain("intent-1", "EXCHANGE_POST_OUTCOME_UNKNOWN");
     assert_eq!(
-        unknown.require_strategy_dispatch_completion(),
-        Err("STRATEGY_DISPATCH_UNKNOWN")
+        unknown
+            .require_strategy_dispatch_completion()
+            .unwrap_err()
+            .kind,
+        StrategyFailureKind::Unknown
     );
 }
 
@@ -895,14 +898,16 @@ impl TradeService {
         strategy: Option<StrategyDispatch>,
         request_id: Option<&str>,
     ) -> Result<TradeOutcome, String> {
-        let (activation_revision, expected_definition, claimed_decision) = match strategy {
-            Some(strategy) => (
-                Some(strategy.revision),
-                Some(strategy.definition_version),
-                strategy.opening_claim,
-            ),
-            None => (None, None, None),
-        };
+        let (activation_revision, expected_definition, claimed_decision, close_origin) =
+            match strategy {
+                Some(strategy) => (
+                    Some(strategy.revision),
+                    Some(strategy.definition_version),
+                    strategy.opening_claim,
+                    strategy.close_origin,
+                ),
+                None => (None, None, None, None),
+            };
         let TradeRequest::Execute {
             idempotency_key,
             operation,
@@ -1011,7 +1016,7 @@ impl TradeService {
             // A stale Native capture cannot make that overrun safe.
             return completed_no_send_rejection(
                 None,
-                ExecuteRejectionOrigin::Central,
+                RejectionOrigin::Central,
                 "BUDGET_BOUND_BREACH",
                 ExecuteRiskReleaseState::NotReserved,
             );
@@ -1035,12 +1040,12 @@ impl TradeService {
         let decision = Decision {
             decision_id: claimed_decision
                 .as_ref()
-                .map(|(_, id)| id.clone())
+                .map(|origin| origin.claimed_decision_id.clone())
                 .unwrap_or_else(|| format!("decision_{}", &body_hash[..32])),
             instance_id: Some(strategy_instance.clone()),
             decision_at: now(),
-            input_digest: match claimed_decision {
-                Some((digest, _)) => digest,
+            input_digest: match &claimed_decision {
+                Some(origin) => origin.claim.input_digest.clone(),
                 None => digest(&(body_hash.clone(), &plan))?,
             },
             policy_revision: state.state.revision as i64,
@@ -1070,21 +1075,25 @@ impl TradeService {
                 let (owner, account) = r.execution.store.scope();
 
                 owner
-                    .prepare_admission_with_invocation(
+                    .prepare_admission_with_context(
                         until,
                         account.to_owned(),
                         decision,
                         intent,
-                        activation_revision,
-                        request_id
-                            .filter(|id| {
-                                !id.is_empty()
-                                    && id.len() <= 120
-                                    && id.bytes().all(|b| {
-                                        b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-                                    })
-                            })
-                            .map(str::to_owned),
+                        okx_trade_execution::account_worker::AdmissionContext {
+                            activation_revision,
+                            close_origin,
+                            open_origin: claimed_decision,
+                            request_id: request_id
+                                .filter(|id| {
+                                    !id.is_empty()
+                                        && id.len() <= 120
+                                        && id.bytes().all(|b| {
+                                            b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+                                        })
+                                })
+                                .map(str::to_owned),
+                        },
                     )
                     .await
                     .map_err(err)?
@@ -1160,7 +1169,7 @@ impl TradeService {
                     }
                     return completed_no_send_rejection(
                         Some(&pre_reserve_id),
-                        ExecuteRejectionOrigin::Local,
+                        RejectionOrigin::Local,
                         &reason,
                         ExecuteRiskReleaseState::NotReserved,
                     );
@@ -1240,7 +1249,7 @@ impl TradeService {
                         outcome="rejected", code=%reason, "reserve rejected");
                     return completed_no_send_rejection(
                         Some(&prepared.intent_id),
-                        ExecuteRejectionOrigin::Local,
+                        RejectionOrigin::Local,
                         &reason,
                         ExecuteRiskReleaseState::NotReserved,
                     );
@@ -1303,7 +1312,7 @@ impl TradeService {
                             if resolution.is_ok() {
                                 return completed_no_send_rejection(
                                     Some(&prepared.intent_id),
-                                    ExecuteRejectionOrigin::Local,
+                                    RejectionOrigin::Local,
                                     &reason,
                                     ExecuteRiskReleaseState::Released,
                                 );
@@ -2182,7 +2191,7 @@ mod tests {
     fn execute_typed_no_send_rejections_preserve_exact_public_wire() {
         let central = completed_no_send_rejection(
             None,
-            ExecuteRejectionOrigin::Central,
+            RejectionOrigin::Central,
             "BUDGET_BOUND_BREACH",
             ExecuteRiskReleaseState::NotReserved,
         )
@@ -2212,7 +2221,7 @@ mod tests {
 
         let local = completed_no_send_rejection(
             Some("intent_bound"),
-            ExecuteRejectionOrigin::Local,
+            RejectionOrigin::Local,
             "ENTRY_SPEND_UNPROVEN",
             ExecuteRiskReleaseState::NotReserved,
         )
@@ -2232,7 +2241,7 @@ mod tests {
         );
         let released = completed_no_send_rejection(
             Some("intent_bound"),
-            ExecuteRejectionOrigin::Local,
+            RejectionOrigin::Local,
             "POST_FENCE_UNPROVEN",
             ExecuteRiskReleaseState::Released,
         )

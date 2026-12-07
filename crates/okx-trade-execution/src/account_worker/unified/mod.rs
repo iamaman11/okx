@@ -37,6 +37,7 @@ mod account_initialization;
 mod admission_identity;
 mod admission_lifecycle;
 pub use admission_identity::{AdmissionIntentId, AdmissionReservationKey, AdmissionRunId};
+pub use admission_lifecycle::AdmissionContext;
 mod authority_reads;
 mod campaign_initialization;
 mod campaign_readiness;
@@ -66,8 +67,8 @@ mod storage_recovery;
 mod strategy_operations;
 pub use storage_recovery::NativeRecoveryProof;
 pub use strategy_operations::{
-    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
-    StrategyMutationCommand,
+    StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
+    StrategyDecisionCompletionCommand, StrategyMutationCommand, StrategyOpenOrigin,
 };
 mod protection_cleanup;
 mod protection_resize;

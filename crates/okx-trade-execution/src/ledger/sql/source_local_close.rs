@@ -3,6 +3,45 @@ use super::super::*;
 use super::source_entry_costs::{entry_read, entry_source_values};
 use sha2::{Digest, Sha256};
 impl AccountStore {
+    /// Prove the executed portion of a terminal reducing order without
+    /// releasing its marker or asserting that the position is flat.
+    pub(crate) fn record_local_close_terminal_evidence_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        id: &str,
+        order_id: &str,
+        filled: Decimal,
+        venue_at: i64,
+        now: i64,
+    ) -> StoreResult<()> {
+        let (_, _, _, _, proof) = Self::local_terminal_close_evidence_sql(
+            tx,
+            Some(scope),
+            id,
+            order_id,
+            filled,
+            venue_at,
+        )?;
+        let intent = Self::find_intent_sql(tx, Some(scope), "intent_id", id)?
+            .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
+        let key = format!("local-close-evidence:{id}");
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &key)? {
+            if prior.kind != "LOCAL_CLOSE_TERMINAL_EVIDENCE"
+                || prior.request_hash != intent.request_hash
+                || prior.result_ref != proof
+            {
+                return Err(StoreError::Invalid("LOCAL_CLOSE_PROOF_CONFLICT"));
+            }
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO operation_receipts VALUES(?1,?2,?3,'LOCAL_CLOSE_TERMINAL_EVIDENCE',
+                ?4,?5,?6)",
+            params![scope.0, scope.1, key, intent.request_hash, proof, now],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn acknowledge_local_terminal_close_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,

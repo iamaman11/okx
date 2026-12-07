@@ -1873,7 +1873,7 @@ impl AccountStore {
             return Err(StoreError::Invalid("POLICY_CHANGED"));
         }
         if let Some(scope) = scope {
-            Self::verify_strategy_send_sql(tx, scope, id)?;
+            Self::verify_strategy_send_sql(tx, scope, id, now)?;
         }
         if increase {
             let strategy_sql = if scope.is_some() {

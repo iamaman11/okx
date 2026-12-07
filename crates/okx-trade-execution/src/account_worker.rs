@@ -54,15 +54,15 @@ pub struct AccountStorageReadback {
 mod unified;
 pub use crate::risk::{NativeOpeningAccount, NativeOpeningSource};
 pub use unified::{
-    AdmissionIntentId, AdmissionReservationKey, AdmissionRunId, CensusObservedAtMs,
-    CensusReadFloorMs, NativeAccountDiagnosticSnapshot, NativeBudgetDenial,
+    AdmissionContext, AdmissionIntentId, AdmissionReservationKey, AdmissionRunId,
+    CensusObservedAtMs, CensusReadFloorMs, NativeAccountDiagnosticSnapshot, NativeBudgetDenial,
     NativeCampaignAccountPolicy, NativeCampaignPolicy, NativeCampaignPolicyReceipt,
     NativeCampaignStrategyPolicy, NativeEntrySourceFailure, NativeEntrySourceKind,
     NativeIntentDiagnosticSnapshot, NativePostDecision, NativePostRequest, NativeRecoveryProof,
     NativeReserveDecision, NativeReserveRequest, NativeRiskStopDiagnostic, ReportedOpeningCensus,
-    ReportedOpeningReceipt, ReportedRiskCensus, StrategyDecisionClaimCommand,
+    ReportedOpeningReceipt, ReportedRiskCensus, StrategyCloseOrigin, StrategyDecisionClaimCommand,
     StrategyDecisionCompletion, StrategyDecisionCompletionCommand, StrategyMutationCommand,
-    UnifiedFinanceAccountPolicyReadback, UnifiedFinanceAccountReadback,
+    StrategyOpenOrigin, UnifiedFinanceAccountPolicyReadback, UnifiedFinanceAccountReadback,
     UnifiedFinanceBoundSettlement, UnifiedFinanceBoundSettlementReceipt, UnifiedFinanceBoundUnsent,
     UnifiedFinanceBoundUnsentReceipt, UnifiedFinanceCampaignSummary, UnifiedFinanceHandle,
     UnifiedFinanceInventory, UnifiedFinancePolicy, UnifiedFinancePolicyAccount,

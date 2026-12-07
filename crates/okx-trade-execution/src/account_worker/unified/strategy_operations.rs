@@ -56,16 +56,62 @@ impl StrategyDecisionClaimCommand {
     }
 
     pub(crate) fn require_fresh_boundary(&self, time: i64) -> StoreResult<()> {
+        Self::require_boundary(self.timeframe_ms, self.last_closed_ms, time)
+    }
+
+    pub(crate) fn require_boundary(
+        timeframe_ms: u64,
+        last_closed_ms: u64,
+        time: i64,
+    ) -> StoreResult<()> {
         let now =
             u64::try_from(time).map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_TIME_INVALID"))?;
-        if self.timeframe_ms == 0
-            || self.last_closed_ms == 0
-            || self.last_closed_ms >= now
-            || self.last_closed_ms != now / self.timeframe_ms * self.timeframe_ms
+        if timeframe_ms == 0
+            || last_closed_ms == 0
+            || last_closed_ms >= now
+            || last_closed_ms != now / timeframe_ms * timeframe_ms
         {
             return Err(StoreError::Invalid("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL"));
         }
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct StrategyOpenOrigin {
+    pub claim: StrategyDecisionClaimCommand,
+    pub claimed_decision_id: String,
+}
+
+/// The original intent is a reference for a reducing order, not a second
+/// permission to open risk. Its parent claim is checked by the SQL owner.
+#[derive(Clone)]
+pub struct StrategyCloseOrigin {
+    pub claim: StrategyDecisionClaimCommand,
+    pub claimed_decision_id: String,
+    pub original_intent_id: String,
+    /// None is the first order of this decision/original pair. Successors
+    /// derive solely from the preceding durably identified close.
+    pub predecessor_intent_id: Option<String>,
+}
+
+impl StrategyCloseOrigin {
+    pub fn close_key(&self) -> StoreResult<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = match &self.predecessor_intent_id {
+            None => serde_json::to_vec(&(
+                self.claim.decision_key.as_str(),
+                self.original_intent_id.as_str(),
+            )),
+            Some(predecessor) => serde_json::to_vec(&(
+                self.claim.decision_key.as_str(),
+                self.original_intent_id.as_str(),
+                predecessor.as_str(),
+            )),
+        }
+        .map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_IDENTITY_ENCODE"))?;
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        Ok(format!("auto_close_{}", &hash[..32]))
     }
 }
 
@@ -85,6 +131,26 @@ pub struct StrategyDecisionCompletionCommand {
 }
 
 impl UnifiedFinanceHandle {
+    pub async fn next_strategy_close_origin(
+        &self,
+        deadline: Instant,
+        account: String,
+        origin: StrategyCloseOrigin,
+    ) -> StoreResult<StrategyCloseOrigin> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let result = AccountStore::next_strategy_close_origin_sql(
+                &tx,
+                (&installation, &account),
+                origin,
+            )?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn strategy_configuration_at_revision(
         &self,
         deadline: Instant,

@@ -223,7 +223,7 @@ pub(in crate::trade_service) struct NoSendStatus {
     intent: StoredIntent,
     send_state: &'static str,
     entry_costs: Option<EntryCostStatus>,
-    rejection_origin: &'static str,
+    rejection_origin: RejectionOrigin,
     primary_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     finance_state: Option<&'static str>,
@@ -277,21 +277,37 @@ pub(in crate::trade_service) enum StatusOutcome {
 impl StatusOutcome {
     pub(in crate::trade_service) fn require_strategy_dispatch_completion(
         &self,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), StrategyTurnFailure> {
+        let pending = || {
+            StrategyTurnFailure::new(
+                StrategyFailureKind::ReconciliationPending,
+                "STRATEGY_DISPATCH_RECONCILIATION_PENDING",
+            )
+        };
         match self {
-            Self::NoSend(_) => Err("STRATEGY_LOCAL_REJECTED"),
-            Self::Prepared(_) | Self::ProtectionBlocked(_) => {
-                Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING")
-            }
+            Self::NoSend(report) => Err(report.data.rejection_origin.strategy_failure()),
+            Self::Prepared(_) | Self::ProtectionBlocked(_) => Err(pending()),
             Self::Reconciled(report) => {
+                if report.data.intent.state == IntentState::Unknown {
+                    return Err(StrategyTurnFailure::new(
+                        StrategyFailureKind::Unknown,
+                        "STRATEGY_DISPATCH_UNKNOWN",
+                    ));
+                }
                 if self.is_partial() || !report.data.financial_complete {
-                    return Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING");
+                    return Err(pending());
                 }
                 match &report.data.intent.state {
                     IntentState::Filled => Ok(()),
-                    IntentState::Rejected => Err("STRATEGY_EXCHANGE_REJECTED"),
-                    IntentState::Cancelled => Err("STRATEGY_DISPATCH_CANCELLED"),
-                    _ => Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING"),
+                    IntentState::Rejected => Err(StrategyTurnFailure::new(
+                        StrategyFailureKind::ExchangeRejected,
+                        "STRATEGY_EXCHANGE_REJECTED",
+                    )),
+                    IntentState::Cancelled => Err(StrategyTurnFailure::new(
+                        StrategyFailureKind::Cancelled,
+                        "STRATEGY_DISPATCH_CANCELLED",
+                    )),
+                    _ => Err(pending()),
                 }
             }
         }
@@ -483,7 +499,7 @@ impl TradeService {
                         intent: i.clone(),
                         send_state: "NOT_STARTED",
                         entry_costs,
-                        rejection_origin: "CENTRAL",
+                        rejection_origin: RejectionOrigin::Central,
                         primary_reason: i.incident.clone(),
                         finance_state: None,
                         central_release: CentralRelease::NotRequired {
@@ -511,7 +527,7 @@ impl TradeService {
                         intent: i.clone(),
                         send_state: "NOT_STARTED",
                         entry_costs,
-                        rejection_origin: "LOCAL",
+                        rejection_origin: RejectionOrigin::Local,
                         primary_reason: i.incident.clone(),
                         finance_state: Some("NOT_APPLICABLE"),
                         central_release: CentralRelease::NotRequired {
@@ -558,7 +574,7 @@ impl TradeService {
                         intent: i.clone(),
                         send_state: "NOT_STARTED",
                         entry_costs,
-                        rejection_origin: "LOCAL",
+                        rejection_origin: RejectionOrigin::Local,
                         primary_reason: i.incident.clone(),
                         finance_state: Some("NOT_APPLICABLE"),
                         central_release,
@@ -1438,34 +1454,64 @@ mod wire_tests {
             incident: None,
             plan: IntentPlan::default(),
         };
-        let report = |central_release| {
+        let report = |central_release, rejection_origin| {
             StatusOutcome::NoSend(Box::new(completed_readback(NoSendStatus {
                 intent: intent.clone(),
                 send_state: "NOT_STARTED",
                 entry_costs: None,
-                rejection_origin: "LOCAL",
+                rejection_origin,
                 primary_reason: None,
                 finance_state: Some("NOT_APPLICABLE"),
                 central_release,
             })))
         };
-        let pending = report(CentralRelease::Pending {
-            reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
-            scope: "intent",
-            next_action: "trade.status",
-            failure: None,
-            diagnostic_reference: None,
-            diagnostic: None,
-        });
+        let pending = report(
+            CentralRelease::Pending {
+                reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference: None,
+                diagnostic: None,
+            },
+            RejectionOrigin::Local,
+        );
         assert!(pending.is_partial());
+        assert_eq!(
+            pending
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
+            StrategyFailureKind::LocalRejected
+        );
         let wire = serde_json::to_value(pending).unwrap();
         assert_eq!(wire["status"], "completed");
         assert_eq!(wire["data"]["central_release"]["state"], "pending");
-        let verified = report(CentralRelease::Verified {
-            proof: Some("SQL_NO_SEND"),
-            diagnostic_reference: None,
-        });
+        let verified = report(
+            CentralRelease::Verified {
+                proof: Some("SQL_NO_SEND"),
+                diagnostic_reference: None,
+            },
+            RejectionOrigin::Local,
+        );
         assert!(!verified.is_partial());
+        let central = report(
+            CentralRelease::NotRequired {
+                proof: "RESERVE_DENIED",
+            },
+            RejectionOrigin::Central,
+        );
+        assert_eq!(
+            central
+                .require_strategy_dispatch_completion()
+                .unwrap_err()
+                .kind,
+            StrategyFailureKind::RiskRejected
+        );
+        assert_eq!(
+            serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
+            "CENTRAL"
+        );
     }
 
     #[test]

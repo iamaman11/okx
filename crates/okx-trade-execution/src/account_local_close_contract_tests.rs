@@ -275,6 +275,48 @@ fn risk_book_contract_local_partial_close_requires_terminal_positive_exact_fill_
         "negative proofs must not acknowledge local money"
     );
     for _ in 0..2 {
+        AccountStore::record_local_close_terminal_evidence_sql(
+            &tx,
+            ("installation", "close-B"),
+            "close-intent",
+            "same-order",
+            Decimal::ONE,
+            5,
+            11,
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        AccountStore::record_local_close_terminal_evidence_sql(
+            &tx,
+            ("installation", "close-A"),
+            "close-intent",
+            "same-order",
+            Decimal::ONE,
+            5,
+            11,
+        ),
+        Err(StoreError::Invalid("LOCAL_CLOSE_FEE_BILL_UNVERIFIED"))
+    ));
+    assert_eq!(
+        tx.query_row::<String, _, _>(
+            "SELECT state FROM risk_receipts WHERE account_key='close-B'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        "TERMINAL_PENDING_CENTRAL"
+    );
+    assert_eq!(
+        tx.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM operation_receipts WHERE kind='LOCAL_CLOSE_TERMINAL_EVIDENCE'",
+            [],
+            |r| r.get(0)
+        )
+        .unwrap(),
+        1
+    );
+    for _ in 0..2 {
         AccountStore::acknowledge_local_terminal_close_sql(
             &tx,
             scope,

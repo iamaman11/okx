@@ -128,6 +128,36 @@ impl UnifiedFinanceHandle {
             tx.commit()?;Ok(())
         }).await
     }
+    pub async fn record_local_close_terminal_evidence(
+        &self,
+        deadline: Instant,
+        account: String,
+        intent: String,
+        order: String,
+        filled: rust_decimal::Decimal,
+        venue_updated_at: i64,
+    ) -> StoreResult<()> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            require_verified_live_finance_authority(&tx, &installation)?;
+            AccountStore::record_local_close_terminal_evidence_sql(
+                &tx,
+                (&installation, &account),
+                &intent,
+                &order,
+                filled,
+                venue_updated_at,
+                super::opening_ingress::owner_now_ms()?,
+            )?;
+            tx.commit().map_err(|_| {
+                StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+            })?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn acknowledge_local_terminal_close(
         &self,
         deadline: Instant,

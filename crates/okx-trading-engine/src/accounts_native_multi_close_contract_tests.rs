@@ -157,6 +157,45 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         "{partial}"
     );
     assert_lot(&fixture, &entry, Decimal::new(6, 2)).await;
+    // The production Status path must commit the executed-portion witness
+    // from signed order, fill and independently linked bill observations.
+    // It is not a release of the original position or local marker.
+    let account_key = fixture.config.account_key.wire();
+    let partial_proof = fixture
+        .owner
+        .operation(
+            Instant::now() + Duration::from_secs(3),
+            account_key.clone(),
+            format!("local-close-evidence:{first}"),
+        )
+        .await
+        .unwrap()
+        .expect("recorded terminal close fill and bill evidence");
+    assert_eq!(partial_proof.kind, "LOCAL_CLOSE_TERMINAL_EVIDENCE");
+    let stored_first = fixture
+        .owner
+        .lookup_intent(
+            account_key.clone(),
+            okx_trade_execution::TradeIntentLookup::Reference(first.clone()),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(partial_proof.request_hash, stored_first.request_hash);
+    assert_eq!(partial_proof.result_ref.len(), 64);
+    assert!(
+        fixture
+            .owner
+            .operation(
+                Instant::now() + Duration::from_secs(3),
+                account_key.clone(),
+                format!("local-terminal-release:{first}"),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         fixture
             .owner
@@ -230,6 +269,18 @@ async fn risk_book_contract_native_two_closes_use_remaining_lot_and_retire_parti
         first_replay["data"]["financial_complete"], true,
         "{first_replay}"
     );
+    let final_proof = fixture
+        .owner
+        .operation(
+            Instant::now() + Duration::from_secs(3),
+            account_key.clone(),
+            format!("local-terminal-release:{first}"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_proof.request_hash, partial_proof.request_hash);
+    assert_eq!(final_proof.result_ref, partial_proof.result_ref);
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap().len(),
         3,

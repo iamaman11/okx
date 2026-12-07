@@ -7,6 +7,13 @@ use crate::{
 };
 use std::time::Instant;
 
+pub struct AdmissionContext {
+    pub activation_revision: Option<i64>,
+    pub request_id: Option<String>,
+    pub close_origin: Option<StrategyCloseOrigin>,
+    pub open_origin: Option<StrategyOpenOrigin>,
+}
+
 impl UnifiedFinanceHandle {
     pub async fn prepare_admission(
         &self,
@@ -47,11 +54,68 @@ impl UnifiedFinanceHandle {
         activation_revision: Option<i64>,
         request_id: Option<String>,
     ) -> StoreResult<StoredIntent> {
+        self.prepare_admission_with_context(
+            deadline,
+            account,
+            decision,
+            intent,
+            AdmissionContext {
+                activation_revision,
+                request_id,
+                close_origin: None,
+                open_origin: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn prepare_admission_with_context(
+        &self,
+        deadline: Instant,
+        account: String,
+        decision: Decision,
+        intent: NewIntent,
+        context: AdmissionContext,
+    ) -> StoreResult<StoredIntent> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             super::finance_authority::require_preparation_authority(&tx, &installation)?;
             let scope = (installation.as_str(), account.as_str());
+            let AdmissionContext {
+                activation_revision,
+                request_id,
+                close_origin,
+                open_origin,
+            } = context;
+            if open_origin.is_some() && close_origin.is_some() {
+                return Err(StoreError::Invalid("STRATEGY_ADMISSION_ORIGIN_CONFLICT"));
+            }
+            if let Some(origin) = open_origin.as_ref() {
+                if activation_revision != Some(origin.claim.activation_revision) {
+                    return Err(StoreError::Invalid("STRATEGY_OPEN_ACTIVATION_MISMATCH"));
+                }
+                AccountStore::verify_strategy_open_origin_sql(
+                    &tx,
+                    scope,
+                    origin,
+                    &decision,
+                    &intent,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
+            }
+            if let Some(origin) = close_origin.as_ref() {
+                if activation_revision != Some(origin.claim.activation_revision) {
+                    return Err(StoreError::Invalid("STRATEGY_CLOSE_ACTIVATION_MISMATCH"));
+                }
+                AccountStore::verify_strategy_close_origin_sql(
+                    &tx,
+                    scope,
+                    origin,
+                    &intent,
+                    super::opening_ingress::owner_now_ms()?,
+                )?;
+            }
             if let Some(revision) = activation_revision {
                 AccountStore::verify_strategy_activation_sql(
                     &tx,
@@ -65,6 +129,7 @@ impl UnifiedFinanceHandle {
                     &intent.plan.strategy_instance,
                     &intent.instrument_id,
                     &intent.intent_id,
+                    close_origin.is_some(),
                 )?;
             }
             if intent.plan.strategy_instance == "manual" {
@@ -100,6 +165,24 @@ impl UnifiedFinanceHandle {
             .ok_or(StoreError::Invalid("UNIFIED_PREPARED_INTENT_MISSING"))?;
             if let (true, Some(revision)) = (inserted, activation_revision) {
                 AccountStore::bind_strategy_send_sql(&tx, scope, &stored, revision, decision_at)?;
+            }
+            if let Some(origin) = open_origin.as_ref() {
+                AccountStore::bind_strategy_open_origin_sql(
+                    &tx,
+                    scope,
+                    origin,
+                    &stored,
+                    decision_at,
+                )?;
+            }
+            if let Some(origin) = close_origin.as_ref() {
+                AccountStore::bind_strategy_close_origin_sql(
+                    &tx,
+                    scope,
+                    origin,
+                    &stored,
+                    decision_at,
+                )?;
             }
             if let Some(request_id) = request_id {
                 if !valid_edge_request_reference(&request_id) {

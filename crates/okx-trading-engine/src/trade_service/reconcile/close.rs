@@ -9,7 +9,7 @@ impl TradeService {
         reference: &str,
         expires: u64,
         governance: Option<&CentralGovernanceSnapshot>,
-        activation: Option<&StrategyInstance>,
+        activation: Option<okx_trade_execution::account_worker::StrategyCloseOrigin>,
     ) -> Result<TradeOutcome, String> {
         let public = TradeRequest::Close {
             idempotency_key: key.into(),
@@ -39,9 +39,10 @@ impl TradeService {
                 .await;
         }
         let original = self.find_intent(r, reference).await?;
-        if activation
-            .is_some_and(|strategy| strategy.instance_id != original.plan.strategy_instance)
-        {
+        if activation.as_ref().is_some_and(|origin| {
+            origin.claim.instance_id != original.plan.strategy_instance
+                || origin.original_intent_id != original.intent_id
+        }) {
             return Err("STRATEGY_OWNER_MISMATCH".into());
         }
         let instrument = original.instrument_id.clone();
@@ -78,10 +79,11 @@ impl TradeService {
             protection: None,
             expires_in_ms: expires,
         };
-        let strategy = activation.map(|instance| crate::trade_service::execute::StrategyDispatch {
-            revision: instance.policy_revision,
-            definition_version: instance.definition_version.clone(),
+        let strategy = activation.map(|origin| crate::trade_service::execute::StrategyDispatch {
+            revision: origin.claim.activation_revision,
+            definition_version: origin.claim.expected_version.clone(),
             opening_claim: None,
+            close_origin: Some(origin),
         });
         self.execute_inner(r, &command, governance, Some(bound_hash), strategy, None)
             .await
