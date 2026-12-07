@@ -2626,18 +2626,34 @@ impl ResearchRequest {
     }
 
     pub fn validate_graph_grid_proof(&self) -> Result<(), String> {
-        let Self::GraphGridProof { idempotency_key, source } = self else {
+        let Self::GraphGridProof {
+            idempotency_key,
+            source,
+        } = self
+        else {
             return Err("INVALID_RESEARCH_REQUEST".into());
         };
         if !(8..=128).contains(&idempotency_key.len())
-            || !idempotency_key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || !idempotency_key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         {
             return Err("research.graph_grid_proof.idempotency_key:INVALID".into());
         }
         if !valid_job(&source.job_id)
-            || !source.job_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || !source.result_id.strip_prefix("sha256:").is_some_and(|digest|
-                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+            || !source
+                .job_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !source
+                .result_id
+                .strip_prefix("sha256:")
+                .is_some_and(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
         {
             return Err("research.graph_grid_proof.source:INVALID_REFERENCE".into());
         }
@@ -7084,8 +7100,18 @@ mod graph_grid_proof_contract_tests {
         assert_eq!(serde_json::to_value(typed).unwrap(), wire);
         let mut bad = wire.clone();
         bad["source"]["result_id"] = json!("sha256:wrong");
-        assert!(!serde_json::from_value::<ResearchRequest>(bad).unwrap().valid());
-        for forbidden in ["variants", "costs", "trading_authority", "budget", "selection"] {
+        assert!(
+            !serde_json::from_value::<ResearchRequest>(bad)
+                .unwrap()
+                .valid()
+        );
+        for forbidden in [
+            "variants",
+            "costs",
+            "trading_authority",
+            "budget",
+            "selection",
+        ] {
             let mut bad = wire.clone();
             bad[forbidden] = json!(true);
             assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());

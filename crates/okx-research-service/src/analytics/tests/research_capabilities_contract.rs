@@ -187,9 +187,15 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
         } else if section == Section::GraphGridProof {
             assert!(legacy.get("graph_grid_proof").is_none());
             assert_eq!(response["descriptor"]["action"], "graph_grid_proof");
-            assert_eq!(response["descriptor"]["available_result_views"], json!(["summary","export"]));
+            assert_eq!(
+                response["descriptor"]["available_result_views"],
+                json!(["summary", "export"])
+            );
             assert_eq!(response["descriptor"]["trading_authority"], false);
-            assert_eq!(response["descriptor"]["lifecycle"]["submit"], "graph_grid_proof");
+            assert_eq!(
+                response["descriptor"]["lifecycle"]["submit"],
+                "graph_grid_proof"
+            );
         } else if matches!(
             section,
             Section::GraphGridCostStress

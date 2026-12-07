@@ -8,9 +8,9 @@ use super::{
     },
     cursor, event_study,
     experiment_sources::{self, DatasetProof, FundingProof},
-    graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage, graph_grid_proof,
+    graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    graph_grid_oos_temporal_attribution, hypothesis, jobs,
+    graph_grid_oos_temporal_attribution, graph_grid_proof, hypothesis, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result, linear_backtest,
     market::{MarketPages, MarketRow},
@@ -1168,8 +1168,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::GraphGrid(Box::new(grid)))
         }
         ResultKind::GraphGridProof => {
-            let root: graph_grid_proof::ProofRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "GRAPH_GRID_PROOF_RESULT_INVALID")?;
+            let root: graph_grid_proof::ProofRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_PROOF_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::GraphGridProof(Box::new(root)))
         }
@@ -2501,9 +2501,7 @@ impl AnalyticsService {
                 if cursor.is_some() {
                     return Err("INVALID_CURSOR".into());
                 }
-                return graph_grid_proof::project(
-                    &self.artifacts, &job_id, &artifact, root, view
-                );
+                return graph_grid_proof::project(&self.artifacts, &job_id, &artifact, root, view);
             }
             ResultBody::GraphGridCostStress(root) => {
                 if j.named_lineage.is_some() {

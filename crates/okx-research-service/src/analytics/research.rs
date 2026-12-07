@@ -768,9 +768,11 @@ impl AnalyticsService {
         if let ResearchRequest::GraphGridProof { source, .. } = &request {
             let service = self.clone();
             let source = source.clone();
-            self.cpu.run(Default::default(), move |_| {
-                service.preflight_graph_grid_proof(&source).map(|_| ())
-            }).await?;
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_proof(&source).map(|_| ())
+                })
+                .await?;
         }
         if let ResearchRequest::GraphGridCostStress {
             source, scenarios, ..

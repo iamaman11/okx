@@ -470,7 +470,8 @@ fn t13_reexecution_budget_rejects_large_grids_before_loading_pages() {
         &input,
         &result,
         super::result_reexecution::ReplayProofBudget::SYNCHRONOUS,
-    ).unwrap();
+    )
+    .unwrap();
     let super::result_reexecution::ReexecutionPlan::Skip(proof) = plan else {
         panic!("large replay must not materialize source pages");
     };
