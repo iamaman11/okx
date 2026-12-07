@@ -3,8 +3,8 @@ pub use crate::operation_contract::{DataAvailability, OperationEffect, Operation
 use crate::operators::{Operator, registry};
 use crate::statistics::online_bivariate::OnlineBivariateMoments as SlidingPearson;
 use crate::stream::{
-    CooldownGate, MonotoneWindow, RollingEma, RollingMean, RollingQuantile, RollingWilder,
-    if_else_value, scalar_value, scale_value, simple_return,
+    CooldownGate, MonotoneWindow, RollingEma, RollingFrequency, RollingMean, RollingQuantile,
+    RollingWilder, if_else_value, scalar_value, scale_value, simple_return,
 };
 use crate::time_series::ClosedRange;
 pub use okx_research_protocol::strategy_contract::{
@@ -363,6 +363,7 @@ impl SeriesUnitPredicate for SeriesUnitRule {
             Self::Price => actual == Unit::Price,
             Self::Ratio => actual == Unit::Ratio,
             Self::Boolean => actual == Unit::Boolean,
+            Self::BooleanOrEvent => matches!(actual, Unit::Boolean | Unit::Event),
             Self::PriceOrContractsOrNativeVolume => {
                 matches!(actual, Unit::Price | Unit::Contracts | Unit::NativeVolume)
             }
@@ -547,6 +548,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         LogSeries | ExpSeries | SqrtSeries => U::Ratio,
         RollingPearson | RollingBeta => U::Ratio,
         And | Or | Not | RisingEdge | FallingEdge => U::Boolean,
+        RollingFrequency => U::BooleanOrEvent,
         Lag | IfElse => U::CausalSeries,
         Cooldown => U::Event,
         GreaterThan | LessThan => U::PriceOrRatioOrNativeVolumeOrCoefficient,
@@ -560,9 +562,8 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         _ => None,
     };
     let output_unit = match op {
-        ReturnsSeries | LogReturnsSeries | DivideSeries | LogSeries | ExpSeries | SqrtSeries => {
-            U::Ratio
-        }
+        ReturnsSeries | LogReturnsSeries | DivideSeries | LogSeries | ExpSeries | SqrtSeries
+        | RollingFrequency => U::Ratio,
         RollingMean | RollingSum | RollingMax | RollingMin | RollingRange | RollingQuantile
         | RollingStddev | EmaSeries | WilderSeries | ScaleSeries | AddSeries | SubtractSeries
         | MultiplySeries | AbsSeries | Lag => U::SameAsInput,
@@ -574,14 +575,14 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let period = match op {
         RollingMean | RollingSum | RollingMax | RollingMin | EmaSeries | WilderSeries | Lag
-        | Cooldown | ForwardReturnLabel => Some((1, 1000)),
+        | Cooldown | ForwardReturnLabel | RollingFrequency => Some((1, 1000)),
         RollingRange | RollingQuantile | RollingStddev | RollingZscore => Some((2, 1000)),
         RollingPearson | RollingBeta => Some((30, 1000)),
         _ => None,
     };
     let null_policy = match op {
         ReturnsSeries | LogReturnsSeries => NullPolicy::PropagateMissingOrNonpositivePrice,
-        RollingMean | RollingSum | RollingMax | RollingMin | RollingQuantile => {
+        RollingMean | RollingSum | RollingMax | RollingMin | RollingQuantile | RollingFrequency => {
             NullPolicy::StrictCompleteWindowNoForwardFill
         }
         RollingRange => NullPolicy::StrictCompleteWindowNoSyntheticZero,
@@ -604,7 +605,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
         AddSeries | SubtractSeries | Lag => NullPolicy::PropagateMissing,
     };
     let cost_per_bar = match op {
-        RollingMean => 3,
+        RollingMean | RollingFrequency => 3,
         RollingSum | WilderSeries => 4,
         LogReturnsSeries | LogSeries | ExpSeries | SqrtSeries => 6,
         MultiplySeries => 2,
@@ -829,7 +830,7 @@ mod typed_operation_catalog_tests {
     #[test]
     fn all_protocol_operations_have_unique_versioned_pure_contracts() {
         let contracts = series_operation_contracts();
-        assert_eq!(contracts.len(), 37);
+        assert_eq!(contracts.len(), 38);
         assert_eq!(contracts.len(), SeriesOp::ALL.len());
         let mut ids = BTreeSet::new();
         for contract in contracts {
@@ -864,7 +865,7 @@ mod typed_operation_catalog_tests {
                 assert!(max <= 1000);
             }
         }
-        assert_eq!(ids.len(), 37);
+        assert_eq!(ids.len(), 38);
     }
 
     #[test]
@@ -881,6 +882,10 @@ mod typed_operation_catalog_tests {
             ("rolling_min", "strict_complete_window_no_forward_fill"),
             ("rolling_range", "strict_complete_window_no_synthetic_zero"),
             ("rolling_quantile", "strict_complete_window_no_forward_fill"),
+            (
+                "rolling_frequency",
+                "strict_complete_window_no_forward_fill",
+            ),
             ("rolling_pearson", "strict_exact_pairs"),
             ("rolling_beta", "strict_exact_pairs"),
             ("rolling_zscore", "strict_window_or_zero_variance"),
@@ -1674,6 +1679,30 @@ impl CheckedComposition {
                     } else {
                         input_unit
                     }
+                }
+                SeriesOp::RollingFrequency => {
+                    if !contract.input_unit.accepts(input_unit, None) {
+                        return Err(CompositionFailure::unit_mismatch(
+                            idx,
+                            F::Input,
+                            contract.input_unit,
+                            None,
+                            input_unit,
+                            "boolean_or_event",
+                        ));
+                    }
+                    if !valid_period {
+                        return Err(CompositionFailure::invalid_period(
+                            idx,
+                            &contract,
+                            step.period,
+                            false,
+                        ));
+                    }
+                    if step.threshold.is_some() {
+                        return Err(CompositionFailure::step(idx, F::Threshold, R::Unexpected));
+                    }
+                    Unit::Ratio
                 }
                 SeriesOp::RollingPearson | SeriesOp::RollingBeta => {
                     if !contract.input_unit.accepts(input_unit, None) {
@@ -2528,6 +2557,16 @@ impl CheckedComposition {
                     }
                     result
                 }
+                SeriesOp::RollingFrequency => {
+                    let mut window = RollingFrequency::new(
+                        checked.step.period.expect("validated frequency period") as usize,
+                    );
+                    input
+                        .iter()
+                        .copied()
+                        .map(|value| window.push(value))
+                        .collect()
+                }
                 SeriesOp::RollingMean | SeriesOp::RollingSum => {
                     let period = checked.step.period.expect("validated window") as usize;
                     let mut window = RollingMean::new(period);
@@ -2789,7 +2828,8 @@ impl CheckedComposition {
             | SeriesOp::RollingMax
             | SeriesOp::RollingMin
             | SeriesOp::RollingRange
-            | SeriesOp::RollingQuantile => {
+            | SeriesOp::RollingQuantile
+            | SeriesOp::RollingFrequency => {
                 let period = step.period.expect("validated window") as usize;
                 if at + 1 < period {
                     return cause("WARMUP");
@@ -2910,6 +2950,10 @@ mod typed_series_algebra_tests;
 #[cfg(test)]
 #[path = "tests/typed_rolling_quantile.rs"]
 mod typed_rolling_quantile_tests;
+
+#[cfg(test)]
+#[path = "tests/typed_rolling_frequency.rs"]
+mod typed_rolling_frequency_tests;
 
 #[cfg(test)]
 #[path = "tests/typed_logic_composition.rs"]

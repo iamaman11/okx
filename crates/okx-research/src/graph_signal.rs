@@ -404,6 +404,7 @@ fn required_score_start(graph: &CheckedComposition, signal_step: &str) -> Result
             | SeriesOp::RollingStddev
             | SeriesOp::RollingZscore
             | SeriesOp::RollingQuantile
+            | SeriesOp::RollingFrequency
             | SeriesOp::EmaSeries => usize::from(step.period.expect("checked rolling period")) - 1,
             _ => 0,
         };
@@ -1107,6 +1108,32 @@ mod tests {
             preflight_graph(&nested, 7).unwrap_err(),
             "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
         );
+    }
+
+    #[test]
+    fn frequency_warmup_distinguishes_closed_projection_from_next_open() {
+        let mut frequency = spec();
+        frequency.graph = serde_json::from_value(serde_json::json!({
+            "version": COMPOSITION_VERSION,
+            "steps":[
+                {"id":"up","op":"greater_than","input":"close","threshold":10.0},
+                {"id":"frequency","op":"rolling_frequency","input":"up","period":3},
+                {"id":"signal","op":"greater_than","input":"frequency","threshold":0.5}
+            ],
+            "result_steps":["signal"]
+        }))
+        .unwrap();
+        frequency.signal_step = "signal".into();
+        assert_eq!(
+            preflight_graph_sources_closed(&frequency, 2).unwrap_err(),
+            "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
+        );
+        assert_eq!(preflight_graph_sources_closed(&frequency, 3).unwrap().0, 3);
+        assert_eq!(
+            preflight_graph(&frequency, 3).unwrap_err(),
+            "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
+        );
+        assert_eq!(preflight_graph(&frequency, 4).unwrap(), 3);
     }
 
     #[test]

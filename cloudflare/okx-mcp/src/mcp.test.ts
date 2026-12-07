@@ -313,10 +313,11 @@ const screenSchema=marketTool.inputSchema.oneOf.find((branch:any)=>
  branch.properties?.action?.enum?.includes('screen'));
 const rollingStep=screenSchema?.properties?.composition?.properties?.steps?.items;
 if(!rollingStep?.properties?.op?.enum?.includes('rolling_quantile')||
+ !rollingStep?.properties?.op?.enum?.includes('rolling_frequency')||
  rollingStep.properties.quantile_bps?.type!=='integer'||
  rollingStep.properties.quantile_bps?.minimum!==0||
  rollingStep.properties.quantile_bps?.maximum!==10000)
- throw Error('tools/list must discover bounded RollingQuantile via the existing market composition');
+ throw Error('tools/list must discover bounded quantile and frequency via the existing market composition');
 
 if(body.result.tools.length!==publishedNames.length||[firstBytes,secondBytes,thirdBytes,fourthBytes].some(size=>size>24576-512))
  throw Error(`tools/list strict 512-byte reserve first=${firstBytes}, second=${secondBytes}, third=${thirdBytes}, fourth=${fourthBytes}`);
