@@ -7,7 +7,7 @@ use okx_strategy_core::{
     hypothesis::{
         CheckedOutcomeFamily, CheckedOutcomeStudy, ContrastEstimand, DecisionPartition,
         FAMILY_INFERENCE_METHOD, FamilyConditionInput, FamilyInference, HypothesisObservation,
-        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue, infer_holdout,
+        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue,
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
@@ -17,8 +17,8 @@ use okx_strategy_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(super) const SCHEMA: &str = "okx.research.hypothesis-result/v2";
-const CODE_VERSION: &str = "hypothesis/2.purged-conditional-outcomes-hac-sensitivity";
+pub(super) const SCHEMA: &str = "okx.research.hypothesis-result/v3";
+const CODE_VERSION: &str = "hypothesis/3.shared-marginal-and-frozen-holdout-periods";
 const QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
 const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 50;
@@ -36,6 +36,11 @@ pub(super) fn capabilities() -> Value {
         "outcomes":["terminal_return","maximum_upward_excursion","maximum_downward_excursion",
             "close_path_drawdown","first_level_crossing"],
         "validation":"fixed_closed_time_split_full_horizon_purge",
+        "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
+            "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "inference":{"method":FAMILY_INFERENCE_METHOD,"partition":"pooled_holdout",
+            "null":"observed_case_contrast_equals_zero","alternative":"two_sided",
+            "assumptions_verified":false,"confidence_intervals":"marginal_95"},
         "cohorts":["train","holdout","train_disjoint_horizons","holdout_disjoint_horizons"],
         "uncertainty":{"method":"observed_case_bartlett_hac",
             "lag_horizon_multipliers":[1,2,4],"lag_selection":"fixed_roster_no_selection",
@@ -280,6 +285,40 @@ impl HypothesisRoot {
         };
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
+        let windows = self.study.outcome.holdout_windows(
+            range.start_ms,
+            range.end_ms,
+            range.timeframe_ms,
+        )?;
+        let profile = self.summary.holdout.uncertainty;
+        if !self.summary.holdout_inference.valid(
+            horizon,
+            profile.decisions,
+            profile.event_observations,
+            profile.non_event_observations,
+        ) || windows.len() != self.summary.holdout_periods.len()
+        {
+            return Err(INVALID.into());
+        }
+        for ((start, end), period) in windows.into_iter().zip(&self.summary.holdout_periods) {
+            let decisions = ((end - start) / range.timeframe_ms) as usize - horizon;
+            let count = |cohort: &okx_strategy_core::hypothesis::OutcomeDistribution| {
+                cohort.observed.count.checked_add(if crossing { cohort.right_censored } else { 0 })
+            };
+            let (Some(events), Some(non_events)) =
+                (count(&period.cohorts.events), count(&period.cohorts.non_events))
+            else {
+                return Err(INVALID.into());
+            };
+            if period.start_ms != start
+                || period.end_ms != end
+                || period.purged_tail_decisions != horizon
+                || period.cohorts.decisions != decisions
+                || !period.uncertainty.valid(horizon, decisions, events, non_events)
+            {
+                return Err(INVALID.into());
+            }
+        }
         if self.kind != "hypothesis_study"
             || self.quality != QUALITY
             || self.total_rows != range.expected_bars as usize
@@ -530,12 +569,18 @@ pub(super) fn project(
         "disjoint_stride_bars":root.summary.disjoint_stride_bars,
         "independent_samples_assumed":false,"statistical_significance_verified":false,
         "uncertainty_method":"observed_case_bartlett_hac_fixed_horizon_multipliers_1_2_4",
+        "inference_method":FAMILY_INFERENCE_METHOD,
+        "inference":root.summary.holdout_inference,
+        "inference_assumptions_verified":false,
+        "holdout_period_count":root.summary.holdout_periods.len(),
+        "period_inference":"descriptive_only_pooled_inference_unchanged",
         "multiple_testing_control":"not_performed",
         "trading_authority":false,
     });
     let (rows, total) = match view {
         ResearchResultView::Summary => {
-            let total = root.total_rows + COHORT_ROWS;
+            let summary_count = COHORT_ROWS + root.summary.holdout_periods.len();
+            let total = root.total_rows + summary_count;
             if offset >= total {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
@@ -564,7 +609,13 @@ pub(super) fn project(
             let mut rows = cohorts.into_iter().skip(offset).take(limit as usize)
                 .map(|(partition, summary, uncertainty)| json!({"kind":"cohort","partition":partition,"summary":summary,"uncertainty":uncertainty}))
                 .collect::<Vec<_>>();
-            let row_offset = (offset + rows.len()).saturating_sub(COHORT_ROWS);
+            if offset + rows.len() < summary_count {
+                rows.extend(root.summary.holdout_periods.iter()
+                    .skip((offset + rows.len()).saturating_sub(COHORT_ROWS))
+                    .take(limit as usize - rows.len())
+                    .map(|period| json!({"kind":"holdout_period","period":period})));
+            }
+            let row_offset = (offset + rows.len()).saturating_sub(summary_count);
             let remaining = limit as usize - rows.len();
             if remaining > 0 && row_offset < root.total_rows {
                 let observed: Vec<HypothesisObservation> = result::read_page_window(
@@ -586,13 +637,15 @@ pub(super) fn project(
             (rows, total)
         }
         ResearchResultView::Export => {
-            let steps = recipe(&root.study)?;
+            let mut steps = recipe(&root.study)?;
+            steps.extend(root.summary.holdout_periods.iter()
+                .map(|period| json!({"kind":"holdout_period","period":period})));
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
             verify_member(store, root)?;
             header["view"] = json!("export");
-            header["schema"] = json!("okx.research.hypothesis-export/v2");
+            header["schema"] = json!("okx.research.hypothesis-export/v3");
             header["uncertainty"] = json!({
                 "train":root.summary.train.uncertainty,
                 "holdout":root.summary.holdout.uncertainty,
@@ -611,7 +664,8 @@ pub(super) fn project(
             header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,
+                "inference_reexecuted":true,"holdout_periods_reexecuted":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
             header["total_observations"] = json!(root.total_rows);
@@ -640,7 +694,7 @@ pub(super) fn project(
     )
 }
 
-pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v2";
+pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v3";
 const FAMILY_INVALID: &str = "HYPOTHESIS_FAMILY_RESULT_INVALID";
 
 pub(super) fn family_capabilities() -> Value {
@@ -653,7 +707,9 @@ pub(super) fn family_capabilities() -> Value {
         "products":["spot","linear_swap","linear_futures"],
         "max_bars":MAX_MULTIVARIATE_BARS,
         "validation":"complete_frozen_ordered_roster",
-        "summary_order":"all_cohorts_then_observations",
+        "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
+            "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "summary_order":"all_cohorts_and_periods_then_observations",
         "result_views":["summary","export"],
         "data_mode":"counterfactual","historical_publication_verified":false,
         "multiple_testing_control":"holm_conditional_asymptotic_complete_family",
@@ -756,13 +812,7 @@ impl FamilyRoot {
                 if Some(&root.study) != self.study.member_study(index).as_ref() {
                     return Err(FAMILY_INVALID.into());
                 }
-                let profile = root.summary.holdout.uncertainty;
-                if !self.inference.marginals[index].valid(
-                    usize::from(self.study.outcome.horizon_bars),
-                    profile.decisions,
-                    profile.event_observations,
-                    profile.non_event_observations,
-                ) {
+                if self.inference.marginals[index] != root.summary.holdout_inference {
                     return Err(FAMILY_INVALID.into());
                 }
                 Ok(root)
@@ -891,12 +941,15 @@ pub(super) fn project_family(
             "not_performed"
         },
         "inference_method":FAMILY_INFERENCE_METHOD,"inference":root.inference,
+        "holdout_period_count":root.study.outcome.holdout_periods.unwrap_or(0),
+        "period_inference":"descriptive_only_pooled_inference_unchanged",
         "inference_assumptions_verified":false,"trading_authority":false,
     });
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             header["view"] = json!("summary");
-            let cohort_count = members.len() * COHORT_ROWS;
+            let per_member = COHORT_ROWS + usize::from(root.study.outcome.holdout_periods.unwrap_or(0));
+            let cohort_count = members.len() * per_member;
             let total = cohort_count
                 + members
                     .iter()
@@ -909,9 +962,15 @@ pub(super) fn project_family(
             // user never has to page through one member's history first.
             let mut rows = Vec::new();
             for position in offset..cohort_count.min(offset + limit as usize) {
-                let index = position / COHORT_ROWS;
+                let index = position / per_member;
                 let member = &members[index];
-                let (partition, summary, uncertainty) = match position % COHORT_ROWS {
+                let ordinal = position % per_member;
+                if ordinal >= COHORT_ROWS {
+                    rows.push(json!({"kind":"holdout_period","member_id":root.members[index].member_id,
+                        "period":member.summary.holdout_periods[ordinal - COHORT_ROWS]}));
+                    continue;
+                }
+                let (partition, summary, uncertainty) = match ordinal {
                     0 => (
                         "train",
                         &member.summary.train.all,
@@ -971,11 +1030,11 @@ pub(super) fn project_family(
         }
         ResearchResultView::Export => {
             header["view"] = json!("export");
-            header["schema"] = json!("okx.research.hypothesis-family-export/v2");
+            header["schema"] = json!("okx.research.hypothesis-family-export/v3");
             let mut rows = Vec::new();
             for (index, (reference, member)) in root.members.iter().zip(&members).enumerate() {
                 let replayed = verify_member(store, member)?;
-                if infer_holdout(&replayed, || false)? != root.inference.marginals[index] {
+                if replayed.summary.holdout_inference != root.inference.marginals[index] {
                     return Err("HYPOTHESIS_FAMILY_INFERENCE_REEXECUTION_MISMATCH".into());
                 }
                 rows.push(json!({
@@ -1005,6 +1064,9 @@ pub(super) fn project_family(
                         }));
                     }
                 }
+                rows.extend(member.summary.holdout_periods.iter().map(|period| {
+                    json!({"kind":"holdout_period","member_id":reference.member_id,"period":period})
+                }));
                 rows.extend(recipe(&member.study)?.into_iter().map(|step| {
                     json!({
                         "kind":"recipe_step","member_id":reference.member_id,"recipe":step
@@ -1018,7 +1080,7 @@ pub(super) fn project_family(
             header["integrity"] = json!({
                 "all_members_reexecuted":true,"source_checksums_verified":true,
                 "row_checksums_verified":true,"operation_revisions_verified":true,
-                "inference_reexecuted":true,
+                "inference_reexecuted":true,"holdout_periods_reexecuted":true,
                 "semantic_reexecution_verified":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
