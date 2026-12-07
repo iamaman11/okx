@@ -115,7 +115,7 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         capabilities["composition"]["operations"],
         serde_json::to_value(okx_analysis::query_plan::series_operation_contracts()).unwrap()
     );
-    assert_eq!(operations.len(), 37);
+    assert_eq!(operations.len(), 38);
     assert_eq!(
         operations
             .iter()
@@ -124,6 +124,20 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
             .len(),
         operations.len()
     );
+    let frequency = operations
+        .iter()
+        .find(|item| item["op"] == "rolling_frequency")
+        .unwrap();
+    assert_eq!(frequency["input_unit"], "boolean_or_event");
+    assert_eq!(frequency["output_unit"], "ratio");
+    assert_eq!(frequency["version"], 1);
+    assert_eq!(frequency["period_min"], 1);
+    assert_eq!(frequency["period_max"], 1000);
+    assert_eq!(
+        frequency["null_policy"],
+        "strict_complete_window_no_forward_fill"
+    );
+    assert_eq!(frequency["causal"], true);
     let extension = operations
         .iter()
         .find(|item| item["op"] == "rolling_range")
