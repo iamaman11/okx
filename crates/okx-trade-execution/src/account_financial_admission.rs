@@ -49,7 +49,7 @@ impl AccountStore {
         }
         if intent.state != IntentState::Reserved
             || !intent.risk_increase
-            || intent.plan.operation != "open"
+            || !matches!(intent.plan.operation.as_str(), "open" | "add" | "replace")
             || now >= intent.deadline
         {
             return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"));

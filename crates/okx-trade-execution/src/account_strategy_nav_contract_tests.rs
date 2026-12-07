@@ -349,6 +349,61 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
         .unwrap()
         .is_none()
     );
+    // The existing public Add/Replace operations are also risk increases.
+    // They must use the same financial gate, not become unsupported merely
+    // because the automatic strategy currently issues Open only.
+    for operation in ["add", "replace"] {
+        post_intent.plan.operation = operation.into();
+        assert!(
+            AccountStore::check_strategy_post_admission_sql(
+                &tx,
+                scope,
+                &post_intent,
+                Some(&admission),
+                5,
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    post_intent.plan.operation = "close".into();
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"))
+    ));
+    post_intent.plan.operation = "open".into();
+    post_intent.state = IntentState::Unknown;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"))
+    ));
+    post_intent.state = IntentState::Reserved;
+    let mut preview = admission.clone();
+    preview.record_risk_state = false;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&preview),
+            5,
+        ),
+        Err(StoreError::Invalid(
+            "POST_STRATEGY_FINANCE_BINDING_MISMATCH"
+        ))
+    ));
     assert!(matches!(
         AccountStore::check_strategy_post_admission_sql(&tx, scope, &post_intent, None, 5,),
         Err(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))
