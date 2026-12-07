@@ -11,8 +11,8 @@ remains governed by [the Engine contract](ARCHITECTURE_CONTRACT_V1.md).
 
 | Family | Code owner | Current composition boundary |
 | --- | --- | --- |
-| 27 `SeriesOp` variants | `okx-research-protocol/src/strategy_contract.rs` IDs; `okx-strategy-core/src/query_plan.rs` contracts and checked compiler | Finite versioned `CompositionRequest`; all 27 are representable in a Market graph |
-| 26 causal `SeriesOp` variants | `okx-strategy-core/src/stream.rs` | Bounded incremental `CausalGraphStream`; `forward_return_label` is an outcome **only**, never a signal input |
+| 38 `SeriesOp` variants | `okx-research-protocol/src/strategy_contract.rs` IDs; `okx-strategy-core/src/query_plan.rs` contracts and checked compiler | Finite versioned `CompositionRequest`; all 38 are representable in a Market graph |
+| 37 causal `SeriesOp` variants | `okx-strategy-core/src/stream.rs` | Bounded incremental `CausalGraphStream`; `forward_return_label` is an outcome **only**, never a signal input |
 | Seven typed series source ports | `okx-strategy-core::query_plan::SeriesSource` and `SeriesSourceContract`: `open`, `high`, `low`, `close`, `volume`, `open_interest`, `funding_rate` | One finite versioned source/unit/time/scope/alignment catalog consumed by `CheckedComposition`, `QueryPlan`, Market discovery and Research graph discovery; existence is **not** proof of venue publication time |
 | Graph research backtest | `okx-research/src/graph_signal.rs` and `strategy_registry.rs`, served by `okx-research-service` | Five closed-candle sources (`open/high/low/close/volume`) and supported causal operations; next-open replay through the existing Research accounting path. OI/funding remain unavailable without publication evidence |
 | 16 analytic `Operator` variants | `okx-strategy-core/src/operators.rs`, `query_plan.rs` | Separately registered Market scalar analytics. **Not** 16 additional arbitrary `SeriesStep` nodes |
@@ -39,7 +39,7 @@ ValueType = (shape, unit, instrument_scope, timeframe_and_range,
 ```
 
 - **Shape:** scalar, aligned series, boolean series, event series, or
-  outcome-only result. Currently the 27 `SeriesOp` outputs are series;
+  outcome-only result. Currently the 38 `SeriesOp` outputs are series;
   unit (`Boolean`, `Event`, `OutcomeRatio`) distinguishes their meaning.
 - **Unit:** use the existing closed `Unit` and `SeriesUnitRule` predicates.
   Prices, contract counts, native volumes, ratios and quote currency are
@@ -88,6 +88,7 @@ ValueType = (shape, unit, instrument_scope, timeframe_and_range,
   accompanying legacy scalar projections **before** job admission; a source
   only discovered during provenance publication must never surprise the job
   with an unsupported instrument/product after the venue read.
+- **Empirical event frequency:** `rolling_frequency` v1 accepts only Boolean or Event, produces a dimensionless ratio of true observations to the fixed complete closed window (1–1000 bars), uses integer counts and bounded incremental state in both batch and stream. An unknown observation invalidates the window until it leaves; it is not counted as false. This is a descriptive frequency, not an estimated probability of future profit or a significance test. Its ratio may enter further causal comparisons and composition.
 - **Missing data:** unknown is not zero, false or permission to trade. Warmup,
   gaps, zero denominators, incomplete windows and future-horizon outcomes
   retain specific semantics. Any explicit `flat` signal policy is part of the

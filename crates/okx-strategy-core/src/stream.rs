@@ -59,6 +59,7 @@ enum Memory {
     Stateless,
     Previous(Option<f64>),
     Mean(RollingMean),
+    Frequency(RollingFrequency),
     Ema(RollingEma),
     Wilder(RollingWilder),
     Cooldown(CooldownGate),
@@ -166,6 +167,9 @@ impl CausalGraphStream {
                 }
                 SeriesOp::RollingMean | SeriesOp::RollingSum => Memory::Mean(RollingMean::new(
                     step.period.expect("checked period") as usize,
+                )),
+                SeriesOp::RollingFrequency => Memory::Frequency(RollingFrequency::new(
+                    step.period.expect("checked frequency period") as usize,
                 )),
                 SeriesOp::EmaSeries => Memory::Ema(RollingEma::new(
                     step.period.expect("checked EMA period") as usize,
@@ -300,6 +304,7 @@ impl CausalGraphStream {
                         mean
                     }
                 }
+                Memory::Frequency(window) => window.push(input),
                 Memory::Ema(window) => window.push(input),
                 Memory::Wilder(window) => window.push(input),
                 Memory::Cooldown(gate) => gate.push(input),
@@ -754,6 +759,51 @@ pub fn boolean_gate(
         return Err("JOINT_GRAPH_BOOLEAN_INVALID");
     }
     Ok(scalar_value(op, primary, secondary, None, None))
+}
+
+/// Empirical fraction of true observations in a complete closed window.
+/// Boolean/Event inputs are not implicitly converted from arbitrary numbers.
+/// Count with integers to avoid accumulation drift; unknown never means false.
+#[derive(Debug)]
+pub(crate) struct RollingFrequency {
+    period: usize,
+    history: VecDeque<Option<bool>>,
+    hits: usize,
+    missing: usize,
+}
+
+impl RollingFrequency {
+    pub(crate) fn new(period: usize) -> Self {
+        Self {
+            period,
+            history: VecDeque::with_capacity(period),
+            hits: 0,
+            missing: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, current: Option<f64>) -> Option<f64> {
+        if self.history.len() == self.period {
+            match self.history.pop_front().expect("full window") {
+                Some(true) => self.hits -= 1,
+                Some(false) => {}
+                None => self.missing -= 1,
+            }
+        }
+        let current = match current {
+            Some(1.0) => Some(true),
+            Some(0.0) => Some(false),
+            _ => None,
+        };
+        match current {
+            Some(true) => self.hits += 1,
+            Some(false) => {}
+            None => self.missing += 1,
+        }
+        self.history.push_back(current);
+        (self.history.len() == self.period && self.missing == 0)
+            .then(|| self.hits as f64 / self.period as f64)
+    }
 }
 
 #[derive(Debug)]

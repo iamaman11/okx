@@ -404,6 +404,7 @@ fn required_score_start(graph: &CheckedComposition, signal_step: &str) -> Result
             | SeriesOp::RollingStddev
             | SeriesOp::RollingZscore
             | SeriesOp::RollingQuantile
+            | SeriesOp::RollingFrequency
             | SeriesOp::EmaSeries => usize::from(step.period.expect("checked rolling period")) - 1,
             _ => 0,
         };

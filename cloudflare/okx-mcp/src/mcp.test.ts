@@ -313,6 +313,7 @@ const screenSchema=marketTool.inputSchema.oneOf.find((branch:any)=>
  branch.properties?.action?.enum?.includes('screen'));
 const rollingStep=screenSchema?.properties?.composition?.properties?.steps?.items;
 if(!rollingStep?.properties?.op?.enum?.includes('rolling_quantile')||
+ !rollingStep?.properties?.op?.enum?.includes('rolling_frequency')||
  rollingStep.properties.quantile_bps?.type!=='integer'||
  rollingStep.properties.quantile_bps?.minimum!==0||
  rollingStep.properties.quantile_bps?.maximum!==10000)
