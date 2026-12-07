@@ -549,6 +549,21 @@ const derivativeHypothesis=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
 derivativeHypothesis.study.condition.dataset.instrument='BTC-USDT-SWAP';
 derivativeHypothesis.study.outcome_dataset.instrument='BTC-USD_UM-261225';
 fail(validTool('research',derivativeHypothesis),'hypothesis supports independent derivative sources');
+for(const action of [HYPOTHESIS_STUDY_ACTION,HYPOTHESIS_FAMILY_ACTION]){
+ const base=payloadFixtures.find(x=>x.tool==='research'&&x.action===action)!.positive;
+ for(const count of [2,3,4]){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.holdout_periods=count;
+  fail(validTool('research',candidate),'frozen holdout period count admitted');
+  candidate.study.outcome.horizon_bars=15;
+  fail(!validTool('research',candidate),'period without full horizon refused');
+ }
+ for(const count of [0,1,5,2.5,null,'3']){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.holdout_periods=count;
+  fail(!validTool('research',candidate),'invalid period count refused');
+ }
+}
 for(const [version,tf,start] of [
  ['okx.research.closed-ohlcv/v2',180000,0],
  ['okx.research.closed-ohlcv/v1',60000,0],

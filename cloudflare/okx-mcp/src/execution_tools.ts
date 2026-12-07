@@ -258,7 +258,8 @@ const futureOutcome={oneOf:[
  object({kind:{const:'first_level_crossing'},direction:{const:'down'},threshold_bps:integer(1,9999)}),
 ]};
 const hypothesisOutcome=object({version:choice('okx.research.hypothesis-outcome/v1'),
- horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome});
+ horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome,
+ holdout_periods:integer(2,4)},['version','horizon_bars','train_end_closed_ms','outcome']);
 const hypothesisStudy=action(HYPOTHESIS_STUDY_ACTION,{
  idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1'),
   condition:hypothesisCondition,outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
@@ -1326,6 +1327,11 @@ function validHypothesisStudy(args:Record<string,unknown>):boolean {
  if(!Number.isSafeInteger(outcome.train_end_closed_ms)||!Number.isSafeInteger(outcome.horizon_bars)||
     horizon<1||horizon>1000||split%tf!==0||
     (split-start)/tf<=horizon||(end-split)/tf<=horizon)return false;
+ if(outcome.holdout_periods!==undefined){
+  const count=Number(outcome.holdout_periods);
+  if(!Number.isSafeInteger(outcome.holdout_periods)||count<2||count>4||
+     Math.floor((end-split)/tf/count)<=horizon)return false;
+ }
  if(condition.kind==='native')return isObject(condition.dataset)&&validPort(condition.dataset)&&
   sameGrid(condition.dataset.start_ms,condition.dataset.end_ms,condition.dataset.timeframe_ms)&&graph(condition.graph);
  if(condition.kind==='multivariate'&&isObject(condition.study))return sameGrid(

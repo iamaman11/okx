@@ -4068,6 +4068,11 @@
                         "additionalProperties": false
                       }
                     ]
+                  },
+                  "holdout_periods": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4
                   }
                 },
                 "required": [
@@ -4682,6 +4687,11 @@
                         "additionalProperties": false
                       }
                     ]
+                  },
+                  "holdout_periods": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4
                   }
                 },
                 "required": [
