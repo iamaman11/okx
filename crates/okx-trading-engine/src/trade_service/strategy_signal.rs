@@ -7,7 +7,24 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StrategyDecision {
     Hold,
-    SetTarget(PositionSide),
+    SetTarget(PositionTarget),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PositionTarget {
+    Flat,
+    Long,
+    Short,
+}
+
+impl PositionTarget {
+    pub(super) fn side(self) -> Option<PositionSide> {
+        match self {
+            Self::Flat => None,
+            Self::Long => Some(PositionSide::Long),
+            Self::Short => Some(PositionSide::Short),
+        }
+    }
 }
 
 /// V1 captures a fixed history window. Its complete contents are also the
@@ -30,7 +47,7 @@ pub(super) fn require_full_history(
 pub(super) fn supports_definition(definition_id: &str) -> bool {
     matches!(
         definition_id,
-        "ema_cross_v1" | "no_trade" | "close_momentum" | "two_bar_momentum"
+        "ema_cross_v1" | "no_trade" | "close_momentum" | "two_bar_momentum" | "close_momentum_v2"
     )
 }
 
@@ -55,6 +72,15 @@ pub(super) fn evaluate(
     let decision = match (definition_id, bars) {
         ("no_trade", _) => StrategyDecision::Hold,
         ("close_momentum", [.., (_, previous), (_, close)]) => direction(*close, *previous),
+        // Explicit new rule identity: equality requests zero exposure rather
+        // than Hold. The request envelope is still version 1; SQL binds the
+        // distinct definition ID and its immutable configuration revision.
+        ("close_momentum_v2", [.., (_, previous), (_, close)]) => {
+            match direction(*close, *previous) {
+                StrategyDecision::Hold => StrategyDecision::SetTarget(PositionTarget::Flat),
+                decision => decision,
+            }
+        }
         ("two_bar_momentum", [.., (_, first), (_, previous), (_, close)]) => {
             let prior = direction(*previous, *first);
             let current = direction(*close, *previous);
@@ -73,7 +99,7 @@ pub(super) fn evaluate(
             }
             direction(fast, slow)
         }
-        ("close_momentum" | "two_bar_momentum" | "ema_cross_v1", _) => {
+        ("close_momentum" | "close_momentum_v2" | "two_bar_momentum" | "ema_cross_v1", _) => {
             return Err("STRATEGY_HISTORY_WARMUP_INCOMPLETE");
         }
         _ => return Err("UNSUPPORTED_STRATEGY"),
@@ -83,9 +109,9 @@ pub(super) fn evaluate(
 
 fn direction(current: f64, previous: f64) -> StrategyDecision {
     if current > previous {
-        StrategyDecision::SetTarget(PositionSide::Long)
+        StrategyDecision::SetTarget(PositionTarget::Long)
     } else if current < previous {
-        StrategyDecision::SetTarget(PositionSide::Short)
+        StrategyDecision::SetTarget(PositionTarget::Short)
     } else {
         StrategyDecision::Hold
     }
@@ -171,11 +197,11 @@ mod tests {
         for (prices, expected) in [
             (
                 [10.0, 12.0, 14.0],
-                StrategyDecision::SetTarget(PositionSide::Long),
+                StrategyDecision::SetTarget(PositionTarget::Long),
             ),
             (
                 [14.0, 12.0, 10.0],
-                StrategyDecision::SetTarget(PositionSide::Short),
+                StrategyDecision::SetTarget(PositionTarget::Short),
             ),
             ([10.0, 10.0, 10.0], StrategyDecision::Hold),
         ] {
@@ -196,6 +222,28 @@ mod tests {
         assert_eq!(
             evaluate("ema_cross_v1", &p, &[(1, f64::NAN)]),
             Err("INVALID_STRATEGY_CLOSED_BARS")
+        );
+    }
+
+    #[test]
+    fn explicit_exit_rule_has_a_distinct_identity_and_never_reinterprets_v1_hold() {
+        let p = StrategyParametersV1 { fast: 1, slow: 3 };
+        let bars = [(1, 10.0), (2, 10.0)];
+        assert_eq!(
+            evaluate("close_momentum", &p, &bars),
+            Ok(StrategyDecision::Hold)
+        );
+        assert_eq!(
+            evaluate("close_momentum_v2", &p, &bars),
+            Ok(StrategyDecision::SetTarget(PositionTarget::Flat))
+        );
+        assert_eq!(
+            evaluate("close_momentum_v2", &p, &[(1, 10.0), (2, 11.0)]),
+            Ok(StrategyDecision::SetTarget(PositionTarget::Long))
+        );
+        assert_eq!(
+            evaluate("close_momentum_v2", &p, &[(1, 11.0), (2, 10.0)]),
+            Ok(StrategyDecision::SetTarget(PositionTarget::Short))
         );
     }
 

@@ -252,7 +252,9 @@ impl AccountStore {
                 return Err(StoreError::Invalid("STRATEGY_DECISION_INPUT_CONFLICT"));
             }
             let terminal =
-                Self::operation_sql(tx, scope, &format!("strategy-no-trade:{prior_id}"))?.is_some();
+                Self::operation_sql(tx, scope, &format!("strategy-no-trade:{prior_id}"))?.is_some()
+                    || Self::operation_sql(tx, scope, &format!("strategy-target-flat:{prior_id}"))?
+                        .is_some();
             if Self::strategy_has_intent_sql(tx, scope, decision_key)? || terminal {
                 return Ok(None);
             }
@@ -296,7 +298,111 @@ impl AccountStore {
         )?;
         Ok(Some(base))
     }
-    pub(crate) fn finish_strategy_no_trade_sql(
+    /// Only the exact latest claim of the still-active configuration can
+    /// complete. In particular a delayed turn cannot finish a successor
+    /// created after a policy change or a stop/start.
+    pub(crate) fn finish_claimed_strategy_decision_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        command: &crate::account_worker::StrategyDecisionCompletionCommand,
+    ) -> StoreResult<()> {
+        use crate::account_worker::StrategyDecisionCompletion;
+        let claim = &command.claim;
+        Self::verify_strategy_activation_sql(
+            tx,
+            scope,
+            &claim.instance_id,
+            claim.activation_revision,
+        )?;
+        let version = Self::strategy_definition_sql(tx, Some(scope), &claim.instance_id)?.version;
+        if version != claim.expected_version {
+            return Err(StoreError::Invalid("STRATEGY_VERSION_CHANGED"));
+        }
+        let base = format!(
+            "strategy:{}:{}:{}",
+            claim.instance_id, version, claim.decision_key
+        );
+        let (id, digest, revision, _) = Self::latest_strategy_claim_sql(tx, Some(scope), &base)?
+            .ok_or(StoreError::Invalid("STRATEGY_CLAIM_MISSING"))?;
+        if id != command.claimed_decision_id
+            || digest != claim.input_digest
+            || revision != claim.policy_revision
+        {
+            return Err(StoreError::Invalid("STRATEGY_COMPLETION_CLAIM_CHANGED"));
+        }
+        let no_trade = format!("strategy-no-trade:{id}");
+        let flat = format!("strategy-target-flat:{id}");
+        let (operation, other) = match &command.completion {
+            StrategyDecisionCompletion::NoTrade => (&no_trade, &flat),
+            StrategyDecisionCompletion::Flat { .. } => (&flat, &no_trade),
+        };
+        if Self::operation_sql(tx, Some(scope), other)?.is_some() {
+            return Err(StoreError::Invalid("STRATEGY_COMPLETION_CONFLICT"));
+        }
+        if Self::operation_sql(tx, Some(scope), operation)?.is_some() {
+            return Ok(());
+        }
+        match &command.completion {
+            StrategyDecisionCompletion::NoTrade => Self::finish_strategy_no_trade_sql(
+                tx,
+                Some(scope),
+                &claim.instance_id,
+                &claim.decision_key,
+                Some(&version),
+                command.time,
+            ),
+            StrategyDecisionCompletion::Flat { instrument } => {
+                if instrument.is_empty() || Self::strategy_has_intent_sql(
+                    tx,
+                    Some(scope),
+                    &claim.decision_key,
+                )? {
+                    return Err(StoreError::Invalid("STRATEGY_FLAT_COMPLETION_INVALID"));
+                }
+                // This receipt proves zero *owned SQL exposure* and no known
+                // unresolved intents or pending fill projection. It is not
+                // a fresh venue position or full account settlement proof.
+                let pending: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM position_lots
+                       WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3
+                         AND instrument_id=?4 AND remaining_qty<>'0')
+                     OR EXISTS(SELECT 1 FROM intents i JOIN decisions d
+                       USING(installation_id,account_key,decision_id)
+                       WHERE i.installation_id=?1 AND i.account_key=?2 AND d.instance_id=?3
+                         AND i.instrument_id=?4 AND i.state NOT IN('FILLED','CANCELLED','REJECTED'))
+                     OR EXISTS(SELECT 1 FROM risk_receipts r JOIN intents i
+                       USING(installation_id,account_key,intent_id)
+                       WHERE r.installation_id=?1 AND r.account_key=?2 AND r.instance_id=?3
+                         AND i.instrument_id=?4 AND r.state<>'RELEASED')
+                     OR EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+                       USING(installation_id,account_key,fill_id)
+                       WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?4)",
+                    params![scope.0, scope.1, claim.instance_id, instrument],
+                    |row| row.get(0),
+                )?;
+                if pending {
+                    return Err(StoreError::Invalid("STRATEGY_FLAT_RECONCILIATION_PENDING"));
+                }
+                Self::insert_strategy_receipt_sql(
+                    tx,
+                    Some(scope),
+                    operation,
+                    "strategy_target_flat",
+                    &digest,
+                    "TARGET_FLAT_SQL_OBSERVED",
+                    command.time,
+                )?;
+                tx.execute(
+                    "UPDATE strategy_instances SET last_decision_key=?1
+                     WHERE installation_id=?2 AND account_key=?3 AND instance_id=?4",
+                    params![claim.decision_key, scope.0, scope.1, claim.instance_id],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    fn finish_strategy_no_trade_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
         instance_id: &str,
@@ -632,6 +738,120 @@ mod tests {
         );
         tx.commit().unwrap();
     }
+    #[test]
+    fn claimed_completion_fences_superseded_claims_and_flat_requires_zero_owned_exposure() {
+        use crate::account_worker::{
+            StrategyDecisionClaimCommand, StrategyDecisionCompletion,
+            StrategyDecisionCompletionCommand,
+        };
+        let mut db = database();
+        let tx = db.transaction().unwrap();
+        let a = create(&tx, "strategy-A");
+        create(&tx, "strategy-B");
+        let scope = ("installation", "strategy-A");
+        let mut claim = StrategyDecisionClaimCommand {
+            instance_id: a.instance_id.clone(),
+            decision_key: "flat-bar".into(),
+            input_digest: "inputs".into(),
+            policy_revision: 1,
+            expected_version: a.definition_version.clone(),
+            activation_revision: a.policy_revision,
+            time: 7,
+        };
+        let claim_sql = |claim: &StrategyDecisionClaimCommand| {
+            AccountStore::claim_strategy_decision_sql(
+                &tx,
+                Some(scope),
+                &claim.instance_id,
+                &claim.decision_key,
+                &claim.input_digest,
+                claim.policy_revision,
+                Some(&claim.expected_version),
+                claim.time,
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = claim_sql(&claim);
+        let mut command = StrategyDecisionCompletionCommand {
+            claim: claim.clone(),
+            claimed_decision_id: first,
+            completion: StrategyDecisionCompletion::NoTrade,
+            time: 8,
+        };
+        claim.policy_revision = 2;
+        let latest = claim_sql(&claim);
+        assert!(matches!(
+            AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
+            Err(StoreError::Invalid("STRATEGY_COMPLETION_CLAIM_CHANGED"))
+        ));
+        command.claim = claim;
+        command.claimed_decision_id = latest.clone();
+        command.completion = StrategyDecisionCompletion::Flat {
+            instrument: "BTC-USDT-SWAP".into(),
+        };
+        tx.execute(
+            "INSERT INTO position_lots VALUES('installation','strategy-A','lot',
+                'same-instance',NULL,NULL,'BTC-USDT-SWAP','long','1','10',7)",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
+            Err(StoreError::Invalid("STRATEGY_FLAT_RECONCILIATION_PENDING"))
+        ));
+        tx.execute("DELETE FROM position_lots WHERE lot_id='lot'", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO intents(installation_id,account_key,intent_id,idempotency_key,
+                request_hash,decision_id,state,revision,client_order_id,deadline,plan_hash,
+                policy_revision,risk_increase,instrument_id,created_at,updated_at)
+             VALUES('installation','strategy-A','pending','old-bar','hash',?1,
+                'UNKNOWN',1,'client',100,'plan',2,1,'BTC-USDT-SWAP',7,7)",
+            [&latest],
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
+            Err(StoreError::Invalid("STRATEGY_FLAT_RECONCILIATION_PENDING"))
+        ));
+        tx.execute("UPDATE intents SET state='CANCELLED' WHERE intent_id='pending'", [])
+            .unwrap();
+        tx.execute(
+            "INSERT INTO position_lots VALUES('installation','strategy-B','other-lot',
+                'same-instance',NULL,NULL,'BTC-USDT-SWAP','long','1','10',7)",
+            [],
+        )
+        .unwrap();
+        AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command).unwrap();
+        let receipt = AccountStore::operation_sql(
+            &tx,
+            Some(scope),
+            &format!("strategy-target-flat:{latest}"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt.result_ref, "TARGET_FLAT_SQL_OBSERVED");
+        let changes = tx.total_changes();
+        AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command).unwrap();
+        assert_eq!(tx.total_changes(), changes);
+        command.completion = StrategyDecisionCompletion::NoTrade;
+        assert!(matches!(
+            AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
+            Err(StoreError::Invalid("STRATEGY_COMPLETION_CONFLICT"))
+        ));
+        tx.execute(
+            "UPDATE strategy_instances SET enabled=0 WHERE account_key='strategy-A'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
+            Err(StoreError::Invalid("STRATEGY_STOPPED"))
+        ));
+        tx.commit().unwrap();
+    }
+
     #[test]
     fn native_strategy_contract_existing_intent_blocks_reclaim_and_no_trade_only_in_its_account() {
         let mut db = database();

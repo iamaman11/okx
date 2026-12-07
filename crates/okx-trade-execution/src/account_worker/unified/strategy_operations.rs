@@ -26,6 +26,21 @@ pub struct StrategyDecisionClaimCommand {
     pub activation_revision: i64,
     pub time: i64,
 }
+/// Completion is not another claim or a new venue action.
+#[derive(Clone)]
+pub enum StrategyDecisionCompletion {
+    NoTrade,
+    Flat { instrument: String },
+}
+
+#[derive(Clone)]
+pub struct StrategyDecisionCompletionCommand {
+    pub claim: StrategyDecisionClaimCommand,
+    pub claimed_decision_id: String,
+    pub completion: StrategyDecisionCompletion,
+    pub time: i64,
+}
+
 impl UnifiedFinanceHandle {
     pub async fn strategy_configuration_at_revision(
         &self,
@@ -175,26 +190,20 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
-    pub async fn finish_strategy_no_trade(
+    pub async fn finish_strategy_decision(
         &self,
         deadline: Instant,
         account: String,
-        instance: String,
-        key: String,
-        expected_version: String,
-        time: i64,
+        command: StrategyDecisionCompletionCommand,
     ) -> StoreResult<()> {
         let installation = self.installation.clone();
         self.submit_before(Some(deadline), move |db| {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             super::finance_authority::require_preparation_authority(&tx, &installation)?;
-            AccountStore::finish_strategy_no_trade_sql(
+            AccountStore::finish_claimed_strategy_decision_sql(
                 &tx,
-                Some((&installation, &account)),
-                &instance,
-                &key,
-                Some(&expected_version),
-                time,
+                (&installation, &account),
+                &command,
             )?;
             tx.commit().map_err(|_| {
                 StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")

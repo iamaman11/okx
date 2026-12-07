@@ -577,20 +577,32 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
 /// existing financial fixture; gaps and truncated warmup cannot reach admission.
 #[tokio::test]
 async fn approved_strategy_refuses_incomplete_closed_window_before_financial_effects() {
-    check_recorded_closed_window(21, Some(2), Some("STRATEGY_HISTORY_GAP")).await;
+    check_recorded_closed_window("ema_cross_v1", 21, Some(2), Some("STRATEGY_HISTORY_GAP")).await;
 }
 
 #[tokio::test]
 async fn approved_strategy_refuses_contiguous_but_truncated_warmup() {
-    check_recorded_closed_window(30, None, Some("STRATEGY_HISTORY_WARMUP_INCOMPLETE")).await;
+    check_recorded_closed_window(
+        "ema_cross_v1",
+        30,
+        None,
+        Some("STRATEGY_HISTORY_WARMUP_INCOMPLETE"),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn approved_strategy_records_full_neutral_window_without_post() {
-    check_recorded_closed_window(100, None, None).await;
+    check_recorded_closed_window("ema_cross_v1", 100, None, None).await;
+}
+
+#[tokio::test]
+async fn explicit_exit_rule_records_zero_owned_exposure_without_post() {
+    check_recorded_closed_window("close_momentum_v2", 100, None, None).await;
 }
 
 async fn check_recorded_closed_window(
+    definition: &str,
     count: u64,
     omitted: Option<u64>,
     expected_failure: Option<&str>,
@@ -643,7 +655,11 @@ async fn check_recorded_closed_window(
 
     let fixture = Fixture::new().await;
     let capture = fixture.owner.recorded_capture_gate.write().await;
-    let created = completed_data(fixture.request(create("sparse_window_create")).await);
+    let mut request = create("sparse_window_create");
+    if let StrategyRequest::Create { definition_id, .. } = &mut request {
+        *definition_id = definition.into();
+    }
+    let created = completed_data(fixture.request(request).await);
     completed_data(
         fixture
             .request(StrategyRequest::Start {

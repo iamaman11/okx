@@ -1,6 +1,9 @@
 use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
+use okx_trade_execution::account_worker::{
+    StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+};
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
 mod strategy_contract_tests;
@@ -1004,23 +1007,24 @@ impl TradeService {
             let claimed = r
                 .execution
                 .store
-                .claim_strategy_decision(deadline(), claim)
+                .claim_strategy_decision(deadline(), claim.clone())
                 .await
                 .map_err(err)?;
             let Some(claimed_decision_id) = claimed else {
                 continue;
             };
-            let StrategyDecision::SetTarget(side) = decision else {
-                let id = instance.instance_id.clone();
-                let key = decision_key.clone();
+            let completion = |completion| StrategyDecisionCompletionCommand {
+                claim: claim.clone(),
+                claimed_decision_id: claimed_decision_id.clone(),
+                completion,
+                time: now(),
+            };
+            let StrategyDecision::SetTarget(target) = decision else {
                 r.execution
                     .store
-                    .finish_strategy_no_trade(
+                    .finish_strategy_decision(
                         deadline(),
-                        id,
-                        key,
-                        instance.definition_version.clone(),
-                        now(),
+                        completion(StrategyDecisionCompletion::NoTrade),
                     )
                     .await
                     .map_err(err)?;
@@ -1037,16 +1041,16 @@ impl TradeService {
                 .into_iter()
                 .filter(|lot| lot.instance_id.as_deref() == Some(&instance_id))
                 .collect::<Vec<_>>();
-            let desired_side = match side {
+            let desired_side = target.side().map(|side| match side {
                 PositionSide::Long => "long",
                 PositionSide::Short => "short",
-            };
-            if lots.iter().any(|l| l.side != desired_side) {
+            });
+            if lots.iter().any(|l| Some(l.side.as_str()) != desired_side) {
                 // Validate all opposite lot references before any dispatch,
                 // and close each original intent once, even with many lots.
                 let references = lots
                     .iter()
-                    .filter(|lot| lot.side != desired_side)
+                    .filter(|lot| Some(lot.side.as_str()) != desired_side)
                     .map(|lot| {
                         lot.intent_id
                             .as_deref()
@@ -1075,17 +1079,26 @@ impl TradeService {
                 // actual exposure on the next turn before any new opening.
                 continue;
             }
-            if !lots.is_empty() {
-                let id = instance.instance_id.clone();
-                let key = decision_key.clone();
+            let Some(side) = target.side() else {
+                strategy_signal::require_fresh_close(last, timeframe, now())?;
                 r.execution
                     .store
-                    .finish_strategy_no_trade(
+                    .finish_strategy_decision(
                         deadline(),
-                        id,
-                        key,
-                        instance.definition_version.clone(),
-                        now(),
+                        completion(StrategyDecisionCompletion::Flat {
+                            instrument: instrument.to_owned(),
+                        }),
+                    )
+                    .await
+                    .map_err(err)?;
+                continue;
+            };
+            if !lots.is_empty() {
+                r.execution
+                    .store
+                    .finish_strategy_decision(
+                        deadline(),
+                        completion(StrategyDecisionCompletion::NoTrade),
                     )
                     .await
                     .map_err(err)?;
