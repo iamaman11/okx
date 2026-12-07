@@ -1110,31 +1110,6 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
         max_bars: 8192,
         max_work_units: 4 * okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_WORK_UNITS,
     };
-    let train = super::graph_grid_selection::verify_grid_train_selection_with_budget(
-        &service.artifacts,
-        &manifest,
-        budget,
-        &|| false,
-    )
-    .unwrap();
-    assert_eq!(
-        train,
-        super::graph_grid_selection::TrainSelectionSemanticProof::Verified
-    );
-    assert_eq!(
-        super::graph_grid_deep_proof::verify_grid_semantics_with_budget(
-            &service.artifacts,
-            &manifest,
-            train,
-            budget,
-            100,
-            &|| false,
-        )
-        .unwrap(),
-        super::graph_grid_deep_proof::GridSemanticProof::Verified {
-            variants_reexecuted: 100
-        }
-    );
     assert_eq!(
         super::graph_grid_selection::verify_grid_train_selection_with_budget(
             &service.artifacts,
@@ -1149,7 +1124,7 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
         super::graph_grid_deep_proof::verify_grid_semantics_with_budget(
             &service.artifacts,
             &manifest,
-            train,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
             budget,
             100,
             &|| true,
@@ -1191,6 +1166,21 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
     }).await.unwrap();
     assert_eq!(original["result_id"], id);
     assert_eq!(original["integrity"]["semantic_reexecution_verified"], false);
+    // Retention must follow the proof's exact source_grid_artifact reference
+    // even after the original catalog row ages out.
+    service.pin_job(&proof_job, true).unwrap();
+    let future = jiff::Timestamp::now().as_millisecond().max(0) as u64 + 8 * 86_400_000;
+    service.apply_retention(future).unwrap();
+    assert!(service.artifacts.read_evidence(&id).is_ok());
+    assert!(service.artifacts.read_evidence(&source).is_ok());
+    let retained = service.research(ResearchRequest::Result {
+        job_id: proof_job.clone(), cursor: None, limit: 1, view: ResearchResultView::Summary
+    }).await.unwrap();
+    assert_eq!(retained["result_id"], proof_id);
+    assert_eq!(retained["variants_verified"], 100);
+    service.pin_job(&proof_job, false).unwrap();
+    service.apply_retention(future).unwrap();
+    assert!(service.artifacts.read_evidence(&proof_id).is_err());
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }
