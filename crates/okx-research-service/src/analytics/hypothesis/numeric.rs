@@ -338,7 +338,7 @@ pub(super) fn execute(
         .0)
 }
 
-fn verify(store: &ResearchArtifactStore, root: &NumericRoot) -> Result<(), String> {
+pub(super) fn verify(store: &ResearchArtifactStore, root: &NumericRoot) -> Result<(), String> {
     CompositionRevisions::require(
         Some(&root.operation_revisions),
         hypothesis_graphs(&root.study),

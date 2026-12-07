@@ -1262,9 +1262,53 @@ mod tests {
             service.artifact_graph(&artifact, &mut referenced).unwrap();
             assert!(referenced.contains(&source.artifact_id));
             assert!(referenced.contains(&target.artifact_id));
+            let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+            let mut forged = manifest.clone();
+            forged["summary"]["train"]["eligible"] = json!(999);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            assert!(invalid.validate().is_err());
+
+            let mut forged = manifest.clone();
+            let slope = forged["summary"]["fit"]["slope"].as_f64().unwrap();
+            forged["summary"]["fit"]["slope"] = json!(slope + 1.0);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            invalid.validate().unwrap();
+            assert_eq!(
+                numeric::verify(&service.artifacts, &invalid).unwrap_err(),
+                "HYPOTHESIS_NUMERIC_REEXECUTION_MISMATCH"
+            );
+
+            let mut forged = manifest;
+            let page_id = forged["row_pages"][0].as_str().unwrap();
+            let mut page: Value = service.artifacts.read_evidence_json(page_id).unwrap();
+            page[0]["predictor"] = json!(123.0);
+            forged["row_pages"][0] = json!(service.artifacts.publish_evidence(&page).unwrap().0);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            assert_eq!(
+                numeric::verify(&service.artifacts, &invalid).unwrap_err(),
+                "HYPOTHESIS_NUMERIC_REEXECUTION_MISMATCH"
+            );
             let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
             assert_eq!(artifact, repeated);
         }
+        // A numeric study must not treat a Boolean condition as a number.
+        // Type admission precedes source verification (even an absent SHA).
+        let mut bad_unit = wire.clone();
+        bad_unit["study"]["condition"] = json!({
+            "kind":"native","dataset":source,
+            "graph":{"version":"okx.market.composition/v1",
+                "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                    {"id":"event","op":"greater_than","input":"ret","threshold":0.0}],
+                "result_steps":["event"]}
+        });
+        bad_unit["study"]["condition"]["dataset"]["artifact_id"] =
+            json!(format!("sha256:{}", "a".repeat(64)));
+        let study: HypothesisStudySpec =
+            serde_json::from_value(bad_unit["study"].clone()).unwrap();
+        assert_eq!(
+            String::from(preflight(&service.artifacts, &study).unwrap_err()),
+            "hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED"
+        );
         let mut bad = wire;
         bad["study"]["outcome"]["minimum_effect_bps"] = json!(1);
         let decoded: ResearchRequest = serde_json::from_value(bad).unwrap();

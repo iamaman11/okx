@@ -162,6 +162,11 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             assert!(legacy.get("hypothesis_study").is_none());
             assert_eq!(response["descriptor"]["action"], "hypothesis_study");
             assert_eq!(response["descriptor"]["holdout_periods"]["max"], 4);
+            let numeric = &response["descriptor"]["numeric_predictor"];
+            assert_eq!(numeric["version"], NUMERIC_HYPOTHESIS_VERSION);
+            assert_eq!(numeric["min_train_pairs"], 30);
+            assert_eq!(numeric["family_holm"], "not_applicable");
+            assert_eq!(numeric["statistical_significance_verified"], false);
             assert_eq!(
                 response["descriptor"]["inference"]["partition"],
                 "pooled_holdout"
