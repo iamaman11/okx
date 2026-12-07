@@ -219,7 +219,7 @@ for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of sc
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
   good.scenarios=[{id:'fee_up',taker_fee_delta_bps:10,slippage_delta_bps:0}];
  }
- if(tool==='research'&&good.action==='graph_grid_oos_cost_stress'){
+ if(tool==='research'&&['graph_grid_proof','graph_grid_oos_cost_stress'].includes(good.action)){
   good.source={job_id:'a'.repeat(64),result_id:'sha256:'+'b'.repeat(64)};
  }
  if(tool==='research'&&good.action==='graph_grid_oos_temporal_attribution'){
@@ -605,7 +605,7 @@ for(const horizon of [0,2,30,1001,null,2.5]){
  fail(!validTool('research',invalid),'duplicate or invalid effective horizon refused');
 }
 const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
- 'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
+ 'graph_grid','graph_grid_proof','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer','compare_results','event_study','multivariate_study','hypothesis_study','hypothesis_family','basket_backtest','linear_backtest','mixed_backtest','dated_backtest','joint_analysis','joint_graph_study',
  'portfolio_backtest','joint_gate_portfolio_backtest','portfolio_anchor_transfer','pair_residual_study',
@@ -617,7 +617,7 @@ const capabilitiesBranch=ACTION_SCHEMAS.research.find((branch:any)=>
 fail(new Set(capabilitySections).size===capabilitySections.length&&
  JSON.stringify(capabilitiesBranch?.properties?.section?.enum)===JSON.stringify(capabilitySections),
  'Exact typed on-demand Research sections plus overview, no duplicate or unlisted names');
-const deepGraphSections=['graph_grid_cost_stress','graph_grid_oos_cost_stress',
+const deepGraphSections=['graph_grid_proof','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',
  'graph_grid_anchor_transfer'];
 for(const section of deepGraphSections){
@@ -894,6 +894,27 @@ for(const [index,bad] of [
 ].entries()){
  fail(!validTool('research',bad),`anchor transfer rejects malformed refs or selection/cost controls ${index}`);
  transferFixture.negative.push(bad);
+}
+const proofFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_proof')!;
+const proof=proofFixture.positive;
+fail(validTool('research',proof),'full grid proof accepts an immutable exact source reference');
+fail(isExecutionMutation('research','graph_grid_proof'),'full grid proof is a durable Research job');
+for(const [index,bad] of [
+ {...proof,source:{...proof.source,job_id:'bad'}},
+ {...proof,source:{...proof.source,job_id:'A'.repeat(64)}},
+ {...proof,source:{...proof.source,result_id:'sha256:'+'B'.repeat(64)}},
+ {...proof,source:{...proof.source,raw_rpc:'forbidden'}},
+ {...proof,idempotency_key:'short'},
+ {...proof,idempotency_key:'invalid key'},
+ {...proof,variants:[]},
+ {...proof,costs:{taker_fee_bps:0}},
+ {...proof,graph_signal:{}},
+ {...proof,selected_variant_id:'arbitrary'},
+ {...proof,budget:1000000000},
+ {...proof,trading_authority:true},
+].entries()){
+ fail(!validTool('research',bad),`grid proof forbids source, roster or budget substitution ${index}`);
+ proofFixture.negative.push(bad);
 }
 fail(validTool('research',oosCostStress),'OOS cost-stress accepts a canonical completed cost-stress result reference');
 fail(isExecutionMutation('research','graph_grid_oos_cost_stress'),

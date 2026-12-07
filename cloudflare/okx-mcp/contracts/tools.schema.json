@@ -1577,7 +1577,8 @@
               "action": {
                 "enum": [
                   "graph_grid_oos_cost_stress",
-                  "graph_grid_oos_temporal_attribution"
+                  "graph_grid_oos_temporal_attribution",
+                  "graph_grid_proof"
                 ]
               },
               "idempotency_key": {},
@@ -2115,6 +2116,7 @@
                   "strategy_ids",
                   "graph_backtest",
                   "graph_grid",
+                  "graph_grid_proof",
                   "graph_grid_cost_stress",
                   "graph_grid_oos_cost_stress",
                   "graph_grid_oos_temporal_attribution",

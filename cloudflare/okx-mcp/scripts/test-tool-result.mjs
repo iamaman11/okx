@@ -76,6 +76,7 @@ try {
   // The historical physical-acceptance register is immutable. Keep new
   // code-only actions in an additive register until independently accepted.
   const evidence=readFileSync(resolve("../../docs/acceptance/537/mcp-action-evidence.md"),"utf8")
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/graph-grid-proof.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/graph-grid-cost-stress.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/graph-grid-oos-cost-stress.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/graph-grid-oos-temporal.md"),"utf8")
