@@ -1170,6 +1170,9 @@ impl HypothesisFamilySpec {
         if !(2..=MAX_HYPOTHESIS_FAMILY_MEMBERS).contains(&self.members.len()) {
             return Err("hypothesis_family.members:INVALID_COUNT".into());
         }
+        if !(1..=1000).contains(&self.outcome.horizon_bars) {
+            return Err("hypothesis_family.outcome.horizon_bars:INVALID".into());
+        }
         let mut ids = std::collections::BTreeSet::new();
         for (index, member) in self.members.iter().enumerate() {
             if !(1..=32).contains(&member.id.len())
@@ -1186,14 +1189,11 @@ impl HypothesisFamilySpec {
             // Exact repeated recipes cannot count as separate hypotheses.
             // This does not claim semantic equivalence detection for different
             // algebraic graphs or differently named intermediate nodes.
-            if self.members[..index]
-                .iter()
-                .any(|previous| {
-                    previous.condition == member.condition
-                        && previous.horizon_bars.unwrap_or(self.outcome.horizon_bars)
-                            == member.horizon_bars.unwrap_or(self.outcome.horizon_bars)
-                })
-            {
+            if self.members[..index].iter().any(|previous| {
+                previous.condition == member.condition
+                    && previous.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+                        == member.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+            }) {
                 return Err(format!(
                     "hypothesis_family.members[{index}].condition:DUPLICATE_RECIPE"
                 ));

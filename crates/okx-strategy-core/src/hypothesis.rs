@@ -537,7 +537,9 @@ impl CheckedOutcomeFamily {
         let mut outcomes = Vec::with_capacity(spec.members.len());
         let mut work_units = 0_u64;
         for index in 0..spec.members.len() {
-            let member = spec.member_study(index).ok_or("hypothesis_family.members:INVALID_INDEX")?;
+            let member = spec
+                .member_study(index)
+                .ok_or("hypothesis_family.members:INVALID_INDEX")?;
             let outcome = CheckedOutcomeStudy::compile(member.outcome, range)?;
             work_units = work_units
                 .checked_add(outcome.estimated_work_units())
@@ -568,7 +570,10 @@ impl CheckedOutcomeFamily {
             return Err("CANCELLED".into());
         }
         if inputs.len() != self.spec.members.len()
-            || self.outcomes.iter().any(|outcome| bars.len() as u64 != outcome.range.expected_bars)
+            || self
+                .outcomes
+                .iter()
+                .any(|outcome| bars.len() as u64 != outcome.range.expected_bars)
         {
             return Err("hypothesis_family:ROSTER_OR_GRID_MISMATCH".into());
         }

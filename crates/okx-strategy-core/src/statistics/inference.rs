@@ -270,14 +270,18 @@ impl FamilyInference {
 
     pub fn valid_for_horizons(&self, horizons: &[usize]) -> bool {
         horizons.len() == self.marginals.len()
-            && self.marginals.iter().zip(horizons).all(|(member, &horizon)| {
-                member.valid(
-                    horizon,
-                    member.profile.decisions,
-                    member.profile.event_observations,
-                    member.profile.non_event_observations,
-                )
-            })
+            && self
+                .marginals
+                .iter()
+                .zip(horizons)
+                .all(|(member, &horizon)| {
+                    member.valid(
+                        horizon,
+                        member.profile.decisions,
+                        member.profile.event_observations,
+                        member.profile.non_event_observations,
+                    )
+                })
             && Self::from_marginals(self.marginals.clone()).is_ok_and(|computed| computed == *self)
     }
 }

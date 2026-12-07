@@ -804,16 +804,23 @@ pub(super) struct FamilyRoot {
 impl FamilyRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         compile_family(&self.study).map_err(String::from)?;
-        let horizons = self.study.members.iter().map(|member| {
-            usize::from(member.horizon_bars.unwrap_or(self.study.outcome.horizon_bars))
-        }).collect::<Vec<_>>();
+        let horizons = self
+            .study
+            .members
+            .iter()
+            .map(|member| {
+                usize::from(
+                    member
+                        .horizon_bars
+                        .unwrap_or(self.study.outcome.horizon_bars),
+                )
+            })
+            .collect::<Vec<_>>();
         if self.kind != "hypothesis_family"
             || self.schema != FAMILY_SCHEMA
             || self.members.len() != self.study.members.len()
             || self.inference.marginals.len() != self.members.len()
-            || !self
-                .inference
-                .valid_for_horizons(&horizons)
+            || !self.inference.valid_for_horizons(&horizons)
         {
             return Err(FAMILY_INVALID.into());
         }
@@ -1428,7 +1435,10 @@ mod tests {
         assert_eq!(single_root.summary, member_roots[0].summary);
         assert_eq!(member_roots[1].summary.spec.horizon_bars, 4);
         assert_eq!(member_roots[1].summary.purged_decisions, 4);
-        assert_eq!(member_roots[1].summary.holdout_periods[0].purged_tail_decisions, 4);
+        assert_eq!(
+            member_roots[1].summary.holdout_periods[0].purged_tail_decisions,
+            4
+        );
         let single_export = service
             .research(ResearchRequest::Result {
                 job_id: single_job.clone(),
