@@ -345,7 +345,7 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
         .await
         .unwrap();
 
-    close_market(&socket, &public).await;
+    close_market_after_recorded_updates(&socket, &public, 3).await;
     // The verified clock is sampled when the reduce request reaches the
     // exchange boundary, after planning and SQL source observations.
     fixture.feed.expect_current_public_clock();
@@ -514,6 +514,7 @@ async fn risk_book_contract_native_partial_reduce_stop_resize_needs_signed_readb
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
+    refresh_flat_entry_evidence(fixture).await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     // The test's source quotes keep their original timestamps; the separate
     // public clock evidence must be sampled when the exchange serves it.
@@ -551,7 +552,7 @@ async fn create_entry(fixture: &NativeFixture) -> String {
         "{sent}"
     );
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     sent["intent_id"].as_str().unwrap().to_owned()
 }
 

@@ -1,9 +1,7 @@
 //! Two public Execute callers and their original whole-cohort census share
 //! one Native financial owner. A recorded caller can wait after durable HELD
 //! and before fresh observations; no fixture constructs a plan or money fact.
-use super::filled_fixture::{
-    keep_captured_readiness_current, opened_market, stop_captured_readiness,
-};
+use super::filled_fixture::{opened_market, publish_original_instrument_reference};
 use super::*;
 use okx_trade_execution::{CentralReceiptView, IntentState, TradeIntentLookup};
 use rust_decimal::Decimal;
@@ -393,6 +391,98 @@ async fn risk_book_contract_native_public_b_uses_remaining_budget_after_a_settle
     fixture.finish().await;
 }
 
+/// At a named boundary of this two-account interleaving, capture the same
+/// original flat venue accounts and refresh their actual closed history
+/// frontiers. A HELD intent is not a fill or a new economic fact. Keep the
+/// original financial owner and its freshness, continuity and budget checks.
+async fn refresh_held_cohort_readiness(
+    fixture: &NativeFixture,
+    a: &AccountResources,
+    b: &AccountResources,
+    campaign_started_at: i64,
+) {
+    // The test owns this one capture turn. Do not race the periodic capture
+    // producer with the six independently verified source frontiers.
+    let _capture_a = tokio::time::timeout_at(deadline().into(), a.recorded_capture_gate.write())
+        .await
+        .expect("A source capture boundary");
+    let _capture_b = tokio::time::timeout_at(deadline().into(), b.recorded_capture_gate.write())
+        .await
+        .expect("B source capture boundary");
+    for account in [a, b] {
+        crate::source_capture::capture_account_sources_measured(
+            &account.observer,
+            &account.private_ws,
+            &account.execution,
+        )
+        .await
+        .expect("original signed cohort source capture");
+    }
+
+    // Use one closed event-time cutoff for the cohort, based on every actual
+    // cursor, rather than a sliding now-minus-two-seconds target that may
+    // overtake the independently captured account histories.
+    let mut through = jiff::Timestamp::now()
+        .as_millisecond()
+        .saturating_sub(2_000);
+    for account in [a, b] {
+        let key = account.configuration.account_key.wire();
+        let state = fixture
+            .owner
+            .source_capture_state(key.clone(), deadline())
+            .await
+            .unwrap();
+        assert_eq!(state.account_key, key);
+        for cursor in [
+            state.cursors.spot,
+            state.cursors.margin,
+            state.cursors.swap,
+            state.cursors.futures,
+            state.cursors.options,
+            state.cursors.bills,
+        ] {
+            let cursor = cursor.expect("all six original cohort history streams");
+            assert!(cursor.generation > 0);
+            assert!(cursor.cursor.is_empty() && cursor.coverage_gaps.is_empty());
+            through = through.min(cursor.watermark);
+        }
+    }
+    assert!(through > campaign_started_at);
+    for account in [a, b] {
+        let key = account.configuration.account_key.wire();
+        fixture
+            .owner
+            .refresh_campaign_entry_readiness(
+                deadline(),
+                key.clone(),
+                fixture.campaign.clone(),
+                campaign_started_at,
+                through,
+            )
+            .await
+            .expect("original owner refreshes the captured cohort readiness");
+        let (risk, stops) = fixture
+            .owner
+            .financial_readiness(key, None, deadline())
+            .await
+            .unwrap();
+        assert!(
+            risk.nav_complete,
+            "cohort NAV incomplete: source_as_of={} observed_at={}",
+            risk.source_as_of,
+            jiff::Timestamp::now().as_millisecond()
+        );
+        assert_eq!(stops, 0);
+    }
+    assert!(
+        jiff::Timestamp::now()
+            .as_millisecond()
+            .saturating_sub(through)
+            <= 5_000,
+        "captured cohort readiness exceeded the original five-second fence"
+    );
+}
+
 #[tokio::test]
 async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_post() {
     let mut fixture = fixture_for_accounts(&["a", "b"]).await;
@@ -407,8 +497,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .update_governance(&fixture.authority)
         .await
         .unwrap();
-    let (stop, market, _socket, _public) = opened_market(&mut fixture).await;
-    let (readiness_stop, readiness_task) = keep_captured_readiness_current(&fixture);
+    let (stop, market, socket, public) = opened_market(&mut fixture).await;
     // A pre-reserve census, B pre-reserve census and A post-HELD census each
     // complete one inventory for each independently verified account: 3 * 2.
     fixture
@@ -480,6 +569,13 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     assert_eq!(before_b.reserved_loss_usd, "0.102");
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
 
+    // A is durably HELD, but has not acquired post-HELD observations.
+    // Synchronize B's independent command with actual captured evidence,
+    // not the timing of an unrelated periodic campaign maintenance tick.
+    let campaign_started_at = i64::try_from(before_b.campaign_started_at_ms.unwrap()).unwrap();
+    refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
+    publish_original_instrument_reference(&socket, &public).await;
+
     // B receives exactly its own two assessments. It must independently read
     // BOTH accounts and observe A's durable receipt before the shared-cap decision.
     let at = jiff::Timestamp::now().as_millisecond().to_string();
@@ -492,6 +588,10 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .trade("fixture-b", &request(), Some(&fixture.authority))
         .await
         .expect("B public Execute returns the original shared-cap decision");
+    assert_eq!(
+        denied_b["data"]["primary_reason"], "CAMPAIGN_ENTRY_BUDGET_EXHAUSTED",
+        "{denied_b}"
+    );
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 4);
     assert_eq!(
         fixture
@@ -566,6 +666,11 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         reads_before_diagnostic
     );
     assert!(fixture.feed.outbound_posts.lock().unwrap().is_empty());
+    // The read-only diagnostic is complete. Refresh the actual source
+    // evidence once for A's independent post-HELD decision, without touching
+    // either reservation or extending A's original command deadline.
+    refresh_held_cohort_readiness(&fixture, &a, &b, campaign_started_at).await;
+    publish_original_instrument_reference(&socket, &public).await;
     let at = jiff::Timestamp::now().as_millisecond().to_string();
     fee(&fixture.feed, "fixture-observer-a", &at);
     leverage(&fixture.feed, "fixture-observer-a");
@@ -586,8 +691,6 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
         .unwrap()
         .unwrap()
         .expect("A public Execute continues from its original HELD receipt");
-    stop_captured_readiness(readiness_stop, readiness_task).await;
-
     // A known local owner denial must be durable and definitive. Otherwise
     // B's unresolved attempt poisons A's next whole-cohort admission fence.
     assert_eq!(denied_b["status"], "completed", "{denied_b}; A={result_a}");

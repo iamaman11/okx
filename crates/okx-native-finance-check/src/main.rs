@@ -34,8 +34,8 @@ const PACKAGES: [&str; 4] = [
 // keep those witnesses in a separate child with bounded concurrency.
 const FINANCIAL_WITNESS_TEST_THREADS: u64 = 4;
 const CLOCK_SENSITIVE_TEST_THREADS: u64 = 2;
-const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 16] = [
-    // All three remain mandatory original-finance witnesses. Their live
+const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 19] = [
+    // All remain mandatory original-finance witnesses. Their live
     // source readiness, exchange-clock evidence and SQL queue deadlines
     // depend on real monotonic time; unrelated heavy fixtures at four-way
     // concurrency can trigger early fail-closed admission under contention.
@@ -49,6 +49,11 @@ const CLOCK_SENSITIVE_AGENT_WITNESSES: [&str; 16] = [
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_bound_rejection_preserves_code_and_reserve",
     "accounts::native_trade_contracts::native_execute_safety::risk_book_contract_native_execute_foreign_rejection_remains_unknown",
     "accounts::native_trade_contracts::native_multi_close::risk_book_contract_native_two_closes_use_remaining_lot_and_retire_partial_terminal",
+    // These witnesses also require real source freshness throughout the
+    // original public Execute/Status lifecycle. Keep all assertions mandatory.
+    "accounts::native_trade_contracts::native_partial_entry::risk_book_contract_native_partial_sources_missing_bill_then_terminal_status_and_replay",
+    "accounts::native_trade_contracts::native_partial_protection::risk_book_contract_native_safety_cancel_unavailable_ack_is_not_reposted_or_released",
+    "accounts::native_trade_contracts::risk_book_contract_native_public_execute_lost_ack_and_replay_send_once",
     // The public A-settlement/B-admission proof uses captured source clocks,
     // an actual two-second maintenance turn and three-second SQL deadlines.
     // Four concurrent heavy fixtures can expire its source freshness window.
@@ -618,8 +623,8 @@ mod timing_tests {
         let post_held = "accounts::native_trade_contracts::native_stale_diagnostic::risk_book_contract_native_stale_post_held_tariff_diagnostic_is_exact_and_read_only";
         assert!(!actual[0].names.contains(post_held));
         assert!(actual[1].names.contains(post_held));
-        assert_eq!(actual[0].names.len(), 50);
-        assert_eq!(actual[1].names.len(), 16);
+        assert_eq!(actual[0].names.len(), 47);
+        assert_eq!(actual[1].names.len(), 19);
         // No other package may silently acquire a relaxed schedule.
         for package in [
             "okx-trade-execution",
