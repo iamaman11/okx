@@ -755,7 +755,14 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
                     let close = if n == 1 { "1000" } else { "999" };
                     json!([
                         (boundary - n * TIMEFRAME).to_string(),
-                        close, "1001", "998", close, "3", "3", "3", "1"
+                        close,
+                        "1001",
+                        "998",
+                        close,
+                        "3",
+                        "3",
+                        "3",
+                        "1"
                     ])
                 })
                 .collect::<Vec<_>>();
@@ -920,8 +927,7 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         "automatic admission and recorded POST: {observed}"
     );
     assert_eq!(
-        observed["data"]["runtime_observation"]["last_failure_kind"],
-        "UNKNOWN",
+        observed["data"]["runtime_observation"]["last_failure_kind"], "UNKNOWN",
         "{observed}"
     );
     let last = source.0.load(Ordering::SeqCst);
