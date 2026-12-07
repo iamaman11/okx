@@ -161,7 +161,9 @@ impl AccountStore {
             |row| row.get(0),
         )?;
         if exposure_pending {
-            return Err(StoreError::Invalid("STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"));
+            return Err(StoreError::Invalid(
+                "STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING",
+            ));
         }
         Ok(())
     }
@@ -1503,7 +1505,9 @@ mod tests {
                 &automatic_open,
                 60_003,
             ),
-            Err(StoreError::Invalid("STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"))
+            Err(StoreError::Invalid(
+                "STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"
+            ))
         ));
         tx.execute(
             "UPDATE position_lots SET remaining_qty='0' WHERE lot_id='owned'",
