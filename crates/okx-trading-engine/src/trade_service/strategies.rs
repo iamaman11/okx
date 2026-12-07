@@ -1069,18 +1069,17 @@ impl TradeService {
                         claim: claim.clone(),
                         claimed_decision_id: claimed_decision_id.clone(),
                         original_intent_id: reference.to_owned(),
+                        predecessor_intent_id: None,
                     };
+                    let (owner, account) = r.execution.store.scope();
+                    let origin = owner
+                        .next_strategy_close_origin(deadline(), account.to_owned(), origin)
+                        .await
+                        .map_err(err)?;
                     let close_key = origin.close_key().map_err(err)?;
-                    self.close(
-                        r,
-                        &close_key,
-                        reference,
-                        10000,
-                        Some(&state),
-                        Some(origin),
-                    )
-                    .await?
-                    .require_strategy_dispatch_completion()?;
+                    self.close(r, &close_key, reference, 10000, Some(&state), Some(origin))
+                        .await?
+                        .require_strategy_dispatch_completion()?;
                 }
                 // A close receipt is not a target-position receipt. Re-read
                 // actual exposure on the next turn before any new opening.

@@ -1,5 +1,28 @@
 //! Original strategy projections and decision journal on one account-scoped snapshot.
 use super::super::*;
+use crate::account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand};
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct CloseBinding {
+    decision_id: String,
+    original_intent_id: String,
+    predecessor_intent_id: Option<String>,
+    timeframe_ms: u64,
+    last_closed_ms: u64,
+}
+
+impl From<&StrategyCloseOrigin> for CloseBinding {
+    fn from(origin: &StrategyCloseOrigin) -> Self {
+        Self {
+            decision_id: origin.claimed_decision_id.clone(),
+            original_intent_id: origin.original_intent_id.clone(),
+            predecessor_intent_id: origin.predecessor_intent_id.clone(),
+            timeframe_ms: origin.claim.timeframe_ms,
+            last_closed_ms: origin.claim.last_closed_ms,
+        }
+    }
+}
+
 impl AccountStore {
     pub(crate) fn verify_strategy_activation_sql(
         db: &Connection,
@@ -72,6 +95,75 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Follow the deterministic chain through the indexed idempotency
+    /// keys. An unresolved, zero-fill or unproven predecessor is replayed,
+    /// not replaced. Every successful step consumes a positive execution.
+    pub(crate) fn next_strategy_close_origin_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        mut origin: StrategyCloseOrigin,
+    ) -> StoreResult<StrategyCloseOrigin> {
+        Self::verify_strategy_claim_binding_sql(tx, scope, &origin.claim)?;
+        origin.predecessor_intent_id = None;
+        let mut visited = std::collections::BTreeSet::new();
+        loop {
+            let key = origin.close_key()?;
+            let Some(prior) = Self::find_intent_sql(
+                tx,
+                Some(scope),
+                "idempotency_key",
+                &key,
+            )? else {
+                return Ok(origin);
+            };
+            if !visited.insert(prior.intent_id.clone()) {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_CHAIN_CYCLE"));
+            }
+            if prior.risk_increase
+                || prior.plan.operation != "close"
+                || prior.plan.strategy_instance != origin.claim.instance_id
+                || prior.instrument_id != origin.claim.instrument
+            {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_CHAIN_MISMATCH"));
+            }
+            let Some(receipt) = Self::operation_sql(
+                tx,
+                Some(scope),
+                &format!("strategy-close-origin:{}", prior.intent_id),
+            )? else {
+                // Older exact key remains replay-only; no successor may
+                // be inferred from an intent without an origin receipt.
+                return Ok(origin);
+            };
+            if receipt.kind != "STRATEGY_CLOSE_ORIGIN"
+                || receipt.request_hash != prior.request_hash
+            {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CONFLICT"));
+            }
+            let binding: CloseBinding = serde_json::from_str(&receipt.result_ref)
+                .map_err(|_| StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CORRUPT"))?;
+            if binding != CloseBinding::from(&origin) {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CONFLICT"));
+            }
+            if !matches!(prior.state, IntentState::Filled | IntentState::Cancelled) {
+                return Ok(origin);
+            }
+            let proven = Self::operation_sql(
+                tx,
+                Some(scope),
+                &format!("local-close-evidence:{}", prior.intent_id),
+            )?;
+            if !proven.is_some_and(|proof| {
+                proof.kind == "LOCAL_CLOSE_TERMINAL_EVIDENCE"
+                    && proof.request_hash == prior.request_hash
+                    && proof.result_ref.len() == 64
+            }) {
+                return Ok(origin);
+            }
+            origin.predecessor_intent_id = Some(prior.intent_id);
+        }
+    }
+
     pub(crate) fn verify_strategy_close_origin_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -111,13 +203,13 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("STRATEGY_CLOSE_BINDING_MISMATCH"));
         }
-        let original = Self::find_intent_sql(
-            tx,
-            Some(scope),
-            "intent_id",
-            &origin.original_intent_id,
-        )?
-        .ok_or(StoreError::Invalid("STRATEGY_CLOSE_ORIGINAL_MISSING"))?;
+        let selected = Self::next_strategy_close_origin_sql(tx, scope, origin.clone())?;
+        if selected.predecessor_intent_id != origin.predecessor_intent_id {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_SUCCESSOR_CHANGED"));
+        }
+        let original =
+            Self::find_intent_sql(tx, Some(scope), "intent_id", &origin.original_intent_id)?
+                .ok_or(StoreError::Invalid("STRATEGY_CLOSE_ORIGINAL_MISSING"))?;
         if !original.risk_increase
             || original.plan.strategy_instance != claim.instance_id
             || original.instrument_id != claim.instrument
@@ -151,6 +243,13 @@ impl AccountStore {
         if total <= Decimal::ZERO || total != intent.plan.quantity {
             return Err(StoreError::Invalid("STRATEGY_CLOSE_QUANTITY_CHANGED"));
         }
+        if let Some(predecessor) = &origin.predecessor_intent_id {
+            let prior = Self::find_intent_sql(tx, Some(scope), "intent_id", predecessor)?
+                .ok_or(StoreError::Invalid("STRATEGY_CLOSE_PREDECESSOR_MISSING"))?;
+            if total >= prior.plan.quantity {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_REMAINDER_NOT_REDUCED"));
+            }
+        }
         Ok(())
     }
 
@@ -164,11 +263,8 @@ impl AccountStore {
         now: i64,
     ) -> StoreResult<()> {
         let operation = format!("strategy-close-origin:{}", stored.intent_id);
-        let reference = serde_json::to_string(&(
-            &origin.claimed_decision_id,
-            &origin.original_intent_id,
-        ))
-        .map_err(|_| StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_ENCODE"))?;
+        let reference = serde_json::to_string(&CloseBinding::from(origin))
+            .map_err(|_| StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_ENCODE"))?;
         if let Some(prior) = Self::operation_sql(tx, Some(scope), &operation)? {
             if prior.kind != "STRATEGY_CLOSE_ORIGIN"
                 || prior.request_hash != stored.request_hash
@@ -212,6 +308,7 @@ impl AccountStore {
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
         intent_id: &str,
+        now: i64,
     ) -> StoreResult<()> {
         let operation = format!("strategy-send:{intent_id}");
         let Some(receipt) = Self::operation_sql(tx, Some(scope), &operation)? else {
@@ -231,7 +328,24 @@ impl AccountStore {
             .result_ref
             .parse()
             .map_err(|_| StoreError::Invalid("STRATEGY_SEND_ACTIVATION_CORRUPT"))?;
-        Self::verify_strategy_activation_sql(tx, scope, &instance, activation_revision)
+        Self::verify_strategy_activation_sql(tx, scope, &instance, activation_revision)?;
+        if let Some(origin) = Self::operation_sql(
+            tx,
+            Some(scope),
+            &format!("strategy-close-origin:{intent_id}"),
+        )? {
+            if origin.kind != "STRATEGY_CLOSE_ORIGIN" || origin.request_hash != hash {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CONFLICT"));
+            }
+            let binding: CloseBinding = serde_json::from_str(&origin.result_ref)
+                .map_err(|_| StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CORRUPT"))?;
+            StrategyDecisionClaimCommand::require_boundary(
+                binding.timeframe_ms,
+                binding.last_closed_ms,
+                now,
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn strategy_status_sql(
@@ -1230,6 +1344,7 @@ mod tests {
             claim,
             claimed_decision_id: parent.clone(),
             original_intent_id: "original".into(),
+            predecessor_intent_id: None,
         };
         let mut close = opening;
         close.plan.operation = "close".into();
@@ -1262,24 +1377,64 @@ mod tests {
         let stored = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", "close")
             .unwrap()
             .unwrap();
-        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_003)
-            .unwrap();
+        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_003).unwrap();
         let changes = tx.total_changes();
-        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_004)
-            .unwrap();
+        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_004).unwrap();
         assert_eq!(changes, tx.total_changes());
-        let receipt = AccountStore::operation_sql(
+        let receipt = AccountStore::operation_sql(&tx, Some(scope), "strategy-close-origin:close")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.kind, "STRATEGY_CLOSE_ORIGIN");
+        let binding: CloseBinding = serde_json::from_str(&receipt.result_ref).unwrap();
+        assert_eq!(binding.decision_id, parent);
+        assert_eq!(binding.original_intent_id, "original");
+        assert!(binding.predecessor_intent_id.is_none());
+        // UNKNOWN or an unproven terminal state keeps the same key.
+        for state in ["UNKNOWN", "PARTIALLY_FILLED", "CANCELLED"] {
+            tx.execute("UPDATE intents SET state=?1 WHERE intent_id='close'", [state])
+                .unwrap();
+            let next =
+                AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+            assert_eq!(next.close_key().unwrap(), close.idempotency_key);
+        }
+        // This synthetic receipt represents the independently tested
+        // fill/bill proof boundary. It is not a venue acceptance witness.
+        AccountStore::insert_strategy_receipt_sql(
             &tx,
             Some(scope),
-            "strategy-close-origin:close",
+            "local-close-evidence:close",
+            "LOCAL_CLOSE_TERMINAL_EVIDENCE",
+            &close.request_hash,
+            &"a".repeat(64),
+            60_004,
         )
-        .unwrap()
         .unwrap();
-        assert_eq!(receipt.kind, "STRATEGY_CLOSE_ORIGIN");
-        assert_eq!(
-            serde_json::from_str::<(String, String)>(&receipt.result_ref).unwrap(),
-            (parent, "original".into())
-        );
+        let next =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+        assert_eq!(next.predecessor_intent_id.as_deref(), Some("close"));
+        assert_ne!(next.close_key().unwrap(), close.idempotency_key);
+        let mut residual = close;
+        residual.idempotency_key = next.close_key().unwrap();
+        residual.intent_id = "residual".into();
+        assert!(matches!(
+            AccountStore::verify_strategy_close_origin_sql(&tx, scope, &next, &residual, 60_005),
+            Err(StoreError::Invalid("STRATEGY_CLOSE_REMAINDER_NOT_REDUCED"))
+        ));
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='1' WHERE lot_id='owned'",
+            [],
+        )
+        .unwrap();
+        residual.plan.quantity = Decimal::ONE;
+        AccountStore::verify_strategy_close_origin_sql(&tx, scope, &next, &residual, 60_005)
+            .unwrap();
+        AccountStore::bind_strategy_send_sql(&tx, scope, &stored, a.policy_revision, 60_004)
+            .unwrap();
+        AccountStore::verify_strategy_send_sql(&tx, scope, "close", 60_005).unwrap();
+        assert!(matches!(
+            AccountStore::verify_strategy_send_sql(&tx, scope, "close", 120_001),
+            Err(StoreError::Invalid("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL"))
+        ));
         assert!(
             AccountStore::operation_sql(
                 &tx,

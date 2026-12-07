@@ -14,8 +14,14 @@ impl AccountStore {
         venue_at: i64,
         now: i64,
     ) -> StoreResult<()> {
-        let (_, _, _, _, proof) =
-            Self::local_terminal_close_evidence_sql(tx, Some(scope), id, order_id, filled, venue_at)?;
+        let (_, _, _, _, proof) = Self::local_terminal_close_evidence_sql(
+            tx,
+            Some(scope),
+            id,
+            order_id,
+            filled,
+            venue_at,
+        )?;
         let intent = Self::find_intent_sql(tx, Some(scope), "intent_id", id)?
             .ok_or(StoreError::Invalid("LOCAL_CLOSE_INTENT_MISSING"))?;
         let key = format!("local-close-evidence:{id}");

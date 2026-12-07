@@ -36,8 +36,8 @@ pub use opening_ingress::{ReportedOpeningCensus, ReportedOpeningReceipt};
 mod account_initialization;
 mod admission_identity;
 mod admission_lifecycle;
-pub use admission_lifecycle::AdmissionContext;
 pub use admission_identity::{AdmissionIntentId, AdmissionReservationKey, AdmissionRunId};
+pub use admission_lifecycle::AdmissionContext;
 mod authority_reads;
 mod campaign_initialization;
 mod campaign_readiness;
@@ -68,8 +68,7 @@ mod strategy_operations;
 pub use storage_recovery::NativeRecoveryProof;
 pub use strategy_operations::{
     StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
-    StrategyDecisionCompletionCommand,
-    StrategyMutationCommand,
+    StrategyDecisionCompletionCommand, StrategyMutationCommand,
 };
 mod protection_cleanup;
 mod protection_resize;
