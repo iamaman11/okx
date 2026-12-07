@@ -27,6 +27,7 @@ impl AccountStore {
         instance_id: &str,
         instrument: &str,
         intent_id: &str,
+        allow_proven_reduction: bool,
     ) -> StoreResult<()> {
         let pending: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM intents i JOIN decisions d
@@ -38,11 +39,29 @@ impl AccountStore {
                USING(installation_id,account_key,intent_id)
                WHERE r.installation_id=?1 AND r.account_key=?2 AND r.instance_id=?3
                  AND i.instrument_id=?4 AND i.intent_id<>?5
-                 AND r.state NOT IN('OPEN','RELEASED'))
+                 AND r.state NOT IN('OPEN','RELEASED')
+                 AND NOT (?6 AND i.risk_increase=0
+                   AND i.state IN('FILLED','CANCELLED')
+                   AND r.state='TERMINAL_PENDING_CENTRAL'
+                   AND r.reservation_key='local:'||i.intent_id
+                   AND EXISTS(SELECT 1 FROM operation_receipts proof
+                     WHERE proof.installation_id=i.installation_id
+                       AND proof.account_key=i.account_key
+                       AND proof.operation_id='local-close-evidence:'||i.intent_id
+                       AND proof.kind='LOCAL_CLOSE_TERMINAL_EVIDENCE'
+                       AND proof.request_hash=i.request_hash
+                       AND length(proof.result_ref)=64)))
              OR EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
                USING(installation_id,account_key,fill_id)
                WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?4)",
-            params![scope.0, scope.1, instance_id, instrument, intent_id],
+            params![
+                scope.0,
+                scope.1,
+                instance_id,
+                instrument,
+                intent_id,
+                allow_proven_reduction
+            ],
             |row| row.get(0),
         )?;
         if pending {
@@ -1017,6 +1036,7 @@ mod tests {
                 &a.instance_id,
                 "BTC-USDT-SWAP",
                 "next-bar-intent",
+                false,
             ),
             Err(StoreError::Invalid(
                 "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
@@ -1028,6 +1048,7 @@ mod tests {
             &a.instance_id,
             "BTC-USDT-SWAP",
             "pending",
+            false,
         )
         .unwrap();
         AccountStore::require_strategy_transition_clear_sql(
@@ -1036,6 +1057,7 @@ mod tests {
             &a.instance_id,
             "BTC-USDT-SWAP",
             "next-bar-intent",
+            false,
         )
         .unwrap();
         AccountStore::require_strategy_transition_clear_sql(
@@ -1044,6 +1066,7 @@ mod tests {
             &a.instance_id,
             "ETH-USDT-SWAP",
             "next-bar-intent",
+            false,
         )
         .unwrap();
         tx.execute(
@@ -1058,6 +1081,7 @@ mod tests {
                 &a.instance_id,
                 "BTC-USDT-SWAP",
                 "next-bar-intent",
+                false,
             ),
             Err(StoreError::Invalid(
                 "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
@@ -1074,6 +1098,7 @@ mod tests {
             &a.instance_id,
             "BTC-USDT-SWAP",
             "next-bar-intent",
+            false,
         )
         .unwrap();
         tx.execute(
@@ -1108,6 +1133,162 @@ mod tests {
             AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
             Err(StoreError::Invalid("STRATEGY_STOPPED"))
         ));
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn native_strategy_close_origin_binds_owned_lot_and_durable_parent() {
+        use crate::account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand};
+        let mut db = database();
+        let tx = db.transaction().unwrap();
+        let a = create(&tx, "strategy-A");
+        create(&tx, "strategy-B");
+        let scope = ("installation", "strategy-A");
+        let definition =
+            AccountStore::strategy_definition_sql(&tx, Some(scope), &a.instance_id).unwrap();
+        let opening = NewIntent {
+            plan: IntentPlan {
+                strategy_definition_id: definition.definition_id,
+                strategy_definition_version: definition.version,
+                strategy_parameters_digest: definition.parameters_digest,
+                operation: "open".into(),
+                side: "buy".into(),
+                quantity: Decimal::from(2),
+                limit_price: Decimal::from(100),
+                stop_price: Some(Decimal::from(99)),
+                strategy_instance: a.instance_id.clone(),
+                planned_loss_usd: Decimal::ONE,
+                source_generation: 1,
+                position_side: "long".into(),
+                private_source_generation: 1,
+                contract_value: Decimal::ONE,
+                inverse: false,
+                settlement_currency: "USDT".into(),
+            },
+            intent_id: "original".into(),
+            idempotency_key: "open-request".into(),
+            request_hash: "open-hash".into(),
+            client_order_id: "open-client".into(),
+            deadline: 120_000,
+            plan_hash: "open-plan".into(),
+            policy_revision: 1,
+            risk_increase: true,
+            instrument_id: "BTC-USDT-SWAP".into(),
+        };
+        let mut child = Decision {
+            decision_id: "opening-decision".into(),
+            instance_id: Some(a.instance_id.clone()),
+            decision_at: 60_001,
+            input_digest: "opening-input".into(),
+            policy_revision: 1,
+            code_version: "test".into(),
+        };
+        AccountStore::prepare_sql_transaction(&tx, Some(scope), &child, &opening).unwrap();
+        tx.execute(
+            "UPDATE intents SET state='FILLED' WHERE intent_id='original'",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO position_lots VALUES('installation','strategy-A','owned',
+                'same-instance','original',NULL,'BTC-USDT-SWAP','long','2','100',60001)",
+            [],
+        )
+        .unwrap();
+        let claim = StrategyDecisionClaimCommand {
+            instance_id: a.instance_id.clone(),
+            decision_key: StrategyDecisionClaimCommand::key_for(
+                scope.1,
+                &a,
+                "BTC-USDT-SWAP",
+                60_000,
+                60_000,
+            )
+            .unwrap(),
+            instrument: "BTC-USDT-SWAP".into(),
+            timeframe_ms: 60_000,
+            last_closed_ms: 60_000,
+            input_digest: "close-input".into(),
+            policy_revision: 1,
+            expected_version: a.definition_version.clone(),
+            activation_revision: a.policy_revision,
+            time: 60_002,
+        };
+        let parent = AccountStore::claim_strategy_decision_sql(
+            &tx,
+            Some(scope),
+            &claim.instance_id,
+            &claim.decision_key,
+            &claim.input_digest,
+            claim.policy_revision,
+            Some(&claim.expected_version),
+            claim.time,
+        )
+        .unwrap()
+        .unwrap();
+        let origin = StrategyCloseOrigin {
+            claim,
+            claimed_decision_id: parent.clone(),
+            original_intent_id: "original".into(),
+        };
+        let mut close = opening;
+        close.plan.operation = "close".into();
+        close.plan.side = "sell".into();
+        close.plan.stop_price = None;
+        close.plan.planned_loss_usd = Decimal::ZERO;
+        close.intent_id = "close".into();
+        close.idempotency_key = origin.close_key().unwrap();
+        close.request_hash = "close-hash".into();
+        close.client_order_id = "close-client".into();
+        close.plan_hash = "close-plan".into();
+        close.risk_increase = false;
+        AccountStore::verify_strategy_close_origin_sql(&tx, scope, &origin, &close, 60_003)
+            .unwrap();
+        let mut wrong = origin.clone();
+        wrong.claimed_decision_id = "foreign-claim".into();
+        assert!(matches!(
+            AccountStore::verify_strategy_close_origin_sql(&tx, scope, &wrong, &close, 60_003),
+            Err(StoreError::Invalid("STRATEGY_CLOSE_CLAIM_CHANGED"))
+        ));
+        close.plan.quantity = Decimal::ONE;
+        assert!(matches!(
+            AccountStore::verify_strategy_close_origin_sql(&tx, scope, &origin, &close, 60_003),
+            Err(StoreError::Invalid("STRATEGY_CLOSE_QUANTITY_CHANGED"))
+        ));
+        close.plan.quantity = Decimal::from(2);
+        child.decision_id = "closing-decision".into();
+        child.input_digest = "child-input".into();
+        AccountStore::prepare_sql_transaction(&tx, Some(scope), &child, &close).unwrap();
+        let stored = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", "close")
+            .unwrap()
+            .unwrap();
+        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_003)
+            .unwrap();
+        let changes = tx.total_changes();
+        AccountStore::bind_strategy_close_origin_sql(&tx, scope, &origin, &stored, 60_004)
+            .unwrap();
+        assert_eq!(changes, tx.total_changes());
+        let receipt = AccountStore::operation_sql(
+            &tx,
+            Some(scope),
+            "strategy-close-origin:close",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt.kind, "STRATEGY_CLOSE_ORIGIN");
+        assert_eq!(
+            serde_json::from_str::<(String, String)>(&receipt.result_ref).unwrap(),
+            (parent, "original".into())
+        );
+        assert!(
+            AccountStore::operation_sql(
+                &tx,
+                Some(("installation", "strategy-B")),
+                "strategy-close-origin:close",
+            )
+            .unwrap()
+            .is_none()
+        );
         tx.commit().unwrap();
     }
 

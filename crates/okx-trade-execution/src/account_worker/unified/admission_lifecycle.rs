@@ -110,6 +110,7 @@ impl UnifiedFinanceHandle {
                     &intent.plan.strategy_instance,
                     &intent.instrument_id,
                     &intent.intent_id,
+                    close_origin.is_some(),
                 )?;
             }
             if intent.plan.strategy_instance == "manual" {

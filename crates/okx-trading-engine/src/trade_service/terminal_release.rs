@@ -135,6 +135,28 @@ impl TradeService {
             });
             facts.remaining_exposure = Some(remaining_exposure);
             if remaining_exposure {
+                if local_reduction && i.idempotency_key.starts_with("auto_close_") {
+                    let venue = order.ok_or("LOCAL_CLOSE_ORDER_READBACK_MISSING")?;
+                    let venue_at = verified_terminal_order_update_time(i, order)?;
+                    let filled = verified_order_readback(i, venue)?;
+                    if filled > Decimal::ZERO && filled <= i.plan.quantity {
+                        // Only the original source validator can prove this
+                        // executed portion. This does not release risk and
+                        // cannot authorize a new opening.
+                        let (owner, account) = r.execution.store.scope();
+                        owner
+                            .record_local_close_terminal_evidence(
+                                deadline(),
+                                account.to_owned(),
+                                i.intent_id.clone(),
+                                venue.order_id.clone(),
+                                filled,
+                                venue_at,
+                            )
+                            .await
+                            .map_err(err)?;
+                    }
+                }
                 return Err("INTENT_EXPOSURE_REMAINS".into());
             }
             stage = TerminalReleaseStage::FillCoverage;
