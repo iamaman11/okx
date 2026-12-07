@@ -1106,6 +1106,73 @@ mod tests {
         }
         let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
         assert_eq!(artifact, repeated);
+
+        // A maximum-width mixed family uses the same durable owner and must
+        // expose every member and source even when estimates are unavailable.
+        let mut mixed = request.clone();
+        mixed["idempotency_key"] = json!("hypothesis-family-eight");
+        let mut roster = (0..MAX_HYPOTHESIS_FAMILY_MEMBERS - 1)
+            .map(|index| {
+                json!({"id":format!("native_{index}"),"condition":{
+                    "kind":"native","dataset":source,"graph":graph(index as f64 * 0.01)
+                }})
+            })
+            .collect::<Vec<_>>();
+        roster.push(json!({"id":"joint","condition":{"kind":"multivariate","study":{
+            "version":MULTIVARIATE_STUDY_VERSION,"decision_timeframe_ms":60000,
+            "decision_start_ms":0,"decision_end_ms":3600000,
+            "ports":[{"name":"btc","dataset":source,"graph":graph(0.0),"join":{"kind":"exact_closed"}},
+                {"name":"eth","dataset":target,"graph":graph(0.0),"join":{"kind":"exact_closed"}}],
+            "graph":{"version":"okx.market.composition/v1",
+                "steps":[{"id":"event","op":"and","input":"btc","other":"eth"}],"result_steps":["event"]}
+        }}}));
+        mixed["study"]["members"] = json!(roster);
+        let decoded: ResearchRequest = serde_json::from_value(mixed.clone()).unwrap();
+        assert!(decoded.valid());
+        let (mixed_job, mixed_artifact) =
+            super::super::joint_graph_tests::completed(&service, decoded).await;
+        let mut token = None;
+        let mut member_ids = std::collections::BTreeSet::new();
+        let mut joint_sources = std::collections::BTreeSet::new();
+        loop {
+            let page = service
+                .research(ResearchRequest::Result {
+                    job_id: mixed_job.clone(),
+                    cursor: token,
+                    limit: 50,
+                    view: ResearchResultView::Export,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page["member_count"], MAX_HYPOTHESIS_FAMILY_MEMBERS);
+            assert_eq!(page["integrity"]["all_members_reexecuted"], true);
+            for row in page["rows"].as_array().unwrap() {
+                if row["kind"] == "member" {
+                    assert!(member_ids.insert(row["member_id"].as_str().unwrap().to_owned()));
+                }
+                if row["kind"] == "condition_source" && row["member_id"] == "joint" {
+                    joint_sources.insert(row["port"].as_str().unwrap().to_owned());
+                }
+            }
+            token = page["next_cursor"].as_str().map(str::to_owned);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(member_ids.len(), MAX_HYPOTHESIS_FAMILY_MEMBERS);
+        assert!(member_ids.contains("joint"));
+        assert_eq!(
+            joint_sources,
+            ["btc".to_owned(), "eth".to_owned()].into_iter().collect()
+        );
+        let mut forged: FamilyRoot = service.artifacts.read_evidence_json(&mixed_artifact).unwrap();
+        forged.members.swap(0, 1);
+        assert_eq!(forged.validate().unwrap_err(), FAMILY_INVALID);
+        let extra = mixed["study"]["members"][0].clone();
+        mixed["study"]["members"].as_array_mut().unwrap().push(extra);
+        let invalid: ResearchRequest = serde_json::from_value(mixed).unwrap();
+        assert!(!invalid.valid());
+
         let mut invalid = request;
         invalid["idempotency_key"] = json!("hypothesis-family-invalid");
         invalid["study"]["members"][1]["condition"]["graph"]["steps"][1]["input"] = json!("absent");
