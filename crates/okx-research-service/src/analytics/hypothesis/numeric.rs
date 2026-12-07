@@ -4,7 +4,8 @@ use okx_strategy_core::{
     event_study::CheckedCausalColumn,
     hypothesis::{
         MIN_NUMERIC_TRAIN_PAIRS, NumericAssociation, NumericFitStatus, NumericHypothesisResult,
-        NumericHypothesisSummary, NumericObservation, NumericScore, validate_numeric_predictor_unit,
+        NumericHypothesisSummary, NumericObservation, NumericScore,
+        validate_numeric_predictor_unit,
     },
 };
 
@@ -164,7 +165,9 @@ fn valid_score(score: &NumericScore, paired: usize, fitted: bool) -> bool {
     }
     score.paired == paired
         && score.model_rmse.is_some_and(|v| v.is_finite() && v >= 0.0)
-        && score.train_mean_rmse.is_some_and(|v| v.is_finite() && v >= 0.0)
+        && score
+            .train_mean_rmse
+            .is_some_and(|v| v.is_finite() && v >= 0.0)
         && if score.train_mean_rmse == Some(0.0) {
             score.r_squared_vs_train_mean.is_none()
         } else {
@@ -181,11 +184,10 @@ impl NumericRoot {
         let horizon = usize::from(self.study.outcome.horizon_bars);
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
-        let windows = self.study.outcome.holdout_windows(
-            range.start_ms,
-            range.end_ms,
-            range.timeframe_ms,
-        )?;
+        let windows =
+            self.study
+                .outcome
+                .holdout_windows(range.start_ms, range.end_ms, range.timeframe_ms)?;
         let summary = &self.summary;
         let fitted = summary.fit.is_some();
         let crossing = matches!(
@@ -463,11 +465,22 @@ pub(in crate::analytics) fn project(
                 "historical_publication_verified":false,"statistical_significance_verified":false,
             });
             let total = rows.len();
-            (rows.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                rows.into_iter().skip(offset).take(limit as usize).collect(),
+                total,
+            )
         }
         _ => return Err("HYPOTHESIS_RESULT_VIEW_UNSUPPORTED".into()),
     };
     multivariate::bounded_page(
-        header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key,
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
     )
 }

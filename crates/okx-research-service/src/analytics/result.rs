@@ -1245,8 +1245,8 @@ pub(super) fn read_result_document(
         }
         ResultKind::HypothesisStudy => {
             if header.schema.as_ref().and_then(Value::as_str) == Some(hypothesis::numeric::SCHEMA) {
-                let root: hypothesis::numeric::NumericRoot =
-                    serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_NUMERIC_RESULT_INVALID")?;
+                let root: hypothesis::numeric::NumericRoot = serde_json::from_slice(&bytes)
+                    .map_err(|_| "HYPOTHESIS_NUMERIC_RESULT_INVALID")?;
                 root.validate()?;
                 return Ok(ResultBody::NumericHypothesis(Box::new(root)));
             }

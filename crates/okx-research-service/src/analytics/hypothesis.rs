@@ -451,8 +451,7 @@ fn validate_sources(
             }
         }
         HypothesisConditionSpec::Multivariate { study } => {
-            if condition_sources.len() != study.ports.len()
-                || alignment.len() != study.ports.len()
+            if condition_sources.len() != study.ports.len() || alignment.len() != study.ports.len()
             {
                 return Err(INVALID.into());
             }

@@ -374,7 +374,10 @@ mod tests {
         assert_eq!(result.summary.train.missing_both, 1);
         assert_eq!(result.summary.train.missing_outcome, 1);
         assert_eq!(result.summary.train.paired, 47);
-        assert_eq!(result.summary.fit_status, NumericFitStatus::ConstantPredictor);
+        assert_eq!(
+            result.summary.fit_status,
+            NumericFitStatus::ConstantPredictor
+        );
         assert_eq!(result.summary.train.pearson, None);
         assert_eq!(result.summary.fit, None);
         assert_eq!(result.summary.holdout_score.model_rmse, None);
