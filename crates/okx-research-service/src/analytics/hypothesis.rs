@@ -1165,11 +1165,17 @@ mod tests {
             joint_sources,
             ["btc".to_owned(), "eth".to_owned()].into_iter().collect()
         );
-        let mut forged: FamilyRoot = service.artifacts.read_evidence_json(&mixed_artifact).unwrap();
+        let mut forged: FamilyRoot = service
+            .artifacts
+            .read_evidence_json(&mixed_artifact)
+            .unwrap();
         forged.members.swap(0, 1);
         assert_eq!(forged.validate().unwrap_err(), FAMILY_INVALID);
         let extra = mixed["study"]["members"][0].clone();
-        mixed["study"]["members"].as_array_mut().unwrap().push(extra);
+        mixed["study"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
         let invalid: ResearchRequest = serde_json::from_value(mixed).unwrap();
         assert!(!invalid.valid());
 

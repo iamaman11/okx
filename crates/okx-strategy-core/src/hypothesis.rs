@@ -1,6 +1,7 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
+pub use crate::statistics::inference::{HolmAdjustmentError, holm_adjust};
 pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,

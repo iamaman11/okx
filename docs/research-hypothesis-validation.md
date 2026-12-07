@@ -119,3 +119,15 @@ request envelope and five ordered tool-list pages under the unchanged
 observations. Export source and alignment evidence are bounded per port.
 The generated contract snapshots must pass exact generator parity in CI;
 no external installation or statistical significance is claimed here.
+
+## Native multiplicity primitive (pending marginal inference)
+
+The shared Strategy Core statistics owner now has an ordered Holm
+step-down adjustment for a complete roster of valid marginal p-values.
+Missing, invalid or nonfinite p-values reject the whole adjustment; the
+caller must not silently filter the roster. Adjusted values preserve
+original member order, use a cumulative maximum in ascending p-value
+order, and saturate at one. Holm does not require independence between
+members, but does require valid marginal p-values under the null.
+The existing descriptive HAC estimates are not such a guarantee. No
+public significance or multiplicity claim changes in this linked commit.
