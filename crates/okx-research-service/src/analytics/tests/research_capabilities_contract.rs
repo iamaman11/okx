@@ -501,7 +501,9 @@ fn graph_backtest_capabilities_follow_the_same_typed_catalog_as_market_and_compi
         json!(unavailable)
     );
     assert_eq!(supported.len(), 37);
-    assert!(supported.contains(&okx_research_protocol::strategy_contract::SeriesOp::RollingFrequency));
+    assert!(
+        supported.contains(&okx_research_protocol::strategy_contract::SeriesOp::RollingFrequency)
+    );
     assert!(
         supported.contains(&okx_research_protocol::strategy_contract::SeriesOp::LogReturnsSeries)
     );
