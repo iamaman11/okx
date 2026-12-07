@@ -261,7 +261,7 @@ const hypothesisOutcome=object({version:choice('okx.research.hypothesis-outcome/
  horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome,
  holdout_periods:integer(2,4),minimum_effect_bps:integer(1,4294967295)},['version','horizon_bars','train_end_closed_ms','outcome']);
 const hypothesisStudy=action(HYPOTHESIS_STUDY_ACTION,{
- idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1'),
+ idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1','okx.research.numeric-hypothesis/v1'),
   condition:hypothesisCondition,outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
  data_mode:choice('counterfactual')});
 const hypothesisFamily=action(HYPOTHESIS_FAMILY_ACTION,{
@@ -1334,6 +1334,7 @@ function validHypothesisStudy(args:Record<string,unknown>):boolean {
      Math.floor((end-split)/tf/count)<=horizon)return false;
  }
  if(outcome.minimum_effect_bps!==undefined){
+  if(study.version==='okx.research.numeric-hypothesis/v1')return false;
   const bps=Number(outcome.minimum_effect_bps);
   if(!Number.isSafeInteger(outcome.minimum_effect_bps)||bps<1||bps>4294967295||
      (isObject(outcome.outcome)&&outcome.outcome.kind==='first_level_crossing'&&bps>10000))return false;

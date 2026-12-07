@@ -24,6 +24,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/667.hypothesis-family-v3",
             "analytics/semantic/667.frozen-hypothesis-family-v3",
         ),
+        ResearchRequest::HypothesisStudy { study, .. } if study.is_numeric() => (
+            "analytics/667.numeric-hypothesis-v1",
+            "analytics/semantic/667.purged-numeric-predictor-v1",
+        ),
         ResearchRequest::HypothesisStudy { .. } => (
             "analytics/684.hypothesis-v5",
             "analytics/semantic/684.purged-horizon-conditional-outcome-v5",

@@ -69,7 +69,7 @@ pub struct NumericPeriod {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NumericHypothesisResult {
+pub struct NumericHypothesisSummary {
     pub predictor_unit: Unit,
     /// True for a binary crossing indicator, not crossing duration.
     pub crossing_indicator: bool,
@@ -81,7 +81,20 @@ pub struct NumericHypothesisResult {
     pub holdout_periods: Vec<NumericPeriod>,
     pub independent_samples_assumed: bool,
     pub statistical_significance_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NumericHypothesisResult {
+    pub summary: NumericHypothesisSummary,
     pub rows: Vec<NumericObservation>,
+}
+
+pub fn validate_numeric_predictor_unit(unit: Unit) -> Result<(), String> {
+    if matches!(unit, Unit::Boolean | Unit::Event | Unit::OutcomeRatio) {
+        return Err("hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED".into());
+    }
+    Ok(())
 }
 
 fn association(
@@ -206,12 +219,7 @@ impl CheckedOutcomeStudy {
         bars: &[ClosedBar],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<NumericHypothesisResult, String> {
-        if matches!(
-            predictor_unit,
-            Unit::Boolean | Unit::Event | Unit::OutcomeRatio
-        ) {
-            return Err("hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED".into());
-        }
+        validate_numeric_predictor_unit(predictor_unit)?;
         if self.spec.minimum_effect_bps.is_some() {
             return Err("hypothesis.numeric:CONTRAST_EFFECT_NOT_APPLICABLE".into());
         }
@@ -264,16 +272,18 @@ impl CheckedOutcomeStudy {
             return Err("CANCELLED".into());
         }
         Ok(NumericHypothesisResult {
-            predictor_unit,
-            crossing_indicator: crossing,
-            train,
-            holdout,
-            fit_status,
-            fit,
-            holdout_score,
-            holdout_periods,
-            independent_samples_assumed: false,
-            statistical_significance_verified: false,
+            summary: NumericHypothesisSummary {
+                predictor_unit,
+                crossing_indicator: crossing,
+                train,
+                holdout,
+                fit_status,
+                fit,
+                holdout_score,
+                holdout_periods,
+                independent_samples_assumed: false,
+                statistical_significance_verified: false,
+            },
             rows,
         })
     }
@@ -327,29 +337,29 @@ mod tests {
         let result = checked()
             .evaluate_numeric(Unit::Ratio, &predictors, &bars, || false)
             .unwrap();
-        let fit = result.fit.unwrap();
+        let fit = result.summary.fit.unwrap();
         assert!((fit.intercept - 0.001).abs() < 1e-12);
         assert!((fit.slope - 0.002).abs() < 1e-12);
-        assert_eq!(result.train.paired, 49);
-        assert_eq!(result.holdout.paired, 49);
+        assert_eq!(result.summary.train.paired, 49);
+        assert_eq!(result.summary.holdout.paired, 49);
         assert_eq!(result.rows[49].partition, DecisionPartition::Purged);
         assert_eq!(
             result.rows[99].partition,
             DecisionPartition::UnconfirmedTail
         );
-        assert_eq!(result.holdout_periods.len(), 2);
-        assert_eq!(result.holdout_periods[0].association.paired, 24);
-        assert_eq!(result.holdout_periods[1].association.paired, 24);
-        assert!(result.holdout_score.model_rmse.unwrap() < 1e-12);
-        assert!(!result.statistical_significance_verified);
+        assert_eq!(result.summary.holdout_periods.len(), 2);
+        assert_eq!(result.summary.holdout_periods[0].association.paired, 24);
+        assert_eq!(result.summary.holdout_periods[1].association.paired, 24);
+        assert!(result.summary.holdout_score.model_rmse.unwrap() < 1e-12);
+        assert!(!result.summary.statistical_significance_verified);
 
         bars[50].close = Some(999.0);
         let changed = checked()
             .evaluate_numeric(Unit::Ratio, &predictors, &bars, || false)
             .unwrap();
-        assert_eq!(changed.fit, result.fit);
-        assert_eq!(changed.train, result.train);
-        assert_ne!(changed.holdout_score, result.holdout_score);
+        assert_eq!(changed.summary.fit, result.summary.fit);
+        assert_eq!(changed.summary.train, result.summary.train);
+        assert_ne!(changed.summary.holdout_score, result.summary.holdout_score);
     }
 
     #[test]
@@ -361,13 +371,13 @@ mod tests {
         let result = checked()
             .evaluate_numeric(Unit::Price, &predictors, &bars, || false)
             .unwrap();
-        assert_eq!(result.train.missing_both, 1);
-        assert_eq!(result.train.missing_outcome, 1);
-        assert_eq!(result.train.paired, 47);
-        assert_eq!(result.fit_status, NumericFitStatus::ConstantPredictor);
-        assert_eq!(result.train.pearson, None);
-        assert_eq!(result.fit, None);
-        assert_eq!(result.holdout_score.model_rmse, None);
+        assert_eq!(result.summary.train.missing_both, 1);
+        assert_eq!(result.summary.train.missing_outcome, 1);
+        assert_eq!(result.summary.train.paired, 47);
+        assert_eq!(result.summary.fit_status, NumericFitStatus::ConstantPredictor);
+        assert_eq!(result.summary.train.pearson, None);
+        assert_eq!(result.summary.fit, None);
+        assert_eq!(result.summary.holdout_score.model_rmse, None);
     }
 
     #[test]

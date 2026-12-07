@@ -1023,6 +1023,7 @@ mod basket_study_contract_tests {
 }
 
 pub const HYPOTHESIS_STUDY_VERSION: &str = "okx.research.hypothesis/v1";
+pub const NUMERIC_HYPOTHESIS_VERSION: &str = "okx.research.numeric-hypothesis/v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1046,9 +1047,15 @@ pub struct HypothesisStudySpec {
 }
 
 impl HypothesisStudySpec {
+    pub fn is_numeric(&self) -> bool {
+        self.version == NUMERIC_HYPOTHESIS_VERSION
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != HYPOTHESIS_STUDY_VERSION
-            || self.outcome.version != HYPOTHESIS_OUTCOME_VERSION
+        if !matches!(
+            self.version.as_str(),
+            HYPOTHESIS_STUDY_VERSION | NUMERIC_HYPOTHESIS_VERSION
+        ) || self.outcome.version != HYPOTHESIS_OUTCOME_VERSION
         {
             return Err("research.hypothesis_study.study.version:UNSUPPORTED".into());
         }
@@ -1103,6 +1110,9 @@ impl HypothesisStudySpec {
         self.outcome
             .holdout_windows(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)?;
         self.outcome.validate_minimum_effect()?;
+        if self.is_numeric() && self.outcome.minimum_effect_bps.is_some() {
+            return Err("hypothesis.numeric:CONTRAST_EFFECT_NOT_APPLICABLE".into());
+        }
         if let FutureOutcome::FirstLevelCrossing {
             direction,
             threshold_bps,

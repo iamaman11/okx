@@ -34,6 +34,16 @@ function sample(s:any):any{
  if(s.type==='boolean')return true;
  return null;
 }
+// Same action; a separate typed estimand, not a new public tool.
+const numericDataset={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:6000000,artifact_id:'sha256:'+'a'.repeat(64)};
+const numericHypothesis={action:HYPOTHESIS_STUDY_ACTION,idempotency_key:'numeric-hypothesis',data_mode:'counterfactual',study:{
+ version:'okx.research.numeric-hypothesis/v1',condition:{kind:'native',dataset:numericDataset,graph:{
+  version:'okx.market.composition/v1',steps:[{id:'ret',op:'returns_series',input:'close'}],result_steps:['ret']}},
+ outcome_dataset:numericDataset,outcome:{version:'okx.research.hypothesis-outcome/v1',horizon_bars:1,train_end_closed_ms:3000000,
+  holdout_periods:2,outcome:{kind:'terminal_return'}}}};
+fail(validTool('research',numericHypothesis),'numeric hypothesis uses existing typed action');
+fail(!validTool('research',{...numericHypothesis,study:{...numericHypothesis.study,outcome:{...numericHypothesis.study.outcome,minimum_effect_bps:1}}}),
+ 'numeric hypothesis rejects event contrast effect');
 export const payloadFixtures:{tool:string;action:string;positive:any;negative:any[]}[]=[];
 for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of schemas){
  const good=sample(schema);

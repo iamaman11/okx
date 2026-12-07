@@ -3646,7 +3646,8 @@
             "properties": {
               "version": {
                 "enum": [
-                  "okx.research.hypothesis/v1"
+                  "okx.research.hypothesis/v1",
+                  "okx.research.numeric-hypothesis/v1"
                 ]
               },
               "condition": {

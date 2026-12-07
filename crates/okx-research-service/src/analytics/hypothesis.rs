@@ -24,12 +24,24 @@ const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 50;
 const COHORT_ROWS: usize = 4;
 
+pub(super) mod numeric;
+
 pub(super) fn capabilities() -> Value {
     json!({
         "action":"hypothesis_study",
         "mcp_tool":"research.hypothesis_study",
         "version":HYPOTHESIS_STUDY_VERSION,
         "result_schema":SCHEMA,
+        "numeric_predictor":{
+            "version":NUMERIC_HYPOTHESIS_VERSION,"result_schema":numeric::SCHEMA,
+            "condition":["native","multivariate"],"output":"causal_numeric_unit",
+            "method":"descriptive_pearson_and_train_only_ols",
+            "min_train_pairs":okx_strategy_core::hypothesis::MIN_NUMERIC_TRAIN_PAIRS,
+            "baseline":"frozen_train_mean","holdout_periods":"descriptive",
+            "minimum_effect_bps":"not_applicable","family_holm":"not_applicable",
+            "crossing":"binary_indicator_not_probability_model",
+            "statistical_significance_verified":false
+        },
         "condition":["native","multivariate"],
         "outcome_source":"independent_sha256_verified_analytical_source_exact_decision_grid",
         "products":["spot","linear_swap","linear_futures"],
@@ -85,6 +97,9 @@ fn compile_typed(
     study: &HypothesisStudySpec,
 ) -> Result<(CheckedCondition, CheckedOutcomeStudy), CompositionAdmissionError> {
     study.validate()?;
+    if study.is_numeric() {
+        return Err("hypothesis.condition:EVENT_STUDY_REQUIRED".into());
+    }
     let range = range(&study.outcome_dataset)?;
     let outcome = CheckedOutcomeStudy::compile(study.outcome.clone(), range)?;
     let (condition, work) = match &study.condition {
@@ -120,7 +135,11 @@ pub(super) fn preflight(
     store: &ResearchArtifactStore,
     study: &HypothesisStudySpec,
 ) -> Result<(), CompositionAdmissionError> {
-    compile_typed(study)?;
+    if study.is_numeric() {
+        numeric::compile(study)?;
+    } else {
+        compile_typed(study)?;
+    }
     match &study.condition {
         HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
         HypothesisConditionSpec::Multivariate { study } => {
@@ -351,40 +370,12 @@ impl HypothesisRoot {
         {
             return Err(INVALID.into());
         }
-        match &self.study.condition {
-            HypothesisConditionSpec::Native { dataset, .. } => {
-                if self.condition_sources.len() != 1
-                    || !self.alignment.is_empty()
-                    || !self
-                        .condition_sources
-                        .get("native")
-                        .is_some_and(|source| source.matches(dataset))
-                {
-                    return Err(INVALID.into());
-                }
-            }
-            HypothesisConditionSpec::Multivariate { study } => {
-                if self.condition_sources.len() != study.ports.len()
-                    || self.alignment.len() != study.ports.len()
-                {
-                    return Err(INVALID.into());
-                }
-                for port in &study.ports {
-                    if !self
-                        .condition_sources
-                        .get(&port.name)
-                        .is_some_and(|source| source.matches(&port.dataset))
-                        || !self
-                            .alignment
-                            .get(&port.name)
-                            .is_some_and(|coverage| coverage.decisions == self.total_rows)
-                    {
-                        return Err(INVALID.into());
-                    }
-                }
-            }
-        }
-        Ok(())
+        validate_sources(
+            &self.study,
+            &self.condition_sources,
+            &self.alignment,
+            self.total_rows,
+        )
     }
 
     fn validate_row(&self, index: usize, row: &HypothesisObservation) -> Result<(), String> {
@@ -442,6 +433,45 @@ impl HypothesisRoot {
     }
 }
 
+fn validate_sources(
+    study: &HypothesisStudySpec,
+    condition_sources: &BTreeMap<String, GraphSourceEvidence>,
+    alignment: &BTreeMap<String, ClosedJoinCoverage>,
+    total_rows: usize,
+) -> Result<(), String> {
+    match &study.condition {
+        HypothesisConditionSpec::Native { dataset, .. } => {
+            if condition_sources.len() != 1
+                || !alignment.is_empty()
+                || !condition_sources
+                    .get("native")
+                    .is_some_and(|source| source.matches(dataset))
+            {
+                return Err(INVALID.into());
+            }
+        }
+        HypothesisConditionSpec::Multivariate { study } => {
+            if condition_sources.len() != study.ports.len()
+                || alignment.len() != study.ports.len()
+            {
+                return Err(INVALID.into());
+            }
+            for port in &study.ports {
+                if !condition_sources
+                    .get(&port.name)
+                    .is_some_and(|source| source.matches(&port.dataset))
+                    || !alignment
+                        .get(&port.name)
+                        .is_some_and(|coverage| coverage.decisions == total_rows)
+                {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl AnalyticsService {
     pub(super) async fn execute_hypothesis_study(
         &self,
@@ -456,6 +486,9 @@ impl AnalyticsService {
         self.cpu
             .run(cancel, move |cancel| {
                 let cancelled = || cancel.load(Ordering::Acquire);
+                if study.is_numeric() {
+                    return numeric::execute(&store, *study, cancelled);
+                }
                 let evaluated = evaluate(&store, &study, cancelled)?;
                 publish_member(&store, *study, evaluated, cancelled)
             })
@@ -1157,6 +1190,90 @@ pub(super) fn project_family(
 mod tests {
     use super::*;
     use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn numeric_predictor_job_paginates_replays_and_keeps_source_artifacts() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..100)
+            .map(|index| 100.0 + f64::from(index))
+            .collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let source =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
+        let target =
+            super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
+        let graph = json!({"version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"}],"result_steps":["ret"]});
+        let mut wire = json!({"action":"hypothesis_study","idempotency_key":"numeric-native-fixture",
+            "data_mode":"counterfactual","study":{"version":NUMERIC_HYPOTHESIS_VERSION,
+                "condition":{"kind":"native","dataset":source,"graph":graph},
+                "outcome_dataset":target,"outcome":{"version":"okx.research.hypothesis-outcome/v1",
+                    "horizon_bars":1,"train_end_closed_ms":3000000,"holdout_periods":2,
+                    "outcome":{"kind":"terminal_return"}}}});
+        for kind in ["native", "multivariate"] {
+            if kind == "multivariate" {
+                wire["idempotency_key"] = json!("numeric-multi-fixture");
+                wire["study"]["condition"] = json!({"kind":"multivariate","study":{
+                    "version":MULTIVARIATE_STUDY_VERSION,"decision_timeframe_ms":60000,
+                    "decision_start_ms":0,"decision_end_ms":6000000,
+                    "ports":[{"name":"btc","dataset":source,"graph":graph,"join":{"kind":"exact_closed"}},
+                        {"name":"eth","dataset":target,"graph":graph,"join":{"kind":"exact_closed"}}],
+                    "graph":{"version":"okx.market.composition/v1",
+                        "steps":[{"id":"sum","op":"add_series","input":"btc","other":"eth"}],"result_steps":["sum"]}}});
+            }
+            let decoded: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert!(decoded.valid());
+            let (job, artifact) =
+                super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
+            let mut cursor = None;
+            let mut count = 0;
+            loop {
+                let page = service
+                    .research(ResearchRequest::Result {
+                        job_id: job.clone(),
+                        cursor,
+                        limit: 50,
+                        view: ResearchResultView::Summary,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page["schema"], numeric::SCHEMA);
+                assert_eq!(page["predictor_unit"], "ratio");
+                assert_eq!(page["fit_status"], "available");
+                assert_eq!(page["total_rows"], 104);
+                count += page["returned_rows"].as_u64().unwrap();
+                cursor = page["next_cursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(count, 104);
+            let export = service
+                .research(ResearchRequest::Result {
+                    job_id: job,
+                    cursor: None,
+                    limit: 1,
+                    view: ResearchResultView::Export,
+                })
+                .await
+                .unwrap();
+            assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+            let mut referenced = std::collections::BTreeSet::new();
+            service.artifact_graph(&artifact, &mut referenced).unwrap();
+            assert!(referenced.contains(&source.artifact_id));
+            assert!(referenced.contains(&target.artifact_id));
+            let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
+            assert_eq!(artifact, repeated);
+        }
+        let mut bad = wire;
+        bad["study"]["outcome"]["minimum_effect_bps"] = json!(1);
+        let decoded: ResearchRequest = serde_json::from_value(bad).unwrap();
+        assert!(!decoded.valid());
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn frozen_family_job_paginates_and_replays_every_member() {
