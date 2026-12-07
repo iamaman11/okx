@@ -77,6 +77,12 @@ impl StrategyDecisionClaimCommand {
     }
 }
 
+#[derive(Clone)]
+pub struct StrategyOpenOrigin {
+    pub claim: StrategyDecisionClaimCommand,
+    pub claimed_decision_id: String,
+}
+
 /// The original intent is a reference for a reducing order, not a second
 /// permission to open risk. Its parent claim is checked by the SQL owner.
 #[derive(Clone)]

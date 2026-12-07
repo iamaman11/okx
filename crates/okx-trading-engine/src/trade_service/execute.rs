@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct StrategyDispatch {
     pub revision: i64,
     pub definition_version: String,
-    pub opening_claim: Option<(String, String)>,
+    pub opening_claim: Option<okx_trade_execution::account_worker::StrategyOpenOrigin>,
     pub close_origin: Option<okx_trade_execution::account_worker::StrategyCloseOrigin>,
 }
 
@@ -1038,12 +1038,12 @@ impl TradeService {
         let decision = Decision {
             decision_id: claimed_decision
                 .as_ref()
-                .map(|(_, id)| id.clone())
+                .map(|origin| origin.claimed_decision_id.clone())
                 .unwrap_or_else(|| format!("decision_{}", &body_hash[..32])),
             instance_id: Some(strategy_instance.clone()),
             decision_at: now(),
-            input_digest: match claimed_decision {
-                Some((digest, _)) => digest,
+            input_digest: match &claimed_decision {
+                Some(origin) => origin.claim.input_digest.clone(),
                 None => digest(&(body_hash.clone(), &plan))?,
             },
             policy_revision: state.state.revision as i64,
@@ -1081,6 +1081,7 @@ impl TradeService {
                         okx_trade_execution::account_worker::AdmissionContext {
                             activation_revision,
                             close_origin,
+                            open_origin: claimed_decision,
                             request_id: request_id
                                 .filter(|id| {
                                     !id.is_empty()

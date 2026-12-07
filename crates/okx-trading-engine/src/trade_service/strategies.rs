@@ -3,7 +3,7 @@ use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
 use okx_trade_execution::account_worker::{
     StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
-    StrategyDecisionCompletionCommand,
+    StrategyDecisionCompletionCommand, StrategyOpenOrigin,
 };
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
@@ -987,7 +987,6 @@ impl TradeService {
             if !control.access_enabled() {
                 return Err("ACCOUNT_NEW_RISK_PAUSED".into());
             }
-            let input_for_execute = decision_digest.clone();
             let revision = i64::try_from(state.state.revision)
                 .map_err(|_| "STRATEGY_POLICY_REVISION_INVALID")?;
             let account = r.configuration.account_key.wire();
@@ -1142,7 +1141,10 @@ impl TradeService {
                 Some(super::execute::StrategyDispatch {
                     revision: instance.policy_revision,
                     definition_version: instance.definition_version.clone(),
-                    opening_claim: Some((input_for_execute, claimed_decision_id)),
+                    opening_claim: Some(StrategyOpenOrigin {
+                        claim,
+                        claimed_decision_id,
+                    }),
                     close_origin: None,
                 }),
                 None,

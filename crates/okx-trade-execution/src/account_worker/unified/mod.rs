@@ -68,7 +68,7 @@ mod strategy_operations;
 pub use storage_recovery::NativeRecoveryProof;
 pub use strategy_operations::{
     StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
-    StrategyDecisionCompletionCommand, StrategyMutationCommand,
+    StrategyDecisionCompletionCommand, StrategyMutationCommand, StrategyOpenOrigin,
 };
 mod protection_cleanup;
 mod protection_resize;

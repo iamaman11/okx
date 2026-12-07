@@ -62,6 +62,7 @@ pub use unified::{
     NativeReserveDecision, NativeReserveRequest, NativeRiskStopDiagnostic, ReportedOpeningCensus,
     ReportedOpeningReceipt, ReportedRiskCensus, StrategyCloseOrigin, StrategyDecisionClaimCommand,
     StrategyDecisionCompletion, StrategyDecisionCompletionCommand, StrategyMutationCommand,
+    StrategyOpenOrigin,
     UnifiedFinanceAccountPolicyReadback, UnifiedFinanceAccountReadback,
     UnifiedFinanceBoundSettlement, UnifiedFinanceBoundSettlementReceipt, UnifiedFinanceBoundUnsent,
     UnifiedFinanceBoundUnsentReceipt, UnifiedFinanceCampaignSummary, UnifiedFinanceHandle,

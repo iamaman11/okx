@@ -1,6 +1,15 @@
 //! Original strategy projections and decision journal on one account-scoped snapshot.
 use super::super::*;
-use crate::account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand};
+use crate::account_worker::{
+    StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyOpenOrigin,
+};
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct OpenBinding {
+    decision_id: String,
+    timeframe_ms: u64,
+    last_closed_ms: u64,
+}
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 struct CloseBinding {
@@ -93,6 +102,85 @@ impl AccountStore {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn verify_strategy_open_origin_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        origin: &StrategyOpenOrigin,
+        decision: &Decision,
+        intent: &NewIntent,
+        now: i64,
+    ) -> StoreResult<()> {
+        let claim = &origin.claim;
+        Self::verify_strategy_claim_binding_sql(tx, scope, claim)?;
+        claim.require_fresh_boundary(now)?;
+        let base = format!(
+            "strategy:{}:{}:{}",
+            claim.instance_id, claim.expected_version, claim.decision_key
+        );
+        let (id, digest, revision, _) = Self::latest_strategy_claim_sql(tx, Some(scope), &base)?
+            .ok_or(StoreError::Invalid("STRATEGY_CLAIM_MISSING"))?;
+        if id != origin.claimed_decision_id
+            || id != decision.decision_id
+            || digest != claim.input_digest
+            || digest != decision.input_digest
+            || revision != claim.policy_revision
+            || revision != intent.policy_revision
+            || decision.instance_id.as_deref() != Some(claim.instance_id.as_str())
+        {
+            return Err(StoreError::Invalid("STRATEGY_OPEN_CLAIM_CHANGED"));
+        }
+        if !intent.risk_increase
+            || intent.plan.operation != "open"
+            || intent.plan.strategy_instance != claim.instance_id
+            || intent.plan.strategy_definition_version != claim.expected_version
+            || intent.instrument_id != claim.instrument
+            || intent.idempotency_key != claim.decision_key
+        {
+            return Err(StoreError::Invalid("STRATEGY_OPEN_BINDING_MISMATCH"));
+        }
+        if Self::operation_sql(tx, Some(scope), &format!("strategy-no-trade:{id}"))?.is_some()
+            || Self::operation_sql(tx, Some(scope), &format!("strategy-target-flat:{id}"))?
+                .is_some()
+        {
+            return Err(StoreError::Invalid("STRATEGY_OPEN_CLAIM_TERMINAL"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_strategy_open_origin_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        origin: &StrategyOpenOrigin,
+        stored: &StoredIntent,
+        now: i64,
+    ) -> StoreResult<()> {
+        let operation = format!("strategy-open-origin:{}", stored.intent_id);
+        let reference = serde_json::to_string(&OpenBinding {
+            decision_id: origin.claimed_decision_id.clone(),
+            timeframe_ms: origin.claim.timeframe_ms,
+            last_closed_ms: origin.claim.last_closed_ms,
+        })
+        .map_err(|_| StoreError::Invalid("STRATEGY_OPEN_ORIGIN_ENCODE"))?;
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &operation)? {
+            if prior.kind != "STRATEGY_OPEN_ORIGIN"
+                || prior.request_hash != stored.request_hash
+                || prior.result_ref != reference
+            {
+                return Err(StoreError::Invalid("STRATEGY_OPEN_ORIGIN_CONFLICT"));
+            }
+            return Ok(());
+        }
+        Self::insert_strategy_receipt_sql(
+            tx,
+            Some(scope),
+            &operation,
+            "STRATEGY_OPEN_ORIGIN",
+            &stored.request_hash,
+            &reference,
+            now,
+        )
     }
 
     /// Follow the deterministic chain through the indexed idempotency
@@ -329,6 +417,22 @@ impl AccountStore {
             .parse()
             .map_err(|_| StoreError::Invalid("STRATEGY_SEND_ACTIVATION_CORRUPT"))?;
         Self::verify_strategy_activation_sql(tx, scope, &instance, activation_revision)?;
+        if let Some(origin) = Self::operation_sql(
+            tx,
+            Some(scope),
+            &format!("strategy-open-origin:{intent_id}"),
+        )? {
+            if origin.kind != "STRATEGY_OPEN_ORIGIN" || origin.request_hash != hash {
+                return Err(StoreError::Invalid("STRATEGY_OPEN_ORIGIN_CONFLICT"));
+            }
+            let binding: OpenBinding = serde_json::from_str(&origin.result_ref)
+                .map_err(|_| StoreError::Invalid("STRATEGY_OPEN_ORIGIN_CORRUPT"))?;
+            StrategyDecisionClaimCommand::require_boundary(
+                binding.timeframe_ms,
+                binding.last_closed_ms,
+                now,
+            )?;
+        }
         if let Some(origin) = Self::operation_sql(
             tx,
             Some(scope),
@@ -1340,6 +1444,51 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        let open_origin = StrategyOpenOrigin {
+            claim: claim.clone(),
+            claimed_decision_id: parent.clone(),
+        };
+        let mut automatic_open = NewIntent {
+            intent_id: "automatic-open".into(),
+            idempotency_key: claim.decision_key.clone(),
+            request_hash: "automatic-open-hash".into(),
+            client_order_id: "automatic-open-client".into(),
+            plan: opening.plan.clone(),
+            deadline: opening.deadline,
+            plan_hash: opening.plan_hash.clone(),
+            policy_revision: opening.policy_revision,
+            risk_increase: opening.risk_increase,
+            instrument_id: opening.instrument_id.clone(),
+        };
+        let opening_decision = Decision {
+            decision_id: parent.clone(),
+            instance_id: Some(a.instance_id.clone()),
+            decision_at: 60_002,
+            input_digest: claim.input_digest.clone(),
+            policy_revision: 1,
+            code_version: "test".into(),
+        };
+        AccountStore::verify_strategy_open_origin_sql(
+            &tx,
+            scope,
+            &open_origin,
+            &opening_decision,
+            &automatic_open,
+            60_003,
+        )
+        .unwrap();
+        automatic_open.instrument_id = "ETH-USDT-SWAP".into();
+        assert!(matches!(
+            AccountStore::verify_strategy_open_origin_sql(
+                &tx,
+                scope,
+                &open_origin,
+                &opening_decision,
+                &automatic_open,
+                60_003,
+            ),
+            Err(StoreError::Invalid("STRATEGY_OPEN_BINDING_MISMATCH"))
+        ));
         let origin = StrategyCloseOrigin {
             claim,
             claimed_decision_id: parent.clone(),
