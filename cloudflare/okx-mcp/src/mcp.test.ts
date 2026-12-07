@@ -1401,9 +1401,15 @@ if(pinResponse.error||pinResponse.result?.structuredContent?.status!=='accepted'
  pinNativeCalls[0].target_owner!=='research'||
  JSON.stringify(pinNativeCalls[0].operation.request)!==JSON.stringify(pinRequest))
  throw Error('P1-C3 pin_dataset was not strictly routed to Research as a queued evidence mutation');
+const swapPinRequest={...pinRequest,instrument:'BTC-USDT-SWAP'};
+const swapPinResponse=await invokePin(swapPinRequest);
+if(swapPinResponse.error||swapPinResponse.result?.structuredContent?.status!=='accepted'||
+ Number(pinNativeCalls.length)!==2||pinNativeCalls[1].target_owner!=='research'||
+ JSON.stringify(pinNativeCalls[1].operation.request)!==JSON.stringify(swapPinRequest))
+ throw Error('Linear SWAP pin must use the existing exact Research route');
 for(const invalid of [
  {...pinRequest,product:'SWAP'},
- {...pinRequest,instrument:'BTC-USDT-SWAP'},
+ {...pinRequest,instrument:'BTC-USDT-261225'},
  {...pinRequest,source:'custom_user_array'},
  {...pinRequest,bars:[{time:0,open:1,close:1}]},
  {...pinRequest,account:'live_account'},
@@ -1413,10 +1419,10 @@ for(const invalid of [
  {...pinRequest,end_ms:8193*60000},
  ]){
  const refused=await invokePin(invalid);
- if(refused.error?.code!==-32602||pinNativeCalls.length!==1)
+ if(refused.error?.code!==-32602||Number(pinNativeCalls.length)!==2)
   throw Error('P1-C3 malformed pin_dataset reached Native or financial execution');
 }
-console.log('mcp_pin_dataset_research_only PASS exact native DTO, nine denials, zero exchange');
+console.log('mcp_pin_dataset_research_only PASS SPOT and SWAP DTO, nine denials, zero exchange');
 
 // P1-E1: the public retention envelope is a closed Research operation; even
 // actual GC is selected only by native's bounded seven-day/reference policy.
@@ -1923,7 +1929,7 @@ for(const [section,result] of [
      version:'okx.research.mixed-study/v1',products:['spot','linear_swap'],spot_collateral:false,trading_authority:false}}],
  ['pin_dataset',{schema:'okx.research.capability-section/v1',section:'pin_dataset',
    descriptor:{action:'pin_dataset',artifact_schema:'okx.research.dataset/398.2',
-     products:['spot'],closed_candles_only:true,trading_authority:false}}],
+     products:['spot','linear_swap'],closed_candles_only:true,trading_authority:false}}],
  ['retention',{schema:'okx.research.capability-section/v1',section:'retention',
    descriptor:{action:'retention',operations:['inspect','pin','unpin','collect'],
      collection:'bounded_reachable_expired_only',max_jobs_per_sweep:128,

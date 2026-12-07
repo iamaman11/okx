@@ -1,4 +1,4 @@
-//! P1-C3: one strictly typed, Research-owned public SPOT source capture.
+//! One strictly typed Research-owned public SPOT or Linear SWAP source capture.
 //!
 //! Uses the existing host-supplied public OKX GET transport, Research's
 //! bounded source cache and immutable SHA artifact store. Its sole output is
@@ -78,6 +78,8 @@ struct PinSummary<'a> {
     #[serde(flatten)]
     root: &'a PinResult,
     view: &'static str,
+    economic_basis: &'a EconomicBasis,
+    reference_capture_verified: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -96,6 +98,8 @@ struct PinExport<'a> {
     source: &'a pinned_dataset::DatasetSource,
     dataset_source_sha_verified: bool,
     source_pages_rehashed: bool,
+    economic_basis: &'a EconomicBasis,
+    reference_capture_verified: bool,
     semantic_reexecution: &'static str,
     historical_publication_verified: bool,
     quality: PinQuality,
@@ -113,7 +117,7 @@ pub(super) fn result_page(
         return Err("INVALID_CURSOR".into());
     }
     root.validate()?;
-    let verified = pinned_dataset::verify_pinned_dataset(
+    let (verified, _) = pinned_dataset::read_direct_dataset(
         store,
         root.dataset_artifact.as_str(),
         &pinned_dataset::PinnedExpected {
@@ -122,6 +126,8 @@ pub(super) fn result_page(
             start_ms: root.start_ms,
             end_ms: root.end_ms,
         },
+        false,
+        8192,
     )?;
     if root.dataset_hash.as_str() != verified.dataset_hash
         || root.bar_count != verified.bar_count
@@ -133,6 +139,8 @@ pub(super) fn result_page(
         ResearchResultView::Summary => serde_json::to_value(PinSummary {
             root,
             view: "summary",
+            economic_basis: &verified.economic_basis,
+            reference_capture_verified: verified.economic_basis.reference_capture_id().is_some(),
         }),
         ResearchResultView::Export => serde_json::to_value(PinExport {
             schema: "okx.research.pinned-dataset-export/v1",
@@ -149,6 +157,8 @@ pub(super) fn result_page(
             source: &verified.source,
             dataset_source_sha_verified: true,
             source_pages_rehashed: true,
+            economic_basis: &verified.economic_basis,
+            reference_capture_verified: verified.economic_basis.reference_capture_id().is_some(),
             semantic_reexecution: "not_applicable_source_publication_only",
             historical_publication_verified: false,
             quality: root.quality,
@@ -243,8 +253,6 @@ impl AnalyticsService {
         else {
             return Err("INVALID_PIN_DATASET_REQUEST".into());
         };
-        let pair = SpotPair::from_instrument(&instrument)
-            .map_err(|_| "research.pin_dataset.instrument:SPOT_REQUIRED")?;
         // A confirmed flag alone does not certify the close time of the next
         // in-flight native bar: always enforce a completed right boundary.
         let last_closed_boundary =
@@ -252,6 +260,18 @@ impl AnalyticsService {
         if end_ms > last_closed_boundary {
             return Err("research.pin_dataset.range:NOT_CLOSED".into());
         }
+        let (mut economic_basis, reference) = if instrument.ends_with("-SWAP") {
+            let (basis, capture) = tokio::select! {
+                result = self.capture_linear_basis(&instrument) => result?,
+                _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
+            };
+            (basis, Some(capture))
+        } else {
+            (
+                EconomicBasis::spot(SpotPair::from_instrument(&instrument)?),
+                None,
+            )
+        };
         let bars = tokio::select! {
             result = self.sources.candles(&instrument, timeframe_ms, start_ms, end_ms, false) => result?,
             _ = cpu_executor::cancelled(cancel.clone()) => return Err("CANCELLED".into()),
@@ -263,7 +283,17 @@ impl AnalyticsService {
                 let cancelled = || token.load(Ordering::Acquire);
                 exact_closed_grid(&bars, timeframe_ms, start_ms, end_ms)?;
                 let (chunks, dataset_hash) = publish_closed_pages(&store, &bars, &cancelled)?;
-                let economic_basis = EconomicBasis::spot(pair);
+                if let Some(reference) = reference {
+                    let (id, _) = store
+                        .publish_evidence(&reference)
+                        .map_err(|error| error.to_string())?;
+                    economic_basis.bind_reference_capture(id)?;
+                }
+                let volume_unit = if economic_basis.product() == "linear_swap" {
+                    "contracts"
+                } else {
+                    "base_asset"
+                };
                 if cancelled() {
                     return Err("CANCELLED".into());
                 }
@@ -278,14 +308,14 @@ impl AnalyticsService {
                         dataset_hash: dataset_hash.clone(),
                         chunks,
                         bar_time_basis: "utc_open_ms".into(),
-                        volume_unit: "base_asset".into(),
+                        volume_unit: volume_unit.into(),
                         source: pinned_dataset::DatasetSource::candles(false),
                         economic_basis,
                     })
                     .map_err(|e| e.to_string())?;
                 // A second independent reader must accept the physically
                 // published pages before the idempotent job can COMPLETE.
-                let verified = pinned_dataset::verify_pinned_dataset(
+                let (verified, _) = pinned_dataset::read_direct_dataset(
                     &store,
                     &dataset_artifact,
                     &pinned_dataset::PinnedExpected {
@@ -294,6 +324,8 @@ impl AnalyticsService {
                         start_ms,
                         end_ms,
                     },
+                    false,
+                    8192,
                 )?;
                 if verified.dataset_hash != dataset_hash || verified.bar_count != bars.len() {
                     return Err("PIN_DATASET_VERIFICATION_FAILED".into());

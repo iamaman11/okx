@@ -324,20 +324,12 @@ impl PublicSourceProvider for IndependentOkxPublicSource {
                     }
                     let params = vec![("instType", "SWAP".into()), ("instId", instrument.clone())];
                     let raw = self.get.get("/api/v5/public/instruments", params).await?;
-                    let row: ReferenceRow = one(&raw, "RESEARCH_PUBLIC_REFERENCE_INVALID")?;
-                    if row.inst_id != instrument || row.inst_type != "SWAP" || row.state != "live" {
-                        return Err("RESEARCH_PUBLIC_REFERENCE_INVALID".into());
-                    }
+                    let instrument_reference = decode_swap_reference(&raw, &instrument)?;
                     let http_delivery = Some(delivery(&raw));
                     let reference_generation = format!("sha256:{:x}", Sha256::digest(&raw));
                     Ok(PublicSourceReply::Reference(PublicReferenceCapture {
                         raw_body: raw,
-                        instrument: PublicReferenceInstrument {
-                            contract_type: row.ct_type,
-                            contract_value: row.ct_val,
-                            contract_value_currency: row.ct_val_ccy,
-                            settle_currency: row.settle_ccy,
-                        },
+                        instrument: instrument_reference,
                         reference_generation,
                         acquired_at_ms: acquired_at()?,
                         http_delivery,
@@ -475,6 +467,23 @@ struct ReferenceRow {
     ct_val: Option<String>,
     ct_val_ccy: Option<String>,
     settle_ccy: Option<String>,
+}
+
+/// One public reference decoder shared by capture and immutable direct-source proof.
+pub(crate) fn decode_swap_reference(
+    raw: &[u8],
+    instrument: &str,
+) -> Result<PublicReferenceInstrument, String> {
+    let row: ReferenceRow = one(raw, "RESEARCH_PUBLIC_REFERENCE_INVALID")?;
+    if row.inst_id != instrument || row.inst_type != "SWAP" || row.state != "live" {
+        return Err("RESEARCH_PUBLIC_REFERENCE_INVALID".into());
+    }
+    Ok(PublicReferenceInstrument {
+        contract_type: row.ct_type,
+        contract_value: row.ct_val,
+        contract_value_currency: row.ct_val_ccy,
+        settle_currency: row.settle_ccy,
+    })
 }
 
 #[derive(Deserialize)]

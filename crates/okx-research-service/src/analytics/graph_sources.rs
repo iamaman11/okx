@@ -44,9 +44,9 @@ impl GraphEconomicBasis {
     }
 }
 
-/// Preserve actual data identity and, for SWAP, the input-evidence root
-/// containing the reference and funding captures. Never retain a strategy
-/// result as an analytical input. Dated data owns its reference/delivery links.
+/// Preserve actual data identity. Direct SWAP datasets own their reference
+/// capture; an economic experiment input may additionally own funding evidence.
+/// Never retain a strategy result as an analytical input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GraphSourceEvidence {
@@ -84,8 +84,8 @@ impl GraphSourceEvidence {
             && self.timeframe_ms == port.timeframe_ms
             && self.start_ms == port.start_ms
             && self.end_ms == port.end_ms
-            && self.experiment_artifact.is_some()
-                == (self.economic_basis.product() == AnalyticalProduct::LinearSwap)
+            && (self.experiment_artifact.is_none()
+                || self.economic_basis.product() == AnalyticalProduct::LinearSwap)
             && self
                 .experiment_artifact
                 .as_ref()
@@ -162,46 +162,73 @@ fn read(
             )
         }
         AnalyticalProduct::LinearSwap => {
-            let inputs: ExperimentInputs = result::read_analytical_source(store, &id)?;
-            if inputs.instrument != port.instrument
-                || inputs.economic_basis.product() != "linear_swap"
-                || inputs.timeframe_ms != port.timeframe_ms
-                || inputs.requested_range.start_ms != port.start_ms
-                || inputs.requested_range.end_ms != port.end_ms
-                || inputs.effective_range.start_ms != port.start_ms
-                || inputs.effective_range.end_ms != port.end_ms
-                || inputs.bar_count as u64 != count
-            {
-                return Err(MISMATCH.into());
+            #[derive(Deserialize)]
+            struct SourceHeader {
+                schema: String,
             }
-            let captures = experiment_sources::verify_experiment_captures(store, &inputs)?;
-            let (proof, bars, _) = experiment_sources::verify_experiment_dataset(
-                store,
-                &inputs,
-                None,
-                captures.observed_rates.as_deref(),
-                collect,
-            )?;
-            let experiment_sources::DatasetProof::Verified {
-                dataset_hash,
-                bar_count,
-                first_bar_ms,
-                last_closed_ms,
-                ..
-            } = proof;
-            if bar_count as u64 != count
-                || first_bar_ms != Some(port.start_ms)
-                || last_closed_ms != Some(port.end_ms)
-            {
-                return Err(MISMATCH.into());
+            let header: SourceHeader = result::read_analytical_source(store, &id)?;
+            if header.schema == pinned_dataset::DATASET_SCHEMA {
+                let (metadata, bars) = pinned_dataset::read_direct_dataset(
+                    store,
+                    &port.artifact_id,
+                    &expected(port),
+                    collect,
+                    MAX_MULTIVARIATE_BARS as usize,
+                )?;
+                if metadata.bar_count as u64 != count
+                    || metadata.economic_basis.product() != "linear_swap"
+                {
+                    return Err(MISMATCH.into());
+                }
+                (
+                    id,
+                    metadata.dataset_hash,
+                    GraphEconomicBasis::Existing(metadata.economic_basis),
+                    None,
+                    bars.as_deref().map(closed).transpose()?,
+                )
+            } else {
+                let inputs: ExperimentInputs = result::read_analytical_source(store, &id)?;
+                if inputs.instrument != port.instrument
+                    || inputs.economic_basis.product() != "linear_swap"
+                    || inputs.timeframe_ms != port.timeframe_ms
+                    || inputs.requested_range.start_ms != port.start_ms
+                    || inputs.requested_range.end_ms != port.end_ms
+                    || inputs.effective_range.start_ms != port.start_ms
+                    || inputs.effective_range.end_ms != port.end_ms
+                    || inputs.bar_count as u64 != count
+                {
+                    return Err(MISMATCH.into());
+                }
+                let captures = experiment_sources::verify_experiment_captures(store, &inputs)?;
+                let (proof, bars, _) = experiment_sources::verify_experiment_dataset(
+                    store,
+                    &inputs,
+                    None,
+                    captures.observed_rates.as_deref(),
+                    collect,
+                )?;
+                let experiment_sources::DatasetProof::Verified {
+                    dataset_hash,
+                    bar_count,
+                    first_bar_ms,
+                    last_closed_ms,
+                    ..
+                } = proof;
+                if bar_count as u64 != count
+                    || first_bar_ms != Some(port.start_ms)
+                    || last_closed_ms != Some(port.end_ms)
+                {
+                    return Err(MISMATCH.into());
+                }
+                (
+                    inputs.dataset_artifact,
+                    dataset_hash,
+                    GraphEconomicBasis::Existing(inputs.economic_basis),
+                    Some(id),
+                    bars.as_deref().map(closed).transpose()?,
+                )
             }
-            (
-                inputs.dataset_artifact,
-                dataset_hash,
-                GraphEconomicBasis::Existing(inputs.economic_basis),
-                Some(id),
-                bars.as_deref().map(closed).transpose()?,
-            )
         }
         AnalyticalProduct::LinearFutures => {
             let loaded = dated_sources::verify(store, &id, collect)?;

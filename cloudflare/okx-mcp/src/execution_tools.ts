@@ -191,10 +191,11 @@ const compareResults=action('compare_results',{results:{type:'array',
 // checksum but does NOT prove historical venue publication time.
 const spotInstrument:Schema={type:'string',pattern:'^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$',maxLength:65};
 // P1-C3 creates SHA-verified immutable Research source evidence from OKX's
-// public confirmed-closed SPOT candle port. No caller-supplied OHLCV arrays,
+// public confirmed-closed SPOT and Linear SWAP candle port. No caller-supplied OHLCV arrays,
 // provenance override, account identity, or financial execution instructions.
+const pinInstrument:Schema={type:'string',pattern:'^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}(?:-SWAP)?$',maxLength:70};
 const pinDataset=action('pin_dataset',{idempotency_key:token,
- instrument:spotInstrument,timeframe_ms:timeframe,start_ms:integer(0),end_ms:integer(1)});
+ instrument:pinInstrument,timeframe_ms:timeframe,start_ms:integer(0),end_ms:integer(1)});
 // P1-E1: native Research exclusively owns the durable catalogue lease and
 // reachability-checked retention. The Edge exposes no filesystem path, raw
 // artifact deletion, time override or account/order operations.
@@ -1400,7 +1401,7 @@ function validPortfolioAnchorTransfer(args:Record<string,unknown>):boolean {
 function validPinDataset(args:Record<string,unknown>):boolean {
  if(args.action!=='pin_dataset')return true;
  const {instrument,timeframe_ms,start_ms,end_ms}=args;
- if(typeof instrument!=='string'||!/^[A-Z0-9]{1,32}-[A-Z0-9]{1,32}$/.test(instrument))return false;
+ if(typeof instrument!=='string'||!matches(pinInstrument,instrument))return false;
  const [base,quote]=instrument.split('-');
  if(base===quote||!SUPPORTED_CANDLE_TIMEFRAMES_MS.includes(timeframe_ms as typeof SUPPORTED_CANDLE_TIMEFRAMES_MS[number])||
     !Number.isSafeInteger(start_ms)||!Number.isSafeInteger(end_ms)||

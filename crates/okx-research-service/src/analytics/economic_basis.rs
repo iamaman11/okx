@@ -6,6 +6,50 @@ use okx_research::{
 };
 use serde::{Deserialize, Serialize};
 
+impl super::AnalyticsService {
+    /// Capture the current public reference once, using the existing economic
+    /// basis contract for both analytical sources and economic experiments.
+    pub(super) async fn capture_linear_basis(
+        &self,
+        instrument: &str,
+    ) -> Result<(EconomicBasis, ReferenceCapture), String> {
+        let reference = self
+            .sources
+            .bootstrap
+            .research_current_reference(instrument)
+            .await
+            .map_err(|e| e.to_string())?;
+        if reference.instrument.contract_type.as_deref() != Some("linear") {
+            return Err("UNSUPPORTED_INVERSE_CONTRACT".into());
+        }
+        let contract = okx_research::economics::LinearContract::from_reference(
+            instrument,
+            reference.instrument.contract_type.as_deref(),
+            reference.instrument.contract_value.as_deref(),
+            reference.instrument.contract_value_currency.as_deref(),
+            reference.instrument.settle_currency.as_deref(),
+        )?;
+        let source_hash =
+            okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &reference.raw_body))
+                .map_err(|error| error.to_string())?;
+        // Keep the captured bytes; a detached digest alone cannot be
+        // independently checked after the original venue response expires.
+        let source_evidence = ReferenceCapture {
+            schema: ReferenceCaptureSchema::V1,
+            instrument: instrument.to_owned(),
+            raw_body: reference.raw_body,
+            reference_generation: reference.reference_generation,
+            acquired_at_ms: reference.acquired_at_ms,
+            contract_type: reference.instrument.contract_type,
+            contract_value: reference.instrument.contract_value,
+            contract_value_currency: reference.instrument.contract_value_currency,
+            settle_currency: reference.instrument.settle_currency,
+        };
+        let basis = EconomicBasis::linear(contract, &source_evidence, source_hash);
+        Ok((basis, source_evidence))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum QuantityUnit {
     #[serde(rename = "base_asset")]

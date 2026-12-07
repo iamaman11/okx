@@ -330,7 +330,8 @@ fn pin_request_never_accepts_caller_bars_money_or_trading_authority() {
         ("wrong_timeframe", "BTC-USDT", 12_345, START, END),
         ("unaligned_start", "BTC-USDT", BAR_MS, START + 1, END),
         ("unaligned_end", "BTC-USDT", BAR_MS, START, END + 1),
-        ("derivative", "BTC-USDT-SWAP", BAR_MS, START, END),
+        ("dated", "BTC-USDT-261225", BAR_MS, START, END),
+        ("same_asset", "BTC-BTC-SWAP", BAR_MS, START, END),
     ] {
         let bad = json!({
             "action":"pin_dataset",
@@ -420,4 +421,156 @@ async fn corrupt_cached_ohlcv_and_missing_native_grid_cannot_become_pinned_sourc
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn recorded_swap_reference(symbol: &str, contract_type: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "code":"0","msg":"","data":[{
+            "instType":"SWAP","instId":symbol,"state":"live","ctType":contract_type,
+            "ctVal":"0.01","ctValCcy":"BTC","settleCcy":"USDT"
+        }]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn direct_linear_pin_is_reusable_without_economic_experiment_or_funding() {
+    let symbol = "BTC-USDT-SWAP";
+    let transport = RecordedGet::new(vec![
+        recorded_swap_reference(symbol, "linear"),
+        recorded_public_candles(None),
+    ]);
+    let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+    let job = submit(&service, "direct_linear_pin_0001", symbol).await;
+    assert_eq!(job.state, jobs::State::Completed, "{:?}", job.error);
+    let summary = result_view(&service, &job.id, ResearchResultView::Summary, None)
+        .await
+        .unwrap();
+    let dataset = summary["dataset_artifact"].as_str().unwrap().to_owned();
+    assert_eq!(summary["economic_basis"]["product"], "linear_swap");
+    assert_eq!(summary["reference_capture_verified"], true);
+    assert_eq!(summary["historical_publication_verified"], false);
+    let export = result_view(&service, &job.id, ResearchResultView::Export, None)
+        .await
+        .unwrap();
+    assert_eq!(export["dataset_source_sha_verified"], true);
+    assert_eq!(export["reference_capture_verified"], true);
+    let manifest: Value = service.artifacts.read_evidence_json(&dataset).unwrap();
+    assert_eq!(manifest["volume_unit"], "contracts");
+    let reference = manifest["economic_basis"]["reference_capture_artifact"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let port = JointPinnedPort {
+        instrument: symbol.into(),
+        timeframe_ms: BAR_MS,
+        start_ms: START,
+        end_ms: END,
+        artifact_id: dataset.clone(),
+    };
+    let (evidence, closed) = graph_sources::load(&service.artifacts, &port).unwrap();
+    assert_eq!(closed.len(), BAR_COUNT as usize);
+    assert!(evidence.matches(&port));
+    assert_eq!(evidence.port(), port);
+    let study: ResearchRequest = serde_json::from_value(json!({
+        "action":"event_study",
+        "idempotency_key":"direct_linear_event_0001",
+        "dataset":port,
+        "data_mode":"counterfactual",
+        "study":{
+            "version":"okx.research.event-study/v1",
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                {"id":"ret","op":"returns_series","input":"close"},
+                {"id":"event","op":"greater_than","input":"ret","threshold":0}
+            ],"result_steps":["event"]},
+            "horizon_bars":2
+        }
+    }))
+    .unwrap();
+    let (study_job, study_artifact) = joint_graph_tests::completed(&service, study).await;
+    let study_export = result_view(&service, &study_job, ResearchResultView::Export, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        study_export["integrity"]["semantic_reexecution_verified"],
+        true
+    );
+    let mut reachable = std::collections::BTreeSet::new();
+    service
+        .artifact_graph(job.artifact.as_deref().unwrap(), &mut reachable)
+        .unwrap();
+    assert!(reachable.contains(&reference));
+    let mut study_reachable = std::collections::BTreeSet::new();
+    service
+        .artifact_graph(&study_artifact, &mut study_reachable)
+        .unwrap();
+    assert!(study_reachable.contains(&reference));
+    assert!(study_reachable.contains(&dataset));
+    let expected = pinned_dataset::PinnedExpected {
+        instrument: symbol,
+        timeframe_ms: BAR_MS,
+        start_ms: START,
+        end_ms: END,
+    };
+    // Existing SPOT-only economic consumers must not change their contract.
+    assert!(
+        pinned_dataset::verify_pinned_dataset(&service.artifacts, &dataset, &expected).is_err()
+    );
+    let mut forged = manifest.clone();
+    forged["economic_basis"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reference_capture_artifact");
+    let wrong = service.artifacts.publish_evidence(&forged).unwrap().0;
+    assert!(
+        graph_sources::verify(
+            &service.artifacts,
+            &JointPinnedPort {
+                artifact_id: wrong,
+                ..port.clone()
+            },
+        )
+        .is_err()
+    );
+    let mut forged = manifest.clone();
+    forged["volume_unit"] = json!("base_asset");
+    let wrong = service.artifacts.publish_evidence(&forged).unwrap().0;
+    assert!(
+        graph_sources::verify(
+            &service.artifacts,
+            &JointPinnedPort {
+                artifact_id: wrong,
+                ..port.clone()
+            },
+        )
+        .is_err()
+    );
+    {
+        let calls = transport.routes.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/api/v5/public/instruments");
+        assert_eq!(calls[1].0, "/api/v5/market/history-candles");
+    }
+    finish_research_tasks(&service).await;
+    drop(service);
+    let reopened = AnalyticsService::new(root.clone(), transport.client()).unwrap();
+    let (_, replayed) = graph_sources::load(&reopened.artifacts, &port).unwrap();
+    assert_eq!(replayed.len(), closed.len());
+    assert_eq!(replayed[0].close, closed[0].close);
+    assert_eq!(transport.routes.lock().unwrap().len(), 2);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn inverse_pin_is_refused_before_any_candle_get() {
+    let symbol = "BTC-USD-SWAP";
+    let transport = RecordedGet::new(vec![recorded_swap_reference(symbol, "inverse")]);
+    let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+    let job = submit(&service, "direct_inverse_pin_0001", symbol).await;
+    assert_eq!(job.state, jobs::State::Failed, "{:?}", job.error);
+    assert_eq!(transport.routes.lock().unwrap().len(), 1);
+    finish_research_tasks(&service).await;
+    drop(service);
+    std::fs::remove_dir_all(root).unwrap();
 }
