@@ -610,7 +610,10 @@ pub fn infer_holdout(
         .rows
         .get(start..end)
         .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
-    if rows.iter().any(|row| row.partition != DecisionPartition::Holdout) {
+    if rows
+        .iter()
+        .any(|row| row.partition != DecisionPartition::Holdout)
+    {
         return Err("HYPOTHESIS_INFERENCE_GRID_INVALID".into());
     }
     let crossing = summary.contrast_estimand == ContrastEstimand::CrossingProbabilityDifference;
@@ -962,7 +965,11 @@ mod tests {
             3
         );
         assert!(!result.multiple_testing_control_performed);
-        assert!(result.inference.valid(usize::from(spec.outcome.horizon_bars)));
+        assert!(
+            result
+                .inference
+                .valid(usize::from(spec.outcome.horizon_bars))
+        );
         assert_eq!(result.inference.marginals.len(), 2);
         assert!(!result.statistical_significance_verified);
         assert_eq!(

@@ -728,7 +728,9 @@ impl FamilyRoot {
             || self.schema != FAMILY_SCHEMA
             || self.members.len() != self.study.members.len()
             || self.inference.marginals.len() != self.members.len()
-            || !self.inference.valid(usize::from(self.study.outcome.horizon_bars))
+            || !self
+                .inference
+                .valid(usize::from(self.study.outcome.horizon_bars))
         {
             return Err(FAMILY_INVALID.into());
         }
@@ -1127,7 +1129,10 @@ mod tests {
         assert_eq!(export["integrity"]["all_members_reexecuted"], true);
         assert_eq!(export["multiple_testing_control"], "not_performed");
         assert_eq!(export["inference"]["adjustment"]["status"], "unavailable");
-        assert_eq!(export["inference"]["marginals"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            export["inference"]["marginals"].as_array().unwrap().len(),
+            2
+        );
         assert_eq!(export["integrity"]["inference_reexecuted"], true);
         assert_eq!(export["total_rows"], 10);
         let mut referenced = std::collections::BTreeSet::new();
@@ -1256,8 +1261,7 @@ mod tests {
                     "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"}}}
         }))
         .unwrap();
-        let (job, artifact) =
-            super::super::joint_graph_tests::completed(&service, request).await;
+        let (job, artifact) = super::super::joint_graph_tests::completed(&service, request).await;
         for view in [ResearchResultView::Summary, ResearchResultView::Export] {
             let page = service
                 .research(ResearchRequest::Result {
@@ -1269,7 +1273,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(page["member_ids"], json!(["up", "larger"]));
-            assert_eq!(page["multiple_testing_control"], "holm_conditional_asymptotic");
+            assert_eq!(
+                page["multiple_testing_control"],
+                "holm_conditional_asymptotic"
+            );
             assert_eq!(page["statistical_significance_verified"], false);
             assert_eq!(page["inference_assumptions_verified"], false);
             assert_eq!(page["inference"]["adjustment"]["status"], "holm");
