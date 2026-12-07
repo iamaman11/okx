@@ -70,6 +70,25 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
         let bars = study.validate()?;
         return budget_for(study.assets.len(), bars * study.assets.len() as u64 * 8, 1);
     }
+    if let ResearchRequest::HypothesisFamily { study, .. } = request {
+        study.validate()?;
+        let mut total = 0_u32;
+        for index in 0..study.members.len() {
+            let member = study
+                .member_study(index)
+                .ok_or("hypothesis_family.members:INVALID_INDEX")?;
+            let estimate = estimated_mib(&ResearchRequest::HypothesisStudy {
+                idempotency_key: String::new(),
+                study: Box::new(member),
+                data_mode: okx_research_protocol::analytics::ResearchDataMode::Counterfactual,
+            })?;
+            total = total
+                .checked_add(estimate)
+                .filter(|&sum| sum <= MEMORY_TOTAL_MIB)
+                .ok_or("LIMIT_EXCEEDED:RESEARCH_MEMORY")?;
+        }
+        return Ok(total);
+    }
     if let ResearchRequest::HypothesisStudy { study, .. } = request {
         use okx_research_protocol::analytics::HypothesisConditionSpec;
         study.validate()?;

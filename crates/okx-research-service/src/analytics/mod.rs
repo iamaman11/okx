@@ -390,6 +390,8 @@ impl AnalyticsService {
             request.validate_linear_backtest()?;
         } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
             request.validate_basket_backtest()?;
+        } else if matches!(&request, ResearchRequest::HypothesisFamily { .. }) {
+            request.validate_hypothesis_family()?;
         } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
             request.validate_hypothesis_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -1378,6 +1380,18 @@ impl AnalyticsService {
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }
+        if value["kind"] == "hypothesis_family" {
+            let members = value["members"]
+                .as_array()
+                .filter(|members| (2..=MAX_HYPOTHESIS_FAMILY_MEMBERS).contains(&members.len()))
+                .ok_or("HYPOTHESIS_FAMILY_RESULT_INVALID")?;
+            for member in members {
+                let child = member["result_artifact"]
+                    .as_str()
+                    .ok_or("HYPOTHESIS_FAMILY_RESULT_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
         if value["kind"] == "hypothesis_study" {
             let sources = value["condition_sources"]
                 .as_object()
@@ -1936,6 +1950,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::EventStudy,
         Section::MultivariateStudy,
         Section::HypothesisStudy,
+        Section::HypothesisFamily,
         Section::BasketBacktest,
         Section::LinearBacktest,
         Section::MixedBacktest,
@@ -2019,6 +2034,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         linear_backtest::mixed_capabilities()
     } else if section == Section::LinearBacktest {
         linear_backtest::capabilities()
+    } else if section == Section::HypothesisFamily {
+        hypothesis::family_capabilities()
     } else if section == Section::HypothesisStudy {
         hypothesis::capabilities()
     } else if section == Section::JointGatePortfolioBacktest {

@@ -80,3 +80,85 @@ first-crossing durations are measured in bars, but crossing-probability
 differences remain ratios. This prevents reading a probability contrast as a
 time difference. Retention uses the existing SHA evidence reachability,
 independent of the current numerical result schema.
+
+## Next linked slice: frozen descriptive hypothesis family
+
+The first native family contract freezes 2–8 distinct ordered member IDs and
+exact condition recipes on one common immutable outcome dataset and outcome
+recipe (including the closed chronological split and horizon). The bound
+matches the existing Research comparison width; it is an explicit product
+scope for this initial family, not a statistical minimum. Each member is
+validated by the existing HypothesisStudy contract. A repeated exact recipe,
+missing member, reordered evaluated roster, invalid grid, excessive total
+outcome work or cancellation refuses the family. Unknown and insufficient
+observations remain members; no successful-subset result is constructed.
+The checked family reuses the same immutable outcome plan and existing
+mathematics. All per-member outcome evaluation work counts toward admission.
+This internal code is not yet a public Research job: condition graph aggregate
+admission, source evidence, durable execution, result/retention/export and
+MCP routing must be completed in the same linked PR before Ready. No p-values,
+Holm adjustment or statistical significance is claimed until calibrated
+individual tests and the explicit inference contract are implemented.
+
+Native durable family slice: one Research job freezes the full request hash;
+aggregate checked condition/outcome work precedes source verification and
+sum of existing per-member memory reservations bounds admission. One common
+outcome load and all existing causal condition evaluators feed the native
+family computation. Each member reuses the ordinary HypothesisRoot writer;
+a family root binds the exact ordered roster and all member SHA references.
+No partial family success. Summary uses the same cohort and observation
+paging; export requires semantic replay of every member, with per-member
+recipe/source/operation revisions. Retention follows every member's source
+and row pages. Native request/result integration is still Draft pending CI,
+public Edge descriptors, strict shared fixtures and physical acceptance.
+
+Public family scope uses the existing dedicated Research MCP action registry,
+strict shared source/condition schema, counterfactual mode, existing 60 KiB
+request envelope and five ordered tool-list pages under the unchanged
+24 KiB page budget and 512-byte reserve. Comparative cohorts precede all raw
+observations. Export source and alignment evidence are bounded per port.
+The generated contract snapshots must pass exact generator parity in CI;
+no external installation or statistical significance is claimed here.
+
+## Native multiplicity primitive (pending marginal inference)
+
+The shared Strategy Core statistics owner now has an ordered Holm
+step-down adjustment for a complete roster of valid marginal p-values.
+Missing, invalid or nonfinite p-values reject the whole adjustment; the
+caller must not silently filter the roster. Adjusted values preserve
+original member order, use a cumulative maximum in ascending p-value
+order, and saturate at one. Holm does not require independence between
+members, but does require valid marginal p-values under the null.
+The existing descriptive HAC estimates are not such a guarantee. No
+public significance or multiplicity claim changes in this linked commit.
+
+## Conditional holdout inference (family result v2)
+
+The native family now tests the two-sided null of zero observed-case
+contrast on the already purged holdout only. The Bartlett bandwidths are
+fixed by the horizon and cube root of the holdout clock length: base is
+max(horizon, ceil(cube_root(n))), then base, 2*base and 4*base. The largest
+of the three valid standard errors is used, never the most favorable p-value.
+The descriptive fixed-lag profiles on both partitions remain unchanged.
+The 30 observations per cohort and ten clock windows at the longest lag
+are conservative finite-sample admission rules, not a proof of adequacy.
+Unavailable, zero-variance and nonfinite estimates have no p-value.
+
+Normal two-sided tails use Abramowitz & Stegun 26.2.17 with its absolute
+approximation error added conservatively. Intervals are marginal nominal
+95%, not simultaneous. The inference is conditional and asymptotic:
+stability, weak dependence, sufficient moments, positive limiting cohort
+frequencies and a nondegenerate long-run variance are required; the service
+cannot certify them, missing-at-random, or that a user never explored the
+holdout previously. No causal, economic, trading, or market-significance
+verification is claimed. Synthetic null regression tests cover independent
+and serial overlapping outcomes; they are not universal calibration.
+
+Holm runs only if every frozen member has an eligible marginal p-value.
+All ordered marginals, missing reasons and adjusted p-values are included
+in the immutable family manifest and returned with the same member roster.
+Export reexecutes every member and its holdout inference; manifest validation
+recomputes the adjustment from the complete roster. Family job and result
+namespaces change to v2, while the request recipe schema remains v1. Work
+admission includes the additional bounded linear passes. No new dependency,
+service, crate, evaluator or trading authority.

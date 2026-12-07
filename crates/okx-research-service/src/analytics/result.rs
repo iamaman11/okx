@@ -916,6 +916,7 @@ pub(super) enum ResultKind {
     EventStudy,
     MultivariateStudy,
     HypothesisStudy,
+    HypothesisFamily,
     BasketBacktest,
     LinearBacktest,
     MixedBacktest,
@@ -961,6 +962,7 @@ impl ResultKind {
                 "event_study" => Self::EventStudy,
                 "multivariate_study" => Self::MultivariateStudy,
                 "hypothesis_study" => Self::HypothesisStudy,
+                "hypothesis_family" => Self::HypothesisFamily,
                 "basket_backtest" => Self::BasketBacktest,
                 "linear_backtest" => Self::LinearBacktest,
                 "mixed_backtest" => Self::MixedBacktest,
@@ -1034,6 +1036,7 @@ impl ResultKind {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
             Self::MultivariateStudy | Self::HypothesisStudy => 512,
+            Self::HypothesisFamily => super::budget::MEMORY_TOTAL_MIB,
             Self::BasketBacktest
             | Self::LinearBacktest
             | Self::MixedBacktest
@@ -1058,6 +1061,7 @@ pub(super) enum ResultBody {
     EventStudy(Box<event_study::EventStudyRoot>),
     MultivariateStudy(Box<multivariate::MultivariateRoot>),
     HypothesisStudy(Box<hypothesis::HypothesisRoot>),
+    HypothesisFamily(Box<hypothesis::FamilyRoot>),
     BasketBacktest(Box<basket_backtest::BasketRoot>),
     LinearBacktest(Box<linear_backtest::LinearRoot>),
     MixedBacktest(Box<linear_backtest::MixedRoot>),
@@ -1096,6 +1100,7 @@ impl ResultBody {
             Self::EventStudy(_) => ResultKind::EventStudy,
             Self::MultivariateStudy(_) => ResultKind::MultivariateStudy,
             Self::HypothesisStudy(_) => ResultKind::HypothesisStudy,
+            Self::HypothesisFamily(_) => ResultKind::HypothesisFamily,
             Self::BasketBacktest(_) => ResultKind::BasketBacktest,
             Self::LinearBacktest(_) => ResultKind::LinearBacktest,
             Self::MixedBacktest(_) => ResultKind::MixedBacktest,
@@ -1227,6 +1232,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "BASKET_RESULT_MANIFEST_INVALID")?;
             root.validate()?;
             Ok(ResultBody::BasketBacktest(Box::new(root)))
+        }
+        ResultKind::HypothesisFamily => {
+            let root: hypothesis::FamilyRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_FAMILY_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::HypothesisFamily(Box::new(root)))
         }
         ResultKind::HypothesisStudy => {
             if header.schema.as_ref().and_then(Value::as_str) != Some(hypothesis::SCHEMA) {
@@ -2602,6 +2613,32 @@ impl AnalyticsService {
                     }
                 }
                 return multivariate::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::HypothesisFamily(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return hypothesis::project_family(
                     &self.artifacts,
                     &job_id,
                     &artifact,

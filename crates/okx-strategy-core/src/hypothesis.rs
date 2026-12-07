@@ -1,13 +1,24 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
+pub use crate::statistics::inference::{
+    FAMILY_INFERENCE_METHOD, FamilyAdjustment, FamilyInference, HolmAdjustmentError,
+    MarginalEstimate, MarginalInference, holm_adjust,
+};
 pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
-    statistics::sample::{frequency, horizon_contrast_profile, summarize},
+    statistics::{
+        inference::{FAMILY_INFERENCE_WORK_PER_BAR, adaptive_marginal},
+        sample::{frequency, horizon_contrast_profile, summarize},
+    },
     stream::{ClosedBar, simple_return},
     time_series::ClosedRange,
+};
+pub use okx_research_protocol::analytics::{
+    HYPOTHESIS_FAMILY_VERSION, HypothesisFamilyMemberSpec, HypothesisFamilySpec,
+    MAX_HYPOTHESIS_FAMILY_MEMBERS,
 };
 pub use okx_research_protocol::strategy_contract::{
     FutureOutcome, HYPOTHESIS_OUTCOME_VERSION, HypothesisOutcomeSpec, ThresholdDirection,
@@ -220,7 +231,7 @@ impl Partition {
 
 /// A checked, immutable outcome recipe. The Research owner separately
 /// compiles the condition graph and verifies the SHA-pinned source(s).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CheckedOutcomeStudy {
     range: ClosedRange,
     spec: HypothesisOutcomeSpec,
@@ -430,12 +441,135 @@ impl CheckedOutcomeStudy {
     }
 }
 
+/// Typed family input: the Research owner evaluates each frozen causal
+/// condition separately, then passes its exact ID and decision-clock roster.
+/// No arbitrary outcome values or post-hoc result references are accepted.
+#[derive(Debug, Clone, Copy)]
+pub struct FamilyConditionInput<'a> {
+    pub member_id: &'a str,
+    pub conditions: &'a [EventCondition],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisFamilyMemberResult {
+    pub member_id: String,
+    pub result: HypothesisResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HypothesisFamilyResult {
+    pub spec: HypothesisFamilySpec,
+    pub members: Vec<HypothesisFamilyMemberResult>,
+    pub inference: FamilyInference,
+    /// Conditional asymptotic adjustment, not verified market significance.
+    pub multiple_testing_control_performed: bool,
+    pub statistical_significance_verified: bool,
+}
+
+/// A checked family shares exactly one outcome contract and closed grid.
+/// The caller separately admits the total condition-graph work and verifies
+/// all pinned sources. Every member is evaluated, including all-unknown or
+/// insufficient-cohort conditions. A failed/cancelled family yields no
+/// successful-subset result.
+#[derive(Debug)]
+pub struct CheckedOutcomeFamily {
+    spec: HypothesisFamilySpec,
+    outcome: CheckedOutcomeStudy,
+    work_units: u64,
+}
+
+impl CheckedOutcomeFamily {
+    pub fn compile(spec: HypothesisFamilySpec) -> Result<Self, String> {
+        spec.validate()?;
+        let dataset = &spec.outcome_dataset;
+        let range = ClosedRange::strict(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)
+            .map_err(str::to_owned)?;
+        let outcome = CheckedOutcomeStudy::compile(spec.outcome.clone(), range)?;
+        let work_units = outcome
+            .estimated_work_units()
+            .checked_add(outcome.range.expected_bars * FAMILY_INFERENCE_WORK_PER_BAR)
+            .and_then(|work| work.checked_mul(spec.members.len() as u64))
+            .filter(|&work| work <= MAX_COMPOSITION_WORK_UNITS)
+            .ok_or("hypothesis_family:WORK_LIMIT")?;
+        Ok(Self {
+            spec,
+            outcome,
+            work_units,
+        })
+    }
+
+    pub fn estimated_work_units(&self) -> u64 {
+        self.work_units
+    }
+
+    /// The frozen member order is part of the result contract. Do not repair
+    /// an incomplete, duplicated or reordered roster by sorting/selection.
+    pub fn evaluate(
+        self,
+        inputs: &[FamilyConditionInput<'_>],
+        bars: &[ClosedBar],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<HypothesisFamilyResult, String> {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        if inputs.len() != self.spec.members.len()
+            || bars.len() as u64 != self.outcome.range.expected_bars
+        {
+            return Err("hypothesis_family:ROSTER_OR_GRID_MISMATCH".into());
+        }
+        for (input, member) in inputs.iter().zip(&self.spec.members) {
+            if input.member_id != member.id || input.conditions.len() != bars.len() {
+                return Err("hypothesis_family:ROSTER_OR_GRID_MISMATCH".into());
+            }
+        }
+        let mut members = Vec::with_capacity(inputs.len());
+        let mut marginals = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            if cancelled() {
+                return Err("CANCELLED".into());
+            }
+            let result = self
+                .outcome
+                .clone()
+                .evaluate(input.conditions, bars, &mut cancelled)?;
+            marginals.push(infer_holdout(&result, &mut cancelled)?);
+            members.push(HypothesisFamilyMemberResult {
+                member_id: input.member_id.into(),
+                result,
+            });
+        }
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        let inference = FamilyInference::from_marginals(marginals)?;
+        Ok(HypothesisFamilyResult {
+            spec: self.spec,
+            members,
+            multiple_testing_control_performed: inference.performed(),
+            inference,
+            statistical_significance_verified: false,
+        })
+    }
+}
+
 fn partition_contrast(
     rows: &[HypothesisObservation],
     crossing: bool,
     horizon: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<HacContrastProfile, String> {
+    let observed = contrast_rows(rows, crossing, cancelled)?;
+    horizon_contrast_profile(&observed, horizon, cancelled)
+}
+
+fn contrast_rows(
+    rows: &[HypothesisObservation],
+    crossing: bool,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Vec<Option<(bool, f64)>>, String> {
     let mut observed = Vec::with_capacity(rows.len());
     for row in rows {
         if cancelled() {
@@ -453,7 +587,42 @@ fn partition_contrast(
         };
         observed.push(event.zip(value));
     }
-    horizon_contrast_profile(&observed, horizon, cancelled)
+    Ok(observed)
+}
+
+/// Use only the already purged holdout decision clock, never train data.
+/// Replay calls the same numerical owner from fully recomputed rows.
+pub fn infer_holdout(
+    result: &HypothesisResult,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<MarginalInference, String> {
+    let summary = &result.summary;
+    let start = summary
+        .train
+        .all
+        .decisions
+        .checked_add(summary.purged_decisions)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    let end = start
+        .checked_add(summary.holdout.all.decisions)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    let rows = result
+        .rows
+        .get(start..end)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    if rows
+        .iter()
+        .any(|row| row.partition != DecisionPartition::Holdout)
+    {
+        return Err("HYPOTHESIS_INFERENCE_GRID_INVALID".into());
+    }
+    let crossing = summary.contrast_estimand == ContrastEstimand::CrossingProbabilityDifference;
+    let observed = contrast_rows(rows, crossing, &mut cancelled)?;
+    adaptive_marginal(
+        &observed,
+        usize::from(summary.spec.horizon_bars),
+        &mut cancelled,
+    )
 }
 
 /// The start close is an anchor, not an observed future high/low.
@@ -711,6 +880,123 @@ mod tests {
             panic!("expected crossing probability contrast");
         };
         assert_eq!(difference, 0.0);
+    }
+
+    #[test]
+    fn frozen_family_preserves_all_members_and_single_study_parity() {
+        let bars = bars(&[
+            100.0, 110.0, 99.0, 100.0, 101.0, 100.0, 102.0, 100.0, 99.0, 98.0,
+        ]);
+        let dataset = serde_json::json!({
+            "instrument":"BTC-USDT",
+            "timeframe_ms":TF,
+            "start_ms":0,
+            "end_ms":10 * TF,
+            "artifact_id":format!("sha256:{}", "a".repeat(64))
+        });
+        let condition = |threshold: f64| {
+            serde_json::json!({
+                "kind":"native","dataset":dataset,
+                "graph":{"version":"okx.market.composition/v1",
+                    "steps":[
+                        {"id":"ret","op":"returns_series","input":"close"},
+                        {"id":"event","op":"greater_than","input":"ret","threshold":threshold}
+                    ],"result_steps":["event"]}
+            })
+        };
+        let spec: HypothesisFamilySpec = serde_json::from_value(serde_json::json!({
+            "version":HYPOTHESIS_FAMILY_VERSION,
+            "members":[
+                {"id":"up","condition":condition(0.0)},
+                {"id":"unavailable","condition":condition(0.01)}
+            ],
+            "outcome_dataset":dataset,
+            "outcome":recipe(FutureOutcome::TerminalReturn)
+        }))
+        .unwrap();
+        let alternating = (0..bars.len())
+            .map(|index| {
+                if index % 2 == 0 {
+                    EventCondition::Triggered
+                } else {
+                    EventCondition::NotTriggered
+                }
+            })
+            .collect::<Vec<_>>();
+        let unknown = [EventCondition::Unknown; 10];
+        let inputs = [
+            FamilyConditionInput {
+                member_id: "up",
+                conditions: &alternating,
+            },
+            FamilyConditionInput {
+                member_id: "unavailable",
+                conditions: &unknown,
+            },
+        ];
+        let checked = || CheckedOutcomeFamily::compile(spec.clone()).unwrap();
+        let single = || {
+            CheckedOutcomeStudy::compile(
+                spec.outcome.clone(),
+                ClosedRange::strict(0, 10 * TF, TF).unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            checked().estimated_work_units(),
+            2 * (single().estimated_work_units() + 10 * FAMILY_INFERENCE_WORK_PER_BAR)
+        );
+        let result = checked().evaluate(&inputs, &bars, || false).unwrap();
+        assert_eq!(result.spec, spec);
+        assert_eq!(result.members.len(), 2);
+        assert_eq!(result.members[0].member_id, "up");
+        assert_eq!(
+            result.members[0].result,
+            single().evaluate(&alternating, &bars, || false).unwrap()
+        );
+        assert_eq!(result.members[1].member_id, "unavailable");
+        assert_eq!(
+            result.members[1]
+                .result
+                .summary
+                .holdout
+                .all
+                .unknown_conditions,
+            3
+        );
+        assert!(!result.multiple_testing_control_performed);
+        assert!(
+            result
+                .inference
+                .valid(usize::from(spec.outcome.horizon_bars))
+        );
+        assert_eq!(result.inference.marginals.len(), 2);
+        assert!(!result.statistical_significance_verified);
+        assert_eq!(
+            checked()
+                .evaluate(&inputs[..1], &bars, || false)
+                .unwrap_err(),
+            "hypothesis_family:ROSTER_OR_GRID_MISMATCH"
+        );
+        let reversed = [inputs[1], inputs[0]];
+        assert_eq!(
+            checked().evaluate(&reversed, &bars, || false).unwrap_err(),
+            "hypothesis_family:ROSTER_OR_GRID_MISMATCH"
+        );
+        assert_eq!(
+            checked().evaluate(&inputs, &bars, || true).unwrap_err(),
+            "CANCELLED"
+        );
+        let mut calls = 0;
+        assert_eq!(
+            checked()
+                .evaluate(&inputs, &bars, || {
+                    calls += 1;
+                    calls > 30
+                })
+                .unwrap_err(),
+            "CANCELLED"
+        );
     }
 
     #[test]
