@@ -2025,6 +2025,9 @@ pub(super) fn verify_replay_with_budget(
                 if replay.total_trades != replay.summary.trades {
                     return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
                 }
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
                 let plan = result_reexecution::plan(inputs, replay, budget)?;
                 let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
                 let (dataset, bars, pinned) = experiment_sources::verify_experiment_dataset(
