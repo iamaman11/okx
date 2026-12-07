@@ -709,7 +709,7 @@ mod tests {
 
             // Historical evidence must remain SHA-readable for retention,
             // but must not be reinterpreted as a v2 statistical result.
-            let mut old = service.artifacts.read_evidence_json(&artifact).unwrap();
+            let mut old: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
             assert_eq!(old["kind"], "hypothesis_study");
             old["schema"] = json!("okx.research.hypothesis-result/v1");
             old["code_version"] = json!("hypothesis/1.purged-conditional-outcomes-hac");
