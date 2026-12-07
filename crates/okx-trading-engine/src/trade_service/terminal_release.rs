@@ -135,7 +135,10 @@ impl TradeService {
             });
             facts.remaining_exposure = Some(remaining_exposure);
             if remaining_exposure {
-                if local_reduction && i.idempotency_key.starts_with("auto_close_") {
+                if local_reduction
+                    && i.plan.operation == "close"
+                    && i.instrument_id.ends_with("-USDT-SWAP")
+                {
                     let venue = order.ok_or("LOCAL_CLOSE_ORDER_READBACK_MISSING")?;
                     let venue_at = verified_terminal_order_update_time(i, order)?;
                     let filled = verified_order_readback(i, venue)?;
