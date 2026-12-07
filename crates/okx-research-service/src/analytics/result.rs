@@ -1234,6 +1234,9 @@ pub(super) fn read_result_document(
             Ok(ResultBody::BasketBacktest(Box::new(root)))
         }
         ResultKind::HypothesisFamily => {
+            if header.schema.as_ref().and_then(Value::as_str) != Some(hypothesis::FAMILY_SCHEMA) {
+                return Err("HYPOTHESIS_FAMILY_RESULT_VERSION_UNSUPPORTED".into());
+            }
             let root: hypothesis::FamilyRoot =
                 serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_FAMILY_RESULT_INVALID")?;
             root.validate()?;

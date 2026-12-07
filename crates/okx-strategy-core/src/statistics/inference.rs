@@ -44,8 +44,9 @@ pub fn holm_adjust(marginals: &[Option<f64>]) -> Result<Vec<f64>, HolmAdjustment
 }
 
 /// A fixed rule based only on the grid length and outcome horizon.
+pub const MARGINAL_INFERENCE_METHOD: &str = "holdout_adaptive_bartlett_hac_normal/v1";
 pub const FAMILY_INFERENCE_METHOD: &str = "holdout_adaptive_bartlett_hac_normal_holm/v1";
-pub(crate) const FAMILY_INFERENCE_WORK_PER_BAR: u64 = 20;
+pub(crate) const MARGINAL_INFERENCE_WORK_PER_BAR: u64 = 20;
 const MIN_COHORT: usize = 30;
 const MIN_CLOCK_TO_WINDOW: usize = 10;
 const NORMAL_95: f64 = 1.959_963_984_540_054;

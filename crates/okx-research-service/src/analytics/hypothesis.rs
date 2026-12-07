@@ -7,7 +7,7 @@ use okx_strategy_core::{
     hypothesis::{
         CheckedOutcomeFamily, CheckedOutcomeStudy, ContrastEstimand, DecisionPartition,
         FAMILY_INFERENCE_METHOD, FamilyConditionInput, FamilyInference, HypothesisObservation,
-        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue,
+        HypothesisResult, HypothesisSummary, MARGINAL_INFERENCE_METHOD, OutcomeUnit, OutcomeValue,
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
@@ -38,7 +38,7 @@ pub(super) fn capabilities() -> Value {
         "validation":"fixed_closed_time_split_full_horizon_purge",
         "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
             "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
-        "inference":{"method":FAMILY_INFERENCE_METHOD,"partition":"pooled_holdout",
+        "inference":{"method":MARGINAL_INFERENCE_METHOD,"partition":"pooled_holdout",
             "null":"observed_case_contrast_equals_zero","alternative":"two_sided",
             "assumptions_verified":false,"confidence_intervals":"marginal_95"},
         "cohorts":["train","holdout","train_disjoint_horizons","holdout_disjoint_horizons"],
@@ -569,7 +569,7 @@ pub(super) fn project(
         "disjoint_stride_bars":root.summary.disjoint_stride_bars,
         "independent_samples_assumed":false,"statistical_significance_verified":false,
         "uncertainty_method":"observed_case_bartlett_hac_fixed_horizon_multipliers_1_2_4",
-        "inference_method":FAMILY_INFERENCE_METHOD,
+        "inference_method":MARGINAL_INFERENCE_METHOD,
         "inference":root.summary.holdout_inference,
         "inference_assumptions_verified":false,
         "holdout_period_count":root.summary.holdout_periods.len(),
@@ -1320,9 +1320,20 @@ mod tests {
                 ],
                 "outcome_dataset":target,
                 "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
-                    "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"}}}
+                    "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"},
+                    "holdout_periods":4}}
         }))
         .unwrap();
+        let ResearchRequest::HypothesisFamily { study, .. } = &request else {
+            unreachable!()
+        };
+        let single = ResearchRequest::HypothesisStudy {
+            idempotency_key: "hypothesis-single-parity".into(),
+            study: Box::new(study.member_study(0).unwrap()),
+            data_mode: okx_research_protocol::analytics::ResearchDataMode::Counterfactual,
+        };
+        let (single_job, single_artifact) =
+            super::super::joint_graph_tests::completed(&service, single).await;
         let (job, artifact) = super::super::joint_graph_tests::completed(&service, request).await;
         for view in [ResearchResultView::Summary, ResearchResultView::Export] {
             let page = service
@@ -1357,6 +1368,73 @@ mod tests {
             }
         }
         let stored: FamilyRoot = service.artifacts.read_evidence_json(&artifact).unwrap();
+        let single_root: HypothesisRoot =
+            service.artifacts.read_evidence_json(&single_artifact).unwrap();
+        assert_eq!(
+            single_root.summary.holdout_inference,
+            stored.inference.marginals[0]
+        );
+        assert_eq!(single_root.summary.holdout_periods.len(), 4);
+        let member_roots = stored.load_members(&service.artifacts).unwrap();
+        assert_eq!(single_root.summary, member_roots[0].summary);
+        let single_export = service
+            .research(ResearchRequest::Result {
+                job_id: single_job.clone(),
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(single_export["inference_method"], MARGINAL_INFERENCE_METHOD);
+        assert_eq!(
+            single_export["inference"]["estimate"]["status"],
+            "conditional_asymptotic"
+        );
+        assert_eq!(single_export["integrity"]["inference_reexecuted"], true);
+        assert_eq!(single_export["integrity"]["holdout_periods_reexecuted"], true);
+        for (job_id, expected) in [(job, 8), (single_job, 4)] {
+            let mut cursor = None;
+            let mut count = 0;
+            loop {
+                let page = service
+                    .research(ResearchRequest::Result {
+                        job_id: job_id.clone(),
+                        cursor,
+                        limit: 2,
+                        view: ResearchResultView::Export,
+                    })
+                    .await
+                    .unwrap();
+                count += page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["kind"] == "holdout_period")
+                    .count();
+                cursor = page["next_cursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(count, expected);
+        }
+        let mut wrong_period = serde_json::to_value(&single_root).unwrap();
+        wrong_period["summary"]["holdout_periods"][0]["end_ms"] = json!(1);
+        let invalid: HypothesisRoot = serde_json::from_value(wrong_period).unwrap();
+        assert_eq!(invalid.validate().unwrap_err(), INVALID);
+        let mut old = serde_json::to_value(&single_root).unwrap();
+        old["schema"] = json!("okx.research.hypothesis-result/v2");
+        let old_id = service.artifacts.publish_evidence(&old).unwrap().0;
+        assert_eq!(
+            result::read_result_document(&service.artifacts, &old_id)
+                .err()
+                .unwrap(),
+            "HYPOTHESIS_RESULT_VERSION_UNSUPPORTED"
+        );
+        let mut reachable = std::collections::BTreeSet::new();
+        service.artifact_graph(&old_id, &mut reachable).unwrap();
+        assert!(reachable.contains(&source.artifact_id));
         let mut forged = serde_json::to_value(stored).unwrap();
         forged["inference"]["adjustment"]["adjusted_p_values"][0] = json!(-1.0);
         let invalid: FamilyRoot = serde_json::from_value(forged).unwrap();

@@ -3,14 +3,14 @@
 //! price forecasts. The feature graph never receives these future labels.
 pub use crate::statistics::inference::{
     FAMILY_INFERENCE_METHOD, FamilyAdjustment, FamilyInference, HolmAdjustmentError,
-    MarginalEstimate, MarginalInference, holm_adjust,
+    MARGINAL_INFERENCE_METHOD, MarginalEstimate, MarginalInference, holm_adjust,
 };
 pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
     statistics::{
-        inference::{FAMILY_INFERENCE_WORK_PER_BAR, adaptive_marginal},
+        inference::{MARGINAL_INFERENCE_WORK_PER_BAR, adaptive_marginal},
         sample::{frequency, horizon_contrast_profile, summarize},
     },
     stream::{ClosedBar, simple_return},
@@ -300,7 +300,7 @@ impl CheckedOutcomeStudy {
         // diagnostics cover disjoint subsets of the same holdout clock.
         let work_units = range.expected_bars
             * (16
-                + FAMILY_INFERENCE_WORK_PER_BAR
+                + MARGINAL_INFERENCE_WORK_PER_BAR
                 + if holdout_windows.is_empty() { 0 } else { 16 }
                 + match spec.outcome {
                     FutureOutcome::TerminalReturn => 1,
