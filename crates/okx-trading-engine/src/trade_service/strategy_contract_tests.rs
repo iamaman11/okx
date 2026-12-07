@@ -968,6 +968,23 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     Box::pin(fixture.trade.strategy_decisions_turn()).await;
     assert_eq!(source.0.load(Ordering::SeqCst), last);
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    let replay_status = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Status {
+                instance_id: INSTANCE.into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let observation = &replay_status["data"]["runtime_observation"];
+    assert_eq!(observation["last_turn_ok"], false, "{replay_status}");
+    assert_eq!(
+        observation["last_failure_kind"], "UNKNOWN",
+        "{replay_status}"
+    );
     assert_eq!(fixture.feed.unconsumed_reads(), 0);
     assert_eq!(fixture.feed.unconsumed_posts(), 0);
     assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
