@@ -162,3 +162,9 @@ recomputes the adjustment from the complete roster. Family job and result
 namespaces change to v2, while the request recipe schema remains v1. Work
 admission includes the additional bounded linear passes. No new dependency,
 service, crate, evaluator or trading authority.
+
+## Common marginal inference and frozen holdout periods (v3)
+
+Every standalone hypothesis and family member now evaluates the same adaptive Bartlett HAC marginal once, on the full purged holdout decision clock. A family applies the existing Holm procedure to the complete roster of these stored marginals. Standalone reports a marginal p-value and nominal 95% interval, not a family correction or verified significance. Missing and insufficient cohorts remain typed unavailable results.
+
+Optional `outcome.holdout_periods` is an integer 2–4. Before source access, divide the original holdout grid into contiguous equal-sized windows (differ by at most one bar), each larger than the horizon. Each period excludes its final H decisions whose labels would cross its right boundary. Report the exact window, cohort distributions and fixed H/2H/4H HAC sensitivity as paginated `holdout_period` rows in summary and export. These are descriptive robustness checks, not independent samples or additional unadjusted significance tests. The pooled primary marginal intentionally uses the original full holdout, including labels crossing internal descriptive boundaries. No new selection or fitting. Export reexecutes all windows and inference; perturbing later windows cannot change an earlier period's outcome summaries. Existing v2 evidence remains SHA-readable and retained, not reinterpreted as v3; rerun the frozen recipe for the new contract. No changes to Engine, CONTROL, storage or new tools.
