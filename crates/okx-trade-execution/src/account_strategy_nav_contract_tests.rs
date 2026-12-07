@@ -383,7 +383,11 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
         risk.drawdown_ratio,
         Decimal::new(2, 1) / Decimal::new(201, 1)
     );
-    admission.strategy_limits.as_mut().unwrap().max_drawdown_ratio = Decimal::new(5, 3);
+    admission
+        .strategy_limits
+        .as_mut()
+        .unwrap()
+        .max_drawdown_ratio = Decimal::new(5, 3);
     assert_eq!(
         AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 6)
             .unwrap()

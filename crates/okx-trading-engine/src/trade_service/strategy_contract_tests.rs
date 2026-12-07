@@ -716,6 +716,300 @@ async fn check_recorded_closed_window(
     fixture.finish().await;
 }
 
+/// Positive automatic opening through the shipping decision turn. All venue
+/// interactions are finite recorded bytes; no intent, risk mark or reservation
+/// is seeded. Replaying a closed bar after lost ACK cannot grant another POST.
+#[tokio::test]
+async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readback() {
+    use crate::accounts::native_trade_contracts::filled_fixture::{
+        opened_market, refresh_flat_entry_evidence,
+    };
+    use okx_api::{
+        HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
+        RawHttpResponse, Region,
+    };
+    use okx_ipc_contracts::account_governance::StrategyLimits;
+    use okx_trade_execution::{
+        IntentState, TradeIntentLookup, account_worker::UnifiedFinanceHandle,
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const TIMEFRAME: u64 = 14_400_000;
+    struct RisingCloses(AtomicU64);
+    impl HttpTransport for RisingCloses {
+        fn send(&self, request: HttpRequest, _: Instant) -> HttpSend<'_> {
+            assert_eq!(request.method().as_str(), "GET");
+            assert_eq!(request.url().path(), "/api/v5/market/history-candles");
+            let boundary = request
+                .url()
+                .query_pairs()
+                .find(|(key, _)| key == "after")
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap();
+            assert_eq!(boundary % TIMEFRAME, 0);
+            self.0.store(boundary, Ordering::SeqCst);
+            let rows = (1..=100)
+                .map(|n| {
+                    let close = if n == 1 { "1000" } else { "999" };
+                    json!([
+                        (boundary - n * TIMEFRAME).to_string(),
+                        close, "1001", "998", close, "3", "3", "3", "1"
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let body = serde_json::to_vec(&json!({"code":"0","msg":"","data":rows})).unwrap();
+            Box::pin(async move {
+                Ok(RawHttpResponse {
+                    status: okx_api::HttpStatusCode::OK,
+                    headers: Default::default(),
+                    body,
+                })
+            })
+        }
+    }
+
+    let mut fixture = native::fixture().await;
+    fixture.authority.state.revision += 1;
+    let revision = fixture.authority.state.revision;
+    fixture.authority.state.accounts[0].policy_revision = revision;
+    fixture.authority.state.accounts[0].strategies = vec![StrategyLimits {
+        id: INSTANCE.into(),
+        enabled: true,
+        allocated_capital_usdt: "10".into(),
+        max_modelled_loss_usdt: "1".into(),
+        max_daily_realized_loss_usdt: Some("1".into()),
+        max_drawdown_ratio: Some("0.2".into()),
+    }];
+    fixture.authority.issued_at_ms = now() as _;
+    assert!(fixture.authority.valid());
+    fixture
+        .trade
+        .update_governance(&fixture.authority)
+        .await
+        .unwrap();
+    let (market_stop, market_task, _, _) = Box::pin(opened_market(&mut fixture)).await;
+    let mut create_request = create("automatic_open_create");
+    if let StrategyRequest::Create {
+        definition_id,
+        timeframe_ms,
+        budget_usd,
+        ..
+    } = &mut create_request
+    {
+        *definition_id = "close_momentum".into();
+        *timeframe_ms = TIMEFRAME;
+        *budget_usd = "0.008".into();
+    }
+    let created = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &create_request,
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::CapitalAssign {
+                idempotency_key: "automatic_open_capital".into(),
+                instance_id: INSTANCE.into(),
+                direction: CapitalDirection::Assign,
+                amount_usd: "10".into(),
+                expected_authority_revision: revision,
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    let started = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Start {
+                idempotency_key: "automatic_open_start".into(),
+                instance_id: INSTANCE.into(),
+                expected_revision: 1,
+                configuration_digest: created["data"]["configuration_digest"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            },
+            Some(&fixture.authority),
+        )
+        .await
+        .unwrap();
+    let instance: StrategyInstance =
+        serde_json::from_value(started["data"]["instance"].clone()).unwrap();
+    assert!(instance.enabled);
+
+    let source = Arc::new(RisingCloses(AtomicU64::new(0)));
+    let client = OkxPublicClient::with_http_transport(
+        OkxEnvironment::new(Region::Global, false),
+        RateBudget::new(),
+        source.clone(),
+    )
+    .unwrap();
+    fixture
+        .trade
+        .set_live_source(okx_market_runtime::live_source::LiveCandleSource::new(
+            okx_market_runtime::market_bootstrap::MarketBootstrapper::new(client),
+        ))
+        .await;
+    // The production capture must independently value the assigned capital.
+    // Reuse the same source/readiness/market fixture as public manual Execute.
+    Box::pin(refresh_flat_entry_evidence(&fixture)).await;
+    let account = fixture.config.account_key.wire();
+    let (risk, _) = fixture
+        .owner
+        .financial_readiness(account.clone(), Some(INSTANCE.into()), deadline())
+        .await
+        .unwrap();
+    assert!(risk.nav_complete, "named strategy risk proof: {risk:?}");
+    assert_eq!(risk.drawdown_ratio, Decimal::ZERO);
+
+    let at = now().to_string();
+    fixture.feed.expect_current_public_clock();
+    native::record_fee(&fixture.feed, &at);
+    native::record_leverage(&fixture.feed);
+    native::record_leverage(&fixture.feed);
+    native::record_fee(&fixture.feed, &at);
+    native::record_fee(&fixture.feed, &at);
+    native::record_leverage(&fixture.feed);
+    // Independent arithmetic for this transcript: ask 1000, 5 bps cap,
+    // tick 0.1 => 1000.5; 50 bps stop => 995.4; loss budget .008
+    // and 0.01 contract lot => 0.10 contracts.
+    fixture.feed.expect_post(recorded_support::RecordedPost {
+        access_key: "fixture-executor-a".into(),
+        path: "/api/v5/trade/order".into(),
+        expected_body: json!({
+            "instId":"BTC-USDT-SWAP","tdMode":"cross",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","side":"buy","posSide":"long",
+            "ordType":"fok","sz":"0.1","px":"1000.5",
+            "attachAlgoOrds":[{
+                "attachAlgoClOrdId":"__REQUEST_ATTACH_ALGO_ID__",
+                "tpTriggerPxType":"mark","slTriggerPx":"995.4",
+                "slTriggerPxType":"mark","slOrdPx":"-1"
+            }]
+        }),
+        raw_response: native::envelope(json!([{
+            "ordId":"native-automatic-open-001",
+            "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"
+        }])),
+    });
+    fixture.feed.arm_lost_next_create_ack();
+    Box::pin(fixture.trade.strategy_decisions_turn()).await;
+    let observed = fixture
+        .trade
+        .strategies(
+            &fixture.config.alias,
+            &StrategyRequest::Status {
+                instance_id: INSTANCE.into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.feed.outbound_posts.lock().unwrap().len(),
+        1,
+        "automatic admission and recorded POST: {observed}"
+    );
+    assert_eq!(
+        observed["data"]["runtime_observation"]["last_failure_kind"],
+        "UNKNOWN",
+        "{observed}"
+    );
+    let last = source.0.load(Ordering::SeqCst);
+    assert!(last > 0);
+    let key = StrategyDecisionClaimCommand::key_for(
+        &account,
+        &instance,
+        "BTC-USDT-SWAP",
+        TIMEFRAME,
+        last,
+    )
+    .unwrap();
+    let stored = fixture
+        .owner
+        .lookup_intent(
+            account.clone(),
+            TradeIntentLookup::IdempotencyKey(key.clone()),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .expect("shipping turn's durable opening intent");
+    assert_eq!(stored.state, IntentState::Unknown);
+    assert_eq!(stored.plan.strategy_instance, INSTANCE);
+    assert_eq!(stored.plan.quantity, Decimal::new(1, 1));
+    let operation = format!("strategy-open-origin:{}", stored.intent_id);
+    let receipt = fixture
+        .owner
+        .operation(deadline(), account.clone(), operation.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.kind, "STRATEGY_OPEN_ORIGIN");
+    assert_eq!(receipt.request_hash, stored.request_hash);
+
+    // Replaying the same bar does not call Execute or consume another fee
+    // observation while the original order is unresolved.
+    Box::pin(fixture.trade.strategy_decisions_turn()).await;
+    assert_eq!(source.0.load(Ordering::SeqCst), last);
+    assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
+    assert_eq!(fixture.feed.unconsumed_reads(), 0);
+    assert_eq!(fixture.feed.unconsumed_posts(), 0);
+    assert!(fixture.feed.denied_routes.lock().unwrap().is_empty());
+    market_stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), market_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    fixture.registry.shutdown().await;
+    let root = fixture.root.clone();
+    let installation = fixture.owner.installation_id().to_owned();
+    let mut closed = fixture.owner.termination_signal();
+    drop(fixture);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = UnifiedFinanceHandle::open_native(root.clone(), installation)
+        .await
+        .unwrap();
+    let recovered = owner
+        .lookup_intent(
+            account.clone(),
+            TradeIntentLookup::IdempotencyKey(key),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.intent_id, stored.intent_id);
+    assert_eq!(recovered.state, IntentState::Unknown);
+    let recovered_receipt = owner
+        .operation(deadline(), account, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered_receipt.result_ref, receipt.result_ref);
+    assert_eq!(recovered_receipt.request_hash, receipt.request_hash);
+    let mut closed = owner.termination_signal();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(10), closed.wait_for(|v| *v))
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Bounded S2-05 proof: original intent creation is deliberately through the
 /// SQL owner, not a claimed successful exchange admission. Public Update and
 /// public Execute replay must nevertheless preserve that immutable identity.
