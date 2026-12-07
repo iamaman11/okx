@@ -422,7 +422,9 @@ async fn refresh_held_cohort_readiness(
     // Use one closed event-time cutoff for the cohort, based on every actual
     // cursor, rather than a sliding now-minus-two-seconds target that may
     // overtake the independently captured account histories.
-    let mut through = jiff::Timestamp::now().as_millisecond().saturating_sub(2_000);
+    let mut through = jiff::Timestamp::now()
+        .as_millisecond()
+        .saturating_sub(2_000);
     for account in [a, b] {
         let key = account.configuration.account_key.wire();
         let state = fixture
@@ -473,7 +475,10 @@ async fn refresh_held_cohort_readiness(
         assert_eq!(stops, 0);
     }
     assert!(
-        jiff::Timestamp::now().as_millisecond().saturating_sub(through) <= 5_000,
+        jiff::Timestamp::now()
+            .as_millisecond()
+            .saturating_sub(through)
+            <= 5_000,
         "captured cohort readiness exceeded the original five-second fence"
     );
 }
