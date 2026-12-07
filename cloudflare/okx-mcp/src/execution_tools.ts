@@ -258,15 +258,17 @@ const futureOutcome={oneOf:[
  object({kind:{const:'first_level_crossing'},direction:{const:'down'},threshold_bps:integer(1,9999)}),
 ]};
 const hypothesisOutcome=object({version:choice('okx.research.hypothesis-outcome/v1'),
- horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome});
+ horizon_bars:integer(1,1000),train_end_closed_ms:integer(1),outcome:futureOutcome,
+ holdout_periods:integer(2,4),minimum_effect_bps:integer(1,4294967295)},['version','horizon_bars','train_end_closed_ms','outcome']);
 const hypothesisStudy=action(HYPOTHESIS_STUDY_ACTION,{
- idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1'),
+ idempotency_key:token,study:object({version:choice('okx.research.hypothesis/v1','okx.research.numeric-hypothesis/v1'),
   condition:hypothesisCondition,outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
  data_mode:choice('counterfactual')});
 const hypothesisFamily=action(HYPOTHESIS_FAMILY_ACTION,{
  idempotency_key:token,study:object({version:choice('okx.research.hypothesis-family/v1'),
   members:{type:'array',minItems:2,maxItems:8,items:object({
-   id:{type:'string',pattern:'^[A-Za-z0-9_-]{1,32}$'},condition:hypothesisCondition})},
+   id:{type:'string',pattern:'^[A-Za-z0-9_-]{1,32}$'},condition:hypothesisCondition,
+   horizon_bars:integer(1,1000)},['id','condition'])},
   outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
  data_mode:choice('counterfactual')});
 const jointAnalysis=action('joint_analysis',{idempotency_key:token,
@@ -1326,6 +1328,17 @@ function validHypothesisStudy(args:Record<string,unknown>):boolean {
  if(!Number.isSafeInteger(outcome.train_end_closed_ms)||!Number.isSafeInteger(outcome.horizon_bars)||
     horizon<1||horizon>1000||split%tf!==0||
     (split-start)/tf<=horizon||(end-split)/tf<=horizon)return false;
+ if(outcome.holdout_periods!==undefined){
+  const count=Number(outcome.holdout_periods);
+  if(!Number.isSafeInteger(outcome.holdout_periods)||count<2||count>4||
+     Math.floor((end-split)/tf/count)<=horizon)return false;
+ }
+ if(outcome.minimum_effect_bps!==undefined){
+  if(study.version==='okx.research.numeric-hypothesis/v1')return false;
+  const bps=Number(outcome.minimum_effect_bps);
+  if(!Number.isSafeInteger(outcome.minimum_effect_bps)||bps<1||bps>4294967295||
+     (isObject(outcome.outcome)&&outcome.outcome.kind==='first_level_crossing'&&bps>10000))return false;
+ }
  if(condition.kind==='native')return isObject(condition.dataset)&&validPort(condition.dataset)&&
   sameGrid(condition.dataset.start_ms,condition.dataset.end_ms,condition.dataset.timeframe_ms)&&graph(condition.graph);
  if(condition.kind==='multivariate'&&isObject(condition.study))return sameGrid(
@@ -1344,11 +1357,13 @@ function validHypothesisFamily(args:Record<string,unknown>):boolean {
  for(const member of study.members){
   if(!isObject(member)||typeof member.id!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(member.id)||
      ids.has(member.id)||!isObject(member.condition))return false;
-  const recipe=JSON.stringify(canonical(member.condition));
+  if(!isObject(study.outcome))return false;
+  const horizon=member.horizon_bars===undefined?study.outcome.horizon_bars:member.horizon_bars;
+  const recipe=JSON.stringify(canonical({condition:member.condition,horizon_bars:horizon}));
   if(recipes.has(recipe)||!validHypothesisStudy({
    action:HYPOTHESIS_STUDY_ACTION,idempotency_key:args.idempotency_key,data_mode:args.data_mode,
    study:{version:'okx.research.hypothesis/v1',condition:member.condition,
-    outcome_dataset:study.outcome_dataset,outcome:study.outcome}
+    outcome_dataset:study.outcome_dataset,outcome:{...study.outcome,horizon_bars:horizon}}
   }))return false;
   ids.add(member.id);recipes.add(recipe);
  }

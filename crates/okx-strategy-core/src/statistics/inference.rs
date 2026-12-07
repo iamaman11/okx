@@ -44,8 +44,9 @@ pub fn holm_adjust(marginals: &[Option<f64>]) -> Result<Vec<f64>, HolmAdjustment
 }
 
 /// A fixed rule based only on the grid length and outcome horizon.
+pub const MARGINAL_INFERENCE_METHOD: &str = "holdout_adaptive_bartlett_hac_normal/v1";
 pub const FAMILY_INFERENCE_METHOD: &str = "holdout_adaptive_bartlett_hac_normal_holm/v1";
-pub(crate) const FAMILY_INFERENCE_WORK_PER_BAR: u64 = 20;
+pub(crate) const MARGINAL_INFERENCE_WORK_PER_BAR: u64 = 20;
 const MIN_COHORT: usize = 30;
 const MIN_CLOCK_TO_WINDOW: usize = 10;
 const NORMAL_95: f64 = 1.959_963_984_540_054;
@@ -92,7 +93,42 @@ pub enum MarginalEstimate {
     },
 }
 
+/// Descriptive relationship of the nominal marginal interval to a frozen
+/// practical-effect band. Not an equivalence or noninferiority test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PracticalEffect {
+    Unavailable,
+    EntirelyAbovePositiveThreshold,
+    EntirelyBelowNegativeThreshold,
+    EntirelyInsideBand,
+    OverlapsBoundary,
+}
+
 impl MarginalEstimate {
+    pub fn practical_effect(self, minimum_effect_bps: u32) -> PracticalEffect {
+        let Self::ConditionalAsymptotic {
+            marginal_confidence_interval_95: [low, high],
+            ..
+        } = self
+        else {
+            return PracticalEffect::Unavailable;
+        };
+        if minimum_effect_bps == 0 || !low.is_finite() || !high.is_finite() || low > high {
+            return PracticalEffect::Unavailable;
+        }
+        let threshold = f64::from(minimum_effect_bps) / 10_000.0;
+        if low > threshold {
+            PracticalEffect::EntirelyAbovePositiveThreshold
+        } else if high < -threshold {
+            PracticalEffect::EntirelyBelowNegativeThreshold
+        } else if low > -threshold && high < threshold {
+            PracticalEffect::EntirelyInsideBand
+        } else {
+            PracticalEffect::OverlapsBoundary
+        }
+    }
+
     fn p_value(self) -> Option<f64> {
         match self {
             Self::ConditionalAsymptotic { p_value, .. } => Some(p_value),
@@ -229,20 +265,59 @@ impl FamilyInference {
     }
 
     pub fn valid(&self, horizon: usize) -> bool {
-        self.marginals.iter().all(|member| {
-            member.valid(
-                horizon,
-                member.profile.decisions,
-                member.profile.event_observations,
-                member.profile.non_event_observations,
-            )
-        }) && Self::from_marginals(self.marginals.clone()).is_ok_and(|computed| computed == *self)
+        self.valid_for_horizons(&vec![horizon; self.marginals.len()])
+    }
+
+    pub fn valid_for_horizons(&self, horizons: &[usize]) -> bool {
+        horizons.len() == self.marginals.len()
+            && self
+                .marginals
+                .iter()
+                .zip(horizons)
+                .all(|(member, &horizon)| {
+                    member.valid(
+                        horizon,
+                        member.profile.decisions,
+                        member.profile.event_observations,
+                        member.profile.non_event_observations,
+                    )
+                })
+            && Self::from_marginals(self.marginals.clone()).is_ok_and(|computed| computed == *self)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn practical_band_is_descriptive_and_strict_at_boundaries() {
+        let classify = |low, high| {
+            MarginalEstimate::ConditionalAsymptotic {
+                difference: 0.0,
+                standard_error: 1.0,
+                p_value: 1.0,
+                marginal_confidence_interval_95: [low, high],
+            }
+            .practical_effect(100)
+        };
+        assert_eq!(
+            classify(0.011, 0.02),
+            PracticalEffect::EntirelyAbovePositiveThreshold
+        );
+        assert_eq!(
+            classify(-0.02, -0.011),
+            PracticalEffect::EntirelyBelowNegativeThreshold
+        );
+        assert_eq!(classify(-0.009, 0.009), PracticalEffect::EntirelyInsideBand);
+        for (low, high) in [(-0.02, 0.02), (0.01, 0.02), (-0.01, 0.0)] {
+            assert_eq!(classify(low, high), PracticalEffect::OverlapsBoundary);
+        }
+        assert_eq!(
+            MarginalEstimate::InsufficientCohorts.practical_effect(100),
+            PracticalEffect::Unavailable
+        );
+    }
 
     #[test]
     fn normal_tail_matches_reference_quantiles_without_understatement() {

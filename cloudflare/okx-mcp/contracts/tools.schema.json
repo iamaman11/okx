@@ -3646,7 +3646,8 @@
             "properties": {
               "version": {
                 "enum": [
-                  "okx.research.hypothesis/v1"
+                  "okx.research.hypothesis/v1",
+                  "okx.research.numeric-hypothesis/v1"
                 ]
               },
               "condition": {
@@ -4068,6 +4069,16 @@
                         "additionalProperties": false
                       }
                     ]
+                  },
+                  "holdout_periods": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4
+                  },
+                  "minimum_effect_bps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
                   }
                 },
                 "required": [
@@ -4592,6 +4603,9 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "horizon_bars": {
+                      "$ref": "#/$defs/y"
                     }
                   },
                   "required": [
@@ -4682,6 +4696,16 @@
                         "additionalProperties": false
                       }
                     ]
+                  },
+                  "holdout_periods": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 4
+                  },
+                  "minimum_effect_bps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
                   }
                 },
                 "required": [

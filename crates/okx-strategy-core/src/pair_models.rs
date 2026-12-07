@@ -163,8 +163,7 @@ fn fit_train(
     if predictor_variance <= numerical_floor {
         return Ok(Err(TrainPrefixOlsFitIssue::DegenerateSecondaryVariance));
     }
-    let beta = moments.covariance / moments.m2_x;
-    let alpha = moments.mean_y - beta * moments.mean_x;
+    let (alpha, beta) = moments.linear_coefficients();
     if !beta.is_finite() || !alpha.is_finite() {
         return Err("PAIR_RESIDUAL_TRAIN_FIT_NUMERIC_OVERFLOW");
     }

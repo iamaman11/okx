@@ -34,6 +34,16 @@ function sample(s:any):any{
  if(s.type==='boolean')return true;
  return null;
 }
+// Same action; a separate typed estimand, not a new public tool.
+const numericDataset={instrument:'BTC-USDT',timeframe_ms:60000,start_ms:0,end_ms:6000000,artifact_id:'sha256:'+'a'.repeat(64)};
+const numericHypothesis={action:HYPOTHESIS_STUDY_ACTION,idempotency_key:'numeric-hypothesis',data_mode:'counterfactual',study:{
+ version:'okx.research.numeric-hypothesis/v1',condition:{kind:'native',dataset:numericDataset,graph:{
+  version:'okx.market.composition/v1',steps:[{id:'ret',op:'returns_series',input:'close'}],result_steps:['ret']}},
+ outcome_dataset:numericDataset,outcome:{version:'okx.research.hypothesis-outcome/v1',horizon_bars:1,train_end_closed_ms:3000000,
+  holdout_periods:2,outcome:{kind:'terminal_return'}}}};
+fail(validTool('research',numericHypothesis),'numeric hypothesis uses existing typed action');
+fail(!validTool('research',{...numericHypothesis,study:{...numericHypothesis.study,outcome:{...numericHypothesis.study.outcome,minimum_effect_bps:1}}}),
+ 'numeric hypothesis rejects event contrast effect');
 export const payloadFixtures:{tool:string;action:string;positive:any;negative:any[]}[]=[];
 for(const [tool,schemas]of Object.entries(ACTION_SCHEMAS))for(const schema of schemas){
  const good=sample(schema);
@@ -549,6 +559,32 @@ const derivativeHypothesis=JSON.parse(JSON.stringify(payloadFixtures.find(x=>
 derivativeHypothesis.study.condition.dataset.instrument='BTC-USDT-SWAP';
 derivativeHypothesis.study.outcome_dataset.instrument='BTC-USD_UM-261225';
 fail(validTool('research',derivativeHypothesis),'hypothesis supports independent derivative sources');
+for(const action of [HYPOTHESIS_STUDY_ACTION,HYPOTHESIS_FAMILY_ACTION]){
+ const base=payloadFixtures.find(x=>x.tool==='research'&&x.action===action)!.positive;
+ for(const count of [2,3,4]){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.holdout_periods=count;
+  fail(validTool('research',candidate),'frozen holdout period count admitted');
+  candidate.study.outcome.horizon_bars=15;
+  fail(!validTool('research',candidate),'period without full horizon refused');
+ }
+ for(const count of [0,1,5,2.5,null,'3']){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.holdout_periods=count;
+  fail(!validTool('research',candidate),'invalid period count refused');
+ }
+ const effect=structuredClone(base);
+ effect.study.outcome.minimum_effect_bps=25;
+ fail(validTool('research',effect),'frozen practical effect admitted');
+ effect.study.outcome.outcome={kind:'first_level_crossing',direction:'up',threshold_bps:25};
+ effect.study.outcome.minimum_effect_bps=10001;
+ fail(!validTool('research',effect),'probability contrast cannot exceed one');
+ for(const bps of [0,-1,1.5,null,'25',4294967296]){
+  const candidate=structuredClone(base);
+  candidate.study.outcome.minimum_effect_bps=bps;
+  fail(!validTool('research',candidate),'invalid practical threshold refused');
+ }
+}
 for(const [version,tf,start] of [
  ['okx.research.closed-ohlcv/v2',180000,0],
  ['okx.research.closed-ohlcv/v1',60000,0],
@@ -558,6 +594,15 @@ for(const [version,tf,start] of [
  invalid.study.ports[0].aggregation={version,timeframe_ms:tf};
  invalid.study.ports[0].dataset.start_ms=start;
  fail(!validTool('research',invalid),'unsupported or partial aggregation rejected');
+}
+const horizonFamily=structuredClone(payloadFixtures.find(x=>x.tool==='research'&&x.action===HYPOTHESIS_FAMILY_ACTION)!.positive);
+horizonFamily.study.members[1].condition=structuredClone(horizonFamily.study.members[0].condition);
+horizonFamily.study.members[1].horizon_bars=4;
+fail(validTool('research',horizonFamily),'same causal condition at distinct frozen horizons admitted');
+for(const horizon of [0,2,30,1001,null,2.5]){
+ const invalid=structuredClone(horizonFamily);
+ invalid.study.members[1].horizon_bars=horizon;
+ fail(!validTool('research',invalid),'duplicate or invalid effective horizon refused');
 }
 const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',

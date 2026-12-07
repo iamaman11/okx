@@ -1023,6 +1023,7 @@ mod basket_study_contract_tests {
 }
 
 pub const HYPOTHESIS_STUDY_VERSION: &str = "okx.research.hypothesis/v1";
+pub const NUMERIC_HYPOTHESIS_VERSION: &str = "okx.research.numeric-hypothesis/v1";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -1046,9 +1047,15 @@ pub struct HypothesisStudySpec {
 }
 
 impl HypothesisStudySpec {
+    pub fn is_numeric(&self) -> bool {
+        self.version == NUMERIC_HYPOTHESIS_VERSION
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != HYPOTHESIS_STUDY_VERSION
-            || self.outcome.version != HYPOTHESIS_OUTCOME_VERSION
+        if !matches!(
+            self.version.as_str(),
+            HYPOTHESIS_STUDY_VERSION | NUMERIC_HYPOTHESIS_VERSION
+        ) || self.outcome.version != HYPOTHESIS_OUTCOME_VERSION
         {
             return Err("research.hypothesis_study.study.version:UNSUPPORTED".into());
         }
@@ -1100,6 +1107,12 @@ impl HypothesisStudySpec {
         {
             return Err("research.hypothesis_study.outcome:INVALID_SPLIT_OR_HORIZON".into());
         }
+        self.outcome
+            .holdout_windows(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)?;
+        self.outcome.validate_minimum_effect()?;
+        if self.is_numeric() && self.outcome.minimum_effect_bps.is_some() {
+            return Err("hypothesis.numeric:CONTRAST_EFFECT_NOT_APPLICABLE".into());
+        }
         if let FutureOutcome::FirstLevelCrossing {
             direction,
             threshold_bps,
@@ -1123,6 +1136,13 @@ pub const MAX_HYPOTHESIS_FAMILY_MEMBERS: usize = 8;
 pub struct HypothesisFamilyMemberSpec {
     pub id: String,
     pub condition: HypothesisConditionSpec,
+    /// Override only the common forward horizon, not the split or estimand.
+    #[serde(
+        default,
+        deserialize_with = "crate::strategy_contract::deserialize_hypothesis_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub horizon_bars: Option<u16>,
 }
 
 /// One common future outcome, immutable outcome dataset and chronological
@@ -1141,11 +1161,15 @@ impl HypothesisFamilySpec {
     /// Materialize the existing checked single-hypothesis recipe; no second
     /// condition language, source type, outcome evaluator or split policy.
     pub fn member_study(&self, index: usize) -> Option<HypothesisStudySpec> {
-        self.members.get(index).map(|member| HypothesisStudySpec {
-            version: HYPOTHESIS_STUDY_VERSION.into(),
-            condition: member.condition.clone(),
-            outcome_dataset: self.outcome_dataset.clone(),
-            outcome: self.outcome.clone(),
+        self.members.get(index).map(|member| {
+            let mut outcome = self.outcome.clone();
+            outcome.horizon_bars = member.horizon_bars.unwrap_or(outcome.horizon_bars);
+            HypothesisStudySpec {
+                version: HYPOTHESIS_STUDY_VERSION.into(),
+                condition: member.condition.clone(),
+                outcome_dataset: self.outcome_dataset.clone(),
+                outcome,
+            }
         })
     }
 
@@ -1155,6 +1179,9 @@ impl HypothesisFamilySpec {
         }
         if !(2..=MAX_HYPOTHESIS_FAMILY_MEMBERS).contains(&self.members.len()) {
             return Err("hypothesis_family.members:INVALID_COUNT".into());
+        }
+        if !(1..=1000).contains(&self.outcome.horizon_bars) {
+            return Err("hypothesis_family.outcome.horizon_bars:INVALID".into());
         }
         let mut ids = std::collections::BTreeSet::new();
         for (index, member) in self.members.iter().enumerate() {
@@ -1172,10 +1199,11 @@ impl HypothesisFamilySpec {
             // Exact repeated recipes cannot count as separate hypotheses.
             // This does not claim semantic equivalence detection for different
             // algebraic graphs or differently named intermediate nodes.
-            if self.members[..index]
-                .iter()
-                .any(|previous| previous.condition == member.condition)
-            {
+            if self.members[..index].iter().any(|previous| {
+                previous.condition == member.condition
+                    && previous.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+                        == member.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+            }) {
                 return Err(format!(
                     "hypothesis_family.members[{index}].condition:DUPLICATE_RECIPE"
                 ));
@@ -4720,6 +4748,13 @@ mod pair_residual_study_contract_tests {
             invalid.validate().unwrap_err(),
             "hypothesis_family.members[1].condition:DUPLICATE_RECIPE"
         );
+        invalid.members[1].horizon_bars = Some(4);
+        invalid.validate().unwrap();
+        assert_eq!(invalid.member_study(1).unwrap().outcome.horizon_bars, 4);
+        invalid.members[1].horizon_bars = Some(family.outcome.horizon_bars);
+        assert!(invalid.validate().is_err());
+        invalid.members[1].horizon_bars = Some(30);
+        assert!(invalid.validate().is_err());
         let mut invalid = family.clone();
         invalid.members.pop();
         assert_eq!(
@@ -4778,6 +4813,58 @@ mod pair_residual_study_contract_tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hypothesis_period_and_effect_options_are_strict_and_frozen() {
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../cloudflare/okx-mcp/contracts/action-fixtures.json"
+        ))
+        .unwrap();
+        for action in ["hypothesis_study", "hypothesis_family"] {
+            let fixture = fixtures
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["tool"] == "research" && entry["action"] == action)
+                .unwrap()["positive"]
+                .clone();
+            let valid = |wire: Value| {
+                serde_json::from_value::<ResearchRequest>(wire).is_ok_and(|r| r.valid())
+            };
+            for count in [2, 3, 4] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["holdout_periods"] = json!(count);
+                wire["study"]["outcome"]["minimum_effect_bps"] = json!(25);
+                assert!(valid(wire.clone()));
+                wire["study"]["outcome"]["horizon_bars"] = json!(15);
+                assert!(!valid(wire));
+            }
+            for bad in [
+                json!(0),
+                json!(1),
+                json!(5),
+                json!(2.5),
+                json!(null),
+                json!("3"),
+            ] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["holdout_periods"] = bad;
+                assert!(!valid(wire));
+            }
+            for bad in [json!(0), json!(-1), json!(1.5), json!(null), json!("25")] {
+                let mut wire = fixture.clone();
+                wire["study"]["outcome"]["minimum_effect_bps"] = bad;
+                assert!(!valid(wire));
+            }
+            let mut wire = fixture.clone();
+            wire["study"]["outcome"]["outcome"] =
+                json!({"kind":"first_level_crossing","direction":"up","threshold_bps":25});
+            wire["study"]["outcome"]["minimum_effect_bps"] = json!(10000);
+            assert!(valid(wire.clone()));
+            wire["study"]["outcome"]["minimum_effect_bps"] = json!(10001);
+            assert!(!valid(wire));
         }
     }
 

@@ -1061,6 +1061,7 @@ pub(super) enum ResultBody {
     EventStudy(Box<event_study::EventStudyRoot>),
     MultivariateStudy(Box<multivariate::MultivariateRoot>),
     HypothesisStudy(Box<hypothesis::HypothesisRoot>),
+    NumericHypothesis(Box<hypothesis::numeric::NumericRoot>),
     HypothesisFamily(Box<hypothesis::FamilyRoot>),
     BasketBacktest(Box<basket_backtest::BasketRoot>),
     LinearBacktest(Box<linear_backtest::LinearRoot>),
@@ -1099,7 +1100,7 @@ impl ResultBody {
             Self::GraphGridAnchorTransfer(_) => ResultKind::GraphGridAnchorTransfer,
             Self::EventStudy(_) => ResultKind::EventStudy,
             Self::MultivariateStudy(_) => ResultKind::MultivariateStudy,
-            Self::HypothesisStudy(_) => ResultKind::HypothesisStudy,
+            Self::HypothesisStudy(_) | Self::NumericHypothesis(_) => ResultKind::HypothesisStudy,
             Self::HypothesisFamily(_) => ResultKind::HypothesisFamily,
             Self::BasketBacktest(_) => ResultKind::BasketBacktest,
             Self::LinearBacktest(_) => ResultKind::LinearBacktest,
@@ -1234,12 +1235,21 @@ pub(super) fn read_result_document(
             Ok(ResultBody::BasketBacktest(Box::new(root)))
         }
         ResultKind::HypothesisFamily => {
+            if header.schema.as_ref().and_then(Value::as_str) != Some(hypothesis::FAMILY_SCHEMA) {
+                return Err("HYPOTHESIS_FAMILY_RESULT_VERSION_UNSUPPORTED".into());
+            }
             let root: hypothesis::FamilyRoot =
                 serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_FAMILY_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::HypothesisFamily(Box::new(root)))
         }
         ResultKind::HypothesisStudy => {
+            if header.schema.as_ref().and_then(Value::as_str) == Some(hypothesis::numeric::SCHEMA) {
+                let root: hypothesis::numeric::NumericRoot = serde_json::from_slice(&bytes)
+                    .map_err(|_| "HYPOTHESIS_NUMERIC_RESULT_INVALID")?;
+                root.validate()?;
+                return Ok(ResultBody::NumericHypothesis(Box::new(root)));
+            }
             if header.schema.as_ref().and_then(Value::as_str) != Some(hypothesis::SCHEMA) {
                 return Err("HYPOTHESIS_RESULT_VERSION_UNSUPPORTED".into());
             }
@@ -2665,6 +2675,32 @@ impl AnalyticsService {
                     }
                 }
                 return hypothesis::project(
+                    &self.artifacts,
+                    &job_id,
+                    &artifact,
+                    &leaf_artifact,
+                    j.expires_at_ms,
+                    root,
+                    signed.as_ref(),
+                    limit,
+                    view,
+                    &signing_key,
+                );
+            }
+            ResultBody::NumericHypothesis(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() && signed.is_none() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                if let Some(token) = &signed {
+                    token.matches(&job_id, &artifact, &leaf_artifact, view)?;
+                    if token.instrument.is_some() {
+                        return Err("INVALID_CURSOR".into());
+                    }
+                }
+                return hypothesis::numeric::project(
                     &self.artifacts,
                     &job_id,
                     &artifact,

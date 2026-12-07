@@ -7,7 +7,7 @@ use okx_strategy_core::{
     hypothesis::{
         CheckedOutcomeFamily, CheckedOutcomeStudy, ContrastEstimand, DecisionPartition,
         FAMILY_INFERENCE_METHOD, FamilyConditionInput, FamilyInference, HypothesisObservation,
-        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue, infer_holdout,
+        HypothesisResult, HypothesisSummary, MARGINAL_INFERENCE_METHOD, OutcomeUnit, OutcomeValue,
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
@@ -17,12 +17,14 @@ use okx_strategy_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(super) const SCHEMA: &str = "okx.research.hypothesis-result/v2";
-const CODE_VERSION: &str = "hypothesis/2.purged-conditional-outcomes-hac-sensitivity";
+pub(super) const SCHEMA: &str = "okx.research.hypothesis-result/v3";
+const CODE_VERSION: &str = "hypothesis/3.shared-marginal-and-frozen-holdout-periods";
 const QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
 const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 50;
 const COHORT_ROWS: usize = 4;
+
+pub(super) mod numeric;
 
 pub(super) fn capabilities() -> Value {
     json!({
@@ -30,12 +32,29 @@ pub(super) fn capabilities() -> Value {
         "mcp_tool":"research.hypothesis_study",
         "version":HYPOTHESIS_STUDY_VERSION,
         "result_schema":SCHEMA,
+        "numeric_predictor":{
+            "version":NUMERIC_HYPOTHESIS_VERSION,"result_schema":numeric::SCHEMA,
+            "condition":["native","multivariate"],"output":"causal_numeric_unit",
+            "method":"descriptive_pearson_and_train_only_ols",
+            "min_train_pairs":okx_strategy_core::hypothesis::MIN_NUMERIC_TRAIN_PAIRS,
+            "baseline":"frozen_train_mean","holdout_periods":"descriptive",
+            "minimum_effect_bps":"not_applicable","family_holm":"not_applicable",
+            "crossing":"binary_indicator_not_probability_model",
+            "statistical_significance_verified":false
+        },
         "condition":["native","multivariate"],
         "outcome_source":"independent_sha256_verified_analytical_source_exact_decision_grid",
         "products":["spot","linear_swap","linear_futures"],
         "outcomes":["terminal_return","maximum_upward_excursion","maximum_downward_excursion",
             "close_path_drawdown","first_level_crossing"],
         "validation":"fixed_closed_time_split_full_horizon_purge",
+        "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
+            "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "minimum_effect_bps":{"optional":true,"min":1,"unit":"basis_points_of_contrast_ratio",
+            "crossing_probability_max":10000,"purpose":"descriptive_nominal_interval_band"},
+        "inference":{"method":MARGINAL_INFERENCE_METHOD,"partition":"pooled_holdout",
+            "null":"observed_case_contrast_equals_zero","alternative":"two_sided",
+            "assumptions_verified":false,"confidence_intervals":"marginal_95"},
         "cohorts":["train","holdout","train_disjoint_horizons","holdout_disjoint_horizons"],
         "uncertainty":{"method":"observed_case_bartlett_hac",
             "lag_horizon_multipliers":[1,2,4],"lag_selection":"fixed_roster_no_selection",
@@ -78,6 +97,9 @@ fn compile_typed(
     study: &HypothesisStudySpec,
 ) -> Result<(CheckedCondition, CheckedOutcomeStudy), CompositionAdmissionError> {
     study.validate()?;
+    if study.is_numeric() {
+        return Err("hypothesis.condition:EVENT_STUDY_REQUIRED".into());
+    }
     let range = range(&study.outcome_dataset)?;
     let outcome = CheckedOutcomeStudy::compile(study.outcome.clone(), range)?;
     let (condition, work) = match &study.condition {
@@ -113,7 +135,11 @@ pub(super) fn preflight(
     store: &ResearchArtifactStore,
     study: &HypothesisStudySpec,
 ) -> Result<(), CompositionAdmissionError> {
-    compile_typed(study)?;
+    if study.is_numeric() {
+        numeric::compile(study)?;
+    } else {
+        compile_typed(study)?;
+    }
     match &study.condition {
         HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
         HypothesisConditionSpec::Multivariate { study } => {
@@ -280,6 +306,45 @@ impl HypothesisRoot {
         };
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
+        let windows =
+            self.study
+                .outcome
+                .holdout_windows(range.start_ms, range.end_ms, range.timeframe_ms)?;
+        let profile = self.summary.holdout.uncertainty;
+        if !self.summary.holdout_inference.valid(
+            horizon,
+            profile.decisions,
+            profile.event_observations,
+            profile.non_event_observations,
+        ) || windows.len() != self.summary.holdout_periods.len()
+        {
+            return Err(INVALID.into());
+        }
+        for ((start, end), period) in windows.into_iter().zip(&self.summary.holdout_periods) {
+            let decisions = ((end - start) / range.timeframe_ms) as usize - horizon;
+            let count = |cohort: &okx_strategy_core::hypothesis::OutcomeDistribution| {
+                cohort
+                    .observed
+                    .count
+                    .checked_add(if crossing { cohort.right_censored } else { 0 })
+            };
+            let (Some(events), Some(non_events)) = (
+                count(&period.cohorts.events),
+                count(&period.cohorts.non_events),
+            ) else {
+                return Err(INVALID.into());
+            };
+            if period.start_ms != start
+                || period.end_ms != end
+                || period.purged_tail_decisions != horizon
+                || period.cohorts.decisions != decisions
+                || !period
+                    .uncertainty
+                    .valid(horizon, decisions, events, non_events)
+            {
+                return Err(INVALID.into());
+            }
+        }
         if self.kind != "hypothesis_study"
             || self.quality != QUALITY
             || self.total_rows != range.expected_bars as usize
@@ -305,40 +370,12 @@ impl HypothesisRoot {
         {
             return Err(INVALID.into());
         }
-        match &self.study.condition {
-            HypothesisConditionSpec::Native { dataset, .. } => {
-                if self.condition_sources.len() != 1
-                    || !self.alignment.is_empty()
-                    || !self
-                        .condition_sources
-                        .get("native")
-                        .is_some_and(|source| source.matches(dataset))
-                {
-                    return Err(INVALID.into());
-                }
-            }
-            HypothesisConditionSpec::Multivariate { study } => {
-                if self.condition_sources.len() != study.ports.len()
-                    || self.alignment.len() != study.ports.len()
-                {
-                    return Err(INVALID.into());
-                }
-                for port in &study.ports {
-                    if !self
-                        .condition_sources
-                        .get(&port.name)
-                        .is_some_and(|source| source.matches(&port.dataset))
-                        || !self
-                            .alignment
-                            .get(&port.name)
-                            .is_some_and(|coverage| coverage.decisions == self.total_rows)
-                    {
-                        return Err(INVALID.into());
-                    }
-                }
-            }
-        }
-        Ok(())
+        validate_sources(
+            &self.study,
+            &self.condition_sources,
+            &self.alignment,
+            self.total_rows,
+        )
     }
 
     fn validate_row(&self, index: usize, row: &HypothesisObservation) -> Result<(), String> {
@@ -396,6 +433,44 @@ impl HypothesisRoot {
     }
 }
 
+fn validate_sources(
+    study: &HypothesisStudySpec,
+    condition_sources: &BTreeMap<String, GraphSourceEvidence>,
+    alignment: &BTreeMap<String, ClosedJoinCoverage>,
+    total_rows: usize,
+) -> Result<(), String> {
+    match &study.condition {
+        HypothesisConditionSpec::Native { dataset, .. } => {
+            if condition_sources.len() != 1
+                || !alignment.is_empty()
+                || !condition_sources
+                    .get("native")
+                    .is_some_and(|source| source.matches(dataset))
+            {
+                return Err(INVALID.into());
+            }
+        }
+        HypothesisConditionSpec::Multivariate { study } => {
+            if condition_sources.len() != study.ports.len() || alignment.len() != study.ports.len()
+            {
+                return Err(INVALID.into());
+            }
+            for port in &study.ports {
+                if !condition_sources
+                    .get(&port.name)
+                    .is_some_and(|source| source.matches(&port.dataset))
+                    || !alignment
+                        .get(&port.name)
+                        .is_some_and(|coverage| coverage.decisions == total_rows)
+                {
+                    return Err(INVALID.into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl AnalyticsService {
     pub(super) async fn execute_hypothesis_study(
         &self,
@@ -410,6 +485,9 @@ impl AnalyticsService {
         self.cpu
             .run(cancel, move |cancel| {
                 let cancelled = || cancel.load(Ordering::Acquire);
+                if study.is_numeric() {
+                    return numeric::execute(&store, *study, cancelled);
+                }
                 let evaluated = evaluate(&store, &study, cancelled)?;
                 publish_member(&store, *study, evaluated, cancelled)
             })
@@ -530,12 +608,23 @@ pub(super) fn project(
         "disjoint_stride_bars":root.summary.disjoint_stride_bars,
         "independent_samples_assumed":false,"statistical_significance_verified":false,
         "uncertainty_method":"observed_case_bartlett_hac_fixed_horizon_multipliers_1_2_4",
+        "inference_method":MARGINAL_INFERENCE_METHOD,
+        "inference":root.summary.holdout_inference,
+        "inference_assumptions_verified":false,
+        "holdout_period_count":root.summary.holdout_periods.len(),
+        "practical_effect":root.study.outcome.minimum_effect_bps.map(|bps| json!({
+            "minimum_effect_bps":bps,
+            "status":root.summary.holdout_inference.estimate.practical_effect(bps),
+            "equivalence_test_performed":false
+        })),
+        "period_inference":"descriptive_only_pooled_inference_unchanged",
         "multiple_testing_control":"not_performed",
         "trading_authority":false,
     });
     let (rows, total) = match view {
         ResearchResultView::Summary => {
-            let total = root.total_rows + COHORT_ROWS;
+            let summary_count = COHORT_ROWS + root.summary.holdout_periods.len();
+            let total = root.total_rows + summary_count;
             if offset >= total {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
@@ -564,7 +653,17 @@ pub(super) fn project(
             let mut rows = cohorts.into_iter().skip(offset).take(limit as usize)
                 .map(|(partition, summary, uncertainty)| json!({"kind":"cohort","partition":partition,"summary":summary,"uncertainty":uncertainty}))
                 .collect::<Vec<_>>();
-            let row_offset = (offset + rows.len()).saturating_sub(COHORT_ROWS);
+            if offset + rows.len() < summary_count {
+                rows.extend(
+                    root.summary
+                        .holdout_periods
+                        .iter()
+                        .skip((offset + rows.len()).saturating_sub(COHORT_ROWS))
+                        .take(limit as usize - rows.len())
+                        .map(|period| json!({"kind":"holdout_period","period":period})),
+                );
+            }
+            let row_offset = (offset + rows.len()).saturating_sub(summary_count);
             let remaining = limit as usize - rows.len();
             if remaining > 0 && row_offset < root.total_rows {
                 let observed: Vec<HypothesisObservation> = result::read_page_window(
@@ -586,13 +685,19 @@ pub(super) fn project(
             (rows, total)
         }
         ResearchResultView::Export => {
-            let steps = recipe(&root.study)?;
+            let mut steps = recipe(&root.study)?;
+            steps.extend(
+                root.summary
+                    .holdout_periods
+                    .iter()
+                    .map(|period| json!({"kind":"holdout_period","period":period})),
+            );
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
             verify_member(store, root)?;
             header["view"] = json!("export");
-            header["schema"] = json!("okx.research.hypothesis-export/v2");
+            header["schema"] = json!("okx.research.hypothesis-export/v3");
             header["uncertainty"] = json!({
                 "train":root.summary.train.uncertainty,
                 "holdout":root.summary.holdout.uncertainty,
@@ -611,7 +716,8 @@ pub(super) fn project(
             header["operation_revisions"] = json!(root.operation_revisions);
             header["integrity"] = json!({
                 "source_checksums_verified":true,"row_checksums_verified":true,
-                "operation_revisions_verified":true,"semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "operation_revisions_verified":true,"semantic_reexecution_verified":true,
+                "inference_reexecuted":true,"holdout_periods_reexecuted":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
             header["total_observations"] = json!(root.total_rows);
@@ -640,7 +746,7 @@ pub(super) fn project(
     )
 }
 
-pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v2";
+pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v3";
 const FAMILY_INVALID: &str = "HYPOTHESIS_FAMILY_RESULT_INVALID";
 
 pub(super) fn family_capabilities() -> Value {
@@ -653,7 +759,13 @@ pub(super) fn family_capabilities() -> Value {
         "products":["spot","linear_swap","linear_futures"],
         "max_bars":MAX_MULTIVARIATE_BARS,
         "validation":"complete_frozen_ordered_roster",
-        "summary_order":"all_cohorts_then_observations",
+        "holdout_periods":{"optional":true,"min":2,"max":4,"partition":"equal_contiguous_grid",
+            "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
+        "minimum_effect_bps":{"optional":true,"min":1,"unit":"basis_points_of_contrast_ratio",
+            "crossing_probability_max":10000,"purpose":"descriptive_nominal_interval_band"},
+        "member_horizon_bars":{"optional":true,"min":1,"max":1000,
+            "default":"common_outcome_horizon","holm_scope":"all_frozen_members_and_horizons"},
+        "summary_order":"all_cohorts_and_periods_then_observations",
         "result_views":["summary","export"],
         "data_mode":"counterfactual","historical_publication_verified":false,
         "multiple_testing_control":"holm_conditional_asymptotic_complete_family",
@@ -724,13 +836,23 @@ pub(super) struct FamilyRoot {
 impl FamilyRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         compile_family(&self.study).map_err(String::from)?;
+        let horizons = self
+            .study
+            .members
+            .iter()
+            .map(|member| {
+                usize::from(
+                    member
+                        .horizon_bars
+                        .unwrap_or(self.study.outcome.horizon_bars),
+                )
+            })
+            .collect::<Vec<_>>();
         if self.kind != "hypothesis_family"
             || self.schema != FAMILY_SCHEMA
             || self.members.len() != self.study.members.len()
             || self.inference.marginals.len() != self.members.len()
-            || !self
-                .inference
-                .valid(usize::from(self.study.outcome.horizon_bars))
+            || !self.inference.valid_for_horizons(&horizons)
         {
             return Err(FAMILY_INVALID.into());
         }
@@ -756,13 +878,7 @@ impl FamilyRoot {
                 if Some(&root.study) != self.study.member_study(index).as_ref() {
                     return Err(FAMILY_INVALID.into());
                 }
-                let profile = root.summary.holdout.uncertainty;
-                if !self.inference.marginals[index].valid(
-                    usize::from(self.study.outcome.horizon_bars),
-                    profile.decisions,
-                    profile.event_observations,
-                    profile.non_event_observations,
-                ) {
+                if self.inference.marginals[index] != root.summary.holdout_inference {
                     return Err(FAMILY_INVALID.into());
                 }
                 Ok(root)
@@ -884,6 +1000,10 @@ pub(super) fn project_family(
         "expires_at_ms":expires_at_ms,"family_version":root.study.version,
         "member_count":members.len(),"member_ids":root.study.members.iter().map(|member| &member.id).collect::<Vec<_>>(),
         "outcome":root.study.outcome,"outcome_dataset":root.study.outcome_dataset,
+        "member_horizons":root.study.members.iter().map(|member| json!({
+            "member_id":member.id,
+            "horizon_bars":member.horizon_bars.unwrap_or(root.study.outcome.horizon_bars)
+        })).collect::<Vec<_>>(),
         "quality":QUALITY,"statistical_significance_verified":false,
         "multiple_testing_control":if root.inference.performed() {
             "holm_conditional_asymptotic"
@@ -891,12 +1011,23 @@ pub(super) fn project_family(
             "not_performed"
         },
         "inference_method":FAMILY_INFERENCE_METHOD,"inference":root.inference,
+        "holdout_period_count":root.study.outcome.holdout_periods.unwrap_or(0),
+        "practical_effect":root.study.outcome.minimum_effect_bps.map(|bps| json!({
+            "minimum_effect_bps":bps,
+            "members":root.members.iter().zip(&root.inference.marginals).map(|(member, marginal)| json!({
+                "member_id":member.member_id,"status":marginal.estimate.practical_effect(bps)
+            })).collect::<Vec<_>>(),
+            "equivalence_test_performed":false,"simultaneous_intervals":false
+        })),
+        "period_inference":"descriptive_only_pooled_inference_unchanged",
         "inference_assumptions_verified":false,"trading_authority":false,
     });
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             header["view"] = json!("summary");
-            let cohort_count = members.len() * COHORT_ROWS;
+            let per_member =
+                COHORT_ROWS + usize::from(root.study.outcome.holdout_periods.unwrap_or(0));
+            let cohort_count = members.len() * per_member;
             let total = cohort_count
                 + members
                     .iter()
@@ -909,9 +1040,17 @@ pub(super) fn project_family(
             // user never has to page through one member's history first.
             let mut rows = Vec::new();
             for position in offset..cohort_count.min(offset + limit as usize) {
-                let index = position / COHORT_ROWS;
+                let index = position / per_member;
                 let member = &members[index];
-                let (partition, summary, uncertainty) = match position % COHORT_ROWS {
+                let ordinal = position % per_member;
+                if ordinal >= COHORT_ROWS {
+                    rows.push(
+                        json!({"kind":"holdout_period","member_id":root.members[index].member_id,
+                        "period":member.summary.holdout_periods[ordinal - COHORT_ROWS]}),
+                    );
+                    continue;
+                }
+                let (partition, summary, uncertainty) = match ordinal {
                     0 => (
                         "train",
                         &member.summary.train.all,
@@ -971,15 +1110,16 @@ pub(super) fn project_family(
         }
         ResearchResultView::Export => {
             header["view"] = json!("export");
-            header["schema"] = json!("okx.research.hypothesis-family-export/v2");
+            header["schema"] = json!("okx.research.hypothesis-family-export/v3");
             let mut rows = Vec::new();
             for (index, (reference, member)) in root.members.iter().zip(&members).enumerate() {
                 let replayed = verify_member(store, member)?;
-                if infer_holdout(&replayed, || false)? != root.inference.marginals[index] {
+                if replayed.summary.holdout_inference != root.inference.marginals[index] {
                     return Err("HYPOTHESIS_FAMILY_INFERENCE_REEXECUTION_MISMATCH".into());
                 }
                 rows.push(json!({
                     "kind":"member","member_id":reference.member_id,
+                    "horizon_bars":member.study.outcome.horizon_bars,
                     "result_artifact":reference.result_artifact,
                     "operation_revisions":member.operation_revisions,
                     "train_uncertainty":member.summary.train.uncertainty,
@@ -1005,6 +1145,9 @@ pub(super) fn project_family(
                         }));
                     }
                 }
+                rows.extend(member.summary.holdout_periods.iter().map(|period| {
+                    json!({"kind":"holdout_period","member_id":reference.member_id,"period":period})
+                }));
                 rows.extend(recipe(&member.study)?.into_iter().map(|step| {
                     json!({
                         "kind":"recipe_step","member_id":reference.member_id,"recipe":step
@@ -1018,7 +1161,7 @@ pub(super) fn project_family(
             header["integrity"] = json!({
                 "all_members_reexecuted":true,"source_checksums_verified":true,
                 "row_checksums_verified":true,"operation_revisions_verified":true,
-                "inference_reexecuted":true,
+                "inference_reexecuted":true,"holdout_periods_reexecuted":true,
                 "semantic_reexecution_verified":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
@@ -1046,6 +1189,133 @@ pub(super) fn project_family(
 mod tests {
     use super::*;
     use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn numeric_predictor_job_paginates_replays_and_keeps_source_artifacts() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..100)
+            .map(|index| 100.0 + f64::from(index))
+            .collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let source =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
+        let target =
+            super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
+        let graph = json!({"version":"okx.market.composition/v1",
+            "steps":[{"id":"ret","op":"returns_series","input":"close"}],"result_steps":["ret"]});
+        let mut wire = json!({"action":"hypothesis_study","idempotency_key":"numeric-native-fixture",
+            "data_mode":"counterfactual","study":{"version":NUMERIC_HYPOTHESIS_VERSION,
+                "condition":{"kind":"native","dataset":source,"graph":graph},
+                "outcome_dataset":target,"outcome":{"version":"okx.research.hypothesis-outcome/v1",
+                    "horizon_bars":1,"train_end_closed_ms":3000000,"holdout_periods":2,
+                    "outcome":{"kind":"terminal_return"}}}});
+        for kind in ["native", "multivariate"] {
+            if kind == "multivariate" {
+                wire["idempotency_key"] = json!("numeric-multi-fixture");
+                wire["study"]["condition"] = json!({"kind":"multivariate","study":{
+                    "version":MULTIVARIATE_STUDY_VERSION,"decision_timeframe_ms":60000,
+                    "decision_start_ms":0,"decision_end_ms":6000000,
+                    "ports":[{"name":"btc","dataset":source,"graph":graph,"join":{"kind":"exact_closed"}},
+                        {"name":"eth","dataset":target,"graph":graph,"join":{"kind":"exact_closed"}}],
+                    "graph":{"version":"okx.market.composition/v1",
+                        "steps":[{"id":"sum","op":"add_series","input":"btc","other":"eth"}],"result_steps":["sum"]}}});
+            }
+            let decoded: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert!(decoded.valid());
+            let (job, artifact) =
+                super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
+            let mut cursor = None;
+            let mut count = 0;
+            loop {
+                let page = service
+                    .research(ResearchRequest::Result {
+                        job_id: job.clone(),
+                        cursor,
+                        limit: 50,
+                        view: ResearchResultView::Summary,
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(page["schema"], numeric::SCHEMA);
+                assert_eq!(page["predictor_unit"], "ratio");
+                assert_eq!(page["fit_status"], "available");
+                assert_eq!(page["total_rows"], 104);
+                count += page["returned_rows"].as_u64().unwrap();
+                cursor = page["next_cursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(count, 104);
+            let export = service
+                .research(ResearchRequest::Result {
+                    job_id: job,
+                    cursor: None,
+                    limit: 1,
+                    view: ResearchResultView::Export,
+                })
+                .await
+                .unwrap();
+            assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+            let mut referenced = std::collections::BTreeSet::new();
+            service.artifact_graph(&artifact, &mut referenced).unwrap();
+            assert!(referenced.contains(&source.artifact_id));
+            assert!(referenced.contains(&target.artifact_id));
+            let manifest: Value = service.artifacts.read_evidence_json(&artifact).unwrap();
+            let mut forged = manifest.clone();
+            forged["summary"]["train"]["eligible"] = json!(999);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            assert!(invalid.validate().is_err());
+
+            let mut forged = manifest.clone();
+            let slope = forged["summary"]["fit"]["slope"].as_f64().unwrap();
+            forged["summary"]["fit"]["slope"] = json!(slope + 1.0);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            invalid.validate().unwrap();
+            assert_eq!(
+                numeric::verify(&service.artifacts, &invalid).unwrap_err(),
+                "HYPOTHESIS_NUMERIC_REEXECUTION_MISMATCH"
+            );
+
+            let mut forged = manifest;
+            let page_id = forged["row_pages"][0].as_str().unwrap();
+            let mut page: Value = service.artifacts.read_evidence_json(page_id).unwrap();
+            page[0]["predictor"] = json!(123.0);
+            forged["row_pages"][0] = json!(service.artifacts.publish_evidence(&page).unwrap().0);
+            let invalid: numeric::NumericRoot = serde_json::from_value(forged).unwrap();
+            assert_eq!(
+                numeric::verify(&service.artifacts, &invalid).unwrap_err(),
+                "HYPOTHESIS_NUMERIC_REEXECUTION_MISMATCH"
+            );
+            let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
+            assert_eq!(artifact, repeated);
+        }
+        // A numeric study must not treat a Boolean condition as a number.
+        // Type admission precedes source verification (even an absent SHA).
+        let mut bad_unit = wire.clone();
+        bad_unit["study"]["condition"] = json!({
+            "kind":"native","dataset":source,
+            "graph":{"version":"okx.market.composition/v1",
+                "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                    {"id":"event","op":"greater_than","input":"ret","threshold":0.0}],
+                "result_steps":["event"]}
+        });
+        bad_unit["study"]["condition"]["dataset"]["artifact_id"] =
+            json!(format!("sha256:{}", "a".repeat(64)));
+        let study: HypothesisStudySpec = serde_json::from_value(bad_unit["study"].clone()).unwrap();
+        assert_eq!(
+            String::from(preflight(&service.artifacts, &study).unwrap_err()),
+            "hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED"
+        );
+        let mut bad = wire;
+        bad["study"]["outcome"]["minimum_effect_bps"] = json!(1);
+        let decoded: ResearchRequest = serde_json::from_value(bad).unwrap();
+        assert!(!decoded.valid());
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn frozen_family_job_paginates_and_replays_every_member() {
@@ -1254,13 +1524,25 @@ mod tests {
             "study":{"version":HYPOTHESIS_FAMILY_VERSION,
                 "members":[
                     {"id":"up","condition":{"kind":"native","dataset":source,"graph":graph(0.0)}},
-                    {"id":"larger","condition":{"kind":"native","dataset":source,"graph":graph(0.016)}}
+                    {"id":"larger","condition":{"kind":"native","dataset":source,"graph":graph(0.016)},
+                        "horizon_bars":4}
                 ],
                 "outcome_dataset":target,
                 "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
-                    "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"}}}
+                    "train_end_closed_ms":61440000,"outcome":{"kind":"terminal_return"},
+                    "holdout_periods":4,"minimum_effect_bps":25}}
         }))
         .unwrap();
+        let ResearchRequest::HypothesisFamily { study, .. } = &request else {
+            unreachable!()
+        };
+        let single = ResearchRequest::HypothesisStudy {
+            idempotency_key: "hypothesis-single-parity".into(),
+            study: Box::new(study.member_study(0).unwrap()),
+            data_mode: okx_research_protocol::analytics::ResearchDataMode::Counterfactual,
+        };
+        let (single_job, single_artifact) =
+            super::super::joint_graph_tests::completed(&service, single).await;
         let (job, artifact) = super::super::joint_graph_tests::completed(&service, request).await;
         for view in [ResearchResultView::Summary, ResearchResultView::Export] {
             let page = service
@@ -1273,6 +1555,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(page["member_ids"], json!(["up", "larger"]));
+            assert_eq!(
+                page["member_horizons"],
+                json!([{"member_id":"up","horizon_bars":2},{"member_id":"larger","horizon_bars":4}])
+            );
             assert_eq!(
                 page["multiple_testing_control"],
                 "holm_conditional_asymptotic"
@@ -1295,6 +1581,93 @@ mod tests {
             }
         }
         let stored: FamilyRoot = service.artifacts.read_evidence_json(&artifact).unwrap();
+        let single_root: HypothesisRoot = service
+            .artifacts
+            .read_evidence_json(&single_artifact)
+            .unwrap();
+        assert_eq!(
+            single_root.summary.holdout_inference,
+            stored.inference.marginals[0]
+        );
+        assert_eq!(single_root.summary.holdout_periods.len(), 4);
+        let member_roots = stored.load_members(&service.artifacts).unwrap();
+        assert_eq!(single_root.summary, member_roots[0].summary);
+        assert_eq!(member_roots[1].summary.spec.horizon_bars, 4);
+        assert_eq!(member_roots[1].summary.purged_decisions, 4);
+        assert_eq!(
+            member_roots[1].summary.holdout_periods[0].purged_tail_decisions,
+            4
+        );
+        let single_export = service
+            .research(ResearchRequest::Result {
+                job_id: single_job.clone(),
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(single_export["inference_method"], MARGINAL_INFERENCE_METHOD);
+        assert_eq!(
+            single_export["inference"]["estimate"]["status"],
+            "conditional_asymptotic"
+        );
+        assert_eq!(single_export["integrity"]["inference_reexecuted"], true);
+        assert_eq!(single_export["practical_effect"]["minimum_effect_bps"], 25);
+        assert_eq!(
+            single_export["practical_effect"]["equivalence_test_performed"],
+            false
+        );
+        assert_eq!(
+            single_export["practical_effect"]["status"],
+            json!(stored.inference.marginals[0].estimate.practical_effect(25))
+        );
+        assert_eq!(
+            single_export["integrity"]["holdout_periods_reexecuted"],
+            true
+        );
+        for (job_id, expected) in [(job, 8), (single_job, 4)] {
+            let mut cursor = None;
+            let mut count = 0;
+            loop {
+                let page = service
+                    .research(ResearchRequest::Result {
+                        job_id: job_id.clone(),
+                        cursor,
+                        limit: 2,
+                        view: ResearchResultView::Export,
+                    })
+                    .await
+                    .unwrap();
+                count += page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["kind"] == "holdout_period")
+                    .count();
+                cursor = page["next_cursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(count, expected);
+        }
+        let mut wrong_period = serde_json::to_value(&single_root).unwrap();
+        wrong_period["summary"]["holdout_periods"][0]["end_ms"] = json!(1);
+        let invalid: HypothesisRoot = serde_json::from_value(wrong_period).unwrap();
+        assert_eq!(invalid.validate().unwrap_err(), INVALID);
+        let mut old = serde_json::to_value(&single_root).unwrap();
+        old["schema"] = json!("okx.research.hypothesis-result/v2");
+        let old_id = service.artifacts.publish_evidence(&old).unwrap().0;
+        assert_eq!(
+            result::read_result_document(&service.artifacts, &old_id)
+                .err()
+                .unwrap(),
+            "HYPOTHESIS_RESULT_VERSION_UNSUPPORTED"
+        );
+        let mut reachable = std::collections::BTreeSet::new();
+        service.artifact_graph(&old_id, &mut reachable).unwrap();
+        assert!(reachable.contains(&source.artifact_id));
         let mut forged = serde_json::to_value(stored).unwrap();
         forged["inference"]["adjustment"]["adjusted_p_values"][0] = json!(-1.0);
         let invalid: FamilyRoot = serde_json::from_value(forged).unwrap();

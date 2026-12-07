@@ -46,6 +46,13 @@ impl OnlineBivariateMoments {
         self.mean_y = next_mean_y;
     }
 
+    /// OLS of y on x. Callers own sample/variance admission and policy.
+    pub(crate) fn linear_coefficients(&self) -> (f64, f64) {
+        let beta = self.covariance / self.m2_x;
+        let alpha = self.mean_y - beta * self.mean_x;
+        (alpha, beta)
+    }
+
     pub(crate) fn coefficient(&self) -> Option<f64> {
         if self.m2_x <= 0.0 || self.m2_y <= 0.0 {
             return None;

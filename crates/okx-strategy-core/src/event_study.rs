@@ -134,8 +134,15 @@ impl Cohort {
 /// the existing checked composition owns units, causality and compute work.
 #[derive(Debug)]
 pub struct CheckedCausalCondition {
+    column: CheckedCausalColumn,
+}
+
+/// One typed causal column on the same closed decision clock.
+#[derive(Debug)]
+pub struct CheckedCausalColumn {
     range: ClosedRange,
-    condition_step: String,
+    step: String,
+    unit: Unit,
     stream: CausalGraphStream,
     work_units: u64,
 }
@@ -151,6 +158,54 @@ impl CheckedCausalCondition {
     pub fn compile_typed(
         graph: &crate::query_plan::CompositionRequest,
         range: ClosedRange,
+    ) -> Result<Self, CompositionAdmissionError> {
+        let column = CheckedCausalColumn::compile_with_unit(graph, range, |unit| {
+            if matches!(unit, Unit::Boolean | Unit::Event) {
+                Ok(())
+            } else {
+                Err("event_study.graph:BOOLEAN_OR_EVENT_REQUIRED".into())
+            }
+        })?;
+        Ok(Self { column })
+    }
+
+    pub fn estimated_work_units(&self) -> u64 {
+        self.column.estimated_work_units()
+    }
+
+    pub fn evaluate(
+        mut self,
+        bars: &[ClosedBar],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Vec<EventCondition>, String> {
+        validate_grid(self.column.range, bars, &mut cancelled)?;
+        let mut conditions = Vec::with_capacity(bars.len());
+        for &bar in bars {
+            if cancelled() {
+                return Err("CANCELLED".into());
+            }
+            conditions.push(self.observe(bar)?);
+        }
+        Ok(conditions)
+    }
+
+    fn observe(&mut self, bar: ClosedBar) -> Result<EventCondition, String> {
+        EventCondition::from_projection(self.column.observe(bar)?)
+    }
+}
+
+impl CheckedCausalColumn {
+    pub fn compile_typed(
+        graph: &crate::query_plan::CompositionRequest,
+        range: ClosedRange,
+    ) -> Result<Self, CompositionAdmissionError> {
+        Self::compile_with_unit(graph, range, |_| Ok(()))
+    }
+
+    fn compile_with_unit(
+        graph: &crate::query_plan::CompositionRequest,
+        range: ClosedRange,
+        admit: impl FnOnce(Unit) -> Result<(), CompositionAdmissionError>,
     ) -> Result<Self, CompositionAdmissionError> {
         let checked_range = ClosedRange::strict(range.start_ms, range.end_ms, range.timeframe_ms)
             .map_err(|reason| format!("event_study.range:{reason}"))?;
@@ -171,14 +226,13 @@ impl CheckedCausalCondition {
             .find(|step| step.step.id == condition_step)
             .ok_or("event_study.graph:CONDITION_NOT_FOUND")?
             .unit;
-        if !matches!(unit, Unit::Boolean | Unit::Event) {
-            return Err("event_study.graph:BOOLEAN_OR_EVENT_REQUIRED".into());
-        }
+        admit(unit)?;
         let work_units = checked.estimated_work_units(range.expected_bars)?;
         let stream = CausalGraphStream::new(&checked)?;
         Ok(Self {
             range,
-            condition_step,
+            step: condition_step,
+            unit,
             stream,
             work_units,
         })
@@ -188,25 +242,29 @@ impl CheckedCausalCondition {
         self.work_units
     }
 
+    pub fn unit(&self) -> Unit {
+        self.unit
+    }
+
     pub fn evaluate(
         mut self,
         bars: &[ClosedBar],
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<Vec<EventCondition>, String> {
+    ) -> Result<Vec<Option<f64>>, String> {
         validate_grid(self.range, bars, &mut cancelled)?;
-        let mut conditions = Vec::with_capacity(bars.len());
+        let mut values = Vec::with_capacity(bars.len());
         for &bar in bars {
             if cancelled() {
                 return Err("CANCELLED".into());
             }
-            conditions.push(self.observe(bar)?);
+            values.push(self.observe(bar)?);
         }
-        Ok(conditions)
+        Ok(values)
     }
 
-    fn observe(&mut self, bar: ClosedBar) -> Result<EventCondition, String> {
+    fn observe(&mut self, bar: ClosedBar) -> Result<Option<f64>, String> {
         let values = self.stream.on_closed_bar(bar)?;
-        EventCondition::from_projection(values[&self.condition_step].0)
+        Ok(values[&self.step].0)
     }
 }
 
