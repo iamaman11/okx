@@ -275,6 +275,28 @@ pub(in crate::trade_service) enum StatusOutcome {
 }
 
 impl StatusOutcome {
+    pub(in crate::trade_service) fn require_strategy_dispatch_completion(
+        &self,
+    ) -> Result<(), &'static str> {
+        match self {
+            Self::NoSend(_) => Err("STRATEGY_LOCAL_REJECTED"),
+            Self::Prepared(_) | Self::ProtectionBlocked(_) => {
+                Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING")
+            }
+            Self::Reconciled(report) => {
+                if self.is_partial() || !report.data.financial_complete {
+                    return Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING");
+                }
+                match &report.data.intent.state {
+                    IntentState::Filled => Ok(()),
+                    IntentState::Rejected => Err("STRATEGY_EXCHANGE_REJECTED"),
+                    IntentState::Cancelled => Err("STRATEGY_DISPATCH_CANCELLED"),
+                    _ => Err("STRATEGY_DISPATCH_RECONCILIATION_PENDING"),
+                }
+            }
+        }
+    }
+
     pub(in crate::trade_service) fn is_partial(&self) -> bool {
         match self {
             Self::Prepared(_) | Self::ProtectionBlocked(_) => true,

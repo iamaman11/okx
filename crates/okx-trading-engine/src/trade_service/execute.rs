@@ -88,11 +88,52 @@ pub(super) enum ExecuteOutcome {
 }
 
 impl ExecuteOutcome {
+    pub(super) fn require_strategy_dispatch_completion(&self) -> Result<(), &'static str> {
+        match self {
+            Self::NoSend(report) => match &report.data.rejection_origin {
+                ExecuteRejectionOrigin::Central => Err("STRATEGY_CENTRAL_REJECTED"),
+                ExecuteRejectionOrigin::Local => Err("STRATEGY_LOCAL_REJECTED"),
+            },
+            Self::ExchangeRejected(_) => Err("STRATEGY_EXCHANGE_REJECTED"),
+        }
+    }
+
     pub(super) fn is_partial(&self) -> bool {
         // A bound rejection proves venue refusal, not central release or
         // financial reconciliation. A local no-send receipt has its proof.
         matches!(self, Self::ExchangeRejected(_))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn strategy_dispatch_does_not_confuse_transport_ok_with_financial_completion() {
+    for (origin, expected) in [
+        (ExecuteRejectionOrigin::Central, "STRATEGY_CENTRAL_REJECTED"),
+        (ExecuteRejectionOrigin::Local, "STRATEGY_LOCAL_REJECTED"),
+    ] {
+        let outcome = completed_no_send_rejection(
+            None,
+            origin,
+            "RECORDED_REFUSAL",
+            ExecuteRiskReleaseState::NotReserved,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.require_strategy_dispatch_completion(),
+            Err(expected)
+        );
+    }
+    let rejected = completed_bound_exchange_rejection("intent-1", "51000", None).unwrap();
+    assert_eq!(
+        rejected.require_strategy_dispatch_completion(),
+        Err("STRATEGY_EXCHANGE_REJECTED")
+    );
+    let unknown = uncertain("intent-1", "EXCHANGE_POST_OUTCOME_UNKNOWN");
+    assert_eq!(
+        unknown.require_strategy_dispatch_completion(),
+        Err("STRATEGY_DISPATCH_UNKNOWN")
+    );
 }
 
 use okx_api::{

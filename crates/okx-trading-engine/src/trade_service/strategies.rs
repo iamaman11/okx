@@ -1042,24 +1042,37 @@ impl TradeService {
                 PositionSide::Short => "short",
             };
             if lots.iter().any(|l| l.side != desired_side) {
-                for lot in lots.iter().filter(|l| l.side != desired_side) {
-                    if let Some(reference) = &lot.intent_id {
-                        let close_key = format!(
-                            "auto_close_{}",
-                            &digest(&(decision_key.clone(), reference))?[..32]
-                        );
-                        let _ = self
-                            .close(
-                                r,
-                                &close_key,
-                                reference,
-                                10000,
-                                Some(&state),
-                                Some(instance),
-                            )
-                            .await?;
-                    }
+                // Validate all opposite lot references before any dispatch,
+                // and close each original intent once, even with many lots.
+                let references = lots
+                    .iter()
+                    .filter(|lot| lot.side != desired_side)
+                    .map(|lot| {
+                        lot.intent_id
+                            .as_deref()
+                            .filter(|reference| !reference.is_empty())
+                            .ok_or("STRATEGY_CLOSE_REFERENCE_MISSING")
+                    })
+                    .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+                for reference in references {
+                    strategy_signal::require_fresh_close(last, timeframe, now())?;
+                    let close_key = format!(
+                        "auto_close_{}",
+                        &digest(&(decision_key.as_str(), reference))?[..32]
+                    );
+                    self.close(
+                        r,
+                        &close_key,
+                        reference,
+                        10000,
+                        Some(&state),
+                        Some(instance),
+                    )
+                    .await?
+                    .require_strategy_dispatch_completion()?;
                 }
+                // A close receipt is not a target-position receipt. Re-read
+                // actual exposure on the next turn before any new opening.
                 continue;
             }
             if !lots.is_empty() {
@@ -1103,20 +1116,21 @@ impl TradeService {
                 }),
                 expires_in_ms: 10000,
             };
-            let _ = self
-                .execute_inner(
-                    r,
-                    &command,
-                    Some(&state),
-                    None,
-                    Some(super::execute::StrategyDispatch {
-                        revision: instance.policy_revision,
-                        definition_version: instance.definition_version.clone(),
-                        opening_claim: Some((input_for_execute, claimed_decision_id)),
-                    }),
-                    None,
-                )
-                .await?;
+            strategy_signal::require_fresh_close(last, timeframe, now())?;
+            self.execute_inner(
+                r,
+                &command,
+                Some(&state),
+                None,
+                Some(super::execute::StrategyDispatch {
+                    revision: instance.policy_revision,
+                    definition_version: instance.definition_version.clone(),
+                    opening_claim: Some((input_for_execute, claimed_decision_id)),
+                }),
+                None,
+            )
+            .await?
+            .require_strategy_dispatch_completion()?;
         }
         Ok(())
     }
