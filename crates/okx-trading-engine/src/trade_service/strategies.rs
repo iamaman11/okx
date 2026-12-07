@@ -2,7 +2,8 @@ use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
 use okx_trade_execution::account_worker::{
-    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+    StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
+    StrategyDecisionCompletionCommand,
 };
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
@@ -1064,17 +1065,19 @@ impl TradeService {
                     .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
                 for reference in references {
                     strategy_signal::require_fresh_close(last, timeframe, now())?;
-                    let close_key = format!(
-                        "auto_close_{}",
-                        &digest(&(decision_key.as_str(), reference))?[..32]
-                    );
+                    let origin = StrategyCloseOrigin {
+                        claim: claim.clone(),
+                        claimed_decision_id: claimed_decision_id.clone(),
+                        original_intent_id: reference.to_owned(),
+                    };
+                    let close_key = origin.close_key().map_err(err)?;
                     self.close(
                         r,
                         &close_key,
                         reference,
                         10000,
                         Some(&state),
-                        Some(instance),
+                        Some(origin),
                     )
                     .await?
                     .require_strategy_dispatch_completion()?;
@@ -1141,6 +1144,7 @@ impl TradeService {
                     revision: instance.policy_revision,
                     definition_version: instance.definition_version.clone(),
                     opening_claim: Some((input_for_execute, claimed_decision_id)),
+                    close_origin: None,
                 }),
                 None,
             )

@@ -5,6 +5,7 @@ pub(super) struct StrategyDispatch {
     pub revision: i64,
     pub definition_version: String,
     pub opening_claim: Option<(String, String)>,
+    pub close_origin: Option<okx_trade_execution::account_worker::StrategyCloseOrigin>,
 }
 
 // These finite operation receipts stay typed until the public TradeService
@@ -895,14 +896,16 @@ impl TradeService {
         strategy: Option<StrategyDispatch>,
         request_id: Option<&str>,
     ) -> Result<TradeOutcome, String> {
-        let (activation_revision, expected_definition, claimed_decision) = match strategy {
-            Some(strategy) => (
-                Some(strategy.revision),
-                Some(strategy.definition_version),
-                strategy.opening_claim,
-            ),
-            None => (None, None, None),
-        };
+        let (activation_revision, expected_definition, claimed_decision, close_origin) =
+            match strategy {
+                Some(strategy) => (
+                    Some(strategy.revision),
+                    Some(strategy.definition_version),
+                    strategy.opening_claim,
+                    strategy.close_origin,
+                ),
+                None => (None, None, None, None),
+            };
         let TradeRequest::Execute {
             idempotency_key,
             operation,
@@ -1070,21 +1073,24 @@ impl TradeService {
                 let (owner, account) = r.execution.store.scope();
 
                 owner
-                    .prepare_admission_with_invocation(
+                    .prepare_admission_with_context(
                         until,
                         account.to_owned(),
                         decision,
                         intent,
-                        activation_revision,
-                        request_id
-                            .filter(|id| {
-                                !id.is_empty()
-                                    && id.len() <= 120
-                                    && id.bytes().all(|b| {
-                                        b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-                                    })
-                            })
-                            .map(str::to_owned),
+                        okx_trade_execution::account_worker::AdmissionContext {
+                            activation_revision,
+                            close_origin,
+                            request_id: request_id
+                                .filter(|id| {
+                                    !id.is_empty()
+                                        && id.len() <= 120
+                                        && id.bytes().all(|b| {
+                                            b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+                                        })
+                                })
+                                .map(str::to_owned),
+                        },
                     )
                     .await
                     .map_err(err)?

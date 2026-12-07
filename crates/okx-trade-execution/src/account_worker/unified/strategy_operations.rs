@@ -69,6 +69,28 @@ impl StrategyDecisionClaimCommand {
     }
 }
 
+/// The original intent is a reference for a reducing order, not a second
+/// permission to open risk. Its parent claim is checked by the SQL owner.
+#[derive(Clone)]
+pub struct StrategyCloseOrigin {
+    pub claim: StrategyDecisionClaimCommand,
+    pub claimed_decision_id: String,
+    pub original_intent_id: String,
+}
+
+impl StrategyCloseOrigin {
+    pub fn close_key(&self) -> StoreResult<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = serde_json::to_vec(&(
+            self.claim.decision_key.as_str(),
+            self.original_intent_id.as_str(),
+        ))
+        .map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_IDENTITY_ENCODE"))?;
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        Ok(format!("auto_close_{}", &hash[..32]))
+    }
+}
+
 /// Completion is not another claim or a new venue action.
 #[derive(Clone)]
 pub enum StrategyDecisionCompletion {

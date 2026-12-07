@@ -53,6 +53,123 @@ impl AccountStore {
         Ok(())
     }
 
+    pub(crate) fn verify_strategy_close_origin_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        origin: &crate::account_worker::StrategyCloseOrigin,
+        intent: &NewIntent,
+        now: i64,
+    ) -> StoreResult<()> {
+        let claim = &origin.claim;
+        Self::verify_strategy_claim_binding_sql(tx, scope, claim)?;
+        claim.require_fresh_boundary(now)?;
+        let base = format!(
+            "strategy:{}:{}:{}",
+            claim.instance_id, claim.expected_version, claim.decision_key
+        );
+        let (id, digest, revision, _) = Self::latest_strategy_claim_sql(tx, Some(scope), &base)?
+            .ok_or(StoreError::Invalid("STRATEGY_CLAIM_MISSING"))?;
+        if id != origin.claimed_decision_id
+            || digest != claim.input_digest
+            || revision != claim.policy_revision
+            || revision != intent.policy_revision
+        {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_CLAIM_CHANGED"));
+        }
+        if Self::operation_sql(tx, Some(scope), &format!("strategy-no-trade:{id}"))?.is_some()
+            || Self::operation_sql(tx, Some(scope), &format!("strategy-target-flat:{id}"))?
+                .is_some()
+            || Self::strategy_has_intent_sql(tx, Some(scope), &claim.decision_key)?
+        {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_CLAIM_TERMINAL"));
+        }
+        if intent.risk_increase
+            || intent.plan.operation != "close"
+            || intent.plan.strategy_instance != claim.instance_id
+            || intent.plan.strategy_definition_version != claim.expected_version
+            || intent.instrument_id != claim.instrument
+            || intent.idempotency_key != origin.close_key()?
+        {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_BINDING_MISMATCH"));
+        }
+        let original = Self::find_intent_sql(
+            tx,
+            Some(scope),
+            "intent_id",
+            &origin.original_intent_id,
+        )?
+        .ok_or(StoreError::Invalid("STRATEGY_CLOSE_ORIGINAL_MISSING"))?;
+        if !original.risk_increase
+            || original.plan.strategy_instance != claim.instance_id
+            || original.instrument_id != claim.instrument
+            || original.plan.position_side != intent.plan.position_side
+        {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGINAL_MISMATCH"));
+        }
+        let mut query = tx.prepare(
+            "SELECT remaining_qty,side FROM position_lots
+             WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3
+               AND instrument_id=?4 AND intent_id=?5 AND remaining_qty<>'0'",
+        )?;
+        let mut rows = query.query(params![
+            scope.0,
+            scope.1,
+            claim.instance_id,
+            claim.instrument,
+            origin.original_intent_id
+        ])?;
+        let mut total = Decimal::ZERO;
+        while let Some(row) = rows.next()? {
+            let quantity = decimal(row.get::<_, String>(0)?)?;
+            let side: String = row.get(1)?;
+            if quantity <= Decimal::ZERO || side != intent.plan.position_side {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_LOT_MISMATCH"));
+            }
+            total = total
+                .checked_add(quantity)
+                .ok_or(StoreError::Invalid("STRATEGY_CLOSE_QUANTITY_OVERFLOW"))?;
+        }
+        if total <= Decimal::ZERO || total != intent.plan.quantity {
+            return Err(StoreError::Invalid("STRATEGY_CLOSE_QUANTITY_CHANGED"));
+        }
+        Ok(())
+    }
+
+    /// The child intent is prepared in the same transaction as this origin
+    /// receipt. Parent decisions retain their existing one-open-intent rule.
+    pub(crate) fn bind_strategy_close_origin_sql(
+        tx: &rusqlite::Transaction<'_>,
+        scope: (&str, &str),
+        origin: &crate::account_worker::StrategyCloseOrigin,
+        stored: &StoredIntent,
+        now: i64,
+    ) -> StoreResult<()> {
+        let operation = format!("strategy-close-origin:{}", stored.intent_id);
+        let reference = serde_json::to_string(&(
+            &origin.claimed_decision_id,
+            &origin.original_intent_id,
+        ))
+        .map_err(|_| StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_ENCODE"))?;
+        if let Some(prior) = Self::operation_sql(tx, Some(scope), &operation)? {
+            if prior.kind != "STRATEGY_CLOSE_ORIGIN"
+                || prior.request_hash != stored.request_hash
+                || prior.result_ref != reference
+            {
+                return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CONFLICT"));
+            }
+            return Ok(());
+        }
+        Self::insert_strategy_receipt_sql(
+            tx,
+            Some(scope),
+            &operation,
+            "STRATEGY_CLOSE_ORIGIN",
+            &stored.request_hash,
+            &reference,
+            now,
+        )
+    }
+
     pub(crate) fn bind_strategy_send_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
