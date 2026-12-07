@@ -423,7 +423,7 @@ impl AccountStore {
         }
     }
 
-    fn finish_strategy_no_trade_sql(
+    pub(crate) fn finish_strategy_no_trade_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: Option<(&str, &str)>,
         instance_id: &str,
