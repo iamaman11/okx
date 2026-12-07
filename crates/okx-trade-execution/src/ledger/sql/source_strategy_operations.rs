@@ -18,6 +18,41 @@ impl AccountStore {
         Ok(())
     }
 
+    /// A later bar or a restarted process cannot prepare another automatic
+    /// order over an unresolved strategy transition. Existing exact-intent
+    /// replay is handled by the ledger, not treated as a new transition.
+    pub(crate) fn require_strategy_transition_clear_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        instance_id: &str,
+        instrument: &str,
+        intent_id: &str,
+    ) -> StoreResult<()> {
+        let pending: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM intents i JOIN decisions d
+               USING(installation_id,account_key,decision_id)
+               WHERE i.installation_id=?1 AND i.account_key=?2 AND d.instance_id=?3
+                 AND i.instrument_id=?4 AND i.intent_id<>?5
+                 AND i.state NOT IN('FILLED','CANCELLED','REJECTED'))
+             OR EXISTS(SELECT 1 FROM risk_receipts r JOIN intents i
+               USING(installation_id,account_key,intent_id)
+               WHERE r.installation_id=?1 AND r.account_key=?2 AND r.instance_id=?3
+                 AND i.instrument_id=?4 AND i.intent_id<>?5
+                 AND r.state NOT IN('OPEN','RELEASED'))
+             OR EXISTS(SELECT 1 FROM fill_projection_pending p JOIN fills f
+               USING(installation_id,account_key,fill_id)
+               WHERE p.installation_id=?1 AND p.account_key=?2 AND f.instrument_id=?4)",
+            params![scope.0, scope.1, instance_id, instrument, intent_id],
+            |row| row.get(0),
+        )?;
+        if pending {
+            return Err(StoreError::Invalid(
+                "STRATEGY_TRANSITION_RECONCILIATION_PENDING",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn bind_strategy_send_sql(
         tx: &rusqlite::Transaction<'_>,
         scope: (&str, &str),
@@ -856,9 +891,72 @@ mod tests {
             AccountStore::finish_claimed_strategy_decision_sql(&tx, scope, &command),
             Err(StoreError::Invalid("STRATEGY_FLAT_RECONCILIATION_PENDING"))
         ));
+        // A new decision on the next bar cannot bypass unresolved native
+        // intent state; the SQL owner must admit only after reconciliation.
+        assert!(matches!(
+            AccountStore::require_strategy_transition_clear_sql(
+                &tx,
+                scope,
+                &a.instance_id,
+                "BTC-USDT-SWAP",
+                "next-bar-intent",
+            ),
+            Err(StoreError::Invalid(
+                "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
+            ))
+        ));
+        AccountStore::require_strategy_transition_clear_sql(
+            &tx,
+            scope,
+            &a.instance_id,
+            "BTC-USDT-SWAP",
+            "pending",
+        )
+        .unwrap();
+        AccountStore::require_strategy_transition_clear_sql(
+            &tx,
+            ("installation", "strategy-B"),
+            &a.instance_id,
+            "BTC-USDT-SWAP",
+            "next-bar-intent",
+        )
+        .unwrap();
+        AccountStore::require_strategy_transition_clear_sql(
+            &tx,
+            scope,
+            &a.instance_id,
+            "ETH-USDT-SWAP",
+            "next-bar-intent",
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE intents SET state='PARTIALLY_FILLED' WHERE intent_id='pending'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            AccountStore::require_strategy_transition_clear_sql(
+                &tx,
+                scope,
+                &a.instance_id,
+                "BTC-USDT-SWAP",
+                "next-bar-intent",
+            ),
+            Err(StoreError::Invalid(
+                "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
+            ))
+        ));
         tx.execute(
             "UPDATE intents SET state='CANCELLED' WHERE intent_id='pending'",
             [],
+        )
+        .unwrap();
+        AccountStore::require_strategy_transition_clear_sql(
+            &tx,
+            scope,
+            &a.instance_id,
+            "BTC-USDT-SWAP",
+            "next-bar-intent",
         )
         .unwrap();
         tx.execute(

@@ -56,16 +56,14 @@ impl StrategyDecisionClaimCommand {
     }
 
     pub(crate) fn require_fresh_boundary(&self, time: i64) -> StoreResult<()> {
-        let now = u64::try_from(time)
-            .map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_TIME_INVALID"))?;
+        let now =
+            u64::try_from(time).map_err(|_| StoreError::Invalid("STRATEGY_SIGNAL_TIME_INVALID"))?;
         if self.timeframe_ms == 0
             || self.last_closed_ms == 0
             || self.last_closed_ms >= now
             || self.last_closed_ms != now / self.timeframe_ms * self.timeframe_ms
         {
-            return Err(StoreError::Invalid(
-                "STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL",
-            ));
+            return Err(StoreError::Invalid("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL"));
         }
         Ok(())
     }

@@ -59,6 +59,13 @@ impl UnifiedFinanceHandle {
                     &intent.plan.strategy_instance,
                     revision,
                 )?;
+                AccountStore::require_strategy_transition_clear_sql(
+                    &tx,
+                    scope,
+                    &intent.plan.strategy_instance,
+                    &intent.instrument_id,
+                    &intent.intent_id,
+                )?;
             }
             if intent.plan.strategy_instance == "manual" {
                 AccountStore::ensure_manual_instance_sql(
