@@ -132,6 +132,13 @@ impl PublicWsHandle {
         }
     }
 
+    /// Existing process-local reference observation sequence. Each accepted
+    /// WS/REST publication advances it, even when content and millisecond
+    /// timestamps are identical. This is diagnostic identity, not freshness.
+    pub fn reference_revision(&self) -> u64 {
+        self.reference_revision.load(Ordering::SeqCst)
+    }
+
     pub async fn reference_snapshot(&self) -> ReferenceRegistry {
         self.state.read().await.reference.clone()
     }
@@ -911,6 +918,47 @@ mod tests {
         assert_eq!(latest.sequence, 2);
         assert_eq!(latest.generation, 7);
         assert_eq!(latest.received_at_ms, 3_600_100);
+    }
+
+    #[tokio::test]
+    async fn identical_reference_publications_advance_observation_revision() {
+        let wire = serde_json::json!({
+            "instType":"SWAP","instId":"BTC-USDT-SWAP","instFamily":"BTC-USDT",
+            "uly":"BTC-USDT","state":"live","ruleType":"normal","settleCcy":"USDT",
+            "tickSz":"0.1","lotSz":"0.01","minSz":"0.01","maxLmtSz":"1000",
+            "maxMktSz":"1000","ctType":"linear","ctVal":"0.01","ctValCcy":"BTC",
+            "groupId":"4","lever":"20"
+        });
+        let reference = ReferenceRegistry::from_public(
+            "2026-10-05T00:00:00.000Z",
+            vec![serde_json::from_value(wire.clone()).unwrap()],
+        )
+        .unwrap();
+        let generation = reference.generation().clone();
+        let (mut coordinator, handle) = PublicWsCoordinator::new(
+            OkxEnvironment::new(okx_api::Region::Global, false),
+            reference,
+        );
+        let before = handle.reference_revision();
+        for count in 1..=2 {
+            let changed = coordinator
+                .apply_data(
+                    1,
+                    WsArg {
+                        channel: PublicChannel::Instruments,
+                        instrument_type: Some("SWAP".into()),
+                        instrument_family: None,
+                        instrument_id: None,
+                    },
+                    None,
+                    vec![wire.clone()],
+                )
+                .await
+                .unwrap();
+            assert!(!changed);
+            assert_eq!(handle.reference_revision(), before + count);
+            assert_eq!(handle.reference_snapshot().await.generation(), &generation);
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@ async fn publish_original_instrument_reference(
         .instrument_rules(super::filled_fixture::INSTRUMENT)
         .await
         .unwrap();
+    let before_revision = public.reference_revision();
     socket.send_public_frame(
         json!({
             "arg":{"channel":"instruments","instType":"SWAP"},
@@ -29,12 +30,26 @@ async fn publish_original_instrument_reference(
     );
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let current = public
-                .instrument_rules(super::filled_fixture::INSTRUMENT)
-                .await
-                .unwrap();
-            if current.source_received_at != before.source_received_at {
+            // The real coordinator increments this existing revision after
+            // parsing each reference publication. Its millisecond wall clock
+            // can legitimately be identical for consecutive frames (the first
+            // interval tick is immediate). A timestamp inequality is not ACK.
+            if public.reference_revision() > before_revision {
+                let current = public
+                    .instrument_rules(super::filled_fixture::INSTRUMENT)
+                    .await
+                    .unwrap();
+                assert_eq!(public.reference_revision(), before_revision + 1);
                 assert_eq!(current.reference_generation, before.reference_generation);
+                let current_at = current
+                    .source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .unwrap();
+                let before_at = before
+                    .source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .unwrap();
+                assert!(current_at >= before_at);
                 break;
             }
             tokio::task::yield_now().await;
