@@ -279,6 +279,37 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
     tx.execute_batch("ROLLBACK TO risk_gap; RELEASE risk_gap")
         .unwrap();
 
+    // A later stream gap or generation change must revoke the earlier
+    // complete risk mark even BEFORE the next strategy valuation turn.
+    tx.execute_batch("SAVEPOINT source_gap").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET coverage_gaps='missing'
+         WHERE account_key='strategy-A' AND source='bills'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO source_gap; RELEASE source_gap")
+        .unwrap();
+    tx.execute_batch("SAVEPOINT source_generation").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET generation=2
+         WHERE account_key='strategy-A' AND source='fills' AND stream_partition='MARGIN'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO source_generation; RELEASE source_generation")
+        .unwrap();
+
     let mut admission = FinancialAdmissionRequest {
         daily_loss_limit_usd: Decimal::from(10),
         max_drawdown_ratio: Decimal::new(5, 1),
@@ -349,6 +380,7 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
     );
     for (source, partition) in [
         ("fills", "SPOT"),
+        ("fills", "MARGIN"),
         ("fills", "SWAP"),
         ("fills", "FUTURES"),
         ("fills", "OPTION"),

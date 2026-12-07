@@ -9654,6 +9654,7 @@ fn p02_completed_cursors(s: &mut AccountStore, time: i64) {
     let mut events = Vec::new();
     for (source, part) in [
         ("fills", "SPOT"),
+        ("fills", "MARGIN"),
         ("fills", "SWAP"),
         ("fills", "FUTURES"),
         ("fills", "OPTION"),

@@ -37,17 +37,20 @@ impl AccountStore {
         }
         for (source, part) in [
             ("fills", "SPOT"),
+            ("fills", "MARGIN"),
             ("fills", "SWAP"),
             ("fills", "FUTURES"),
             ("fills", "OPTION"),
             ("bills", "account"),
             ("account_snapshot", "account"),
         ] {
-            let found:Option<(i64,String,String)>=db.query_row(
-                match scope {None=>"SELECT watermark,cursor,coverage_gaps FROM source_cursors WHERE source=?1 AND stream_partition=?2",Some(_)=>"SELECT watermark,cursor,coverage_gaps FROM source_cursors WHERE source=?1 AND stream_partition=?2 AND installation_id=?3 AND account_key=?4"},
-                params_from_iter(values(vec![source.to_owned().into(),part.to_owned().into()])),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+            let found:Option<(i64,String,String,i64)>=db.query_row(
+                match scope {None=>"SELECT watermark,cursor,coverage_gaps,generation FROM source_cursors WHERE source=?1 AND stream_partition=?2",Some(_)=>"SELECT watermark,cursor,coverage_gaps,generation FROM source_cursors WHERE source=?1 AND stream_partition=?2 AND installation_id=?3 AND account_key=?4"},
+                params_from_iter(values(vec![source.to_owned().into(),part.to_owned().into()])),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
             ).optional()?;
-            if !found.is_some_and(|(t, c, g)| t >= evidence.as_of && c.is_empty() && g.is_empty()) {
+            if !found.is_some_and(|(t, c, g, generation)| {
+                t >= evidence.as_of && c.is_empty() && g.is_empty() && generation > 0
+            }) {
                 return Err(StoreError::Invalid("STRATEGY_NAV_HISTORY_INCOMPLETE"));
             }
         }

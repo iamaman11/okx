@@ -142,7 +142,15 @@ impl AccountStore {
                    AND n.time=?6 AND n.mark_source=?7
                    AND o.kind='STRATEGY_NAV_RECONCILED' AND o.result_ref=n.mark_source
                    AND o.request_hash=?8 AND c.watermark=n.time AND c.generation>0
-                   AND c.cursor='' AND c.coverage_gaps=''",
+                   AND c.cursor='' AND c.coverage_gaps=''
+                   AND 7=(SELECT COUNT(*) FROM source_cursors h
+                     WHERE h.installation_id=w.installation_id AND h.account_key=w.account_key
+                       AND h.generation=c.generation AND h.watermark>=n.time
+                       AND h.cursor='' AND h.coverage_gaps=''
+                       AND ((h.source='fills' AND h.stream_partition IN
+                             ('SPOT','MARGIN','SWAP','FUTURES','OPTION'))
+                            OR (h.source IN ('bills','account_snapshot')
+                                AND h.stream_partition='account')))",
                 params![
                     scope.0,
                     scope.1,
