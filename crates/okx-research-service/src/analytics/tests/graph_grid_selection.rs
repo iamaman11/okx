@@ -1002,7 +1002,13 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
 #[tokio::test]
 async fn stale_operator_revision_is_rejected_before_current_grid_warmup() {
     let (directory, service, transport, source) = source_fixture(false).await;
-    let (_, id) = completed(&service, grid(&source, "stale_operator_revision", false)).await;
+    let mut request = grid(&source, "stale_operator_revision", false);
+    let ResearchRequest::GraphGrid { graph_signal, .. } = &mut request else {
+        unreachable!("grid fixture");
+    };
+    graph_signal.graph.steps[0].op =
+        okx_research_protocol::strategy_contract::SeriesOp::RollingSum;
+    let (_, id) = completed(&service, request).await;
     let root: Value = service.artifacts.read_evidence_json(&id).unwrap();
     let leaf_id = root["variant_artifacts"][0].as_str().unwrap();
     let mut leaf: Value = service.artifacts.read_evidence_json(leaf_id).unwrap();
@@ -1010,7 +1016,14 @@ async fn stale_operator_revision_is_rejected_before_current_grid_warmup() {
         .artifacts
         .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
         .unwrap();
-    experiment["operation_revisions"]["operations"][0]["version"] = json!(999);
+    let revision = experiment["operation_revisions"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["op"] == "rolling_sum")
+        .unwrap();
+    assert_eq!(revision["version"], 2);
+    revision["version"] = json!(1);
     // Also invalidate the warmup to prove that revision refusal precedes
     // application of the current native compiler to this archived input.
     experiment["graph_warmup_bars"] = json!(1);

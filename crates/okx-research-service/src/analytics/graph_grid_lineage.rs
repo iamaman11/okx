@@ -36,13 +36,27 @@ impl std::fmt::Debug for GraphGridVariantLineage {
 /// Structural readers may inspect a missing historical revision only under
 /// their existing checks; no such evidence grants semantic replay. A known
 /// mismatch, unlike a missing record, must never reach current compilation.
-pub(super) fn reject_incompatible_graph_revisions(
-    inputs: &ExperimentInputs,
-) -> Result<(), String> {
+fn reject_incompatible_graph_revisions(inputs: &ExperimentInputs) -> Result<(), String> {
     match inputs.require_graph_revisions() {
         Ok(()) | Err("COMPOSITION_REVISIONS_UNAVAILABLE") => Ok(()),
         Err(reason) => Err(reason.into()),
     }
+}
+
+/// Check the finite, SHA-bound leaf roster before any current graph admission.
+/// This reads only existing evidence manifests, never market-data pages.
+pub(super) fn reject_incompatible_grid_revisions(
+    store: &ResearchArtifactStore,
+    root: &GraphGridManifest,
+) -> Result<(), String> {
+    root.validate()?;
+    for leaf_id in &root.variant_artifacts {
+        let leaf: ReplayManifest = read_bounded_evidence(store, leaf_id)?;
+        let experiment_id = leaf.experiment_artifact.as_ref().ok_or_else(mismatch)?;
+        let experiment: ExperimentInputs = read_bounded_evidence(store, experiment_id)?;
+        reject_incompatible_graph_revisions(&experiment)?;
+    }
+    Ok(())
 }
 
 fn mismatch() -> String {

@@ -6,7 +6,7 @@
 //! It does not introduce another replay implementation or change any artifact.
 use super::{
     contracts::{GraphGridInputs, GraphGridManifest},
-    graph_grid_lineage::verify_graph_grid_variant_lineage,
+    graph_grid_lineage::{reject_incompatible_grid_revisions, verify_graph_grid_variant_lineage},
     graph_grid_selection::TrainSelectionSemanticProof,
     result::{read_bounded_evidence, verify_replay_with_input},
 };
@@ -66,11 +66,23 @@ pub(super) fn verify_grid_semantics(
         .map(|n| n / step)
         .ok_or_else(mismatch)?;
     let variants = &input.variants;
-    if bars > MAX_BARS || variants.len() > MAX_VARIANTS {
+    reject_incompatible_grid_revisions(store, root)?;
+    let admission =
+        preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
+    if root.total_rows != variants.len() || root.declared_graph_cells != admission.declared_cells()
+    {
+        return Err(mismatch());
+    }
+    // A train score, OOS train and OOS holdout each evaluate the graph; the
+    // fourth unit reserves work for audits, validation and source-page reads.
+    // Checked arithmetic prevents a forged input from evading admission.
+    let work = proof_work(&admission, bars);
+    if bars > MAX_BARS || variants.len() > MAX_VARIANTS || work.is_none_or(|n| n > MAX_WORK_UNITS) {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED",
         ));
     }
+
     // Verify the whole immutable provenance DAG and all code versions before
     // performing even one expensive leaf replay. A historical calculation
     // with another kernel is unreadably *unproven*, not necessarily corrupt.
@@ -86,22 +98,6 @@ pub(super) fn verify_grid_semantics(
         }
         leaves.push(lineage);
     }
-    let admission =
-        preflight_graph_grid(&input.graph_signal, variants, bars).map_err(|_| mismatch())?;
-    if root.total_rows != variants.len() || root.declared_graph_cells != admission.declared_cells()
-    {
-        return Err(mismatch());
-    }
-    // A train score, OOS train and OOS holdout each evaluate the graph; the
-    // fourth unit reserves work for audits, validation and source-page reads.
-    // Checked arithmetic prevents a forged input from evading admission.
-    let work = proof_work(&admission, bars);
-    if work.is_none_or(|n| n > MAX_WORK_UNITS) {
-        return Ok(GridSemanticProof::NotPerformed(
-            "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED",
-        ));
-    }
-
     if !matches!(train_proof, TrainSelectionSemanticProof::Verified) {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_TRAIN_SELECTION_REEXECUTION_NOT_PERFORMED",
