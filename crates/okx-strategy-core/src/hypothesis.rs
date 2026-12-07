@@ -402,8 +402,7 @@ impl CheckedOutcomeStudy {
             DecisionPartition::UnconfirmedTail => (OutcomeValue::HorizonUnconfirmed, false),
         };
         Ok(OutcomeLabel {
-            decision_closed_ms: self.range.start_ms
-                + (index as u64 + 1) * self.range.timeframe_ms,
+            decision_closed_ms: self.range.start_ms + (index as u64 + 1) * self.range.timeframe_ms,
             horizon_closed_ms: (end < bars.len())
                 .then(|| self.range.start_ms + (end as u64 + 1) * self.range.timeframe_ms),
             partition,
