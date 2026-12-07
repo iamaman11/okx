@@ -245,9 +245,6 @@ impl Partition {
     }
 }
 
-/// A checked, immutable outcome recipe. The Research owner separately
-/// compiles the condition graph and verifies the SHA-pinned source(s).
-#[derive(Debug, Clone)]
 struct OutcomeLabel {
     decision_closed_ms: u64,
     horizon_closed_ms: Option<u64>,
@@ -256,6 +253,9 @@ struct OutcomeLabel {
     outcome: OutcomeValue,
 }
 
+/// A checked, immutable outcome recipe. The Research owner separately
+/// compiles the condition graph and verifies the SHA-pinned source(s).
+#[derive(Debug, Clone)]
 pub struct CheckedOutcomeStudy {
     range: ClosedRange,
     spec: HypothesisOutcomeSpec,
@@ -398,12 +398,8 @@ impl CheckedOutcomeStudy {
                     (index - origin).is_multiple_of(horizon),
                 )
             }
-            DecisionPartition::Purged => {
-                (OutcomeValue::Purged, false)
-            }
-            DecisionPartition::UnconfirmedTail => {
-                (OutcomeValue::HorizonUnconfirmed, false)
-            }
+            DecisionPartition::Purged => (OutcomeValue::Purged, false),
+            DecisionPartition::UnconfirmedTail => (OutcomeValue::HorizonUnconfirmed, false),
         };
         Ok(OutcomeLabel {
             decision_closed_ms: self.range.start_ms
@@ -678,14 +674,17 @@ fn contrast_rows(
             EventCondition::NotTriggered => Some(false),
             EventCondition::Unknown => None,
         };
-        let value = match row.outcome {
-            OutcomeValue::Observed { value } => Some(if crossing { 1.0 } else { value }),
-            OutcomeValue::RightCensored if crossing => Some(0.0),
-            _ => None,
-        };
-        observed.push(event.zip(value));
+        observed.push(event.zip(contrast_target(row.outcome, crossing)));
     }
     Ok(observed)
+}
+
+fn contrast_target(outcome: OutcomeValue, crossing: bool) -> Option<f64> {
+    match outcome {
+        OutcomeValue::Observed { value } => Some(if crossing { 1.0 } else { value }),
+        OutcomeValue::RightCensored if crossing => Some(0.0),
+        _ => None,
+    }
 }
 
 /// The start close is an anchor, not an observed future high/low.

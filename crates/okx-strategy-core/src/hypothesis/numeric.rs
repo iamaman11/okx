@@ -2,11 +2,14 @@
 //! The caller supplies one causally checked column with its original unit.
 //! No condition coercion, p-value, model selection or trading authority.
 
-use super::{CheckedOutcomeStudy, DecisionPartition, FutureOutcome, OutcomeValue};
+use super::{CheckedOutcomeStudy, DecisionPartition, FutureOutcome, OutcomeValue, contrast_target};
 use crate::{
     query_plan::Unit, statistics::online_bivariate::OnlineBivariateMoments, stream::ClosedBar,
 };
 use serde::{Deserialize, Serialize};
+
+/// Descriptive fit admission, not a significance or effective-sample claim.
+pub const MIN_NUMERIC_TRAIN_PAIRS: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -81,14 +84,6 @@ pub struct NumericHypothesisResult {
     pub rows: Vec<NumericObservation>,
 }
 
-fn target(outcome: OutcomeValue, crossing: bool) -> Option<f64> {
-    match outcome {
-        OutcomeValue::Observed { value } => Some(if crossing { 1.0 } else { value }),
-        OutcomeValue::RightCensored if crossing => Some(0.0),
-        _ => None,
-    }
-}
-
 fn association(
     rows: &[NumericObservation],
     crossing: bool,
@@ -102,7 +97,7 @@ fn association(
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        match (row.predictor, target(row.outcome, crossing)) {
+        match (row.predictor, contrast_target(row.outcome, crossing)) {
             (Some(x), Some(y)) => {
                 moments.add(x, y);
                 if !moments.is_finite() {
@@ -130,7 +125,7 @@ fn association(
 }
 
 fn fit(moments: &OnlineBivariateMoments) -> Result<(NumericFitStatus, Option<NumericFit>), String> {
-    if moments.n < crate::pair_models::MIN_TRAIN_RETURN_PAIRS {
+    if moments.n < MIN_NUMERIC_TRAIN_PAIRS {
         return Ok((NumericFitStatus::InsufficientPairs, None));
     }
     if moments.m2_x <= 0.0 {
@@ -162,7 +157,7 @@ fn score(
             if cancelled() {
                 return Err("CANCELLED".into());
             }
-            if let (Some(x), Some(y)) = (row.predictor, target(row.outcome, crossing)) {
+            if let (Some(x), Some(y)) = (row.predictor, contrast_target(row.outcome, crossing)) {
                 let residual = y - model.slope.mul_add(x, model.intercept);
                 let baseline = y - model.train_mean_outcome;
                 errors.add(residual, baseline);
@@ -172,9 +167,7 @@ fn score(
             }
         }
     }
-    let rmse = |m2: f64, mean: f64| {
-        ((m2 / errors.n as f64).max(0.0) + mean * mean).sqrt()
-    };
+    let rmse = |m2: f64, mean: f64| ((m2 / errors.n as f64).max(0.0) + mean * mean).sqrt();
     let (model_rmse, train_mean_rmse, r_squared_vs_train_mean) = if errors.n == 0 {
         (None, None, None)
     } else {
@@ -213,7 +206,10 @@ impl CheckedOutcomeStudy {
         bars: &[ClosedBar],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<NumericHypothesisResult, String> {
-        if matches!(predictor_unit, Unit::Boolean | Unit::Event | Unit::OutcomeRatio) {
+        if matches!(
+            predictor_unit,
+            Unit::Boolean | Unit::Event | Unit::OutcomeRatio
+        ) {
             return Err("hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED".into());
         }
         if self.spec.minimum_effect_bps.is_some() {
@@ -337,7 +333,10 @@ mod tests {
         assert_eq!(result.train.paired, 49);
         assert_eq!(result.holdout.paired, 49);
         assert_eq!(result.rows[49].partition, DecisionPartition::Purged);
-        assert_eq!(result.rows[99].partition, DecisionPartition::UnconfirmedTail);
+        assert_eq!(
+            result.rows[99].partition,
+            DecisionPartition::UnconfirmedTail
+        );
         assert_eq!(result.holdout_periods.len(), 2);
         assert_eq!(result.holdout_periods[0].association.paired, 24);
         assert_eq!(result.holdout_periods[1].association.paired, 24);
