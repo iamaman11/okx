@@ -212,7 +212,7 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
         .iter()
         .find(|item| item["op"] == "log_returns_series")
         .unwrap();
-    assert_eq!(log_returns["version"], 1);
+    assert_eq!(log_returns["version"], 2);
     assert_eq!(
         log_returns["input_unit"],
         "price_or_contracts_or_native_volume"
@@ -243,6 +243,10 @@ fn market_capabilities_discloses_supported_operator_names_and_units() {
     assert_eq!(beta["period_min"], 30);
     assert_eq!(beta["null_policy"], "strict_exact_pairs");
     assert_eq!(beta["numeric_policy"], "finite_only");
+    assert_eq!(beta["version"], 2);
+    let lag = operations.iter().find(|item| item["op"] == "lag").unwrap();
+    assert_eq!(lag["warmup"], "period_prior_closed_bars");
+    assert_eq!(lag["version"], 2);
     assert_eq!(
         capabilities["composition"]["null_diagnostics"]["origin_step"],
         true

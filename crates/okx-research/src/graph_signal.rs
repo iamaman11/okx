@@ -7,7 +7,6 @@ use okx_analysis::query_plan::{
 pub use okx_analysis::query_plan::{
     GRAPH_SIGNAL_VERSION, GraphAction, GraphPosition, GraphSignalSpec, MissingSignalPolicy,
 };
-use std::collections::BTreeMap;
 
 pub struct CheckedGraphSignal {
     graph: CheckedComposition,
@@ -361,7 +360,7 @@ impl CheckedGraphSignal {
         if !matches!(output.unit, Unit::Boolean | Unit::Event) {
             return Err("graph_signal:SIGNAL_MUST_BE_BOOLEAN_OR_EVENT".into());
         }
-        let warmup_bars = required_score_start(&checked, &signal_step)?;
+        let warmup_bars = checked.causal_projection_warmup_bars(&signal_step)?;
         Ok(CheckedGraphSignal {
             graph: checked,
             signal_step,
@@ -370,56 +369,6 @@ impl CheckedGraphSignal {
             warmup_bars,
         })
     }
-}
-
-/// The first bar on which a signal can be acted upon at the *next open*.
-/// Every dependency path contributes its own closed-bar lag; two-input steps
-/// wait for the slower branch. Actual sparse/null observations can delay a
-/// signal further, but can never make this earliest bound earlier.
-fn required_score_start(graph: &CheckedComposition, signal_step: &str) -> Result<usize, String> {
-    let mut first_known = BTreeMap::<&str, usize>::new();
-    for checked in graph.steps() {
-        let step = &checked.step;
-        // Every admitted input is one finalised candle value. Unavailable
-        // external sources are rejected by CausalGraphStream before I/O.
-        let from = first_known.get(step.input.as_str()).copied().unwrap_or(0);
-        let other = step
-            .other
-            .as_deref()
-            .and_then(|input| first_known.get(input).copied())
-            .unwrap_or(0);
-        let condition = step
-            .when
-            .as_deref()
-            .and_then(|input| first_known.get(input).copied())
-            .unwrap_or(0);
-        let delay = match step.op {
-            SeriesOp::ReturnsSeries | SeriesOp::RisingEdge | SeriesOp::FallingEdge => 1,
-            SeriesOp::Lag => usize::from(step.period.expect("checked lag period")),
-            SeriesOp::RollingMean
-            | SeriesOp::RollingMax
-            | SeriesOp::RollingMin
-            | SeriesOp::RollingRange
-            | SeriesOp::RollingPearson
-            | SeriesOp::RollingStddev
-            | SeriesOp::RollingZscore
-            | SeriesOp::RollingQuantile
-            | SeriesOp::RollingFrequency
-            | SeriesOp::EmaSeries => usize::from(step.period.expect("checked rolling period")) - 1,
-            _ => 0,
-        };
-        let start = from
-            .max(other)
-            .max(condition)
-            .checked_add(delay)
-            .ok_or("graph_signal:WARMUP_OVERFLOW")?;
-        first_known.insert(&step.id, start);
-    }
-    first_known
-        .get(signal_step)
-        .ok_or("graph_signal:UNKNOWN_SIGNAL_STEP")?
-        .checked_add(1)
-        .ok_or_else(|| "graph_signal:WARMUP_OVERFLOW".into())
 }
 
 pub(crate) fn compiled_graph(
@@ -1108,6 +1057,59 @@ mod tests {
             preflight_graph(&nested, 7).unwrap_err(),
             "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
         );
+    }
+
+    #[test]
+    fn corrected_warmup_matches_native_closed_replay_and_next_open() {
+        let mut nested = spec();
+        nested.graph = serde_json::from_value(serde_json::json!({
+            "version": COMPOSITION_VERSION,
+            "steps":[
+                {"id":"r","op":"log_returns_series","input":"close"},
+                {"id":"sum","op":"rolling_sum","input":"r","period":3},
+                {"id":"smooth","op":"wilder_series","input":"sum","period":4},
+                {"id":"beta","op":"rolling_beta","input":"smooth","other":"r","period":30},
+                {"id":"delayed","op":"lag","input":"beta","period":2},
+                {"id":"signal","op":"greater_than","input":"delayed","threshold":0.0}
+            ],
+            "result_steps":["signal"]
+        }))
+        .unwrap();
+        nested.signal_step = "signal".into();
+        // 1 + (3-1) + (4-1) + (30-1) + 2 = 37 prior indices.
+        // The 38th closed observation is eligible; replay needs a 39th bar.
+        let bars = (0..39)
+            .map(|index| {
+                closed(
+                    i64::from(index + 1) * 1_000,
+                    Some(100.0 + f64::from(index % 7) * 3.0 + f64::from(index) * 0.1),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            preflight_graph_sources_closed(&nested, 37).unwrap_err(),
+            "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
+        );
+        assert_eq!(preflight_graph_sources_closed(&nested, 38).unwrap().0, 38);
+        assert_eq!(
+            preflight_graph(&nested, 38).unwrap_err(),
+            "graph_signal:INSUFFICIENT_BARS_FOR_WARMUP"
+        );
+        assert_eq!(preflight_graph(&nested, 39).unwrap(), 38);
+        let rows = replay_graph_closed(&nested, &bars).unwrap();
+        assert!(
+            rows[..37]
+                .iter()
+                .all(|row| row.state == ClosedGraphReplayState::Warmup)
+        );
+        assert!(matches!(
+            rows[37].state,
+            ClosedGraphReplayState::Decision {
+                signal_known: true,
+                ..
+            }
+        ));
+        assert!(project_graph_closed(&nested, &bars[..38]).unwrap().signal_known);
     }
 
     #[test]
