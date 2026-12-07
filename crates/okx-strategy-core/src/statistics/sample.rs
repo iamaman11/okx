@@ -339,9 +339,12 @@ mod contrast_tests {
         let missing = horizon_contrast_profile(&unknown, 1, &mut || false).unwrap();
         assert!(missing.valid(1, 6, 0, 0));
         assert_eq!(missing.omitted_observations, 6);
-        assert!(missing.lags.iter().all(|entry| {
-            entry.estimate == HorizonContrast::InsufficientSample
-        }));
+        assert!(
+            missing
+                .lags
+                .iter()
+                .all(|entry| { entry.estimate == HorizonContrast::InsufficientSample })
+        );
         let mut nonfinite = constant;
         nonfinite[0] = Some((true, f64::INFINITY));
         let invalid = horizon_contrast_profile(&nonfinite, 1, &mut || false).unwrap();

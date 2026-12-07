@@ -241,7 +241,10 @@ impl HypothesisRoot {
             okx_strategy_core::hypothesis::FutureOutcome::FirstLevelCrossing { .. }
         );
         let (unit, estimand) = if crossing {
-            (OutcomeUnit::Bars, ContrastEstimand::CrossingProbabilityDifference)
+            (
+                OutcomeUnit::Bars,
+                ContrastEstimand::CrossingProbabilityDifference,
+            )
         } else {
             (OutcomeUnit::Ratio, ContrastEstimand::MeanOutcomeDifference)
         };
