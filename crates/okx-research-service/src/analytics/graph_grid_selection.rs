@@ -337,7 +337,13 @@ pub(super) fn verify_grid_train_selection_with_budget(
         return Err(mismatch());
     }
     let replayed = select_graph_grid_train(&pinned.bars, execution, &admission, cancelled)
-        .map_err(|_| if cancelled() { "CANCELLED".into() } else { mismatch() })?;
+        .map_err(|_| {
+            if cancelled() {
+                "CANCELLED".into()
+            } else {
+                mismatch()
+            }
+        })?;
     if cancelled() {
         return Err("CANCELLED".into());
     }
@@ -395,12 +401,47 @@ mod budget_tests {
 
     #[test]
     fn bounds_replay_work_before_any_dataset_page_read() {
-        assert!(inside_replay_budget(240, 2, Some(960), ReplayProofBudget::SYNCHRONOUS));
-        assert!(inside_replay_budget(8192, 1, Some(8192), ReplayProofBudget::SYNCHRONOUS));
-        assert!(!inside_replay_budget(8193, 1, Some(8193), ReplayProofBudget::SYNCHRONOUS));
-        assert!(!inside_replay_budget(8192, 9, Some(8192), ReplayProofBudget::SYNCHRONOUS));
-        assert!(!inside_replay_budget(4096, 2, Some(65537), ReplayProofBudget::SYNCHRONOUS));
-        assert!(!inside_replay_budget(1, 1, None, ReplayProofBudget::SYNCHRONOUS));
-        assert!(!inside_replay_budget(u64::MAX, 2, Some(1), ReplayProofBudget::SYNCHRONOUS));
+        assert!(inside_replay_budget(
+            240,
+            2,
+            Some(960),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(inside_replay_budget(
+            8192,
+            1,
+            Some(8192),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(!inside_replay_budget(
+            8193,
+            1,
+            Some(8193),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(!inside_replay_budget(
+            8192,
+            9,
+            Some(8192),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(!inside_replay_budget(
+            4096,
+            2,
+            Some(65537),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(!inside_replay_budget(
+            1,
+            1,
+            None,
+            ReplayProofBudget::SYNCHRONOUS
+        ));
+        assert!(!inside_replay_budget(
+            u64::MAX,
+            2,
+            Some(1),
+            ReplayProofBudget::SYNCHRONOUS
+        ));
     }
 }

@@ -391,8 +391,8 @@ pub(super) fn verify(
                 .parameters
                 .warmup_for(&spec.strategy_id)
                 .map_err(|_| replay_error())?;
-            let result =
-                replay::replay(bars, spec, start, bars.len(), cancelled).map_err(|_| replay_error())?;
+            let result = replay::replay(bars, spec, start, bars.len(), cancelled)
+                .map_err(|_| replay_error())?;
             (result, start, execution)
         }
     };

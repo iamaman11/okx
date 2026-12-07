@@ -141,7 +141,13 @@ pub(super) fn verify_grid_semantics_with_budget(
             budget,
             cancelled,
         )
-        .map_err(|reason| if reason == "CANCELLED" { reason } else { mismatch() })?;
+        .map_err(|reason| {
+            if reason == "CANCELLED" {
+                reason
+            } else {
+                mismatch()
+            }
+        })?;
         if !proof.semantic_reexecution_verified {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_REEXECUTION_UNAVAILABLE",
@@ -216,7 +222,9 @@ mod budget_tests {
         assert_eq!(quantile.declared_cells(), 8192 * 2);
         // rolling_quantile=period (1000); greater_than_series=2.
         assert_eq!(proof_work(&quantile, 8192), Some(8192 * 1002 * 4));
-        assert!(proof_work(&quantile, 8192).unwrap() > ReplayProofBudget::SYNCHRONOUS.max_work_units);
+        assert!(
+            proof_work(&quantile, 8192).unwrap() > ReplayProofBudget::SYNCHRONOUS.max_work_units
+        );
         assert_eq!(MAX_VARIANTS, 16);
     }
 }
