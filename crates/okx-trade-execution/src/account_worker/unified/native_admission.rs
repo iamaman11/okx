@@ -36,6 +36,7 @@ pub struct NativeReserveRequest {
 }
 #[derive(Debug, Clone)]
 pub struct NativePostRequest {
+    pub strategy_finance: Option<crate::FinancialAdmissionRequest>,
     pub reservation_key: AdmissionReservationKey,
     pub plan_sha256: String,
     pub source_proof_digest: String,
@@ -359,6 +360,39 @@ pub(super) fn begin_post_reported_on_connection(
     require_verified_live_finance_authority(&tx, &installation)?;
     let now = super::opening_ingress::owner_now_ms()?;
     let census = bind_census(&tx, &installation, &campaign, &request.census, now)?;
+    // Bind the post-HELD financial request to the actual durable reservation,
+    // not to a strategy or loss amount asserted by the caller. The same
+    // transaction rechecks the original NAV/limits immediately before CAS.
+    let (account, intent_id): (String, String) = tx.query_row(
+        "SELECT account_key,intent_id FROM risk_entries
+         WHERE installation_id=?1 AND campaign_id=?2
+           AND reservation_key=?3 AND plan_sha256=?4 AND policy_revision=?5",
+        rusqlite::params![
+            installation,
+            campaign,
+            request.reservation_key.as_str(),
+            request.plan_sha256,
+            request.policy_revision
+        ],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let scope = (&*installation, &*account);
+    let intent = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", &intent_id)?
+        .ok_or(StoreError::Invalid("POST_FINANCIAL_INTENT_MISSING"))?;
+    if let Some(reason) = AccountStore::check_strategy_post_admission_sql(
+        &tx,
+        scope,
+        &intent,
+        request.strategy_finance.as_ref(),
+        now,
+    )? {
+        // Preserve the original owner's risk stop on ordinary denial. No
+        // RiskBook or AccountStore POST transition has been attempted.
+        tx.commit().map_err(|_| {
+            StoreError::Invalid("UNIFIED_FINANCE_OUTCOME_UNKNOWN_DO_NOT_REPLAY")
+        })?;
+        return Ok(NativePostDecision::Denied { reason });
+    }
     let input = crate::risk::PostFenceInput {
         reservation_key: request.reservation_key.as_str().to_owned(),
         plan_sha256: request.plan_sha256.clone(),

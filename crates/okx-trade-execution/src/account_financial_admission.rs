@@ -32,6 +32,37 @@ pub fn instance_nav_gate(
 }
 
 impl AccountStore {
+    pub(crate) fn check_strategy_post_admission_sql(
+        db: &Connection,
+        scope: (&str, &str),
+        intent: &StoredIntent,
+        request: Option<&FinancialAdmissionRequest>,
+        now: i64,
+    ) -> StoreResult<Option<String>> {
+        if intent.plan.strategy_instance == "manual" {
+            if request.is_some() {
+                return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"));
+            }
+            return Ok(None);
+        }
+        if intent.state != IntentState::Reserved
+            || !intent.risk_increase
+            || intent.plan.operation != "open"
+            || now >= intent.deadline
+        {
+            return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_INTENT_INVALID"));
+        }
+        let request = request.ok_or(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))?;
+        if !request.record_risk_state
+            || request.strategy_limits.is_none()
+            || request.strategy_instance != intent.plan.strategy_instance
+            || request.candidate_loss_usd != intent.plan.planned_loss_usd
+        {
+            return Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"));
+        }
+        Self::check_financial_admission_sql(db, Some(scope), request, now)
+    }
+
     pub(crate) fn active_stops_sql(
         db: &Connection,
         scope: Option<(&str, &str)>,

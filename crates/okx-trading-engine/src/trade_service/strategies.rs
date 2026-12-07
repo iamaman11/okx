@@ -1056,9 +1056,7 @@ impl TradeService {
                                 "STRATEGY_DISPATCH_RECONCILIATION_PENDING",
                             ));
                         }
-                        IntentState::Filled
-                        | IntentState::Cancelled
-                        | IntentState::Rejected => {
+                        IntentState::Filled | IntentState::Cancelled | IntentState::Rejected => {
                             // This observation is only about dispatch
                             // eligibility. Terminal settlement is still
                             // reported by the financial owner.

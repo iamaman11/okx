@@ -2114,7 +2114,27 @@ impl TradeService {
                 },
             );
 
-            let packet = ProducedPost::from_production(command)?;
+            let strategy_finance = if intent.plan.strategy_instance == "manual" {
+                None
+            } else {
+                let control = state
+                    .state
+                    .accounts
+                    .iter()
+                    .find(|control| control.account_key == selected.account_key)
+                    .ok_or("POST_STRATEGY_AUTHORITY_MISSING")?;
+                Some(
+                    Self::financial_admission_request(
+                        control,
+                        &intent.plan.strategy_instance,
+                        &selected.snapshot,
+                        intent.plan.planned_loss_usd,
+                        true,
+                    )
+                    .map_err(plan::PlanningError::into_reason)?,
+                )
+            };
+            let packet = ProducedPost::from_production(command, strategy_finance)?;
             match self
                 .risk
                 .post_produced(packet)

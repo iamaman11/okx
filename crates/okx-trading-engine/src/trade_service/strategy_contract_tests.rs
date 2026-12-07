@@ -778,25 +778,6 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     }
 
     let mut fixture = native::fixture().await;
-    fixture.authority.state.revision += 1;
-    let revision = fixture.authority.state.revision;
-    fixture.authority.state.accounts[0].policy_revision = revision;
-    fixture.authority.state.accounts[0].strategies = vec![StrategyLimits {
-        id: INSTANCE.into(),
-        enabled: true,
-        allocated_capital_usdt: "10".into(),
-        max_modelled_loss_usdt: "1".into(),
-        max_daily_realized_loss_usdt: Some("1".into()),
-        max_drawdown_ratio: Some("0.2".into()),
-    }];
-    fixture.authority.issued_at_ms = now() as _;
-    assert!(fixture.authority.valid());
-    fixture
-        .trade
-        .update_governance(&fixture.authority)
-        .await
-        .unwrap();
-    let (market_stop, market_task, _, _) = Box::pin(opened_market(&mut fixture)).await;
     let mut create_request = create("automatic_open_create");
     if let StrategyRequest::Create {
         definition_id,
@@ -818,6 +799,25 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
         )
         .await
         .unwrap();
+    fixture.authority.state.revision += 1;
+    let revision = fixture.authority.state.revision;
+    fixture.authority.state.accounts[0].policy_revision = revision;
+    fixture.authority.state.accounts[0].strategies = vec![StrategyLimits {
+        id: INSTANCE.into(),
+        enabled: true,
+        allocated_capital_usdt: "10".into(),
+        max_modelled_loss_usdt: "1".into(),
+        max_daily_realized_loss_usdt: Some("1".into()),
+        max_drawdown_ratio: Some("0.2".into()),
+    }];
+    fixture.authority.issued_at_ms = now() as _;
+    assert!(fixture.authority.valid());
+    fixture
+        .trade
+        .update_governance(&fixture.authority)
+        .await
+        .unwrap();
+    let (market_stop, market_task, _, _) = Box::pin(opened_market(&mut fixture)).await;
     fixture
         .trade
         .strategies(

@@ -328,6 +328,64 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             .unwrap()
             .is_none()
     );
+    // The final POST gate uses the same original risk calculation with the
+    // exact persisted strategy/loss identity, never a caller-selected amount.
+    let mut post_intent = AccountStore::find_intent_sql(
+        &tx,
+        a_scope,
+        "intent_id",
+        "same-fill",
+    )
+    .unwrap()
+    .unwrap();
+    // Model the already reserved, immutable original plan. The native
+    // integration scenario separately exercises the live reservation owner.
+    post_intent.state = IntentState::Reserved;
+    post_intent.deadline = 1000;
+    let scope = a_scope.unwrap();
+    assert!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            5,
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            None,
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_REQUIRED"))
+    ));
+    let mut wrong = admission.clone();
+    wrong.candidate_loss_usd = Decimal::ZERO;
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&wrong),
+            5,
+        ),
+        Err(StoreError::Invalid("POST_STRATEGY_FINANCE_BINDING_MISMATCH"))
+    ));
+    assert!(matches!(
+        AccountStore::check_strategy_post_admission_sql(
+            &tx,
+            scope,
+            &post_intent,
+            Some(&admission),
+            8,
+        ),
+        Err(StoreError::Invalid("INSTANCE_NAV_INCOMPLETE"))
+    ));
     let limits = admission.strategy_limits.take().unwrap();
     assert!(matches!(
         AccountStore::check_financial_admission_sql(&tx, a_scope, &admission, 5),

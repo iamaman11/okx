@@ -631,6 +631,33 @@ impl TradeService {
         candidate: Decimal,
         record_risk_state: bool,
     ) -> Result<(), PlanningError> {
+        let request = Self::financial_admission_request(
+            control,
+            instance,
+            snapshot,
+            candidate,
+            record_risk_state,
+        )?;
+        let decision = {
+            let (owner, account) = r.execution.store.scope();
+
+            owner
+                .check_financial_admission(deadline(), account.to_owned(), request)
+                .await
+                .map_err(financial_admission_error)?
+        };
+        if let Some(reason) = decision {
+            return Err(reason.into());
+        }
+        Ok(())
+    }
+    pub(super) fn financial_admission_request(
+        control: &AccountControl,
+        instance: &str,
+        snapshot: &okx_observation::AccountSnapshot,
+        candidate: Decimal,
+        record_risk_state: bool,
+    ) -> Result<okx_trade_execution::FinancialAdmissionRequest, PlanningError> {
         let rate = dec(&Self::usd_conversion(snapshot)?.usd_per_usdt)?;
         let daily = dec(control
             .limits
@@ -676,27 +703,16 @@ impl TradeService {
                 _ => None,
             }
         };
-        let request = okx_trade_execution::FinancialAdmissionRequest {
+        Ok(okx_trade_execution::FinancialAdmissionRequest {
             daily_loss_limit_usd: daily,
             max_drawdown_ratio: drawdown,
             candidate_loss_usd: candidate,
             strategy_instance: instance.to_owned(),
             strategy_limits,
             record_risk_state,
-        };
-        let decision = {
-            let (owner, account) = r.execution.store.scope();
-
-            owner
-                .check_financial_admission(deadline(), account.to_owned(), request)
-                .await
-                .map_err(financial_admission_error)?
-        };
-        if let Some(reason) = decision {
-            return Err(reason.into());
-        }
-        Ok(())
+        })
     }
+
     pub(super) fn usd_conversion(
         snapshot: &okx_observation::AccountSnapshot,
     ) -> Result<UsdConversion, String> {
