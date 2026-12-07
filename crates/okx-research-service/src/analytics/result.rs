@@ -1229,6 +1229,15 @@ pub(super) fn read_result_document(
             Ok(ResultBody::BasketBacktest(Box::new(root)))
         }
         ResultKind::HypothesisStudy => {
+            #[derive(serde::Deserialize)]
+            struct Version {
+                schema: String,
+            }
+            let version: Version =
+                serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
+            if version.schema != hypothesis::SCHEMA {
+                return Err("HYPOTHESIS_RESULT_VERSION_UNSUPPORTED".into());
+            }
             let root: hypothesis::HypothesisRoot =
                 serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_RESULT_MANIFEST_INVALID")?;
             root.validate()?;

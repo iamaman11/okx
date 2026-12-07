@@ -60,6 +60,10 @@ pub enum HorizonContrast {
         standard_error: f64,
     },
     InsufficientSample,
+    InsufficientClockSpan,
+    ZeroVariance {
+        difference: f64,
+    },
     NonFinite,
 }
 
@@ -69,36 +73,134 @@ impl HorizonContrast {
             Self::Estimated {
                 difference,
                 standard_error,
-            } => difference.is_finite() && standard_error.is_finite() && standard_error >= 0.0,
-            Self::InsufficientSample | Self::NonFinite => true,
+            } => difference.is_finite() && standard_error.is_finite() && standard_error > 0.0,
+            Self::ZeroVariance { difference } => difference.is_finite(),
+            Self::InsufficientSample | Self::InsufficientClockSpan | Self::NonFinite => true,
         }
     }
 }
 
-/// Conditional mean difference, with a Bartlett HAC standard error at a
-/// fixed decision-clock lag. Missing rows retain their clock position and
-/// contribute zero influence. The estimand is the observed-case contrast.
-/// No IID, confidence interval, significance or missing-at-random claim.
-/// Bartlett covariance is computed as overlapping window squares, O(n + lag).
-pub(crate) fn horizon_contrast(
+/// A fixed sensitivity roster, not a choice of whichever lag looks best.
+/// Missing observations remain at their original decision-clock indices.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HacLagEstimate {
+    pub lag_bars: usize,
+    pub estimate: HorizonContrast,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HacContrastProfile {
+    pub decisions: usize,
+    pub event_observations: usize,
+    pub non_event_observations: usize,
+    pub omitted_observations: usize,
+    pub lags: [HacLagEstimate; 3],
+}
+
+fn sensitivity_lags(horizon: usize) -> [usize; 3] {
+    [horizon, horizon * 2, horizon * 4]
+}
+
+impl HacContrastProfile {
+    /// Validate the shape, exact clock and eligible cohort counts before
+    /// serving retained evidence. Export also recomputes every estimate.
+    pub fn valid(
+        &self,
+        horizon: usize,
+        decisions: usize,
+        event_observations: usize,
+        non_event_observations: usize,
+    ) -> bool {
+        if !(1..=1000).contains(&horizon)
+            || self.decisions != decisions
+            || self.event_observations != event_observations
+            || self.non_event_observations != non_event_observations
+            || event_observations
+                .checked_add(non_event_observations)
+                .and_then(|n| n.checked_add(self.omitted_observations))
+                != Some(decisions)
+        {
+            return false;
+        }
+        let mut difference = None;
+        for (entry, expected_lag) in self.lags.iter().zip(sensitivity_lags(horizon)) {
+            if entry.lag_bars != expected_lag || !entry.estimate.valid() {
+                return false;
+            }
+            if event_observations < 2 || non_event_observations < 2 {
+                if entry.estimate != HorizonContrast::InsufficientSample {
+                    return false;
+                }
+            } else if decisions <= expected_lag {
+                if entry.estimate != HorizonContrast::InsufficientClockSpan {
+                    return false;
+                }
+            } else {
+                let current = match entry.estimate {
+                    HorizonContrast::Estimated { difference, .. }
+                    | HorizonContrast::ZeroVariance { difference } => difference,
+                    HorizonContrast::NonFinite => continue,
+                    _ => return false,
+                };
+                if difference.is_some_and(|previous| previous != current) {
+                    return false;
+                }
+                difference = Some(current);
+            }
+        }
+        true
+    }
+}
+
+/// Conditional observed-case mean difference and Bartlett HAC sensitivity.
+/// Construct normalized influence scores once; only the window-square
+/// accumulation is repeated. No IID, p-value, significance, or confidence
+/// claim. The three lags are fixed before observing the sample.
+pub(crate) fn horizon_contrast_profile(
     rows: &[Option<(bool, f64)>],
-    lag: usize,
+    horizon: usize,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<HorizonContrast, String> {
+) -> Result<HacContrastProfile, String> {
+    let lags = sensitivity_lags(horizon);
     let mut counts = [0_usize; 2];
     let mut scale = 0.0_f64;
+    let mut nonfinite = false;
     for &(event, value) in rows.iter().flatten() {
         if cancelled() {
             return Err("CANCELLED".into());
         }
-        if !value.is_finite() {
-            return Ok(HorizonContrast::NonFinite);
-        }
         counts[usize::from(event)] += 1;
+        nonfinite |= !value.is_finite();
         scale = scale.max(value.abs());
     }
-    if counts.iter().any(|&count| count < 2) || rows.len() <= lag {
-        return Ok(HorizonContrast::InsufficientSample);
+    let mut profile = HacContrastProfile {
+        decisions: rows.len(),
+        event_observations: counts[1],
+        non_event_observations: counts[0],
+        omitted_observations: rows.len() - counts[0] - counts[1],
+        lags: lags.map(|lag_bars| HacLagEstimate {
+            lag_bars,
+            estimate: if counts.iter().any(|&count| count < 2) {
+                HorizonContrast::InsufficientSample
+            } else if rows.len() <= lag_bars {
+                HorizonContrast::InsufficientClockSpan
+            } else {
+                HorizonContrast::NonFinite
+            },
+        }),
+    };
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    if nonfinite
+        || profile
+            .lags
+            .iter()
+            .all(|entry| entry.estimate != HorizonContrast::NonFinite)
+    {
+        return Ok(profile);
     }
     let scale = if scale == 0.0 { 1.0 } else { scale };
     let mut means = [0.0; 2];
@@ -128,42 +230,112 @@ pub(crate) fn horizon_contrast(
             sign * (value / scale - means[group]) / counts[group] as f64
         }));
     }
-    let width = lag + 1;
-    let mut window = 0.0;
-    let mut variance = 0.0;
-    let mut correction = 0.0;
-    for index in 0..scores.len() + lag {
-        if cancelled() {
-            return Err("CANCELLED".into());
-        }
-        if let Some(score) = scores.get(index) {
-            window += score;
-        }
-        if index >= width {
-            window -= scores[index - width];
-        }
-        compensated_add(
-            &mut variance,
-            &mut correction,
-            window * window / width as f64,
-        );
-    }
     let difference = (means[1] - means[0]) * scale;
-    let standard_error = (variance + correction).sqrt() * scale;
-    let estimate = HorizonContrast::Estimated {
-        difference,
-        standard_error,
-    };
-    Ok(if estimate.valid() {
-        estimate
-    } else {
-        HorizonContrast::NonFinite
-    })
+    if !difference.is_finite() {
+        return Ok(profile);
+    }
+    for entry in &mut profile.lags {
+        if entry.estimate != HorizonContrast::NonFinite {
+            continue;
+        }
+        let lag = entry.lag_bars;
+        let width = lag + 1;
+        let mut window = 0.0;
+        let mut window_correction = 0.0;
+        let mut variance = 0.0;
+        let mut correction = 0.0;
+        for index in 0..scores.len() + lag {
+            if cancelled() {
+                return Err("CANCELLED".into());
+            }
+            if let Some(score) = scores.get(index) {
+                compensated_add(&mut window, &mut window_correction, *score);
+            }
+            if index >= width {
+                compensated_add(&mut window, &mut window_correction, -scores[index - width]);
+            }
+            let corrected_window = window + window_correction;
+            compensated_add(
+                &mut variance,
+                &mut correction,
+                corrected_window * corrected_window / width as f64,
+            );
+        }
+        let standard_error = (variance + correction).sqrt() * scale;
+        let estimate = if standard_error == 0.0 {
+            HorizonContrast::ZeroVariance { difference }
+        } else {
+            HorizonContrast::Estimated {
+                difference,
+                standard_error,
+            }
+        };
+        if estimate.valid() {
+            entry.estimate = estimate;
+        }
+    }
+    Ok(profile)
 }
 
 #[cfg(test)]
 mod contrast_tests {
     use super::*;
+
+    #[test]
+    fn all_three_lags_match_direct_bartlett_covariance_and_keep_gaps() {
+        let rows = [
+            Some((true, 1.0)),
+            Some((false, 2.0)),
+            None,
+            Some((true, 3.0)),
+            Some((false, 6.0)),
+            None,
+        ];
+        let profile = horizon_contrast_profile(&rows, 1, &mut || false).unwrap();
+        assert!(profile.valid(1, 6, 2, 2));
+        let scores = [-0.5_f64, 1.0, 0.0, 0.5, -1.0, 0.0];
+        for entry in profile.lags {
+            let lag = entry.lag_bars;
+            let mut variance = scores.iter().map(|score| score * score).sum::<f64>();
+            for distance in 1..=lag {
+                let covariance = scores
+                    .iter()
+                    .zip(scores.iter().skip(distance))
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>();
+                variance += 2.0 * (1.0 - distance as f64 / (lag + 1) as f64) * covariance;
+            }
+            let HorizonContrast::Estimated {
+                difference,
+                standard_error,
+            } = entry.estimate
+            else {
+                panic!("expected estimate");
+            };
+            assert!((difference + 2.0).abs() < 1e-12);
+            assert!((standard_error - variance.sqrt()).abs() < 1e-12);
+        }
+        let mut forged = profile;
+        forged.lags[1].lag_bars = 1;
+        assert!(!forged.valid(1, 6, 2, 2));
+        assert!(!profile.valid(1, 6, 3, 2));
+        let constant = [
+            Some((true, 2.0)),
+            Some((false, 1.0)),
+            Some((true, 2.0)),
+            Some((false, 1.0)),
+        ];
+        let degenerate = horizon_contrast_profile(&constant, 1, &mut || false).unwrap();
+        assert_eq!(
+            degenerate.lags[0].estimate,
+            HorizonContrast::ZeroVariance { difference: 1.0 }
+        );
+        assert_eq!(
+            degenerate.lags[2].estimate,
+            HorizonContrast::InsufficientClockSpan
+        );
+        assert!(degenerate.valid(1, 4, 2, 2));
+    }
 
     #[test]
     fn bartlett_contrast_matches_explicit_lag_one_oracle() {
@@ -176,7 +348,10 @@ mod contrast_tests {
         let HorizonContrast::Estimated {
             difference,
             standard_error,
-        } = horizon_contrast(&rows, 1, &mut || false).unwrap()
+        } = horizon_contrast_profile(&rows, 1, &mut || false)
+                .unwrap()
+                .lags[0]
+                .estimate
         else {
             panic!("expected estimate");
         };
@@ -186,21 +361,30 @@ mod contrast_tests {
         assert!((standard_error - 2.0_f64.sqrt()).abs() < 1e-12);
         let with_gap = [rows[0], rows[1], None, rows[2], rows[3]];
         let HorizonContrast::Estimated { standard_error, .. } =
-            horizon_contrast(&with_gap, 1, &mut || false).unwrap()
+            horizon_contrast_profile(&with_gap, 1, &mut || false)
+                .unwrap()
+                .lags[0]
+                .estimate
         else {
             panic!("expected estimate");
         };
         assert!((standard_error - 1.5_f64.sqrt()).abs() < 1e-12);
         assert_eq!(
-            horizon_contrast(&rows[..3], 1, &mut || false).unwrap(),
+            horizon_contrast_profile(&rows[..3], 1, &mut || false)
+                .unwrap()
+                .lags[0]
+                .estimate,
             HorizonContrast::InsufficientSample
         );
         assert_eq!(
-            horizon_contrast(&rows, 4, &mut || false).unwrap(),
-            HorizonContrast::InsufficientSample
+            horizon_contrast_profile(&rows, 4, &mut || false)
+                .unwrap()
+                .lags[0]
+                .estimate,
+            HorizonContrast::InsufficientClockSpan
         );
         assert_eq!(
-            horizon_contrast(&rows, 1, &mut || true).unwrap_err(),
+            horizon_contrast_profile(&rows, 1, &mut || true).unwrap_err(),
             "CANCELLED"
         );
     }

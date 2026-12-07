@@ -16,8 +16,8 @@ use okx_strategy_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-const SCHEMA: &str = "okx.research.hypothesis-result/v1";
-const CODE_VERSION: &str = "hypothesis/1.purged-conditional-outcomes-hac";
+pub(super) const SCHEMA: &str = "okx.research.hypothesis-result/v2";
+const CODE_VERSION: &str = "hypothesis/2.purged-conditional-outcomes-hac-sensitivity";
 const QUALITY: &str = "counterfactual_closed_bar_only_publication_time_unverified";
 const INVALID: &str = "HYPOTHESIS_RESULT_MANIFEST_INVALID";
 const PAGE_CAPACITY: usize = 50;
@@ -36,6 +36,11 @@ pub(super) fn capabilities() -> Value {
             "close_path_drawdown","first_level_crossing"],
         "validation":"fixed_closed_time_split_full_horizon_purge",
         "cohorts":["train","holdout","train_disjoint_horizons","holdout_disjoint_horizons"],
+        "uncertainty":{"method":"observed_case_bartlett_hac",
+            "lag_horizon_multipliers":[1,2,4],"lag_selection":"fixed_roster_no_selection",
+            "estimand":"event_minus_non_event_mean_or_crossing_probability",
+            "sample_counts":"observed_event_non_event_and_omitted",
+            "multiple_testing_control":"not_performed"},
         "result_views":["summary","export"],
         "max_bars":MAX_MULTIVARIATE_BARS,
         "data_mode":"counterfactual",
@@ -201,16 +206,43 @@ fn hypothesis_graphs(
     }
 }
 
+fn valid_uncertainty(
+    partition: &okx_strategy_core::hypothesis::PartitionSummary,
+    horizon: usize,
+    crossing: bool,
+) -> bool {
+    let count = |cohort: &okx_strategy_core::hypothesis::OutcomeDistribution| {
+        cohort.observed.count.checked_add(if crossing {
+            cohort.right_censored
+        } else {
+            0
+        })
+    };
+    let (Some(events), Some(non_events)) =
+        (count(&partition.all.events), count(&partition.all.non_events))
+    else {
+        return false;
+    };
+    partition
+        .uncertainty
+        .valid(horizon, partition.all.decisions, events, non_events)
+}
+
 impl HypothesisRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
+        if self.schema != SCHEMA || self.code_version != CODE_VERSION {
+            return Err("HYPOTHESIS_RESULT_VERSION_UNSUPPORTED".into());
+        }
         compile(&self.study)?;
         let range = range(&self.study.outcome_dataset)?;
         let horizon = usize::from(self.study.outcome.horizon_bars);
+        let crossing = matches!(
+            self.study.outcome.outcome,
+            okx_strategy_core::hypothesis::FutureOutcome::FirstLevelCrossing { .. }
+        );
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
         if self.kind != "hypothesis_study"
-            || self.schema != SCHEMA
-            || self.code_version != CODE_VERSION
             || self.quality != QUALITY
             || self.total_rows != range.expected_bars as usize
             || self.row_pages.len() != self.total_rows.div_ceil(PAGE_CAPACITY)
@@ -218,8 +250,8 @@ impl HypothesisRoot {
             || self.summary.spec != self.study.outcome
             || self.summary.independent_samples_assumed
             || self.summary.statistical_significance_verified
-            || !self.summary.train.uncertainty.valid()
-            || !self.summary.holdout.uncertainty.valid()
+            || !valid_uncertainty(&self.summary.train, horizon, crossing)
+            || !valid_uncertainty(&self.summary.holdout, horizon, crossing)
             || self.summary.disjoint_stride_bars != self.study.outcome.horizon_bars
             || self.summary.purged_decisions != horizon
             || self.summary.unconfirmed_tail_decisions != horizon
@@ -420,6 +452,8 @@ pub(super) fn project(
         "unconfirmed_tail_decisions":root.summary.unconfirmed_tail_decisions,
         "disjoint_stride_bars":root.summary.disjoint_stride_bars,
         "independent_samples_assumed":false,"statistical_significance_verified":false,
+        "uncertainty_method":"observed_case_bartlett_hac_fixed_horizon_multipliers_1_2_4",
+        "multiple_testing_control":"not_performed",
         "trading_authority":false,
     });
     let (rows, total) = match view {
@@ -501,7 +535,11 @@ pub(super) fn project(
                 }
             }
             header["view"] = json!("export");
-            header["schema"] = json!("okx.research.hypothesis-export/v1");
+            header["schema"] = json!("okx.research.hypothesis-export/v2");
+            header["uncertainty"] = json!({
+                "train":root.summary.train.uncertainty,
+                "holdout":root.summary.holdout.uncertainty,
+            });
             header["version"] = json!(root.study.version);
             header["condition"] = match &root.study.condition {
                 HypothesisConditionSpec::Native { graph, .. } => {
@@ -602,7 +640,15 @@ mod tests {
                 .unwrap();
             assert_eq!(first["total_rows"], 64);
             assert_eq!(first["rows"][0]["summary"]["decisions"], 28);
-            assert!(first["rows"][0]["uncertainty"]["status"].is_string());
+            let uncertainty = &first["rows"][0]["uncertainty"];
+            assert_eq!(uncertainty["decisions"], 28);
+            assert_eq!(uncertainty["lags"][0]["lag_bars"], 2);
+            assert_eq!(uncertainty["lags"][1]["lag_bars"], 4);
+            assert_eq!(uncertainty["lags"][2]["lag_bars"], 8);
+            assert_eq!(
+                uncertainty["lags"][0]["estimate"]["status"],
+                "insufficient_sample"
+            );
             assert_eq!(first["purged_decisions"], 2);
             let mut count = 1;
             let mut cursor = first["next_cursor"].as_str().map(str::to_owned);
@@ -639,6 +685,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(export["integrity"]["semantic_reexecution_verified"], true);
+            assert_eq!(export["uncertainty"]["train"], *uncertainty);
+            assert_eq!(export["multiple_testing_control"], "not_performed");
             assert!(export["next_cursor"].is_string());
             let mut referenced = std::collections::BTreeSet::new();
             service.artifact_graph(&artifact, &mut referenced).unwrap();
