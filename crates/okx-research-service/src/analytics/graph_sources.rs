@@ -44,9 +44,9 @@ impl GraphEconomicBasis {
     }
 }
 
-/// Preserve actual data identity and, for SWAP, the input-evidence root
-/// containing the reference and funding captures. Never retain a strategy
-/// result as an analytical input. Dated data owns its reference/delivery links.
+/// Preserve actual data identity. Direct SWAP datasets own their reference
+/// capture; an economic experiment input may additionally own funding evidence.
+/// Never retain a strategy result as an analytical input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct GraphSourceEvidence {

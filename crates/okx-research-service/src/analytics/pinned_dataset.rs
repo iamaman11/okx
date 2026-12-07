@@ -364,6 +364,17 @@ fn checked_dataset_with_limit(
             let capture: super::economic_basis::ReferenceCapture =
                 super::result::read_bounded_evidence(store, id)?;
             basis.verify_reference_capture(&capture)?;
+            let raw = crate::independent_source::decode_swap_reference(
+                &capture.raw_body,
+                expected.instrument,
+            )?;
+            if raw.contract_type != capture.contract_type
+                || raw.contract_value != capture.contract_value
+                || raw.contract_value_currency != capture.contract_value_currency
+                || raw.settle_currency != capture.settle_currency
+            {
+                return Err("EXPERIMENT_PROVENANCE_MISMATCH".into());
+            }
             Mechanics::Linear {
                 contract_multiplier: basis.linear_contract()?.multiplier_f64()?,
             }
