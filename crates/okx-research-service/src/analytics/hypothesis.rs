@@ -11,7 +11,7 @@ use okx_strategy_core::{
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
-    query_plan::{MAX_COMPOSITION_WORK_UNITS, Unit},
+    query_plan::{MAX_COMPOSITION_WORK_UNITS, SeriesUnitRule, Unit, validate_single_result_unit},
     time_series::ClosedRange,
 };
 use serde::{Deserialize, Serialize};
@@ -110,14 +110,15 @@ fn compile_typed(
         }
         HypothesisConditionSpec::Multivariate { study } => {
             let checked = multivariate::compile_typed(study)?;
-            if checked.output_units().len() != 1
-                || !checked
-                    .output_units()
-                    .values()
-                    .all(|unit| matches!(unit, Unit::Boolean | Unit::Event))
-            {
-                return Err("hypothesis.condition:BOOLEAN_OR_EVENT_REQUIRED".into());
+            if checked.output_units().len() != 1 {
+                return Err("hypothesis.condition:SINGLE_CONDITION_REQUIRED".into());
             }
+            let unit = *checked
+                .output_units()
+                .values()
+                .next()
+                .ok_or("hypothesis.condition:SINGLE_CONDITION_REQUIRED")?;
+            validate_single_result_unit(unit, SeriesUnitRule::BooleanOrEvent)?;
             let work = checked.estimated_work_units();
             (CheckedCondition::Multivariate(checked), work)
         }
@@ -1304,9 +1305,62 @@ mod tests {
         bad_unit["study"]["condition"]["dataset"]["artifact_id"] =
             json!(format!("sha256:{}", "a".repeat(64)));
         let study: HypothesisStudySpec = serde_json::from_value(bad_unit["study"].clone()).unwrap();
+        let error = preflight(&service.artifacts, &study).unwrap_err();
+        let diagnostic = error.diagnostic().unwrap();
         assert_eq!(
-            String::from(preflight(&service.artifacts, &study).unwrap_err()),
-            "hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED"
+            diagnostic.location,
+            okx_strategy_core::query_plan::CompositionLocation::Result { index: 0 }
+        );
+        assert_eq!(
+            diagnostic.reason,
+            okx_strategy_core::query_plan::CompositionFailureReason::UnitMismatch {
+                expected_rule: SeriesUnitRule::CausalNumeric,
+                same_as: None,
+                actual_unit: Unit::Boolean,
+            }
+        );
+        // A numeric projection must also be refused by the event estimand,
+        // with the same typed field and the actual numeric unit.
+        for kind in ["native", "multivariate"] {
+            let mut bad_event = wire.clone();
+            bad_event["study"]["version"] = json!(HYPOTHESIS_STUDY_VERSION);
+            if kind == "native" {
+                bad_event["study"]["condition"] = json!({
+                    "kind":"native","dataset":source,"graph":graph
+                });
+            }
+            let event: HypothesisStudySpec =
+                serde_json::from_value(bad_event["study"].clone()).unwrap();
+            let error = preflight(&service.artifacts, &event).unwrap_err();
+            assert_eq!(
+                error.diagnostic().unwrap().reason,
+                okx_strategy_core::query_plan::CompositionFailureReason::UnitMismatch {
+                    expected_rule: SeriesUnitRule::BooleanOrEvent,
+                    same_as: None,
+                    actual_unit: Unit::Ratio,
+                }
+            );
+        }
+        let mut bad_numeric = wire.clone();
+        bad_numeric["study"]["condition"]["study"]["graph"] = json!({
+            "version":"okx.market.composition/v1",
+            "steps":[{"id":"event","op":"greater_than","input":"btc","threshold":0.0}],
+            "result_steps":["event"]
+        });
+        // Keep both declared ports reachable in the tested multivariate graph.
+        bad_numeric["study"]["condition"]["study"]["graph"]["steps"] = json!([
+            {"id":"sum","op":"add_series","input":"btc","other":"eth"},
+            {"id":"event","op":"greater_than","input":"sum","threshold":0.0}
+        ]);
+        let study: HypothesisStudySpec =
+            serde_json::from_value(bad_numeric["study"].clone()).unwrap();
+        assert_eq!(
+            preflight(&service.artifacts, &study)
+                .unwrap_err()
+                .diagnostic()
+                .unwrap()
+                .reason,
+            diagnostic.reason
         );
         let mut bad = wire;
         bad["study"]["outcome"]["minimum_effect_bps"] = json!(1);

@@ -175,7 +175,7 @@ type NativeQuality='NOT_READY'|'FRESH'|'STALE'|'DEGRADED';
 const compositionFields=['id','input','other','when','period','threshold','factor','quantile_bps'] as const;
 const compositionUnits=['price','contracts','native_volume','ratio','boolean','event',
  'outcome_ratio','annualized_ratio','coefficient','index','bps','quantity','quote_currency'] as const;
-const compositionRules=['price','ratio','boolean','price_or_contracts_or_native_volume',
+const compositionRules=['price','ratio','boolean','boolean_or_event','causal_numeric','price_or_contracts_or_native_volume',
  'price_or_ratio_or_contracts_or_native_volume_or_coefficient','numeric_or_boolean',
  'price_or_ratio_or_native_volume_or_coefficient','causal_series','same_as_input',
  'coefficient','event','outcome_ratio'] as const;
@@ -221,6 +221,10 @@ function validCompositionReason(value:unknown):value is CompositionReason{
  if(value.reason_code==='UNIT_MISMATCH'){
    if(!finiteCompositionMember(compositionRules,value.expected_rule)||
       !finiteCompositionMember(compositionUnits,value.actual_unit))return false;
+   if(value.expected_rule==='causal_numeric'&&
+      !finiteCompositionMember(['boolean','event','outcome_ratio'],value.actual_unit))return false;
+   if(value.expected_rule==='boolean_or_event'&&
+      finiteCompositionMember(['boolean','event'],value.actual_unit))return false;
    return value.expected_rule==='same_as_input'
     ?exactKeys(value,['reason_code','expected_rule','actual_unit','same_as'])&&
       finiteCompositionMember(compositionUnits,value.same_as)&&value.same_as!==value.actual_unit

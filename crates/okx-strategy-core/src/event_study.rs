@@ -4,7 +4,10 @@
 //! to that stream. No position, execution simulator, I/O or trading policy.
 
 use crate::{
-    query_plan::{CheckedComposition, CompositionAdmissionError, Unit},
+    query_plan::{
+        CheckedComposition, CompositionAdmissionError, SeriesUnitRule, Unit,
+        validate_single_result_unit,
+    },
     statistics::sample::{frequency, summarize},
     stream::{CausalGraphStream, ClosedBar, simple_return},
     time_series::ClosedRange,
@@ -160,11 +163,7 @@ impl CheckedCausalCondition {
         range: ClosedRange,
     ) -> Result<Self, CompositionAdmissionError> {
         let column = CheckedCausalColumn::compile_with_unit(graph, range, |unit| {
-            if matches!(unit, Unit::Boolean | Unit::Event) {
-                Ok(())
-            } else {
-                Err("event_study.graph:BOOLEAN_OR_EVENT_REQUIRED".into())
-            }
+            validate_single_result_unit(unit, SeriesUnitRule::BooleanOrEvent).map_err(Into::into)
         })?;
         Ok(Self { column })
     }
@@ -618,7 +617,7 @@ mod tests {
         assert!(
             CheckedEventStudy::compile(&wrong, range(&bars))
                 .unwrap_err()
-                .contains("BOOLEAN_OR_EVENT_REQUIRED")
+                .contains("composition.result_steps[0]:UNIT_MISMATCH")
         );
         let mut leaked = spec();
         leaked.graph.steps.push(

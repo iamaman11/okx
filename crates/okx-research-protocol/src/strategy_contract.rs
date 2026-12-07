@@ -932,6 +932,7 @@ pub enum SeriesUnitRule {
     Ratio,
     Boolean,
     BooleanOrEvent,
+    CausalNumeric,
     PriceOrContractsOrNativeVolume,
     PriceOrRatioOrContractsOrNativeVolumeOrCoefficient,
     NumericOrBoolean,

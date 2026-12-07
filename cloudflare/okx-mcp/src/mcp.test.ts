@@ -1033,6 +1033,36 @@ for(const [diagnostic,path] of portDiagnosticCases){
    throw Error('invalid typed port rejection escaped strict validation');
  }
 }
+// Study projection errors use the same structured unit mismatch envelope,
+// not an opaque domain string or a second diagnostic registry.
+for(const [expected,actual,accepted] of [
+ ['causal_numeric','boolean','ratio'],
+ ['causal_numeric','event','price'],
+ ['causal_numeric','outcome_ratio','coefficient'],
+ ['boolean_or_event','ratio','event'],
+ ['boolean_or_event','price','boolean']
+]){
+ const path='composition.result_steps[0]';
+ const diagnostic={location:{kind:'result',index:0},
+  reason:{reason_code:'UNIT_MISMATCH',expected_rule:expected,actual_unit:actual}};
+ const failure={...graphPreflightFailure('GRAPH_PREFLIGHT_UNIT_MISMATCH',path),quality:'NOT_READY',
+  failure:{code:'GRAPH_PREFLIGHT_UNIT_MISMATCH',message:path,retryable:false,composition_diagnostic:diagnostic}};
+ const projected:any=projectNativeResponse(failure);
+ if(projected.reason_code!=='GRAPH_PREFLIGHT_UNIT_MISMATCH'||projected.diagnostic?.field_path!==path||
+    projected.diagnostic?.reason?.expected_rule!==expected||projected.diagnostic?.reason?.actual_unit!==actual||
+    projected.next_action!=='correct_composition'||projected.job_id!==undefined||projected.data!==null)
+  throw Error('study projection diagnostic lost typed unit facts');
+ for(const bad of [
+  {...diagnostic,reason:{...diagnostic.reason,actual_unit:accepted}},
+  {...diagnostic,reason:{...diagnostic.reason,raw_reference:'private_payload'}},
+  {...diagnostic,reason:{...diagnostic.reason,same_as:'ratio'}}
+ ]){
+  const rejected:any=projectNativeResponse({...failure,
+   failure:{...failure.failure,composition_diagnostic:bad}});
+  if(rejected.reason_code!=='INVALID_NATIVE_ENVELOPE'||rejected.diagnostic!==undefined)
+   throw Error('contradictory study projection diagnostic escaped strict validation');
+ }
+}
 console.log('mcp_research_typed_composition_diagnostic PASS');
 
 // A parent batch summary is an instrument index; its detailed views need the
