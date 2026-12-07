@@ -709,11 +709,18 @@ mod tests {
 
             // Historical evidence must remain SHA-readable for retention,
             // but must not be reinterpreted as a v2 statistical result.
-            let old = json!({
-                "kind":"hypothesis_study",
-                "schema":"okx.research.hypothesis-result/v1",
-                "row_pages":[artifact],
-            });
+            let mut old = service.artifacts.read_evidence_json(&artifact).unwrap();
+            assert_eq!(old["kind"], "hypothesis_study");
+            old["schema"] = json!("okx.research.hypothesis-result/v1");
+            old["code_version"] = json!("hypothesis/1.purged-conditional-outcomes-hac");
+            let summary = old["summary"].as_object_mut().unwrap();
+            summary.remove("contrast_unit");
+            summary.remove("contrast_estimand");
+            for partition in ["train", "holdout"] {
+                let previous = summary[partition]["uncertainty"]["lags"][0]["estimate"].clone();
+                assert_eq!(previous["status"], "insufficient_sample");
+                summary.get_mut(partition).unwrap()["uncertainty"] = previous;
+            }
             let old_id = service.artifacts.publish_evidence(&old).unwrap().0;
             assert_eq!(
                 result::read_result_document(&service.artifacts, &old_id)
@@ -723,8 +730,12 @@ mod tests {
             );
             let mut retained = std::collections::BTreeSet::new();
             service.artifact_graph(&old_id, &mut retained).unwrap();
-            assert!(retained.contains(&artifact));
+            assert!(retained.contains(&old_id));
             assert!(retained.contains(&source.artifact_id));
+            assert!(retained.contains(&target.artifact_id));
+            for page in old["row_pages"].as_array().unwrap() {
+                assert!(retained.contains(page.as_str().unwrap()));
+            }
             let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
             assert_eq!(artifact, repeated);
         }
