@@ -146,6 +146,23 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("STRATEGY_OPEN_CLAIM_TERMINAL"));
         }
+        // A reversal must not rely on the Engine's earlier lot snapshot.
+        // Old open reservations can survive zero lots until verified venue
+        // flatness, protection cleanup and settlement have committed.
+        let exposure_pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM position_lots
+               WHERE installation_id=?1 AND account_key=?2 AND instance_id=?3
+                 AND instrument_id=?4 AND remaining_qty<>'0')
+             OR EXISTS(SELECT 1 FROM risk_receipts r JOIN intents i
+               USING(installation_id,account_key,intent_id)
+               WHERE r.installation_id=?1 AND r.account_key=?2 AND r.instance_id=?3
+                 AND i.instrument_id=?4 AND r.state<>'RELEASED')",
+            params![scope.0, scope.1, claim.instance_id, claim.instrument],
+            |row| row.get(0),
+        )?;
+        if exposure_pending {
+            return Err(StoreError::Invalid("STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"));
+        }
         Ok(())
     }
 
@@ -850,7 +867,10 @@ impl AccountStore {
 mod tests {
     use super::*;
     fn database() -> Connection {
-        let db = Connection::open_in_memory().unwrap();
+        initialize_database(Connection::open_in_memory().unwrap())
+    }
+
+    fn initialize_database(db: Connection) -> Connection {
         db.execute_batch(include_str!("../../../schema/finance-unified-v1.sql"))
             .unwrap();
         db.pragma_update(None, "foreign_keys", "ON").unwrap();
@@ -1353,7 +1373,17 @@ mod tests {
     #[test]
     fn native_strategy_close_origin_binds_owned_lot_and_durable_parent() {
         use crate::account_worker::{StrategyCloseOrigin, StrategyDecisionClaimCommand};
-        let mut db = database();
+        let path = std::env::temp_dir().join(format!(
+            "okx-strategy-close-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut db = initialize_database(Connection::open(&path).unwrap());
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        db.pragma_update(None, "synchronous", "FULL").unwrap();
         let tx = db.transaction().unwrap();
         let a = create(&tx, "strategy-A");
         create(&tx, "strategy-B");
@@ -1464,6 +1494,22 @@ mod tests {
             policy_revision: 1,
             code_version: "test".into(),
         };
+        assert!(matches!(
+            AccountStore::verify_strategy_open_origin_sql(
+                &tx,
+                scope,
+                &open_origin,
+                &opening_decision,
+                &automatic_open,
+                60_003,
+            ),
+            Err(StoreError::Invalid("STRATEGY_OPEN_PREVIOUS_EXPOSURE_PENDING"))
+        ));
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='0' WHERE lot_id='owned'",
+            [],
+        )
+        .unwrap();
         AccountStore::verify_strategy_open_origin_sql(
             &tx,
             scope,
@@ -1471,6 +1517,11 @@ mod tests {
             &opening_decision,
             &automatic_open,
             60_003,
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE position_lots SET remaining_qty='2' WHERE lot_id='owned'",
+            [],
         )
         .unwrap();
         automatic_open.instrument_id = "ETH-USDT-SWAP".into();
@@ -1545,6 +1596,16 @@ mod tests {
                 AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
             assert_eq!(next.close_key().unwrap(), close.idempotency_key);
         }
+        // Close and reopen the database at the unresolved boundary.
+        // Neither the chain nor its replay key may depend on process memory.
+        tx.commit().unwrap();
+        drop(db);
+        let mut db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = db.transaction().unwrap();
+        let replay =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+        assert_eq!(replay.close_key().unwrap(), close.idempotency_key);
         // This synthetic receipt represents the independently tested
         // fill/bill proof boundary. It is not a venue acceptance witness.
         AccountStore::insert_strategy_receipt_sql(
@@ -1593,6 +1654,17 @@ mod tests {
             .is_none()
         );
         tx.commit().unwrap();
+        drop(db);
+        let mut db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let tx = db.transaction().unwrap();
+        let recovered = AccountStore::next_strategy_close_origin_sql(&tx, scope, origin).unwrap();
+        assert_eq!(recovered.close_key().unwrap(), residual.idempotency_key);
+        AccountStore::verify_strategy_close_origin_sql(&tx, scope, &recovered, &residual, 60_005)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

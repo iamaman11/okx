@@ -1454,34 +1454,58 @@ mod wire_tests {
             incident: None,
             plan: IntentPlan::default(),
         };
-        let report = |central_release| {
+        let report = |central_release, rejection_origin| {
             StatusOutcome::NoSend(Box::new(completed_readback(NoSendStatus {
                 intent: intent.clone(),
                 send_state: "NOT_STARTED",
                 entry_costs: None,
-                rejection_origin: RejectionOrigin::Local,
+                rejection_origin,
                 primary_reason: None,
                 finance_state: Some("NOT_APPLICABLE"),
                 central_release,
             })))
         };
-        let pending = report(CentralRelease::Pending {
-            reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
-            scope: "intent",
-            next_action: "trade.status",
-            failure: None,
-            diagnostic_reference: None,
-            diagnostic: None,
-        });
+        let pending = report(
+            CentralRelease::Pending {
+                reason_code: "RISK_OUTCOME_UNKNOWN_DO_NOT_REPLAY".into(),
+                scope: "intent",
+                next_action: "trade.status",
+                failure: None,
+                diagnostic_reference: None,
+                diagnostic: None,
+            },
+            RejectionOrigin::Local,
+        );
         assert!(pending.is_partial());
+        assert_eq!(
+            pending.require_strategy_dispatch_completion().unwrap_err().kind,
+            StrategyFailureKind::LocalRejected
+        );
         let wire = serde_json::to_value(pending).unwrap();
         assert_eq!(wire["status"], "completed");
         assert_eq!(wire["data"]["central_release"]["state"], "pending");
-        let verified = report(CentralRelease::Verified {
-            proof: Some("SQL_NO_SEND"),
-            diagnostic_reference: None,
-        });
+        let verified = report(
+            CentralRelease::Verified {
+                proof: Some("SQL_NO_SEND"),
+                diagnostic_reference: None,
+            },
+            RejectionOrigin::Local,
+        );
         assert!(!verified.is_partial());
+        let central = report(
+            CentralRelease::NotRequired {
+                proof: "RESERVE_DENIED",
+            },
+            RejectionOrigin::Central,
+        );
+        assert_eq!(
+            central.require_strategy_dispatch_completion().unwrap_err().kind,
+            StrategyFailureKind::RiskRejected
+        );
+        assert_eq!(
+            serde_json::to_value(central).unwrap()["data"]["rejection_origin"],
+            "CENTRAL"
+        );
     }
 
     #[test]
