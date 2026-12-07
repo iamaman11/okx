@@ -110,24 +110,14 @@ impl ExecutionStore {
             .claim_strategy_decision(deadline, account.wire.clone(), command)
             .await
     }
-    pub async fn finish_strategy_no_trade(
+    pub async fn finish_strategy_decision(
         &self,
         deadline: Instant,
-        instance: String,
-        key: String,
-        expected_version: String,
-        time: i64,
+        command: okx_trade_execution::account_worker::StrategyDecisionCompletionCommand,
     ) -> StoreResult<()> {
         let Self { owner, account } = self;
         owner
-            .finish_strategy_no_trade(
-                deadline,
-                account.wire.clone(),
-                instance,
-                key,
-                expected_version,
-                time,
-            )
+            .finish_strategy_decision(deadline, account.wire.clone(), command)
             .await
     }
     pub async fn financial_readiness(

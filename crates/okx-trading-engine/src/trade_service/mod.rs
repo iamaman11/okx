@@ -85,8 +85,6 @@ pub struct TradeService {
     risk: NativeRiskClient,
     governance: RwLock<Option<CentralGovernanceSnapshot>>,
     live_source: RwLock<Option<okx_market_runtime::live_source::LiveCandleSource>>,
-    /// Optional separately installed Research computation service.
-    /// Unavailable Research must never synthesize a financial decision.
     /// Non-authoritative polling schedule only; SQLite and RiskBook retain
     /// all decision, reservation, order, and financial state.
     recovery_schedule: Mutex<RecoverySchedule>,
@@ -306,6 +304,16 @@ impl std::fmt::Debug for TradeOutcome {
 }
 
 impl TradeOutcome {
+    // A transport-level Ok is not proof of financial completion. This is
+    // an observation only: SQL and the recovery lane own all durable effects.
+    fn require_strategy_dispatch_completion(&self) -> Result<(), &'static str> {
+        match self {
+            Self::Unknown(_) => Err("STRATEGY_DISPATCH_UNKNOWN"),
+            Self::Execute(outcome) => outcome.require_strategy_dispatch_completion(),
+            Self::Status(outcome) => outcome.require_strategy_dispatch_completion(),
+        }
+    }
+
     fn is_partial(&self) -> bool {
         match self {
             Self::Unknown(_) => true,

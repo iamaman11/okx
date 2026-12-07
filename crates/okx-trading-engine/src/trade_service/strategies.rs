@@ -1,6 +1,9 @@
-use super::strategy_signal::{self, Position};
+use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
+use okx_trade_execution::account_worker::{
+    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+};
 #[cfg(test)]
 #[path = "strategy_contract_tests.rs"]
 mod strategy_contract_tests;
@@ -968,16 +971,16 @@ impl TradeService {
             return Err("STRATEGY_CONFIGURATION_INVALID".into());
         }
         let timeframe = config.timeframe_ms;
-        let history_limit = (config.parameters.slow * 4).clamp(100, 10_000);
+        let history_limit = strategy_signal::history_limit(&config.parameters);
         for instrument in &config.instruments {
             let bars = live_source
                 .load_closed_closes(instrument, timeframe, history_limit)
                 .await?;
             strategy_signal::require_closed_window(&bars, timeframe, now())?;
+            strategy_signal::require_full_history(&bars, history_limit)?;
             let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
-            let position =
-                strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?
-                    .ok_or("STRATEGY_HISTORY_WARMUP_INCOMPLETE")?;
+            let decision =
+                strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?;
             let decision_digest = digest(&(last, &bars))?;
             let (state, control) = self.authority(r, None).await?;
             if !control.access_enabled() {
@@ -989,12 +992,16 @@ impl TradeService {
             let account = r.configuration.account_key.wire();
             let decision_time = now();
             strategy_signal::require_fresh_close(last, timeframe, decision_time)?;
-            let decision_key = strategy_signal::scoped_decision_key(
+            let decision_key = StrategyDecisionClaimCommand::key_for(
                 &account, instance, instrument, timeframe, last,
-            )?;
-            let claim = okx_trade_execution::account_worker::StrategyDecisionClaimCommand {
+            )
+            .map_err(err)?;
+            let claim = StrategyDecisionClaimCommand {
                 instance_id: instance.instance_id.clone(),
                 decision_key: decision_key.clone(),
+                instrument: instrument.to_owned(),
+                timeframe_ms: timeframe,
+                last_closed_ms: last,
                 input_digest: decision_digest,
                 policy_revision: revision,
                 expected_version: instance.definition_version.clone(),
@@ -1004,33 +1011,29 @@ impl TradeService {
             let claimed = r
                 .execution
                 .store
-                .claim_strategy_decision(deadline(), claim)
+                .claim_strategy_decision(deadline(), claim.clone())
                 .await
                 .map_err(err)?;
             let Some(claimed_decision_id) = claimed else {
                 continue;
             };
-            let desired = match position {
-                Position::Long => 1,
-                Position::Short => -1,
-                Position::Flat => 0,
+            let completion = |completion| StrategyDecisionCompletionCommand {
+                claim: claim.clone(),
+                claimed_decision_id: claimed_decision_id.clone(),
+                completion,
+                time: now(),
             };
-            if desired == 0 {
-                let id = instance.instance_id.clone();
-                let key = decision_key.clone();
+            let StrategyDecision::SetTarget(target) = decision else {
                 r.execution
                     .store
-                    .finish_strategy_no_trade(
+                    .finish_strategy_decision(
                         deadline(),
-                        id,
-                        key,
-                        instance.definition_version.clone(),
-                        now(),
+                        completion(StrategyDecisionCompletion::NoTrade),
                     )
                     .await
                     .map_err(err)?;
                 continue;
-            }
+            };
             let inst = instrument.to_owned();
             let instance_id = instance.instance_id.clone();
             let lots = r
@@ -1042,39 +1045,62 @@ impl TradeService {
                 .into_iter()
                 .filter(|lot| lot.instance_id.as_deref() == Some(&instance_id))
                 .collect::<Vec<_>>();
-            let desired_side = if desired > 0 { "long" } else { "short" };
-            if lots.iter().any(|l| l.side != desired_side) {
-                for lot in lots.iter().filter(|l| l.side != desired_side) {
-                    if let Some(reference) = &lot.intent_id {
-                        let close_key = format!(
-                            "auto_close_{}",
-                            &digest(&(decision_key.clone(), reference))?[..32]
-                        );
-                        let _ = self
-                            .close(
-                                r,
-                                &close_key,
-                                reference,
-                                10000,
-                                Some(&state),
-                                Some(instance),
-                            )
-                            .await?;
-                    }
+            let desired_side = target.side().map(|side| match side {
+                PositionSide::Long => "long",
+                PositionSide::Short => "short",
+            });
+            if lots.iter().any(|l| Some(l.side.as_str()) != desired_side) {
+                // Validate all opposite lot references before any dispatch,
+                // and close each original intent once, even with many lots.
+                let references = lots
+                    .iter()
+                    .filter(|lot| Some(lot.side.as_str()) != desired_side)
+                    .map(|lot| {
+                        lot.intent_id
+                            .as_deref()
+                            .filter(|reference| !reference.is_empty())
+                            .ok_or("STRATEGY_CLOSE_REFERENCE_MISSING")
+                    })
+                    .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+                for reference in references {
+                    strategy_signal::require_fresh_close(last, timeframe, now())?;
+                    let close_key = format!(
+                        "auto_close_{}",
+                        &digest(&(decision_key.as_str(), reference))?[..32]
+                    );
+                    self.close(
+                        r,
+                        &close_key,
+                        reference,
+                        10000,
+                        Some(&state),
+                        Some(instance),
+                    )
+                    .await?
+                    .require_strategy_dispatch_completion()?;
                 }
+                // A close receipt is not a target-position receipt. Re-read
+                // actual exposure on the next turn before any new opening.
                 continue;
             }
-            if !lots.is_empty() {
-                let id = instance.instance_id.clone();
-                let key = decision_key.clone();
+            let Some(side) = target.side() else {
+                strategy_signal::require_fresh_close(last, timeframe, now())?;
                 r.execution
                     .store
-                    .finish_strategy_no_trade(
+                    .finish_strategy_decision(
                         deadline(),
-                        id,
-                        key,
-                        instance.definition_version.clone(),
-                        now(),
+                        completion(StrategyDecisionCompletion::Flat),
+                    )
+                    .await
+                    .map_err(err)?;
+                continue;
+            };
+            if !lots.is_empty() {
+                r.execution
+                    .store
+                    .finish_strategy_decision(
+                        deadline(),
+                        completion(StrategyDecisionCompletion::NoTrade),
                     )
                     .await
                     .map_err(err)?;
@@ -1085,11 +1111,7 @@ impl TradeService {
                 operation: TradeOperation::Open,
                 strategy_instance: instance.instance_id.clone(),
                 instrument: instrument.into(),
-                side: if desired > 0 {
-                    PositionSide::Long
-                } else {
-                    PositionSide::Short
-                },
+                side,
                 sizing: Sizing::MaxLossUsd {
                     max_loss_usd: exact(
                         instance
@@ -1109,20 +1131,21 @@ impl TradeService {
                 }),
                 expires_in_ms: 10000,
             };
-            let _ = self
-                .execute_inner(
-                    r,
-                    &command,
-                    Some(&state),
-                    None,
-                    Some(super::execute::StrategyDispatch {
-                        revision: instance.policy_revision,
-                        definition_version: instance.definition_version.clone(),
-                        opening_claim: Some((input_for_execute, claimed_decision_id)),
-                    }),
-                    None,
-                )
-                .await?;
+            strategy_signal::require_fresh_close(last, timeframe, now())?;
+            self.execute_inner(
+                r,
+                &command,
+                Some(&state),
+                None,
+                Some(super::execute::StrategyDispatch {
+                    revision: instance.policy_revision,
+                    definition_version: instance.definition_version.clone(),
+                    opening_claim: Some((input_for_execute, claimed_decision_id)),
+                }),
+                None,
+            )
+            .await?
+            .require_strategy_dispatch_completion()?;
         }
         Ok(())
     }

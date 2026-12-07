@@ -1,6 +1,9 @@
 //! Public Native strategy caller contract on the same production finance owner.
 use super::*;
 use okx_ipc_contracts::trading::StrategyRequest;
+use okx_trade_execution::account_worker::{
+    StrategyDecisionClaimCommand, StrategyDecisionCompletion, StrategyDecisionCompletionCommand,
+};
 
 const INSTANCE: &str = "native-strategy-contract";
 fn create() -> StrategyRequest {
@@ -117,14 +120,29 @@ async fn risk_book_contract_native_public_strategies_crud_claim_no_trade_share_o
 
     // These are the exact typed calls used by automatic strategy_turn, after
     // the public lifecycle has bound its immutable definition in the same SQL.
-    let claim = okx_trade_execution::account_worker::StrategyDecisionClaimCommand {
+    let active: okx_trade_execution::StrategyInstance =
+        serde_json::from_value(started.clone()).unwrap();
+    // Fixed closed boundary makes this identity/replay contract independent
+    // of wall-clock rollover while the lifecycle test runs.
+    let last_closed_ms = 60_000;
+    let claim = StrategyDecisionClaimCommand {
         instance_id: INSTANCE.into(),
-        decision_key: "native-strategy-bar".into(),
+        decision_key: StrategyDecisionClaimCommand::key_for(
+            &key,
+            &active,
+            "BTC-USDT-SWAP",
+            60_000,
+            last_closed_ms,
+        )
+        .unwrap(),
+        instrument: "BTC-USDT-SWAP".into(),
+        timeframe_ms: 60_000,
+        last_closed_ms,
         input_digest: "closed-bars-inputs".into(),
         policy_revision: i64::try_from(fixture.authority.state.revision).unwrap(),
         expected_version: version.clone(),
         activation_revision: 2,
-        time: jiff::Timestamp::now().as_millisecond(),
+        time: 60_001,
     };
     let decision = account
         .execution
@@ -145,12 +163,14 @@ async fn risk_book_contract_native_public_strategies_crud_claim_no_trade_share_o
     account
         .execution
         .store
-        .finish_strategy_no_trade(
+        .finish_strategy_decision(
             deadline(),
-            INSTANCE.into(),
-            claim.decision_key.clone(),
-            version.clone(),
-            jiff::Timestamp::now().as_millisecond(),
+            StrategyDecisionCompletionCommand {
+                claim: claim.clone(),
+                claimed_decision_id: decision.clone(),
+                completion: StrategyDecisionCompletion::NoTrade,
+                time: 60_002,
+            },
         )
         .await
         .unwrap();
@@ -313,7 +333,7 @@ async fn risk_book_contract_native_public_strategies_crud_claim_no_trade_share_o
             .store
             .claim_strategy_decision(
                 deadline(),
-                okx_trade_execution::account_worker::StrategyDecisionClaimCommand {
+                StrategyDecisionClaimCommand {
                     activation_revision: 6,
                     ..claim
                 },

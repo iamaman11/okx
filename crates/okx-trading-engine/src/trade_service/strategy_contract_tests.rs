@@ -574,19 +574,51 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
 }
 
 /// Exercise the real Engine-owned public source and shipping turn against the
-/// existing financial fixture; a sparse series must never reach SQL admission.
+/// existing financial fixture; gaps and truncated warmup cannot reach admission.
 #[tokio::test]
 async fn approved_strategy_refuses_incomplete_closed_window_before_financial_effects() {
+    check_recorded_closed_window("ema_cross_v1", 21, Some(2), Some("STRATEGY_HISTORY_GAP")).await;
+}
+
+#[tokio::test]
+async fn approved_strategy_refuses_contiguous_but_truncated_warmup() {
+    check_recorded_closed_window(
+        "ema_cross_v1",
+        30,
+        None,
+        Some("STRATEGY_HISTORY_WARMUP_INCOMPLETE"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn approved_strategy_records_full_neutral_window_without_post() {
+    check_recorded_closed_window("ema_cross_v1", 100, None, None).await;
+}
+
+#[tokio::test]
+async fn explicit_exit_rule_records_zero_owned_exposure_without_post() {
+    check_recorded_closed_window("close_momentum_v2", 100, None, None).await;
+}
+
+async fn check_recorded_closed_window(
+    definition: &str,
+    count: u64,
+    omitted: Option<u64>,
+    expected_failure: Option<&str>,
+) {
     use okx_api::{
         HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
         RawHttpResponse, Region,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct SparsePublicSource {
+    struct RecordedPublicSource {
         calls: AtomicUsize,
+        count: u64,
+        omitted: Option<u64>,
     }
-    impl HttpTransport for SparsePublicSource {
+    impl HttpTransport for RecordedPublicSource {
         fn send(&self, request: HttpRequest, _: std::time::Instant) -> HttpSend<'_> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             assert_eq!(request.method().as_str(), "GET");
@@ -600,11 +632,11 @@ async fn approved_strategy_refuses_incomplete_closed_window_before_financial_eff
                 .parse::<u64>()
                 .unwrap();
             let candle = |t: u64| json!([t.to_string(), "10", "11", "9", "10", "3", "3", "3", "1"]);
-            // Return enough confirmed rows for the EMA warmup, but skip one
-            // interior interval. The requested boundary is the newest close.
+            // The requested boundary is the newest close. All prices are
+            // equal: a valid complete window must produce a durable Hold.
             let rows = if self.calls.load(Ordering::Relaxed) == 1 {
-                (1..=21)
-                    .filter(|n| *n != 2)
+                (1..=self.count)
+                    .filter(|n| Some(*n) != self.omitted)
                     .map(|n| candle(boundary - n * 60_000))
                     .collect::<Vec<_>>()
             } else {
@@ -623,7 +655,11 @@ async fn approved_strategy_refuses_incomplete_closed_window_before_financial_eff
 
     let fixture = Fixture::new().await;
     let capture = fixture.owner.recorded_capture_gate.write().await;
-    let created = completed_data(fixture.request(create("sparse_window_create")).await);
+    let mut request = create("sparse_window_create");
+    if let StrategyRequest::Create { definition_id, .. } = &mut request {
+        *definition_id = definition.into();
+    }
+    let created = completed_data(fixture.request(request).await);
     completed_data(
         fixture
             .request(StrategyRequest::Start {
@@ -635,8 +671,10 @@ async fn approved_strategy_refuses_incomplete_closed_window_before_financial_eff
             .await,
     );
     let engine = fixture.ctx.finance.trade().unwrap();
-    let transport = Arc::new(SparsePublicSource {
+    let transport = Arc::new(RecordedPublicSource {
         calls: AtomicUsize::new(0),
+        count,
+        omitted,
     });
     let client = OkxPublicClient::with_http_transport(
         OkxEnvironment::new(Region::Global, false),
@@ -659,16 +697,18 @@ async fn approved_strategy_refuses_incomplete_closed_window_before_financial_eff
             })
             .await,
     );
-    assert_eq!(
-        status["runtime_observation"]["state"],
-        "TURN_RETURNED_ERROR"
-    );
-    assert_eq!(
-        status["runtime_observation"]["last_failure_reason"],
-        "STRATEGY_HISTORY_GAP"
-    );
-    assert!(status["instance"]["last_decision_key"].is_null());
-    assert_eq!(money(&fixture).await, before);
+    if let Some(reason) = expected_failure {
+        assert_eq!(
+            status["runtime_observation"]["state"],
+            "TURN_RETURNED_ERROR"
+        );
+        assert_eq!(status["runtime_observation"]["last_failure_reason"], reason);
+        assert!(status["instance"]["last_decision_key"].is_null());
+        assert_eq!(money(&fixture).await, before);
+    } else {
+        assert_eq!(status["runtime_observation"]["state"], "TURN_RETURNED_OK");
+        assert!(status["instance"]["last_decision_key"].is_string());
+    }
     assert_eq!(*fixture.feed.outbound_posts.lock().unwrap(), posts);
     assert!(transport.calls.load(Ordering::Relaxed) > 0);
     drop(capture);
