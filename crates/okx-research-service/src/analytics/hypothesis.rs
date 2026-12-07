@@ -1077,8 +1077,7 @@ mod tests {
         assert_eq!(artifact, repeated);
         let mut invalid = request;
         invalid["idempotency_key"] = json!("hypothesis-family-invalid");
-        invalid["study"]["members"][1]["condition"]["graph"]["steps"][1]["input"] =
-            json!("absent");
+        invalid["study"]["members"][1]["condition"]["graph"]["steps"][1]["input"] = json!("absent");
         let invalid: ResearchRequest = serde_json::from_value(invalid).unwrap();
         assert!(service.research(invalid).await.is_err());
         assert!(transport.routes.lock().unwrap().is_empty());
