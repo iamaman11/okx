@@ -364,6 +364,9 @@ impl SeriesUnitPredicate for SeriesUnitRule {
             Self::Ratio => actual == Unit::Ratio,
             Self::Boolean => actual == Unit::Boolean,
             Self::BooleanOrEvent => matches!(actual, Unit::Boolean | Unit::Event),
+            Self::CausalNumeric => {
+                !matches!(actual, Unit::Boolean | Unit::Event | Unit::OutcomeRatio)
+            }
             Self::PriceOrContractsOrNativeVolume => {
                 matches!(actual, Unit::Price | Unit::Contracts | Unit::NativeVolume)
             }
@@ -1304,6 +1307,26 @@ impl std::fmt::Display for CompositionFailure {
 }
 
 impl std::error::Error for CompositionFailure {}
+
+/// Validate the sole projected result of a causal study using the existing
+/// unit predicate and compiler failure envelope. The location is the
+/// projection ordinal, never a caller-controlled step label.
+pub fn validate_single_result_unit(
+    actual: Unit,
+    expected: SeriesUnitRule,
+) -> Result<(), CompositionFailure> {
+    if expected.accepts(actual, None) {
+        return Ok(());
+    }
+    Err(CompositionFailure::at(
+        CompositionLocation::Result { index: 0 },
+        CompositionFailureReason::UnitMismatch {
+            expected_rule: expected,
+            same_as: None,
+            actual_unit: actual,
+        },
+    ))
+}
 
 /// A study may reject its own domain contract or the common composition.
 /// A native port is identified by its bounded position, not a caller label.

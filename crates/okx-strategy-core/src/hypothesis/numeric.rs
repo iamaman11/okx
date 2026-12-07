@@ -4,7 +4,9 @@
 
 use super::{CheckedOutcomeStudy, DecisionPartition, FutureOutcome, OutcomeValue, contrast_target};
 use crate::{
-    query_plan::Unit, statistics::online_bivariate::OnlineBivariateMoments, stream::ClosedBar,
+    query_plan::{CompositionFailure, SeriesUnitRule, Unit, validate_single_result_unit},
+    statistics::online_bivariate::OnlineBivariateMoments,
+    stream::ClosedBar,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,11 +92,8 @@ pub struct NumericHypothesisResult {
     pub rows: Vec<NumericObservation>,
 }
 
-pub fn validate_numeric_predictor_unit(unit: Unit) -> Result<(), String> {
-    if matches!(unit, Unit::Boolean | Unit::Event | Unit::OutcomeRatio) {
-        return Err("hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED".into());
-    }
-    Ok(())
+pub fn validate_numeric_predictor_unit(unit: Unit) -> Result<(), CompositionFailure> {
+    validate_single_result_unit(unit, SeriesUnitRule::CausalNumeric)
 }
 
 fn association(
@@ -390,7 +389,7 @@ mod tests {
             checked()
                 .evaluate_numeric(Unit::Boolean, &predictors, &bars, || false)
                 .unwrap_err(),
-            "hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED"
+            "composition.result_steps[0]:UNIT_MISMATCH"
         );
         predictors[5] = Some(f64::NAN);
         assert_eq!(
