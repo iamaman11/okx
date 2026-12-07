@@ -975,7 +975,6 @@ async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readba
     tokio::time::timeout(Duration::from_secs(3), market_task)
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
     fixture.registry.shutdown().await;
     let root = fixture.root.clone();
