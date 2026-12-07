@@ -196,12 +196,8 @@ impl AccountStore {
         let mut visited = std::collections::BTreeSet::new();
         loop {
             let key = origin.close_key()?;
-            let Some(prior) = Self::find_intent_sql(
-                tx,
-                Some(scope),
-                "idempotency_key",
-                &key,
-            )? else {
+            let Some(prior) = Self::find_intent_sql(tx, Some(scope), "idempotency_key", &key)?
+            else {
                 return Ok(origin);
             };
             if !visited.insert(prior.intent_id.clone()) {
@@ -218,13 +214,13 @@ impl AccountStore {
                 tx,
                 Some(scope),
                 &format!("strategy-close-origin:{}", prior.intent_id),
-            )? else {
+            )?
+            else {
                 // Older exact key remains replay-only; no successor may
                 // be inferred from an intent without an origin receipt.
                 return Ok(origin);
             };
-            if receipt.kind != "STRATEGY_CLOSE_ORIGIN"
-                || receipt.request_hash != prior.request_hash
+            if receipt.kind != "STRATEGY_CLOSE_ORIGIN" || receipt.request_hash != prior.request_hash
             {
                 return Err(StoreError::Invalid("STRATEGY_CLOSE_ORIGIN_CONFLICT"));
             }
@@ -1540,8 +1536,11 @@ mod tests {
         assert!(binding.predecessor_intent_id.is_none());
         // UNKNOWN or an unproven terminal state keeps the same key.
         for state in ["UNKNOWN", "PARTIALLY_FILLED", "CANCELLED"] {
-            tx.execute("UPDATE intents SET state=?1 WHERE intent_id='close'", [state])
-                .unwrap();
+            tx.execute(
+                "UPDATE intents SET state=?1 WHERE intent_id='close'",
+                [state],
+            )
+            .unwrap();
             let next =
                 AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
             assert_eq!(next.close_key().unwrap(), close.idempotency_key);
