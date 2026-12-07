@@ -17,10 +17,7 @@ pub(super) fn history_limit(parameters: &StrategyParametersV1) -> usize {
     (parameters.slow * 4).clamp(100, 10_000)
 }
 
-pub(super) fn require_full_history(
-    bars: &[(u64, f64)],
-    expected: usize,
-) -> Result<(), &'static str> {
+pub(super) fn require_full_history(bars: &[(u64, f64)], expected: usize) -> Result<(), &'static str> {
     if bars.len() != expected {
         return Err("STRATEGY_HISTORY_WARMUP_INCOMPLETE");
     }
