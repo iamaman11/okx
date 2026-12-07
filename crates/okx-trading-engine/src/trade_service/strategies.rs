@@ -1,4 +1,4 @@
-use super::strategy_signal::{self, Position};
+use super::strategy_signal::{self, StrategyDecision};
 use super::*;
 use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
 #[cfg(test)]
@@ -968,16 +968,16 @@ impl TradeService {
             return Err("STRATEGY_CONFIGURATION_INVALID".into());
         }
         let timeframe = config.timeframe_ms;
-        let history_limit = (config.parameters.slow * 4).clamp(100, 10_000);
+        let history_limit = strategy_signal::history_limit(&config.parameters);
         for instrument in &config.instruments {
             let bars = live_source
                 .load_closed_closes(instrument, timeframe, history_limit)
                 .await?;
             strategy_signal::require_closed_window(&bars, timeframe, now())?;
+            strategy_signal::require_full_history(&bars, history_limit)?;
             let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
-            let position =
-                strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?
-                    .ok_or("STRATEGY_HISTORY_WARMUP_INCOMPLETE")?;
+            let decision =
+                strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?;
             let decision_digest = digest(&(last, &bars))?;
             let (state, control) = self.authority(r, None).await?;
             if !control.access_enabled() {
@@ -1010,12 +1010,7 @@ impl TradeService {
             let Some(claimed_decision_id) = claimed else {
                 continue;
             };
-            let desired = match position {
-                Position::Long => 1,
-                Position::Short => -1,
-                Position::Flat => 0,
-            };
-            if desired == 0 {
+            let StrategyDecision::SetTarget(side) = decision else {
                 let id = instance.instance_id.clone();
                 let key = decision_key.clone();
                 r.execution
@@ -1030,7 +1025,7 @@ impl TradeService {
                     .await
                     .map_err(err)?;
                 continue;
-            }
+            };
             let inst = instrument.to_owned();
             let instance_id = instance.instance_id.clone();
             let lots = r
@@ -1042,7 +1037,10 @@ impl TradeService {
                 .into_iter()
                 .filter(|lot| lot.instance_id.as_deref() == Some(&instance_id))
                 .collect::<Vec<_>>();
-            let desired_side = if desired > 0 { "long" } else { "short" };
+            let desired_side = match side {
+                PositionSide::Long => "long",
+                PositionSide::Short => "short",
+            };
             if lots.iter().any(|l| l.side != desired_side) {
                 for lot in lots.iter().filter(|l| l.side != desired_side) {
                     if let Some(reference) = &lot.intent_id {
@@ -1085,11 +1083,7 @@ impl TradeService {
                 operation: TradeOperation::Open,
                 strategy_instance: instance.instance_id.clone(),
                 instrument: instrument.into(),
-                side: if desired > 0 {
-                    PositionSide::Long
-                } else {
-                    PositionSide::Short
-                },
+                side,
                 sizing: Sizing::MaxLossUsd {
                     max_loss_usd: exact(
                         instance
