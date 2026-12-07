@@ -1109,7 +1109,11 @@ mod tests {
                 ..
             }
         ));
-        assert!(project_graph_closed(&nested, &bars[..38]).unwrap().signal_known);
+        assert!(
+            project_graph_closed(&nested, &bars[..38])
+                .unwrap()
+                .signal_known
+        );
     }
 
     #[test]

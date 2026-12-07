@@ -1000,6 +1000,52 @@ async fn deep_grid_proof_reports_unsupported_replay_version_without_forged_verif
 }
 
 #[tokio::test]
+async fn stale_operator_revision_is_rejected_before_current_grid_warmup() {
+    let (directory, service, transport, source) = source_fixture(false).await;
+    let (_, id) = completed(&service, grid(&source, "stale_operator_revision", false)).await;
+    let root: Value = service.artifacts.read_evidence_json(&id).unwrap();
+    let leaf_id = root["variant_artifacts"][0].as_str().unwrap();
+    let mut leaf: Value = service.artifacts.read_evidence_json(leaf_id).unwrap();
+    let mut experiment: Value = service
+        .artifacts
+        .read_evidence_json(leaf["experiment_artifact"].as_str().unwrap())
+        .unwrap();
+    experiment["operation_revisions"]["operations"][0]["version"] = json!(999);
+    // Also invalidate the warmup to prove that revision refusal precedes
+    // application of the current native compiler to this archived input.
+    experiment["graph_warmup_bars"] = json!(1);
+    leaf["experiment_artifact"] = json!(service.artifacts.publish_evidence(&experiment).unwrap().0);
+    let stale = rebind_leaf(&service, &root, 0, &leaf);
+    let typed = serde_json::from_value::<super::contracts::GraphGridManifest>(stale).unwrap();
+    assert_eq!(
+        super::graph_grid_lineage::verify_graph_grid_variant_lineage(
+            &service.artifacts,
+            &typed,
+            0,
+        )
+        .unwrap_err(),
+        "COMPOSITION_REVISION_MISMATCH"
+    );
+    assert_eq!(
+        super::graph_grid_selection::verify_grid_train_selection(&service.artifacts, &typed)
+            .err()
+            .unwrap(),
+        "COMPOSITION_REVISION_MISMATCH"
+    );
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics(
+            &service.artifacts,
+            &typed,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+        )
+        .unwrap_err(),
+        "COMPOSITION_REVISION_MISMATCH"
+    );
+    assert!(transport.routes.lock().unwrap().is_empty());
+    cleanup_fixture(directory, service).await;
+}
+
+#[tokio::test]
 async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded() {
     let (directory, service, transport, source) = source_fixture(false).await;
     let (job_id, id) = completed(&service, wide_grid(&source, "deep_grid_bounded_export")).await;

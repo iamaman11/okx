@@ -5,8 +5,10 @@
 //! the separate export proof covers all OOS leaves. Neither verifier can
 //! establish historical venue publication time.
 use super::{
-    contracts::{GraphGridInputs, GraphGridManifest, GraphGridTrainReport},
-    graph_grid_lineage::verify_graph_grid_variant_lineage,
+    contracts::{
+        ExperimentInputs, GraphGridInputs, GraphGridManifest, GraphGridTrainReport, ReplayManifest,
+    },
+    graph_grid_lineage::{reject_incompatible_graph_revisions, verify_graph_grid_variant_lineage},
     pinned_dataset,
     result::{graph_grid_rows, read_bounded_evidence},
 };
@@ -125,6 +127,14 @@ pub(super) fn verify_grid_train_selection(
         || Some(times.end_ms) != expected_split_ms
     {
         return Err(mismatch());
+    }
+    // Validate retained revisions before reconstructing warmups. Bound reads
+    // to the already checked roster; no source candle pages are opened.
+    for leaf_id in &root.variant_artifacts {
+        let leaf: ReplayManifest = read_bounded_evidence(store, leaf_id)?;
+        let experiment_id = leaf.experiment_artifact.as_ref().ok_or_else(mismatch)?;
+        let experiment: ExperimentInputs = read_bounded_evidence(store, experiment_id)?;
+        reject_incompatible_graph_revisions(&experiment)?;
     }
     // Reconstruct *admitted* warmups from the typed grid declaration, not from
     // the self-reported common-start or scored rows. A self-consistent forged
