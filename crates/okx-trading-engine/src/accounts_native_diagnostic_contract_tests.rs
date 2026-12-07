@@ -8,6 +8,10 @@ use rust_decimal::Decimal;
 async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_network_or_resend() {
     let mut fixture = fixture().await;
     let (stop, task, _socket, _public) = super::filled_fixture::opened_market(&mut fixture).await;
+    // The opening bootstrap precedes market setup. Read the original signed
+    // NAV/history owner for this distinct Execute, as the lost-ACK contract
+    // does; a stale campaign receipt must not grant an order.
+    super::filled_fixture::capture(&fixture).await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     record_fee(&fixture.feed, &now);
@@ -26,6 +30,24 @@ async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_n
             "clOrdId":"__REQUEST_CL_ORD_ID__","sCode":"0"}])),
     });
     fixture.feed.arm_lost_next_create_ack();
+    // Refresh the existing captured opening exactly once before Execute.
+    // NAV completeness and campaign readiness have independent fences.
+    fixture
+        .trade
+        .install_captured_empty_campaign_opening(
+            &fixture.authority,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await
+        .expect("original captured campaign readiness before diagnostic Execute");
+    fixture
+        .market_boundary
+        .market_updates_expected
+        .store(3, Ordering::SeqCst);
+    fixture
+        .market_boundary
+        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+        .await;
     let mut request = execute();
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         *expires_in_ms = 10_000;
@@ -34,8 +56,9 @@ async fn risk_book_contract_native_unknown_intent_diagnostic_reads_sql_without_n
         .trade
         .trade(&fixture.config.alias, &request, Some(&fixture.authority))
         .await
-        .unwrap();
+        .expect("diagnostic Execute uses current original source/campaign evidence");
     assert_eq!(first["status"], "unknown", "{first}");
+    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     let account = fixture._account.clone();
     let capture = account.recorded_capture_gate.write().await;
     let key = fixture.config.account_key.wire();

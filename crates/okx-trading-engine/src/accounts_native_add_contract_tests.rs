@@ -129,47 +129,8 @@ async fn public_add(external_increment: bool) {
         Some((OPEN_ORDER, "public-add-original", "buy", opened_at)),
     );
     capture(&fixture).await;
-    let frontier = fixture
-        .owner
-        .source_capture_state(
-            fixture.config.account_key.wire(),
-            Instant::now() + Duration::from_secs(3),
-        )
-        .await
-        .unwrap();
-    assert_eq!(frontier.account_key, fixture.config.account_key.wire());
-    let minimum_watermark = [
-        frontier.cursors.spot,
-        frontier.cursors.margin,
-        frontier.cursors.swap,
-        frontier.cursors.futures,
-        frontier.cursors.options,
-        frontier.cursors.bills,
-    ]
-    .into_iter()
-    .map(|cursor| {
-        let cursor = cursor.expect("all six original history streams are required");
-        assert!(cursor.generation > 0);
-        assert!(cursor.cursor.is_empty() && cursor.coverage_gaps.is_empty());
-        cursor.watermark
-    })
-    .min()
-    .unwrap();
-    let through = minimum_watermark.min(jiff::Timestamp::now().as_millisecond() - 2_000);
-    assert!(through >= settlement_completed_at);
-    fixture
-        .owner
-        .refresh_campaign_entry_readiness(
-            Instant::now() + Duration::from_secs(3),
-            fixture.config.account_key.wire(),
-            fixture.campaign.clone(),
-            i64::try_from(before.campaign_started_at_ms.unwrap()).unwrap(),
-            through,
-        )
-        .await
-        .expect(
-            "one production maintenance refresh over closed original fill/bill/settlement facts",
-        );
+    let campaign_started_at = i64::try_from(before.campaign_started_at_ms.unwrap()).unwrap();
+    refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
     assert_eq!(
         fixture
             .owner
@@ -186,6 +147,19 @@ async fn public_add(external_increment: bool) {
     );
     assert_finance(&fixture, Decimal::new(5, 4), 1).await;
     assert_consumed(&fixture);
+
+    // The preceding assertions deliberately read the original settlement
+    // and replay evidence. Start the separate Add with one fresh signed
+    // capture of the same settled position, not the aging earlier NAV.
+    // The timer capture remains excluded by its existing lease. Reuse the
+    // actual immutable fill and bill; do not fabricate a new settlement.
+    snapshot(&fixture.feed, "99.9995", "0.1");
+    history(
+        &fixture.feed,
+        Some((OPEN_ORDER, "public-add-original", "buy", opened_at)),
+    );
+    capture(&fixture).await;
+    refresh_closed_entry_readiness(&fixture, campaign_started_at, settlement_completed_at).await;
 
     // Deliver a distinct parsed market event before the Add planner. The
     // shared boundary alone owns its books sequence: Open ended at seq13,
@@ -488,6 +462,54 @@ impl HttpTransport for AddReferenceHttp {
             })
         })
     }
+}
+
+async fn refresh_closed_entry_readiness(
+    fixture: &NativeFixture,
+    campaign_started_at: i64,
+    settlement_completed_at: i64,
+) {
+    let frontier = fixture
+        .owner
+        .source_capture_state(
+            fixture.config.account_key.wire(),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+    assert_eq!(frontier.account_key, fixture.config.account_key.wire());
+    let minimum_watermark = [
+        frontier.cursors.spot,
+        frontier.cursors.margin,
+        frontier.cursors.swap,
+        frontier.cursors.futures,
+        frontier.cursors.options,
+        frontier.cursors.bills,
+    ]
+    .into_iter()
+    .map(|cursor| {
+        let cursor = cursor.expect("all six original history streams are required");
+        assert!(cursor.generation > 0);
+        assert!(cursor.cursor.is_empty() && cursor.coverage_gaps.is_empty());
+        cursor.watermark
+    })
+    .min()
+    .unwrap();
+    let through = minimum_watermark.min(jiff::Timestamp::now().as_millisecond() - 2_000);
+    assert!(through >= settlement_completed_at);
+    fixture
+        .owner
+        .refresh_campaign_entry_readiness(
+            Instant::now() + Duration::from_secs(3),
+            fixture.config.account_key.wire(),
+            fixture.campaign.clone(),
+            campaign_started_at,
+            through,
+        )
+        .await
+        .expect(
+            "one production maintenance refresh over closed original fill/bill/settlement facts",
+        );
 }
 
 async fn create_entry(fixture: &NativeFixture) -> String {
