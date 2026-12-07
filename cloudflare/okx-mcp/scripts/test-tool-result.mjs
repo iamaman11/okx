@@ -89,6 +89,7 @@ try {
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/event-study.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/multivariate-study.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/hypothesis-study.md"),"utf8")
+    +"\n"+readFileSync(resolve("../../docs/acceptance/537/hypothesis-family.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/basket-backtest.md"),"utf8")
     +"\n"+readFileSync(resolve("../../docs/acceptance/537/linear-backtest.md"),"utf8");
   const documented=[...evidence.matchAll(/^\| `([a-z_]+\.[a-z_]+)` \|/gm)]
