@@ -390,6 +390,8 @@ impl AnalyticsService {
             request.validate_linear_backtest()?;
         } else if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
             request.validate_basket_backtest()?;
+        } else if matches!(&request, ResearchRequest::HypothesisFamily { .. }) {
+            request.validate_hypothesis_family()?;
         } else if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
             request.validate_hypothesis_study()?;
         } else if matches!(&request, ResearchRequest::JointAnalysis { .. }) {
@@ -1375,6 +1377,18 @@ impl AnalyticsService {
                 let child = source["dataset_artifact"]
                     .as_str()
                     .ok_or("BASKET_RESULT_MANIFEST_INVALID")?;
+                self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
+            }
+        }
+        if value["kind"] == "hypothesis_family" {
+            let members = value["members"]
+                .as_array()
+                .filter(|members| (2..=MAX_HYPOTHESIS_FAMILY_MEMBERS).contains(&members.len()))
+                .ok_or("HYPOTHESIS_FAMILY_RESULT_INVALID")?;
+            for member in members {
+                let child = member["result_artifact"]
+                    .as_str()
+                    .ok_or("HYPOTHESIS_FAMILY_RESULT_INVALID")?;
                 self.artifact_graph_bounded(child, seen, depth + 1, walk)?;
             }
         }

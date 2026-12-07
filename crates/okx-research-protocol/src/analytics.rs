@@ -1159,9 +1159,10 @@ impl HypothesisFamilySpec {
         let mut ids = std::collections::BTreeSet::new();
         for (index, member) in self.members.iter().enumerate() {
             if !(1..=32).contains(&member.id.len())
-                || !member.id.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
-                })
+                || !member
+                    .id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
             {
                 return Err(format!("hypothesis_family.members[{index}].id:INVALID"));
             }
@@ -1845,6 +1846,12 @@ pub enum ResearchRequest {
     HypothesisStudy {
         idempotency_key: String,
         study: Box<HypothesisStudySpec>,
+        data_mode: ResearchDataMode,
+    },
+    /// A complete frozen descriptive family, never post-hoc result selection.
+    HypothesisFamily {
+        idempotency_key: String,
+        study: Box<HypothesisFamilySpec>,
         data_mode: ResearchDataMode,
     },
     /// Same-quote Linear replay with captured reference and funding inputs.
@@ -2924,6 +2931,28 @@ impl ResearchRequest {
         study.validate()
     }
 
+    pub fn validate_hypothesis_family(&self) -> Result<(), String> {
+        let Self::HypothesisFamily {
+            idempotency_key,
+            study,
+            data_mode,
+        } = self
+        else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
+            return Err("research.hypothesis_family.idempotency_key:INVALID".into());
+        }
+        if *data_mode != ResearchDataMode::Counterfactual {
+            return Err("research.hypothesis_family.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+        }
+        study.validate()
+    }
+
     pub fn validate_joint_analysis(&self) -> Result<(), String> {
         let Self::JointAnalysis {
             idempotency_key,
@@ -3658,6 +3687,7 @@ impl ResearchRequest {
             Self::EventStudy { .. } => self.validate_event_study().is_ok(),
             Self::MultivariateStudy { .. } => self.validate_multivariate_study().is_ok(),
             Self::HypothesisStudy { .. } => self.validate_hypothesis_study().is_ok(),
+            Self::HypothesisFamily { .. } => self.validate_hypothesis_family().is_ok(),
             Self::LinearBacktest { .. } => self.validate_linear_backtest().is_ok(),
             Self::MixedBacktest { .. } => self.validate_mixed_backtest().is_ok(),
             Self::DatedBacktest { .. } => self.validate_dated_backtest().is_ok(),

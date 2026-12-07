@@ -99,3 +99,15 @@ admission, source evidence, durable execution, result/retention/export and
 MCP routing must be completed in the same linked PR before Ready. No p-values,
 Holm adjustment or statistical significance is claimed until calibrated
 individual tests and the explicit inference contract are implemented.
+
+Native durable family slice: one Research job freezes the full request hash;
+aggregate checked condition/outcome work precedes source verification and
+sum of existing per-member memory reservations bounds admission. One common
+outcome load and all existing causal condition evaluators feed the native
+family computation. Each member reuses the ordinary HypothesisRoot writer;
+a family root binds the exact ordered roster and all member SHA references.
+No partial family success. Summary uses the same cohort and observation
+paging; export requires semantic replay of every member, with per-member
+recipe/source/operation revisions. Retention follows every member's source
+and row pages. Native request/result integration is still Draft pending CI,
+public Edge descriptors, strict shared fixtures and physical acceptance.

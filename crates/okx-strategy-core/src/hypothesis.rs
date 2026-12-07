@@ -898,13 +898,20 @@ mod tests {
         );
         assert_eq!(result.members[1].member_id, "unavailable");
         assert_eq!(
-            result.members[1].result.summary.holdout.all.unknown_conditions,
+            result.members[1]
+                .result
+                .summary
+                .holdout
+                .all
+                .unknown_conditions,
             3
         );
         assert!(!result.multiple_testing_control_performed);
         assert!(!result.statistical_significance_verified);
         assert_eq!(
-            checked().evaluate(&inputs[..1], &bars, || false).unwrap_err(),
+            checked()
+                .evaluate(&inputs[..1], &bars, || false)
+                .unwrap_err(),
             "hypothesis_family:ROSTER_OR_GRID_MISMATCH"
         );
         let reversed = [inputs[1], inputs[0]];

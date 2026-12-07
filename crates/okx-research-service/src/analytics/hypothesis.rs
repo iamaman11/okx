@@ -5,8 +5,9 @@ use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
     hypothesis::{
-        CheckedOutcomeStudy, ContrastEstimand, DecisionPartition, HypothesisObservation,
-        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue,
+        CheckedOutcomeFamily, CheckedOutcomeStudy, ContrastEstimand, DecisionPartition,
+        FamilyConditionInput, HypothesisObservation, HypothesisResult, HypothesisSummary,
+        OutcomeUnit, OutcomeValue,
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
@@ -58,6 +59,15 @@ fn range(port: &JointPinnedPort) -> Result<ClosedRange, String> {
 enum CheckedCondition {
     Native(CheckedCausalCondition),
     Multivariate(CheckedMultivariate),
+}
+
+impl CheckedCondition {
+    fn estimated_work_units(&self) -> u64 {
+        match self {
+            Self::Native(checked) => checked.estimated_work_units(),
+            Self::Multivariate(checked) => checked.estimated_work_units(),
+        }
+    }
 }
 
 fn compile(study: &HypothesisStudySpec) -> Result<(CheckedCondition, CheckedOutcomeStudy), String> {
@@ -121,16 +131,22 @@ struct Evaluation {
     result: HypothesisResult,
 }
 
-fn evaluate(
+struct ConditionEvaluation {
+    conditions: Vec<EventCondition>,
+    sources: BTreeMap<String, GraphSourceEvidence>,
+    alignment: BTreeMap<String, ClosedJoinCoverage>,
+}
+
+fn evaluate_condition(
     store: &ResearchArtifactStore,
     study: &HypothesisStudySpec,
+    checked: CheckedCondition,
     mut cancelled: impl FnMut() -> bool,
-) -> Result<Evaluation, String> {
-    let (checked, outcome) = compile(study)?;
+) -> Result<ConditionEvaluation, String> {
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let (conditions, condition_sources, alignment) = match (&study.condition, checked) {
+    let (conditions, sources, alignment) = match (&study.condition, checked) {
         (HypothesisConditionSpec::Native { dataset, .. }, CheckedCondition::Native(checked)) => {
             let (source, bars) = graph_sources::load(store, dataset)?;
             (
@@ -167,11 +183,25 @@ fn evaluate(
     if cancelled() {
         return Err("CANCELLED".into());
     }
-    let (outcome_source, bars) = graph_sources::load(store, &study.outcome_dataset)?;
-    let result = outcome.evaluate(&conditions, &bars, cancelled)?;
-    Ok(Evaluation {
-        condition_sources,
+    Ok(ConditionEvaluation {
+        conditions,
+        sources,
         alignment,
+    })
+}
+
+fn evaluate(
+    store: &ResearchArtifactStore,
+    study: &HypothesisStudySpec,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Evaluation, String> {
+    let (checked, outcome) = compile(study)?;
+    let condition = evaluate_condition(store, study, checked, &mut cancelled)?;
+    let (outcome_source, bars) = graph_sources::load(store, &study.outcome_dataset)?;
+    let result = outcome.evaluate(&condition.conditions, &bars, cancelled)?;
+    Ok(Evaluation {
+        condition_sources: condition.sources,
+        alignment: condition.alignment,
         outcome_source,
         result,
     })
@@ -381,43 +411,52 @@ impl AnalyticsService {
             .run(cancel, move |cancel| {
                 let cancelled = || cancel.load(Ordering::Acquire);
                 let evaluated = evaluate(&store, &study, cancelled)?;
-                let mut row_pages = Vec::new();
-                for page in evaluated.result.rows.chunks(PAGE_CAPACITY) {
-                    if cancelled() {
-                        return Err("CANCELLED".into());
-                    }
-                    let (id, _) = store
-                        .publish_evidence(&page)
-                        .map_err(|error| error.to_string())?;
-                    row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
-                }
-                let root = HypothesisRoot {
-                    kind: "hypothesis_study".into(),
-                    schema: SCHEMA.into(),
-                    code_version: CODE_VERSION.into(),
-                    operation_revisions: Some(CompositionRevisions::capture(hypothesis_graphs(
-                        &study,
-                    ))),
-                    quality: QUALITY.into(),
-                    study: *study,
-                    condition_sources: evaluated.condition_sources,
-                    alignment: evaluated.alignment,
-                    outcome_source: evaluated.outcome_source,
-                    summary: evaluated.result.summary,
-                    row_pages,
-                    total_rows: evaluated.result.rows.len(),
-                };
-                root.validate()?;
-                if cancelled() {
-                    return Err("CANCELLED".into());
-                }
-                Ok(store
-                    .publish_evidence(&root)
-                    .map_err(|error| error.to_string())?
-                    .0)
+                publish_member(&store, *study, evaluated, cancelled)
             })
             .await
     }
+}
+
+fn publish_member(
+    store: &ResearchArtifactStore,
+    study: HypothesisStudySpec,
+    evaluated: Evaluation,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<String, String> {
+    let mut row_pages = Vec::new();
+    for page in evaluated.result.rows.chunks(PAGE_CAPACITY) {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        let (id, _) = store
+            .publish_evidence(&page)
+            .map_err(|error| error.to_string())?;
+        row_pages.push(ArtifactId::try_from(id).map_err(|error| error.to_string())?);
+    }
+    let root = HypothesisRoot {
+        kind: "hypothesis_study".into(),
+        schema: SCHEMA.into(),
+        code_version: CODE_VERSION.into(),
+        operation_revisions: Some(CompositionRevisions::capture(hypothesis_graphs(
+            &study,
+        ))),
+        quality: QUALITY.into(),
+        study,
+        condition_sources: evaluated.condition_sources,
+        alignment: evaluated.alignment,
+        outcome_source: evaluated.outcome_source,
+        summary: evaluated.result.summary,
+        row_pages,
+        total_rows: evaluated.result.rows.len(),
+    };
+    root.validate()?;
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    Ok(store
+        .publish_evidence(&root)
+        .map_err(|error| error.to_string())?
+        .0)
 }
 
 fn recipe(study: &HypothesisStudySpec) -> Result<Vec<Value>, String> {
@@ -436,6 +475,31 @@ fn recipe(study: &HypothesisStudySpec) -> Result<Vec<Value>, String> {
             .map(|step| serde_json::to_value(step).map_err(|error| error.to_string()))
             .collect(),
     }
+}
+
+fn verify_member(store: &ResearchArtifactStore, root: &HypothesisRoot) -> Result<(), String> {
+    CompositionRevisions::require(
+        root.operation_revisions.as_ref(),
+        hypothesis_graphs(&root.study),
+    )?;
+    let replayed = evaluate(store, &root.study, || false)?;
+    if replayed.condition_sources != root.condition_sources
+        || replayed.alignment != root.alignment
+        || replayed.outcome_source != root.outcome_source
+        || replayed.result.summary != root.summary
+        || replayed.result.rows.len() != root.total_rows
+    {
+        return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
+    }
+    for (index, page) in root.row_pages.iter().enumerate() {
+        let rows: Vec<HypothesisObservation> = result::read_bounded_evidence(store, page)?;
+        let start = index * PAGE_CAPACITY;
+        let end = (start + PAGE_CAPACITY).min(replayed.result.rows.len());
+        if rows.as_slice() != &replayed.result.rows[start..end] {
+            return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -521,31 +585,11 @@ pub(super) fn project(
             (rows, total)
         }
         ResearchResultView::Export => {
-            CompositionRevisions::require(
-                root.operation_revisions.as_ref(),
-                hypothesis_graphs(&root.study),
-            )?;
             let steps = recipe(&root.study)?;
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
-            let replayed = evaluate(store, &root.study, || false)?;
-            if replayed.condition_sources != root.condition_sources
-                || replayed.alignment != root.alignment
-                || replayed.outcome_source != root.outcome_source
-                || replayed.result.summary != root.summary
-                || replayed.result.rows.len() != root.total_rows
-            {
-                return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
-            }
-            for (index, page) in root.row_pages.iter().enumerate() {
-                let rows: Vec<HypothesisObservation> = result::read_bounded_evidence(store, page)?;
-                let start = index * PAGE_CAPACITY;
-                let end = (start + PAGE_CAPACITY).min(replayed.result.rows.len());
-                if rows.as_slice() != &replayed.result.rows[start..end] {
-                    return Err("HYPOTHESIS_REEXECUTION_MISMATCH".into());
-                }
-            }
+            verify_member(store, root)?;
             header["view"] = json!("export");
             header["schema"] = json!("okx.research.hypothesis-export/v2");
             header["uncertainty"] = json!({
@@ -593,6 +637,301 @@ pub(super) fn project(
         view,
         signing_key,
     )
+}
+
+pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v1";
+const FAMILY_INVALID: &str = "HYPOTHESIS_FAMILY_RESULT_INVALID";
+
+/// Admission checks the aggregate native graph and outcome cost before any
+/// source read. The existing per-member compiler remains authoritative.
+fn compile_family(
+    study: &HypothesisFamilySpec,
+) -> Result<(CheckedOutcomeFamily, Vec<CheckedCondition>), CompositionAdmissionError> {
+    let family = CheckedOutcomeFamily::compile(study.clone())?;
+    let mut work = family.estimated_work_units();
+    let mut checked = Vec::with_capacity(study.members.len());
+    for index in 0..study.members.len() {
+        let member = study
+            .member_study(index)
+            .ok_or("hypothesis_family.members:INVALID_INDEX")?;
+        let (condition, _) = compile_typed(&member)?;
+        work = work
+            .checked_add(condition.estimated_work_units())
+            .filter(|&total| total <= MAX_COMPOSITION_WORK_UNITS)
+            .ok_or("hypothesis_family:COMBINED_WORK_LIMIT")?;
+        checked.push(condition);
+    }
+    Ok((family, checked))
+}
+
+pub(super) fn preflight_family(
+    store: &ResearchArtifactStore,
+    study: &HypothesisFamilySpec,
+) -> Result<(), CompositionAdmissionError> {
+    compile_family(study)?;
+    for member in &study.members {
+        match &member.condition {
+            HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
+            HypothesisConditionSpec::Multivariate { study } => {
+                multivariate::verify_sources(store, study)?
+            }
+        }
+    }
+    graph_sources::verify(store, &study.outcome_dataset).map_err(Into::into)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FamilyMemberArtifact {
+    member_id: String,
+    result_artifact: ArtifactId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FamilyRoot {
+    kind: String,
+    schema: String,
+    study: HypothesisFamilySpec,
+    members: Vec<FamilyMemberArtifact>,
+}
+
+impl FamilyRoot {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        compile_family(&self.study).map_err(String::from)?;
+        if self.kind != "hypothesis_family"
+            || self.schema != FAMILY_SCHEMA
+            || self.members.len() != self.study.members.len()
+        {
+            return Err(FAMILY_INVALID.into());
+        }
+        let mut artifacts = std::collections::BTreeSet::new();
+        for (member, spec) in self.members.iter().zip(&self.study.members) {
+            if member.member_id != spec.id || !artifacts.insert(&member.result_artifact) {
+                return Err(FAMILY_INVALID.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn load_members(&self, store: &ResearchArtifactStore) -> Result<Vec<HypothesisRoot>, String> {
+        self.validate()?;
+        self.members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| {
+                let root: HypothesisRoot =
+                    result::read_bounded_evidence(store, &member.result_artifact)?;
+                root.validate()?;
+                if Some(&root.study) != self.study.member_study(index).as_ref() {
+                    return Err(FAMILY_INVALID.into());
+                }
+                Ok(root)
+            })
+            .collect()
+    }
+}
+
+fn execute_family(
+    store: &ResearchArtifactStore,
+    study: HypothesisFamilySpec,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<String, String> {
+    let (family, checked) = compile_family(&study).map_err(String::from)?;
+    let mut conditions = Vec::with_capacity(checked.len());
+    for (index, condition) in checked.into_iter().enumerate() {
+        let member = study.member_study(index).ok_or(FAMILY_INVALID)?;
+        conditions.push(evaluate_condition(store, &member, condition, &mut cancelled)?);
+    }
+    let (outcome_source, bars) = graph_sources::load(store, &study.outcome_dataset)?;
+    let inputs = study
+        .members
+        .iter()
+        .zip(&conditions)
+        .map(|(member, condition)| FamilyConditionInput {
+            member_id: &member.id,
+            conditions: &condition.conditions,
+        })
+        .collect::<Vec<_>>();
+    let computed = family.evaluate(&inputs, &bars, &mut cancelled)?;
+    let mut members = Vec::with_capacity(computed.members.len());
+    for (index, (member, condition)) in computed.members.into_iter().zip(conditions).enumerate() {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
+        let member_study = study.member_study(index).ok_or(FAMILY_INVALID)?;
+        let result_artifact = publish_member(
+            store,
+            member_study,
+            Evaluation {
+                condition_sources: condition.sources,
+                alignment: condition.alignment,
+                outcome_source: outcome_source.clone(),
+                result: member.result,
+            },
+            &mut cancelled,
+        )?;
+        members.push(FamilyMemberArtifact {
+            member_id: member.member_id,
+            result_artifact: ArtifactId::try_from(result_artifact)
+                .map_err(|error| error.to_string())?,
+        });
+    }
+    let root = FamilyRoot {
+        kind: "hypothesis_family".into(),
+        schema: FAMILY_SCHEMA.into(),
+        study,
+        members,
+    };
+    root.validate()?;
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    Ok(store
+        .publish_evidence(&root)
+        .map_err(|error| error.to_string())?
+        .0)
+}
+
+impl AnalyticsService {
+    pub(super) async fn execute_hypothesis_family(
+        &self,
+        request: ResearchRequest,
+        cancel: Arc<cpu_executor::Cancel>,
+    ) -> Result<String, String> {
+        request.validate_hypothesis_family()?;
+        let ResearchRequest::HypothesisFamily { study, .. } = request else {
+            return Err("HYPOTHESIS_FAMILY_REQUEST_KIND_MISMATCH".into());
+        };
+        let store = self.artifacts.clone();
+        self.cpu
+            .run(cancel, move |cancel| {
+                execute_family(&store, *study, || cancel.load(Ordering::Acquire))
+            })
+            .await
+    }
+}
+
+/// All members are represented in one ordered result. Summary pages expose
+/// both cohorts and raw observations; export proves every member, not only
+/// the member(s) on the current page. No independent significance claim.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project_family(
+    store: &ResearchArtifactStore,
+    job_id: &str,
+    root_id: &str,
+    leaf_id: &str,
+    expires_at_ms: Option<u64>,
+    root: &FamilyRoot,
+    cursor: Option<&cursor::Cursor>,
+    limit: u16,
+    view: ResearchResultView,
+    signing_key: &[u8],
+) -> Result<Value, String> {
+    let offset = cursor.map_or(0, |token| token.offset);
+    if limit == 0 {
+        return Err("INVALID_RESULT_LIMIT".into());
+    }
+    let members = root.load_members(store)?;
+    let mut header = json!({
+        "schema":FAMILY_SCHEMA,"job_id":job_id,"result_id":root_id,
+        "expires_at_ms":expires_at_ms,"family_version":root.study.version,
+        "member_count":members.len(),"member_ids":root.study.members.iter().map(|member| &member.id).collect::<Vec<_>>(),
+        "outcome":root.study.outcome,"outcome_dataset":root.study.outcome_dataset,
+        "quality":QUALITY,"statistical_significance_verified":false,
+        "multiple_testing_control":"not_performed","trading_authority":false,
+    });
+    let (rows, total) = match view {
+        ResearchResultView::Summary => {
+            header["view"] = json!("summary");
+            let total = members.iter().map(|member| COHORT_ROWS + member.total_rows).sum();
+            if offset >= total {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            let mut rows = Vec::new();
+            let mut start = 0;
+            for (reference, member) in root.members.iter().zip(&members) {
+                let count = COHORT_ROWS + member.total_rows;
+                if offset + rows.len() >= start + count {
+                    start += count;
+                    continue;
+                }
+                let local = (offset + rows.len()).saturating_sub(start);
+                let cohorts = [
+                    ("train", &member.summary.train.all, Some(member.summary.train.uncertainty)),
+                    ("holdout", &member.summary.holdout.all, Some(member.summary.holdout.uncertainty)),
+                    ("train_disjoint_horizons", &member.summary.train.disjoint_horizons, None),
+                    ("holdout_disjoint_horizons", &member.summary.holdout.disjoint_horizons, None),
+                ];
+                rows.extend(cohorts.into_iter().skip(local).take(limit as usize - rows.len()).map(
+                    |(partition, summary, uncertainty)| json!({
+                        "kind":"cohort","member_id":reference.member_id,
+                        "partition":partition,"summary":summary,"uncertainty":uncertainty,
+                        "contrast_unit":member.summary.contrast_unit,
+                        "contrast_estimand":member.summary.contrast_estimand,
+                    }),
+                ));
+                let remaining = limit as usize - rows.len();
+                let row_offset = (offset + rows.len()).saturating_sub(start + COHORT_ROWS);
+                if remaining > 0 && row_offset < member.total_rows {
+                    let observed: Vec<HypothesisObservation> = result::read_page_window(
+                        store, &member.row_pages, member.total_rows, PAGE_CAPACITY,
+                        row_offset, remaining as u16, row_offset > 0,
+                    )?;
+                    for (index, row) in observed.iter().enumerate() {
+                        member.validate_row(row_offset + index, row)?;
+                        rows.push(json!({"kind":"observation","member_id":reference.member_id,"observation":row}));
+                    }
+                }
+                if rows.len() == limit as usize {
+                    break;
+                }
+                start += count;
+            }
+            (rows, total)
+        }
+        ResearchResultView::Export => {
+            header["view"] = json!("export");
+            header["schema"] = json!("okx.research.hypothesis-family-export/v1");
+            let mut rows = Vec::new();
+            for (reference, member) in root.members.iter().zip(&members) {
+                verify_member(store, member)?;
+                rows.push(json!({
+                    "kind":"member","member_id":reference.member_id,
+                    "result_artifact":reference.result_artifact,
+                    "condition_sources":member.condition_sources,
+                    "outcome_source":member.outcome_source,
+                    "alignment":member.alignment,
+                    "operation_revisions":member.operation_revisions,
+                    "train_uncertainty":member.summary.train.uncertainty,
+                    "holdout_uncertainty":member.summary.holdout.uncertainty,
+                    "contrast_unit":member.summary.contrast_unit,
+                    "contrast_estimand":member.summary.contrast_estimand,
+                }));
+                if let HypothesisConditionSpec::Multivariate { study } = &member.study.condition {
+                    rows.push(json!({"kind":"multivariate","member_id":reference.member_id,
+                        "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>(),
+                        "aggregations":multivariate::aggregation_recipe(study)}));
+                }
+                rows.extend(recipe(&member.study)?.into_iter().map(|step| json!({
+                    "kind":"recipe_step","member_id":reference.member_id,"recipe":step
+                })));
+            }
+            let total = rows.len();
+            if offset >= total {
+                return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
+            }
+            header["integrity"] = json!({
+                "all_members_reexecuted":true,"source_checksums_verified":true,
+                "row_checksums_verified":true,"operation_revisions_verified":true,
+                "semantic_reexecution_verified":true,"historical_publication_verified":false,
+                "statistical_significance_verified":false,
+            });
+            (rows.into_iter().skip(offset).take(limit as usize).collect(), total)
+        }
+        _ => return Err("HYPOTHESIS_FAMILY_RESULT_VIEW_UNSUPPORTED".into()),
+    };
+    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
 }
 
 #[cfg(test)]

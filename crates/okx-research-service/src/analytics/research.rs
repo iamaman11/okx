@@ -20,6 +20,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/684.basket-v3",
             "analytics/semantic/684.shared-cash-portfolio-v3",
         ),
+        ResearchRequest::HypothesisFamily { .. } => (
+            "analytics/667.hypothesis-family-v1",
+            "analytics/semantic/667.frozen-hypothesis-family-v1",
+        ),
         ResearchRequest::HypothesisStudy { .. } => (
             "analytics/684.hypothesis-v4",
             "analytics/semantic/684.purged-horizon-conditional-outcome-v4",
@@ -295,6 +299,9 @@ impl AnalyticsService {
             } | ResearchRequest::HypothesisStudy {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
+            } | ResearchRequest::HypothesisFamily {
+                data_mode: ResearchDataMode::HistoricalObserved,
+                ..
             } | ResearchRequest::JointAnalysis {
                 data_mode: ResearchDataMode::HistoricalObserved,
                 ..
@@ -384,6 +391,15 @@ impl AnalyticsService {
             self.cpu
                 .run(Default::default(), move |_| {
                     Ok(hypothesis::preflight(&store, &study))
+                })
+                .await??;
+        }
+        if let ResearchRequest::HypothesisFamily { study, .. } = &request {
+            let study = study.clone();
+            let store = self.artifacts.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    Ok(hypothesis::preflight_family(&store, &study))
                 })
                 .await??;
         }
@@ -878,6 +894,9 @@ impl AnalyticsService {
             | ResearchRequest::HypothesisStudy {
                 idempotency_key, ..
             }
+            | ResearchRequest::HypothesisFamily {
+                idempotency_key, ..
+            }
             | ResearchRequest::MixedBacktest {
                 idempotency_key, ..
             }
@@ -1046,6 +1065,9 @@ impl AnalyticsService {
                     }
                     if matches!(&request, ResearchRequest::BasketBacktest { .. }) {
                         return this.execute_basket_backtest(request, cancel.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::HypothesisFamily { .. }) {
+                        return this.execute_hypothesis_family(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::HypothesisStudy { .. }) {
                         return this.execute_hypothesis_study(request, cancel.clone()).await;
