@@ -573,6 +573,108 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
     fixture.finish().await;
 }
 
+/// Exercise the real Engine-owned public source and shipping turn against the
+/// existing financial fixture; a sparse series must never reach SQL admission.
+#[tokio::test]
+async fn approved_strategy_refuses_incomplete_closed_window_before_financial_effects() {
+    use okx_api::{
+        HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
+        RawHttpResponse, Region,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SparsePublicSource {
+        calls: AtomicUsize,
+    }
+    impl HttpTransport for SparsePublicSource {
+        fn send(&self, request: HttpRequest, _: std::time::Instant) -> HttpSend<'_> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(request.method().as_str(), "GET");
+            assert_eq!(request.url().path(), "/api/v5/market/history-candles");
+            let boundary = request
+                .url()
+                .query_pairs()
+                .find(|(key, _)| key == "after")
+                .unwrap()
+                .1
+                .parse::<u64>()
+                .unwrap();
+            let candle = |t: u64| json!([t.to_string(), "10", "11", "9", "10", "3", "3", "3", "1"]);
+            // Return enough confirmed rows for the EMA warmup, but skip one
+            // interior interval. The requested boundary is the newest close.
+            let rows = if self.calls.load(Ordering::Relaxed) == 1 {
+                (1..=21)
+                    .filter(|n| *n != 2)
+                    .map(|n| candle(boundary - n * 60_000))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            let body = serde_json::to_vec(&json!({"code":"0","msg":"","data":rows})).unwrap();
+            Box::pin(async move {
+                Ok(RawHttpResponse {
+                    status: okx_api::HttpStatusCode::OK,
+                    headers: Default::default(),
+                    body,
+                })
+            })
+        }
+    }
+
+    let fixture = Fixture::new().await;
+    let capture = fixture.owner.recorded_capture_gate.write().await;
+    let created = completed_data(fixture.request(create("sparse_window_create")).await);
+    completed_data(
+        fixture
+            .request(StrategyRequest::Start {
+                idempotency_key: "sparse_window_start".into(),
+                instance_id: INSTANCE.into(),
+                expected_revision: 1,
+                configuration_digest: created["configuration_digest"].as_str().unwrap().into(),
+            })
+            .await,
+    );
+    let engine = fixture.ctx.finance.trade().unwrap();
+    let transport = Arc::new(SparsePublicSource {
+        calls: AtomicUsize::new(0),
+    });
+    let client = OkxPublicClient::with_http_transport(
+        OkxEnvironment::new(Region::Global, false),
+        RateBudget::new(),
+        transport.clone(),
+    )
+    .unwrap();
+    engine
+        .set_live_source(okx_market_runtime::live_source::LiveCandleSource::new(
+            okx_market_runtime::market_bootstrap::MarketBootstrapper::new(client),
+        ))
+        .await;
+    let before = money(&fixture).await;
+    let posts = fixture.feed.outbound_posts.lock().unwrap().clone();
+    engine.strategy_decisions_turn().await;
+    let status = completed_data(
+        fixture
+            .request(StrategyRequest::Status {
+                instance_id: INSTANCE.into(),
+            })
+            .await,
+    );
+    assert_eq!(
+        status["runtime_observation"]["state"],
+        "TURN_RETURNED_ERROR"
+    );
+    assert_eq!(
+        status["runtime_observation"]["last_failure_reason"],
+        "STRATEGY_HISTORY_GAP"
+    );
+    assert!(status["instance"]["last_decision_key"].is_null());
+    assert_eq!(money(&fixture).await, before);
+    assert_eq!(*fixture.feed.outbound_posts.lock().unwrap(), posts);
+    assert!(transport.calls.load(Ordering::Relaxed) > 0);
+    drop(capture);
+    fixture.finish().await;
+}
+
 /// Bounded S2-05 proof: original intent creation is deliberately through the
 /// SQL owner, not a claimed successful exchange admission. Public Update and
 /// public Execute replay must nevertheless preserve that immutable identity.
