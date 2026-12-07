@@ -65,9 +65,7 @@ impl AccountStore {
             (
                 dd,
                 time,
-                coverage == "COMPLETE"
-                    && now >= time
-                    && now - time <= FINANCIAL_SOURCE_MAX_AGE_MS,
+                coverage == "COMPLETE" && now >= time && now - time <= FINANCIAL_SOURCE_MAX_AGE_MS,
             )
         } else {
             (Decimal::ZERO, 0, false)

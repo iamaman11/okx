@@ -481,7 +481,10 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(highwaters, 0, "report-only scope cannot grant risk authority");
+    assert_eq!(
+        highwaters, 0,
+        "report-only scope cannot grant risk authority"
+    );
     let risk_marks: i64 = db
         .query_row(
             "SELECT COUNT(*) FROM nav_watermarks WHERE scope_id='strategy-risk:alpha'",

@@ -658,18 +658,14 @@ impl TradeService {
                             .ok_or_else(|| "MONEY_OVERFLOW".to_owned())
                     };
                     Some(okx_trade_execution::StrategyFinancialAdmissionLimits {
-                        daily_loss_limit_usd: usd(
-                            strategy
-                                .max_daily_realized_loss_usdt
-                                .as_deref()
-                                .ok_or("STRATEGY_DAILY_LOSS_LIMIT_UNCONFIGURED")?,
-                        )?,
-                        max_drawdown_ratio: dec(
-                            strategy
-                                .max_drawdown_ratio
-                                .as_deref()
-                                .ok_or("STRATEGY_DRAWDOWN_LIMIT_UNCONFIGURED")?,
-                        )?,
+                        daily_loss_limit_usd: usd(strategy
+                            .max_daily_realized_loss_usdt
+                            .as_deref()
+                            .ok_or("STRATEGY_DAILY_LOSS_LIMIT_UNCONFIGURED")?)?,
+                        max_drawdown_ratio: dec(strategy
+                            .max_drawdown_ratio
+                            .as_deref()
+                            .ok_or("STRATEGY_DRAWDOWN_LIMIT_UNCONFIGURED")?)?,
                         max_modelled_loss_usd: usd(&strategy.max_modelled_loss_usdt)?,
                         allocated_capital_usd: usd(&strategy.allocated_capital_usdt)?,
                     })

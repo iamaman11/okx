@@ -165,8 +165,7 @@ impl AccountStore {
                     return Ok(Some("INSTANCE_LOSS_LIMIT".into()));
                 }
                 if nav.principal_usd > limits.allocated_capital_usd
-                    || request.candidate_loss_usd
-                        > nav.equity_usd.min(limits.max_modelled_loss_usd)
+                    || request.candidate_loss_usd > nav.equity_usd.min(limits.max_modelled_loss_usd)
                 {
                     return Ok(Some("INSTANCE_RISK_CAPACITY_INSUFFICIENT".into()));
                 }
