@@ -707,7 +707,7 @@ impl FamilyRoot {
         }
         let mut artifacts = std::collections::BTreeSet::new();
         for (member, spec) in self.members.iter().zip(&self.study.members) {
-            if member.member_id != spec.id || !artifacts.insert(&member.result_artifact) {
+            if member.member_id != spec.id || !artifacts.insert(member.result_artifact.as_str()) {
                 return Err(FAMILY_INVALID.into());
             }
         }
@@ -849,79 +849,76 @@ pub(super) fn project_family(
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             header["view"] = json!("summary");
-            let total = members
-                .iter()
-                .map(|member| COHORT_ROWS + member.total_rows)
-                .sum();
+            let cohort_count = members.len() * COHORT_ROWS;
+            let total = cohort_count
+                + members
+                    .iter()
+                    .map(|member| member.total_rows)
+                    .sum::<usize>();
             if offset >= total {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
+            // All comparative cohorts precede observation details, so the
+            // user never has to page through one member's history first.
             let mut rows = Vec::new();
-            let mut start = 0;
-            for (reference, member) in root.members.iter().zip(&members) {
-                let count = COHORT_ROWS + member.total_rows;
-                if offset + rows.len() >= start + count {
-                    start += count;
-                    continue;
-                }
-                let local = (offset + rows.len()).saturating_sub(start);
-                let cohorts = [
-                    (
+            for position in offset..cohort_count.min(offset + limit as usize) {
+                let index = position / COHORT_ROWS;
+                let member = &members[index];
+                let (partition, summary, uncertainty) = match position % COHORT_ROWS {
+                    0 => (
                         "train",
                         &member.summary.train.all,
                         Some(member.summary.train.uncertainty),
                     ),
-                    (
+                    1 => (
                         "holdout",
                         &member.summary.holdout.all,
                         Some(member.summary.holdout.uncertainty),
                     ),
-                    (
+                    2 => (
                         "train_disjoint_horizons",
                         &member.summary.train.disjoint_horizons,
                         None,
                     ),
-                    (
+                    _ => (
                         "holdout_disjoint_horizons",
                         &member.summary.holdout.disjoint_horizons,
                         None,
                     ),
-                ];
-                rows.extend(
-                    cohorts
-                        .into_iter()
-                        .skip(local)
-                        .take(limit as usize - rows.len())
-                        .map(|(partition, summary, uncertainty)| {
-                            json!({
-                                "kind":"cohort","member_id":reference.member_id,
-                                "partition":partition,"summary":summary,"uncertainty":uncertainty,
-                                "contrast_unit":member.summary.contrast_unit,
-                                "contrast_estimand":member.summary.contrast_estimand,
-                            })
-                        }),
-                );
-                let remaining = limit as usize - rows.len();
-                let row_offset = (offset + rows.len()).saturating_sub(start + COHORT_ROWS);
-                if remaining > 0 && row_offset < member.total_rows {
-                    let observed: Vec<HypothesisObservation> = result::read_page_window(
-                        store,
-                        &member.row_pages,
-                        member.total_rows,
-                        PAGE_CAPACITY,
-                        row_offset,
-                        remaining as u16,
-                        row_offset > 0,
-                    )?;
-                    for (index, row) in observed.iter().enumerate() {
-                        member.validate_row(row_offset + index, row)?;
-                        rows.push(json!({"kind":"observation","member_id":reference.member_id,"observation":row}));
-                    }
-                }
+                };
+                rows.push(json!({
+                    "kind":"cohort","member_id":root.members[index].member_id,
+                    "partition":partition,"summary":summary,"uncertainty":uncertainty,
+                    "contrast_unit":member.summary.contrast_unit,
+                    "contrast_estimand":member.summary.contrast_estimand,
+                }));
+            }
+            let mut start = cohort_count;
+            for (reference, member) in root.members.iter().zip(&members) {
                 if rows.len() == limit as usize {
                     break;
                 }
-                start += count;
+                let position = offset + rows.len();
+                if position >= start + member.total_rows {
+                    start += member.total_rows;
+                    continue;
+                }
+                let row_offset = position.saturating_sub(start);
+                let remaining = limit as usize - rows.len();
+                let observed: Vec<HypothesisObservation> = result::read_page_window(
+                    store,
+                    &member.row_pages,
+                    member.total_rows,
+                    PAGE_CAPACITY,
+                    row_offset,
+                    remaining as u16,
+                    row_offset > 0,
+                )?;
+                for (index, row) in observed.iter().enumerate() {
+                    member.validate_row(row_offset + index, row)?;
+                    rows.push(json!({"kind":"observation","member_id":reference.member_id,"observation":row}));
+                }
+                start += member.total_rows;
             }
             (rows, total)
         }
@@ -934,19 +931,29 @@ pub(super) fn project_family(
                 rows.push(json!({
                     "kind":"member","member_id":reference.member_id,
                     "result_artifact":reference.result_artifact,
-                    "condition_sources":member.condition_sources,
-                    "outcome_source":member.outcome_source,
-                    "alignment":member.alignment,
                     "operation_revisions":member.operation_revisions,
                     "train_uncertainty":member.summary.train.uncertainty,
                     "holdout_uncertainty":member.summary.holdout.uncertainty,
                     "contrast_unit":member.summary.contrast_unit,
                     "contrast_estimand":member.summary.contrast_estimand,
                 }));
+                rows.push(json!({
+                    "kind":"outcome_source","member_id":reference.member_id,
+                    "source":member.outcome_source,
+                }));
+                for (name, source) in &member.condition_sources {
+                    rows.push(json!({
+                        "kind":"condition_source","member_id":reference.member_id,
+                        "port":name,"source":source,"alignment":member.alignment.get(name),
+                    }));
+                }
                 if let HypothesisConditionSpec::Multivariate { study } = &member.study.condition {
-                    rows.push(json!({"kind":"multivariate","member_id":reference.member_id,
-                        "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>(),
-                        "aggregations":multivariate::aggregation_recipe(study)}));
+                    for port in &study.ports {
+                        rows.push(json!({
+                            "kind":"multivariate_port","member_id":reference.member_id,
+                            "port":port.name,"join":port.join,"aggregation":port.aggregation,
+                        }));
+                    }
                 }
                 rows.extend(recipe(&member.study)?.into_iter().map(|step| {
                     json!({
@@ -1042,6 +1049,12 @@ mod tests {
             assert_eq!(page["total_rows"], 128);
             for row in page["rows"].as_array().unwrap() {
                 let id = row["member_id"].as_str().unwrap();
+                if count < 8 {
+                    assert_eq!(row["kind"], "cohort");
+                    assert_eq!(id, if count < 4 { "up" } else { "rare" });
+                } else {
+                    assert_eq!(row["kind"], "observation");
+                }
                 *members.entry(id.to_owned()).or_insert(0) += 1;
                 count += 1;
             }
@@ -1064,7 +1077,7 @@ mod tests {
             .unwrap();
         assert_eq!(export["integrity"]["all_members_reexecuted"], true);
         assert_eq!(export["multiple_testing_control"], "not_performed");
-        assert_eq!(export["total_rows"], 6);
+        assert_eq!(export["total_rows"], 10);
         let mut referenced = std::collections::BTreeSet::new();
         service.artifact_graph(&artifact, &mut referenced).unwrap();
         assert!(referenced.contains(&source.artifact_id));
