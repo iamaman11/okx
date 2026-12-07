@@ -113,8 +113,23 @@ impl HacContrastProfile {
         event_observations: usize,
         non_event_observations: usize,
     ) -> bool {
-        if !(1..=1000).contains(&horizon)
-            || self.decisions != decisions
+        (1..=1000).contains(&horizon)
+            && self.valid_for_lags(
+                sensitivity_lags(horizon),
+                decisions,
+                event_observations,
+                non_event_observations,
+            )
+    }
+
+    pub(crate) fn valid_for_lags(
+        &self,
+        lags: [usize; 3],
+        decisions: usize,
+        event_observations: usize,
+        non_event_observations: usize,
+    ) -> bool {
+        if self.decisions != decisions
             || self.event_observations != event_observations
             || self.non_event_observations != non_event_observations
             || event_observations
@@ -125,7 +140,7 @@ impl HacContrastProfile {
             return false;
         }
         let mut difference = None;
-        for (entry, expected_lag) in self.lags.iter().zip(sensitivity_lags(horizon)) {
+        for (entry, expected_lag) in self.lags.iter().zip(lags) {
             if entry.lag_bars != expected_lag || !entry.estimate.valid() {
                 return false;
             }
@@ -163,7 +178,14 @@ pub(crate) fn horizon_contrast_profile(
     horizon: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<HacContrastProfile, String> {
-    let lags = sensitivity_lags(horizon);
+    contrast_profile(rows, sensitivity_lags(horizon), cancelled)
+}
+
+pub(crate) fn contrast_profile(
+    rows: &[Option<(bool, f64)>],
+    lags: [usize; 3],
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<HacContrastProfile, String> {
     let mut counts = [0_usize; 2];
     let mut scale = 0.0_f64;
     let mut nonfinite = false;

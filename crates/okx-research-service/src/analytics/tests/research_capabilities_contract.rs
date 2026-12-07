@@ -152,7 +152,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             );
             assert_eq!(
                 response["descriptor"]["multiple_testing_control"],
-                "not_performed"
+                "holm_conditional_asymptotic_complete_family"
             );
             assert_eq!(
                 response["descriptor"]["statistical_significance_verified"],

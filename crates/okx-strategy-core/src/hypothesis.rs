@@ -1,12 +1,18 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
-pub use crate::statistics::inference::{HolmAdjustmentError, holm_adjust};
+pub use crate::statistics::inference::{
+    FAMILY_INFERENCE_METHOD, FamilyAdjustment, FamilyInference, HolmAdjustmentError,
+    MarginalEstimate, MarginalInference, holm_adjust,
+};
 pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
-    statistics::sample::{frequency, horizon_contrast_profile, summarize},
+    statistics::{
+        inference::{FAMILY_INFERENCE_WORK_PER_BAR, adaptive_marginal},
+        sample::{frequency, horizon_contrast_profile, summarize},
+    },
     stream::{ClosedBar, simple_return},
     time_series::ClosedRange,
 };
@@ -456,7 +462,8 @@ pub struct HypothesisFamilyMemberResult {
 pub struct HypothesisFamilyResult {
     pub spec: HypothesisFamilySpec,
     pub members: Vec<HypothesisFamilyMemberResult>,
-    /// This descriptive family has no calibrated marginal test yet.
+    pub inference: FamilyInference,
+    /// Conditional asymptotic adjustment, not verified market significance.
     pub multiple_testing_control_performed: bool,
     pub statistical_significance_verified: bool,
 }
@@ -482,7 +489,8 @@ impl CheckedOutcomeFamily {
         let outcome = CheckedOutcomeStudy::compile(spec.outcome.clone(), range)?;
         let work_units = outcome
             .estimated_work_units()
-            .checked_mul(spec.members.len() as u64)
+            .checked_add(outcome.range.expected_bars * FAMILY_INFERENCE_WORK_PER_BAR)
+            .and_then(|work| work.checked_mul(spec.members.len() as u64))
             .filter(|&work| work <= MAX_COMPOSITION_WORK_UNITS)
             .ok_or("hypothesis_family:WORK_LIMIT")?;
         Ok(Self {
@@ -518,25 +526,30 @@ impl CheckedOutcomeFamily {
             }
         }
         let mut members = Vec::with_capacity(inputs.len());
+        let mut marginals = Vec::with_capacity(inputs.len());
         for input in inputs {
             if cancelled() {
                 return Err("CANCELLED".into());
             }
+            let result = self
+                .outcome
+                .clone()
+                .evaluate(input.conditions, bars, &mut cancelled)?;
+            marginals.push(infer_holdout(&result, &mut cancelled)?);
             members.push(HypothesisFamilyMemberResult {
                 member_id: input.member_id.into(),
-                result: self
-                    .outcome
-                    .clone()
-                    .evaluate(input.conditions, bars, &mut cancelled)?,
+                result,
             });
         }
         if cancelled() {
             return Err("CANCELLED".into());
         }
+        let inference = FamilyInference::from_marginals(marginals)?;
         Ok(HypothesisFamilyResult {
             spec: self.spec,
             members,
-            multiple_testing_control_performed: false,
+            multiple_testing_control_performed: inference.performed(),
+            inference,
             statistical_significance_verified: false,
         })
     }
@@ -548,6 +561,15 @@ fn partition_contrast(
     horizon: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<HacContrastProfile, String> {
+    let observed = contrast_rows(rows, crossing, cancelled)?;
+    horizon_contrast_profile(&observed, horizon, cancelled)
+}
+
+fn contrast_rows(
+    rows: &[HypothesisObservation],
+    crossing: bool,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Vec<Option<(bool, f64)>>, String> {
     let mut observed = Vec::with_capacity(rows.len());
     for row in rows {
         if cancelled() {
@@ -565,7 +587,39 @@ fn partition_contrast(
         };
         observed.push(event.zip(value));
     }
-    horizon_contrast_profile(&observed, horizon, cancelled)
+    Ok(observed)
+}
+
+/// Use only the already purged holdout decision clock, never train data.
+/// Replay calls the same numerical owner from fully recomputed rows.
+pub fn infer_holdout(
+    result: &HypothesisResult,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<MarginalInference, String> {
+    let summary = &result.summary;
+    let start = summary
+        .train
+        .all
+        .decisions
+        .checked_add(summary.purged_decisions)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    let end = start
+        .checked_add(summary.holdout.all.decisions)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    let rows = result
+        .rows
+        .get(start..end)
+        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
+    if rows.iter().any(|row| row.partition != DecisionPartition::Holdout) {
+        return Err("HYPOTHESIS_INFERENCE_GRID_INVALID".into());
+    }
+    let crossing = summary.contrast_estimand == ContrastEstimand::CrossingProbabilityDifference;
+    let observed = contrast_rows(rows, crossing, &mut cancelled)?;
+    adaptive_marginal(
+        &observed,
+        usize::from(summary.spec.horizon_bars),
+        &mut cancelled,
+    )
 }
 
 /// The start close is an anchor, not an observed future high/low.
@@ -887,7 +941,7 @@ mod tests {
         };
         assert_eq!(
             checked().estimated_work_units(),
-            2 * single().estimated_work_units()
+            2 * (single().estimated_work_units() + 10 * FAMILY_INFERENCE_WORK_PER_BAR)
         );
         let result = checked().evaluate(&inputs, &bars, || false).unwrap();
         assert_eq!(result.spec, spec);
@@ -908,6 +962,8 @@ mod tests {
             3
         );
         assert!(!result.multiple_testing_control_performed);
+        assert!(result.inference.valid(usize::from(spec.outcome.horizon_bars)));
+        assert_eq!(result.inference.marginals.len(), 2);
         assert!(!result.statistical_significance_verified);
         assert_eq!(
             checked()

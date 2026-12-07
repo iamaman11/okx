@@ -21,8 +21,8 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/684.shared-cash-portfolio-v3",
         ),
         ResearchRequest::HypothesisFamily { .. } => (
-            "analytics/667.hypothesis-family-v1",
-            "analytics/semantic/667.frozen-hypothesis-family-v1",
+            "analytics/667.hypothesis-family-v2",
+            "analytics/semantic/667.frozen-hypothesis-family-v2",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
             "analytics/684.hypothesis-v4",

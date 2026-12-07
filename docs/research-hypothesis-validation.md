@@ -131,3 +131,34 @@ order, and saturate at one. Holm does not require independence between
 members, but does require valid marginal p-values under the null.
 The existing descriptive HAC estimates are not such a guarantee. No
 public significance or multiplicity claim changes in this linked commit.
+
+## Conditional holdout inference (family result v2)
+
+The native family now tests the two-sided null of zero observed-case
+contrast on the already purged holdout only. The Bartlett bandwidths are
+fixed by the horizon and cube root of the holdout clock length: base is
+max(horizon, ceil(cube_root(n))), then base, 2*base and 4*base. The largest
+of the three valid standard errors is used, never the most favorable p-value.
+The descriptive fixed-lag profiles on both partitions remain unchanged.
+The 30 observations per cohort and ten clock windows at the longest lag
+are conservative finite-sample admission rules, not a proof of adequacy.
+Unavailable, zero-variance and nonfinite estimates have no p-value.
+
+Normal two-sided tails use Abramowitz & Stegun 26.2.17 with its absolute
+approximation error added conservatively. Intervals are marginal nominal
+95%, not simultaneous. The inference is conditional and asymptotic:
+stability, weak dependence, sufficient moments, positive limiting cohort
+frequencies and a nondegenerate long-run variance are required; the service
+cannot certify them, missing-at-random, or that a user never explored the
+holdout previously. No causal, economic, trading, or market-significance
+verification is claimed. Synthetic null regression tests cover independent
+and serial overlapping outcomes; they are not universal calibration.
+
+Holm runs only if every frozen member has an eligible marginal p-value.
+All ordered marginals, missing reasons and adjusted p-values are included
+in the immutable family manifest and returned with the same member roster.
+Export reexecutes every member and its holdout inference; manifest validation
+recomputes the adjustment from the complete roster. Family job and result
+namespaces change to v2, while the request recipe schema remains v1. Work
+admission includes the additional bounded linear passes. No new dependency,
+service, crate, evaluator or trading authority.

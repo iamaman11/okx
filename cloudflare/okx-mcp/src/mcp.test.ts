@@ -1910,7 +1910,7 @@ for(const [section,result] of [
  [HYPOTHESIS_FAMILY_ACTION,{schema:'okx.research.capability-section/v1',section:HYPOTHESIS_FAMILY_ACTION,
    descriptor:{action:HYPOTHESIS_FAMILY_ACTION,mcp_tool:'research.'+HYPOTHESIS_FAMILY_ACTION,
      version:'okx.research.hypothesis-family/v1',statistical_significance_verified:false,
-     multiple_testing_control:'not_performed',trading_authority:false}}],
+     multiple_testing_control:'holm_conditional_asymptotic_complete_family',trading_authority:false}}],
  [BASKET_BACKTEST_ACTION,{schema:'okx.research.capability-section/v1',section:BASKET_BACKTEST_ACTION,
    descriptor:{action:BASKET_BACKTEST_ACTION,mcp_tool:'research.'+BASKET_BACKTEST_ACTION,
      version:'okx.research.basket/v1',product:'spot',max_assets:8,
