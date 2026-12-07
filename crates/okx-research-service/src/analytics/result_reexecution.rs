@@ -17,6 +17,19 @@ use serde_json::json;
 
 const MAX_BARS: u64 = 8_192;
 const MAX_REPLAY_WORK_UNITS: u64 = 65_536;
+#[derive(Clone, Copy)]
+pub(super) struct ReplayProofBudget {
+    pub(super) max_bars: u64,
+    pub(super) max_work_units: u64,
+}
+
+impl ReplayProofBudget {
+    pub(super) const SYNCHRONOUS: Self = Self {
+        max_bars: MAX_BARS,
+        max_work_units: MAX_REPLAY_WORK_UNITS,
+    };
+}
+
 const PROOF_SCHEMA: &str = "okx.research.immutable-reexecution/v1";
 const COMPOSITION_BUDGET_REASONS: &[&str] = &[
     "composition:WORK_LIMIT",
@@ -93,13 +106,13 @@ impl ReexecutionProof {
     }
 }
 
-fn unverified(reason_code: ReexecutionReason) -> ReexecutionProof {
+fn unverified(reason_code: ReexecutionReason, budget: ReplayProofBudget) -> ReexecutionProof {
     ReexecutionProof {
         schema: PROOF_SCHEMA,
         outcome: ReexecutionOutcome::NotVerified {
             reason_code,
-            max_bars: Some(MAX_BARS),
-            max_work_units: Some(MAX_REPLAY_WORK_UNITS),
+            max_bars: Some(budget.max_bars),
+            max_work_units: Some(budget.max_work_units),
         },
     }
 }
@@ -175,15 +188,18 @@ pub(super) enum ReexecutionPlan {
 pub(super) fn plan(
     inputs: &ExperimentInputs,
     manifest: &ReplayManifest,
+    budget: ReplayProofBudget,
 ) -> Result<ReexecutionPlan, String> {
     let Some(audit) = &manifest.economic_audit else {
         return Ok(ReexecutionPlan::Skip(unverified(
             ReexecutionReason::LegacyReplayAuditNotRetained,
+            budget,
         )));
     };
     if audit.schema != REPLAY_ECONOMIC_AUDIT_VERSION {
         return Ok(ReexecutionPlan::Skip(unverified(
             ReexecutionReason::ReplayAuditVersionUnsupported,
+            budget,
         )));
     }
     if inputs.code_version != replay::CAUSAL_REPLAY_VERSION
@@ -191,6 +207,7 @@ pub(super) fn plan(
     {
         return Ok(ReexecutionPlan::Skip(unverified(
             ReexecutionReason::ReplayCodeVersionUnsupported,
+            budget,
         )));
     }
     match inputs.require_graph_revisions() {
@@ -198,6 +215,7 @@ pub(super) fn plan(
         Err("COMPOSITION_REVISIONS_UNAVAILABLE") => {
             return Ok(ReexecutionPlan::Skip(unverified(
                 ReexecutionReason::CompositionRevisionsUnavailable,
+                budget,
             )));
         }
         Err(reason) => return Err(reason.into()),
@@ -209,9 +227,10 @@ pub(super) fn plan(
     } else {
         1
     };
-    if count > MAX_BARS || candidates > 64 {
+    if count > budget.max_bars || candidates > 64 {
         return Ok(ReexecutionPlan::Skip(unverified(
             ReexecutionReason::ReexecutionBudgetExceeded,
+            budget,
         )));
     }
     if is_grid != inputs.selection_policy.is_some() {
@@ -224,10 +243,11 @@ pub(super) fn plan(
         inputs.graph_spec.as_ref().map(|spec| &spec.graph),
         inputs.graph_oos_policy.is_some(),
     )?;
-    match work.filter(|n| *n <= MAX_REPLAY_WORK_UNITS) {
+    match work.filter(|n| *n <= budget.max_work_units) {
         Some(work) => Ok(ReexecutionPlan::Run { work }),
         None => Ok(ReexecutionPlan::Skip(unverified(
             ReexecutionReason::ReexecutionBudgetExceeded,
+            budget,
         ))),
     }
 }
@@ -241,11 +261,22 @@ pub(super) fn verify(
     bars: &[Bar],
     pinned: Option<&super::pinned_dataset::PinnedMetadata>,
     work: u64,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<ReexecutionProof, String> {
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
+    let replay_error = || {
+        if cancelled() {
+            "CANCELLED".into()
+        } else {
+            mismatch()
+        }
+    };
     inputs.require_graph_revisions()?;
     let audit = manifest.economic_audit.as_ref().ok_or_else(mismatch)?;
     if bars.len() != inputs.bar_count
-        || EvidenceRange::from_bars(bars, inputs.timeframe_ms).map_err(|_| mismatch())?
+        || EvidenceRange::from_bars(bars, inputs.timeframe_ms).map_err(|_| replay_error())?
             != inputs.effective_range
     {
         return Err(mismatch());
@@ -257,12 +288,12 @@ pub(super) fn verify(
             return Err(mismatch());
         }
         let start = okx_research::graph_signal::preflight_graph(&spec.graph, bars.len() as u64)
-            .map_err(|_| mismatch())?;
+            .map_err(|_| replay_error())?;
         if inputs.graph_warmup_bars != Some(start) {
             return Err(mismatch());
         }
         if let Some(recorded_policy) = inputs.graph_oos_policy {
-            let oos = replay::graph_oos(bars, spec, &|| false).map_err(|_| mismatch())?;
+            let oos = replay::graph_oos(bars, spec, cancelled).map_err(|_| replay_error())?;
             if let Some(evidence) = &inputs.named_graph_evidence {
                 super::named_graph::verify_job_evidence(
                     evidence,
@@ -271,7 +302,7 @@ pub(super) fn verify(
                     spec,
                     &oos,
                 )
-                .map_err(|_| mismatch())?;
+                .map_err(|_| replay_error())?;
             }
             let split = oos.policy.split_index;
             let stored = manifest.graph_oos.as_ref().ok_or_else(mismatch)?;
@@ -283,9 +314,9 @@ pub(super) fn verify(
                 currency,
                 start,
                 split,
-                &|| false,
+                cancelled,
             )
-            .map_err(|_| mismatch())?;
+            .map_err(|_| replay_error())?;
             let requested_end = inputs.requested_range.end_ms;
             if recorded_policy != oos.policy
                 || stored.schema != "okx.research.graph-oos/v1"
@@ -317,8 +348,8 @@ pub(super) fn verify(
             if manifest.graph_oos.is_some() {
                 return Err(mismatch());
             }
-            let result = replay::replay_graph(bars, spec, start, bars.len(), &|| false)
-                .map_err(|_| mismatch())?;
+            let result = replay::replay_graph(bars, spec, start, bars.len(), cancelled)
+                .map_err(|_| replay_error())?;
             (result, start, spec.execution.clone())
         }
     } else {
@@ -326,8 +357,8 @@ pub(super) fn verify(
         let parameters = &inputs.variants;
         let execution = ReplayExecution::from(spec);
         if is_grid {
-            let grid = replay::grid_with_observer(bars, spec, parameters, &|| false, &|_| {})
-                .map_err(|_| mismatch())?;
+            let grid = replay::grid_with_observer(bars, spec, parameters, cancelled, &|_| {})
+                .map_err(|_| replay_error())?;
             let stored = manifest.grid.as_ref().ok_or_else(mismatch)?;
             if stored.selected != grid.selected
                 || stored.split_index != grid.split_index
@@ -359,12 +390,15 @@ pub(super) fn verify(
             let start = spec
                 .parameters
                 .warmup_for(&spec.strategy_id)
-                .map_err(|_| mismatch())?;
-            let result =
-                replay::replay(bars, spec, start, bars.len(), &|| false).map_err(|_| mismatch())?;
+                .map_err(|_| replay_error())?;
+            let result = replay::replay(bars, spec, start, bars.len(), cancelled)
+                .map_err(|_| replay_error())?;
             (result, start, execution)
         }
     };
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     if manifest.hash != result.hash
         || manifest.dataset_hash != result.dataset_hash
         || manifest.summary != result.summary
@@ -389,9 +423,12 @@ pub(super) fn verify(
         currency,
         score_start,
         bars.len(),
-        &|| false,
+        cancelled,
     )
-    .map_err(|_| mismatch())?;
+    .map_err(|_| replay_error())?;
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     if recalculated != *audit {
         return Err(mismatch());
     }

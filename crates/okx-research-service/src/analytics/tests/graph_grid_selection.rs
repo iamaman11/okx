@@ -1104,7 +1104,111 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
         assert!(seen.len() < 100, "pagination did not advance");
     }
     assert_eq!(seen.len(), 100);
+
+    let manifest = super::result::read_graph_grid_manifest(&service.artifacts, &id).unwrap();
+    let budget = super::result_reexecution::ReplayProofBudget {
+        max_bars: 8192,
+        max_work_units: 4 * okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_WORK_UNITS,
+    };
+    assert_eq!(
+        super::graph_grid_selection::verify_grid_train_selection_with_budget(
+            &service.artifacts,
+            &manifest,
+            budget,
+            &|| true,
+        )
+        .unwrap_err(),
+        "CANCELLED"
+    );
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics_with_budget(
+            &service.artifacts,
+            &manifest,
+            super::graph_grid_selection::TrainSelectionSemanticProof::Verified,
+            budget,
+            100,
+            &|| true,
+        )
+        .unwrap_err(),
+        "CANCELLED"
+    );
     assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
+    let request = json!({
+        "action":"graph_grid_proof",
+        "idempotency_key":"wide_grid_proof_01",
+        "source":{"job_id":job_id,"result_id":id}
+    });
+    let mut wrong = request.clone();
+    wrong["source"]["result_id"] = json!(format!("sha256:{}", "a".repeat(64)));
+    assert_eq!(
+        service
+            .research(serde_json::from_value(wrong).unwrap())
+            .await
+            .unwrap_err(),
+        "GRAPH_GRID_PROOF_SOURCE_NOT_COMPLETED_OR_MISMATCH"
+    );
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
+    let (proof_job, proof_id) =
+        completed(&service, serde_json::from_value(request.clone()).unwrap()).await;
+    let proof = service
+        .research(ResearchRequest::Result {
+            job_id: proof_job.clone(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(proof["result_id"], proof_id);
+    assert_eq!(proof["source_grid_artifact"], id);
+    assert_eq!(proof["variants_verified"], 100);
+    assert_eq!(proof["train_selection_verified"], true);
+    assert_eq!(proof["semantic_reexecution_verified"], true);
+    assert_eq!(proof["reexecuted_during_read"], false);
+    assert_eq!(proof["trading_authority"], false);
+    let again = service
+        .research(serde_json::from_value(request).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(again["id"], proof_job);
+    assert_eq!(again["artifact"], proof_id);
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read + 1);
+    // Original immutable grid remains a bounded synchronous read.
+    let original = service
+        .research(ResearchRequest::Result {
+            job_id,
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Export,
+        })
+        .await
+        .unwrap();
+    assert_eq!(original["result_id"], id);
+    assert_eq!(
+        original["integrity"]["semantic_reexecution_verified"],
+        false
+    );
+    // Retention must follow the proof's exact source_grid_artifact reference
+    // even after the original catalog row ages out.
+    service.pin_job(&proof_job, true).unwrap();
+    let future = jiff::Timestamp::now().as_millisecond().max(0) as u64 + 8 * 86_400_000;
+    service.apply_retention(future).unwrap();
+    assert!(service.artifacts.read_evidence(&id).is_ok());
+    assert!(service.artifacts.read_evidence(&source).is_ok());
+    let retained = service
+        .research(ResearchRequest::Result {
+            job_id: proof_job.clone(),
+            cursor: None,
+            limit: 1,
+            view: ResearchResultView::Summary,
+        })
+        .await
+        .unwrap();
+    assert_eq!(retained["result_id"], proof_id);
+    assert_eq!(retained["variants_verified"], 100);
+    service.pin_job(&proof_job, false).unwrap();
+    service.apply_retention(future).unwrap();
+    assert!(service.artifacts.read_evidence(&proof_id).is_err());
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }

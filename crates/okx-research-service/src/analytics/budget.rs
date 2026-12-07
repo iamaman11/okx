@@ -127,6 +127,12 @@ pub fn estimated_mib(request: &ResearchRequest) -> Result<u32, String> {
     if matches!(request, ResearchRequest::Benchmark { .. }) {
         return Ok(3072);
     }
+    if matches!(request, ResearchRequest::GraphGridProof { .. }) {
+        // Full-roster verification may reload every immutable leaf and source.
+        // Reserve the existing complete shared gate, not a second CPU lane.
+        // This is a conservative admission estimate, not an OS hard RSS cap.
+        return Ok(MEMORY_TOTAL_MIB);
+    }
     if matches!(request, ResearchRequest::GraphGridCostStress { .. }) {
         // One verified pinned source and one transient replay at a time. The
         // derived stress job never retains per-bar equity or trade ledgers.

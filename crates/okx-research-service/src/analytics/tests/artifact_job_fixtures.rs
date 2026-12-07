@@ -466,7 +466,12 @@ fn t13_reexecution_budget_rejects_large_grids_before_loading_pages() {
         "historical_publication_time_verified":false
     });
     let result: ReplayManifest = serde_json::from_value(result).unwrap();
-    let plan = super::result_reexecution::plan(&input, &result).unwrap();
+    let plan = super::result_reexecution::plan(
+        &input,
+        &result,
+        super::result_reexecution::ReplayProofBudget::SYNCHRONOUS,
+    )
+    .unwrap();
     let super::result_reexecution::ReexecutionPlan::Skip(proof) = plan else {
         panic!("large replay must not materialize source pages");
     };

@@ -1886,6 +1886,7 @@ console.log('worker_100_concurrent_readonly_fixture PASS 100 native fixture read
 // through the MCP wrapper. The full legacy catalogue already nears the 12 KiB
 // normal result budget, so extensions belong behind one-section requests.
 const derivedGraphCapabilitySections=[
+ ['graph_grid_proof','okx.research.graph-grid-proof/v1'],
  ['graph_grid_cost_stress','okx.research.graph-grid-cost-stress/v1'],
  ['graph_grid_oos_cost_stress','okx.research.graph-grid-oos-cost-stress/v1'],
  ['graph_grid_oos_temporal_attribution','okx.research.graph-grid-oos-temporal/v1'],
@@ -1920,7 +1921,7 @@ for(const [section,result] of [
      'supported_data_modes','unavailable_data_modes','timeframes_ms','limits',
      'resource_proof','ipc_isolation','result_views','decisions','oos',
      'economics','source_evidence',...derivedGraphCapabilitySections.map(([name])=>name)],
-   section_count:40,trading_authority:false,
+   section_count:41,trading_authority:false,
    synchronous_reads:{[EVALUATE_CAPTURED_GRAPH_SIGNAL]:capturedGraphCapability,...namedGraphCapabilities}}],
  ['named_historical',{schema:'okx.research.capability-section/v1',section:'named_historical',
    descriptor:{version:'okx.research.named-historical/v1',actions:[
@@ -1977,7 +1978,7 @@ for(const [section,result] of [
      available_result_views:['summary','trades','equity','export'],trading_authority:false}}],
  ...derivedGraphCapabilitySections.map(([name,version])=>[name,{
    schema:'okx.research.capability-section/v1',section:name,descriptor:{
-     action:name,version,available_result_views:['summary','variants','export'],
+     action:name,version,available_result_views:name==='graph_grid_proof'?['summary','export']:['summary','variants','export'],
      lifecycle:{submit:name,status:'status',result:'result',export:{action:'result',view:'export'},
        required_fields:{status:['job_id'],result:['job_id','limit']},result_limit:{min:1,max:50},
        source_reference_from_status:{job_id:'id',result_id:'artifact',required_state:'completed'}},
@@ -2037,7 +2038,7 @@ for(const [section,result] of [
    const descriptor=projected.data.descriptor;
    if(descriptor?.action!==section||
       descriptor?.version!==derivedGraphCapabilitySections.find(([name])=>name===section)?.[1]||
-      JSON.stringify(descriptor?.available_result_views)!==JSON.stringify(['summary','variants','export'])||
+      JSON.stringify(descriptor?.available_result_views)!==JSON.stringify(section==='graph_grid_proof'?['summary','export']:['summary','variants','export'])||
       descriptor?.lifecycle?.status!=='status'||descriptor?.lifecycle?.result!=='result'||
       descriptor?.lifecycle?.export?.view!=='export'||descriptor?.trading_authority!==false)
      throw Error(`Derived Research ${section} recipe lost typed, read-only lifecycle details`);
@@ -2487,6 +2488,14 @@ const nativeQueued=await mcpResponse('research',gridFixture.positive,
 if(nativeQueued.status!=='accepted'||nativeQueued.job_id!=='queued_job_398'||
  nativeQueued.data.state!=='queued')throw Error('DO wrapped queued job projected complete');
 console.log('do_wrapped_queued_job_is_accepted PASS');
+
+const proofFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_proof')!;
+const nativeProofQueued=await mcpResponse('research',proofFixture.positive,
+ {schema:'okx.agent.response/v1',...nativeMetadata,request_id:'queued_grid_proof',status:'completed',quality:'FRESH',
+  result:{id:'queued_grid_proof_job',state:'queued',progress:0},failure:null,warnings:[]});
+if(nativeProofQueued.status!=='accepted'||nativeProofQueued.job_id!=='queued_grid_proof_job'||
+ nativeProofQueued.data.state!=='queued')throw Error('Grid proof must project as a queued Research job');
+console.log('graph_grid_proof_queued_projection PASS');
 
 const costStressFixture=payloadFixtures.find(x=>x.tool==='research'&&x.action==='graph_grid_cost_stress')!;
 const nativeStressQueued=await mcpResponse('research',costStressFixture.positive,

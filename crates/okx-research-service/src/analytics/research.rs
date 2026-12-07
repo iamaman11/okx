@@ -132,6 +132,10 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/537.graph-grid-train-selection-v4",
             "analytics/semantic/537.graph-grid-common-train-only-v4",
         ),
+        ResearchRequest::GraphGridProof { .. } => (
+            "analytics/667.graph-grid-proof-v1",
+            "analytics/semantic/667.graph-grid-complete-reexecution-v1",
+        ),
         ResearchRequest::GraphGridCostStress { .. } => (
             "analytics/537.graph-grid-cost-stress-v1",
             "analytics/semantic/537.graph-grid-cost-stress-train-only-v1",
@@ -761,6 +765,15 @@ impl AnalyticsService {
                 })
                 .await?;
         }
+        if let ResearchRequest::GraphGridProof { source, .. } = &request {
+            let service = self.clone();
+            let source = source.clone();
+            self.cpu
+                .run(Default::default(), move |_| {
+                    service.preflight_graph_grid_proof(&source).map(|_| ())
+                })
+                .await?;
+        }
         if let ResearchRequest::GraphGridCostStress {
             source, scenarios, ..
         } = &request
@@ -866,6 +879,9 @@ impl AnalyticsService {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGrid {
+                idempotency_key, ..
+            }
+            | ResearchRequest::GraphGridProof {
                 idempotency_key, ..
             }
             | ResearchRequest::GraphGridCostStress {
@@ -1109,6 +1125,9 @@ impl AnalyticsService {
                             _ => return Err("NAMED_JOB_KIND_MISMATCH".into()),
                         };
                         return this.execute_graph_grid(request, cancel.clone(), named, progress.clone()).await;
+                    }
+                    if matches!(&request, ResearchRequest::GraphGridProof { .. }) {
+                        return this.execute_graph_grid_proof(request, cancel.clone()).await;
                     }
                     if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
                         return this.execute_graph_grid_cost_stress(request, cancel.clone()).await;

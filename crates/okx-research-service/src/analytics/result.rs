@@ -10,7 +10,7 @@ use super::{
     experiment_sources::{self, DatasetProof, FundingProof},
     graph_grid_anchor_transfer, graph_grid_cost_stress, graph_grid_lineage,
     graph_grid_oos_cost_stress, graph_grid_oos_multi_period_robustness,
-    graph_grid_oos_temporal_attribution, hypothesis, jobs,
+    graph_grid_oos_temporal_attribution, graph_grid_proof, hypothesis, jobs,
     joint_contracts::{JointGraphManifest, JointSeriesManifest},
     joint_graph_result, joint_result, linear_backtest,
     market::{MarketPages, MarketRow},
@@ -908,6 +908,7 @@ pub(super) enum ResultKind {
     PinnedDataset,
     DatedSource,
     GraphGrid,
+    GraphGridProof,
     GraphGridCostStress,
     GraphGridOosCostStress,
     GraphGridOosTemporalAttribution,
@@ -954,6 +955,7 @@ impl ResultKind {
                 "pinned_dataset" => Self::PinnedDataset,
                 "dated_source" => Self::DatedSource,
                 "graph_grid" => Self::GraphGrid,
+                "graph_grid_proof" => Self::GraphGridProof,
                 "graph_grid_cost_stress" => Self::GraphGridCostStress,
                 "graph_grid_oos_cost_stress" => Self::GraphGridOosCostStress,
                 "graph_grid_oos_temporal_attribution" => Self::GraphGridOosTemporalAttribution,
@@ -1053,6 +1055,7 @@ pub(super) enum ResultBody {
     DatedSource(Box<super::dated_sources::SourceRoot>),
     MarketPages(Box<MarketPages>),
     GraphGrid(Box<GraphGridManifest>),
+    GraphGridProof(Box<graph_grid_proof::ProofRoot>),
     GraphGridCostStress(Box<graph_grid_cost_stress::CostStressRoot>),
     GraphGridOosCostStress(Box<graph_grid_oos_cost_stress::OosStressRoot>),
     GraphGridOosTemporalAttribution(Box<graph_grid_oos_temporal_attribution::TemporalRoot>),
@@ -1091,6 +1094,7 @@ impl ResultBody {
             Self::DatedSource(_) => ResultKind::DatedSource,
             Self::MarketPages(_) => ResultKind::MarketPages,
             Self::GraphGrid(_) => ResultKind::GraphGrid,
+            Self::GraphGridProof(_) => ResultKind::GraphGridProof,
             Self::GraphGridCostStress(_) => ResultKind::GraphGridCostStress,
             Self::GraphGridOosCostStress(_) => ResultKind::GraphGridOosCostStress,
             Self::GraphGridOosTemporalAttribution(_) => ResultKind::GraphGridOosTemporalAttribution,
@@ -1162,6 +1166,12 @@ pub(super) fn read_result_document(
                 serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_MANIFEST_INVALID")?;
             grid.validate()?;
             Ok(ResultBody::GraphGrid(Box::new(grid)))
+        }
+        ResultKind::GraphGridProof => {
+            let root: graph_grid_proof::ProofRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "GRAPH_GRID_PROOF_RESULT_INVALID")?;
+            root.validate()?;
+            Ok(ResultBody::GraphGridProof(Box::new(root)))
         }
         ResultKind::GraphGridCostStress => {
             let root: graph_grid_cost_stress::CostStressRoot = serde_json::from_slice(&bytes)
@@ -1983,6 +1993,25 @@ pub(super) fn verify_replay_with_input(
     replay: &ReplayManifest,
     input: Option<&ExperimentInputs>,
 ) -> Result<ExportIntegrity, String> {
+    verify_replay_with_budget(
+        store,
+        replay,
+        input,
+        result_reexecution::ReplayProofBudget::SYNCHRONOUS,
+        &|| false,
+    )
+}
+
+pub(super) fn verify_replay_with_budget(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+    input: Option<&ExperimentInputs>,
+    budget: result_reexecution::ReplayProofBudget,
+    cancelled: &impl Fn() -> bool,
+) -> Result<ExportIntegrity, String> {
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     if replay.total_trades != replay.summary.trades {
         return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
     }
@@ -2006,7 +2035,10 @@ pub(super) fn verify_replay_with_input(
                 if replay.total_trades != replay.summary.trades {
                     return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
                 }
-                let plan = result_reexecution::plan(inputs, replay)?;
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
+                let plan = result_reexecution::plan(inputs, replay, budget)?;
                 let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
                 let (dataset, bars, pinned) = experiment_sources::verify_experiment_dataset(
                     store,
@@ -2025,6 +2057,7 @@ pub(super) fn verify_replay_with_input(
                             bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
                             pinned.as_ref(),
                             work,
+                            cancelled,
                         )?
                     }
                 };
@@ -2082,6 +2115,9 @@ pub(super) fn verify_replay_with_input(
             ),
             _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
         };
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     finish_export_integrity(experiment, reexecution, reconciled, trades, rows, equity)
 }
 
@@ -2457,6 +2493,15 @@ impl AnalyticsService {
                     view,
                     &signing_key,
                 );
+            }
+            ResultBody::GraphGridProof(root) => {
+                if j.named_lineage.is_some() {
+                    return Err("NAMED_HISTORICAL_LINEAGE_MISSING".into());
+                }
+                if cursor.is_some() {
+                    return Err("INVALID_CURSOR".into());
+                }
+                return graph_grid_proof::project(&self.artifacts, &job_id, &artifact, root, view);
             }
             ResultBody::GraphGridCostStress(root) => {
                 if j.named_lineage.is_some() {

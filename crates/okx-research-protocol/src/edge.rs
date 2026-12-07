@@ -619,6 +619,12 @@ impl TryFrom<ResearchRequestEnvelope> for ResearchCommand {
                 Self::Research(request)
             }
             ResearchOperation::Research {
+                request: request @ ResearchRequest::GraphGridProof { .. },
+            } => {
+                request.validate_graph_grid_proof()?;
+                Self::Research(request)
+            }
+            ResearchOperation::Research {
                 request: request @ ResearchRequest::GraphGridCostStress { .. },
             } => {
                 request.validate_graph_grid_cost_stress()?;
