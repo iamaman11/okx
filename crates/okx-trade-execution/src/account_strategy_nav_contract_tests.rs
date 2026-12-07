@@ -114,7 +114,8 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             },
         )
     };
-    let a_scope = Some(("installation", "strategy-A"));
+    let scope = ("installation", "strategy-A");
+    let a_scope = Some(scope);
     let latest = AccountStore::latest_capital_assignment_time_sql(&tx, a_scope).unwrap();
     assert_eq!(latest, Some(8));
     let filtered = AccountStore::finance_attribution_filtered_sql(
@@ -337,7 +338,6 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
     // integration scenario separately exercises the live reservation owner.
     post_intent.state = IntentState::Reserved;
     post_intent.deadline = 1000;
-    let scope = a_scope.unwrap();
     assert!(
         AccountStore::check_strategy_post_admission_sql(
             &tx,
