@@ -299,10 +299,7 @@ mod tests {
             classify(-0.02, -0.011),
             PracticalEffect::EntirelyBelowNegativeThreshold
         );
-        assert_eq!(
-            classify(-0.009, 0.009),
-            PracticalEffect::EntirelyInsideBand
-        );
+        assert_eq!(classify(-0.009, 0.009), PracticalEffect::EntirelyInsideBand);
         for (low, high) in [(-0.02, 0.02), (0.01, 0.02), (-0.01, 0.0)] {
             assert_eq!(classify(low, high), PracticalEffect::OverlapsBoundary);
         }

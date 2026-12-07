@@ -1427,7 +1427,10 @@ mod tests {
         );
         assert_eq!(single_export["integrity"]["inference_reexecuted"], true);
         assert_eq!(single_export["practical_effect"]["minimum_effect_bps"], 25);
-        assert_eq!(single_export["practical_effect"]["equivalence_test_performed"], false);
+        assert_eq!(
+            single_export["practical_effect"]["equivalence_test_performed"],
+            false
+        );
         assert_eq!(
             single_export["practical_effect"]["status"],
             json!(stored.inference.marginals[0].estimate.practical_effect(25))

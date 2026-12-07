@@ -4809,7 +4809,14 @@ mod pair_residual_study_contract_tests {
                 wire["study"]["outcome"]["horizon_bars"] = json!(15);
                 assert!(!valid(wire));
             }
-            for bad in [json!(0), json!(1), json!(5), json!(2.5), json!(null), json!("3")] {
+            for bad in [
+                json!(0),
+                json!(1),
+                json!(5),
+                json!(2.5),
+                json!(null),
+                json!("3"),
+            ] {
                 let mut wire = fixture.clone();
                 wire["study"]["outcome"]["holdout_periods"] = bad;
                 assert!(!valid(wire));

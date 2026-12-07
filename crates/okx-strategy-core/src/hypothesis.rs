@@ -1048,7 +1048,10 @@ mod tests {
             .evaluate(&conditions, &original, || false)
             .unwrap();
         assert_eq!(before.summary.holdout, pooled.summary.holdout);
-        assert_eq!(before.summary.holdout_inference, pooled.summary.holdout_inference);
+        assert_eq!(
+            before.summary.holdout_inference,
+            pooled.summary.holdout_inference
+        );
         assert_eq!(before.rows, pooled.rows);
         let periods = &before.summary.holdout_periods;
         assert_eq!(periods.len(), 4);
