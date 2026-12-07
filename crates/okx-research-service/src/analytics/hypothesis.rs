@@ -1303,8 +1303,7 @@ mod tests {
         });
         bad_unit["study"]["condition"]["dataset"]["artifact_id"] =
             json!(format!("sha256:{}", "a".repeat(64)));
-        let study: HypothesisStudySpec =
-            serde_json::from_value(bad_unit["study"].clone()).unwrap();
+        let study: HypothesisStudySpec = serde_json::from_value(bad_unit["study"].clone()).unwrap();
         assert_eq!(
             String::from(preflight(&service.artifacts, &study).unwrap_err()),
             "hypothesis.numeric:CAUSAL_NUMERIC_UNIT_REQUIRED"
