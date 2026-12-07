@@ -55,3 +55,28 @@ dependence/stability assumptions, not a confidence interval, significance
 test, correction for multiple testing, or evidence of predictive power.
 No independence or missing-at-random assumption is certified. Exact CI and
 physical acceptance remain pending.
+
+## Current slice: dependence sensitivity (result v2)
+
+The observed-case contrast now shares one influence-score calculation across
+three predeclared Bartlett windows: one, two and four outcome horizons.
+No lag is selected by the observed result. Train and holdout are computed
+separately after purge, retaining missing observations at their original clock
+indices. Each typed profile includes observed event/non-event counts, omitted
+count and the exact lag roster; insufficient cohorts, insufficient clock span,
+zero estimated variance and nonfinite computations are separate statuses.
+Work admission includes all three bounded passes. A zero estimate of variance
+is not proof of certainty. No independence, significance, confidence interval
+or multiple-testing claim. The complete profile is included in immutable
+export and independently reexecuted. New jobs use a new semantic namespace;
+prior v1 evidence is retained, never silently reinterpreted or upgraded, and
+v1 result reads explicitly refuse unsupported version. A fresh study is needed
+under the v2 contract. Confirmatory inference must separately predeclare a
+finite complete family and dependence assumptions, not infer a family size
+from selected successful experiments. No new dependencies or compute owner.
+
+The outcome distribution and the contrast have distinct explicit units:
+first-crossing durations are measured in bars, but crossing-probability
+differences remain ratios. This prevents reading a probability contrast as a
+time difference. Retention uses the existing SHA evidence reachability,
+independent of the current numerical result schema.

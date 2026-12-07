@@ -21,8 +21,8 @@ fn research_job_versions(request: &ResearchRequest) -> (&'static str, &'static s
             "analytics/semantic/684.shared-cash-portfolio-v3",
         ),
         ResearchRequest::HypothesisStudy { .. } => (
-            "analytics/684.hypothesis-v3",
-            "analytics/semantic/684.purged-horizon-conditional-outcome-v3",
+            "analytics/684.hypothesis-v4",
+            "analytics/semantic/684.purged-horizon-conditional-outcome-v4",
         ),
         ResearchRequest::MultivariateStudy { .. } => (
             "analytics/684.multivariate-v3",

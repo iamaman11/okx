@@ -1,11 +1,11 @@
 //! Future-outcome evaluation and fixed chronological validation.
 //! Consume already checked causal conditions, not strategy positions or
 //! price forecasts. The feature graph never receives these future labels.
-pub use crate::statistics::sample::{HorizonContrast, SampleDistribution};
+pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
     event_study::EventCondition,
     query_plan::MAX_COMPOSITION_WORK_UNITS,
-    statistics::sample::{frequency, horizon_contrast, summarize},
+    statistics::sample::{frequency, horizon_contrast_profile, summarize},
     stream::{ClosedBar, simple_return},
     time_series::ClosedRange,
 };
@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 pub enum OutcomeUnit {
     Ratio,
     Bars,
+}
+
+/// A crossing-time distribution uses bars, but its event/non-event
+/// contrast compares hit probabilities, not censored durations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContrastEstimand {
+    MeanOutcomeDifference,
+    CrossingProbabilityDifference,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +93,7 @@ pub struct PartitionSummary {
     pub all: ConditionCohorts,
     pub disjoint_horizons: ConditionCohorts,
     /// Mean outcome (or crossing probability) event minus non-event, on all decisions.
-    pub uncertainty: HorizonContrast,
+    pub uncertainty: HacContrastProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +102,8 @@ pub struct HypothesisSummary {
     pub range: ClosedRange,
     pub spec: HypothesisOutcomeSpec,
     pub unit: OutcomeUnit,
+    pub contrast_estimand: ContrastEstimand,
+    pub contrast_unit: OutcomeUnit,
     pub train: PartitionSummary,
     pub holdout: PartitionSummary,
     pub purged_decisions: usize,
@@ -198,7 +209,7 @@ impl Partition {
         }
     }
 
-    fn finish(self, crossing: bool, uncertainty: HorizonContrast) -> PartitionSummary {
+    fn finish(self, crossing: bool, uncertainty: HacContrastProfile) -> PartitionSummary {
         PartitionSummary {
             all: self.all.finish(crossing),
             disjoint_horizons: self.disjoint.finish(crossing),
@@ -252,12 +263,15 @@ impl CheckedOutcomeStudy {
         if split <= horizon || range.expected_bars as usize - split <= horizon {
             return Err("hypothesis.split:INSUFFICIENT_COMPLETE_HORIZONS".into());
         }
-        // Outcome evaluation plus linear, cancellation-aware HAC passes.
+        // Three bounded Bartlett windows share one influence-score pass.
+        // Each eligible lag is shorter than its partition, hence each window
+        // accumulation costs less than twice the decision count.
         let work_units = range.expected_bars
-            * (8 + match spec.outcome {
-                FutureOutcome::TerminalReturn => 1,
-                _ => u64::from(spec.horizon_bars),
-            });
+            * (16
+                + match spec.outcome {
+                    FutureOutcome::TerminalReturn => 1,
+                    _ => u64::from(spec.horizon_bars),
+                });
         if work_units > MAX_COMPOSITION_WORK_UNITS {
             return Err("hypothesis:WORK_LIMIT".into());
         }
@@ -396,6 +410,12 @@ impl CheckedOutcomeStudy {
                 } else {
                     OutcomeUnit::Ratio
                 },
+                contrast_estimand: if crossing {
+                    ContrastEstimand::CrossingProbabilityDifference
+                } else {
+                    ContrastEstimand::MeanOutcomeDifference
+                },
+                contrast_unit: OutcomeUnit::Ratio,
                 train,
                 holdout,
                 purged_decisions: purged,
@@ -415,7 +435,7 @@ fn partition_contrast(
     crossing: bool,
     horizon: usize,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<HorizonContrast, String> {
+) -> Result<HacContrastProfile, String> {
     let mut observed = Vec::with_capacity(rows.len());
     for row in rows {
         if cancelled() {
@@ -433,7 +453,7 @@ fn partition_contrast(
         };
         observed.push(event.zip(value));
     }
-    horizon_contrast(&observed, horizon, cancelled)
+    horizon_contrast_profile(&observed, horizon, cancelled)
 }
 
 /// The start close is an anchor, not an observed future high/low.
@@ -593,6 +613,9 @@ mod tests {
             let actual = evaluate(kind, &bars);
             assert_value(&actual.rows[0], expected);
             assert_eq!(actual.summary.train.all.decisions, 3);
+            assert_eq!(actual.summary.train.uncertainty.event_observations, 2);
+            assert_eq!(actual.summary.train.uncertainty.non_event_observations, 1);
+            assert_eq!(actual.summary.train.uncertainty.omitted_observations, 0);
             assert_eq!(actual.summary.holdout.all.decisions, 3);
             assert_eq!(actual.summary.purged_decisions, 2);
             assert_eq!(actual.summary.unconfirmed_tail_decisions, 2);
@@ -618,6 +641,12 @@ mod tests {
         };
         let result = evaluate(kind, &bars);
         assert_value(&result.rows[0], 1.0);
+        assert_eq!(result.summary.unit, OutcomeUnit::Bars);
+        assert_eq!(result.summary.contrast_unit, OutcomeUnit::Ratio);
+        assert_eq!(
+            result.summary.contrast_estimand,
+            ContrastEstimand::CrossingProbabilityDifference
+        );
         assert_eq!(result.rows[1].outcome, OutcomeValue::RightCensored);
         assert_eq!(result.summary.train.all.baseline.observed.count, 1);
         assert_eq!(result.summary.train.all.baseline.right_censored, 2);
@@ -666,7 +695,7 @@ mod tests {
             &bars,
         );
         assert_eq!(
-            actual.summary.train.uncertainty,
+            actual.summary.train.uncertainty.lags[0].estimate,
             HorizonContrast::InsufficientSample
         );
         let mut rows = actual.rows[..3].to_vec();
@@ -674,7 +703,10 @@ mod tests {
         extra.outcome = OutcomeValue::Observed { value: 2.0 };
         rows.push(extra);
         let HorizonContrast::Estimated { difference, .. } =
-            partition_contrast(&rows, true, 2, &mut || false).unwrap()
+            partition_contrast(&rows, true, 2, &mut || false)
+                .unwrap()
+                .lags[0]
+                .estimate
         else {
             panic!("expected crossing probability contrast");
         };
