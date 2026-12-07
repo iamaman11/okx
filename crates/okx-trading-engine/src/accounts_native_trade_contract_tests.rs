@@ -282,9 +282,7 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         .update_governance(&fixture.authority)
         .await
         .unwrap();
-    // Opening maintenance and market publication can age the initial NAV.
-    // Repeat the finite original signed capture, including in the OS-kill child.
-    filled_fixture::capture(&fixture).await;
+    filled_fixture::refresh_flat_entry_evidence(&fixture).await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     fixture.feed.expect_current_public_clock();
     // Each observation belongs to a concrete production assessment. The
@@ -322,31 +320,6 @@ async fn risk_book_contract_native_public_execute_lost_ack_and_replay_send_once(
         });
     }
     fixture.feed.arm_lost_next_create_ack();
-    // The bootstrap maintenance was stopped before the market was installed.
-    // A fresh account NAV alone does not refresh the independent campaign
-    // opening receipt. Acknowledge it through the original production owner
-    // before testing lost ACK, without changing either freshness fence.
-    fixture
-        .trade
-        .install_captured_empty_campaign_opening(
-            &fixture.authority,
-            Instant::now() + Duration::from_secs(4),
-        )
-        .await
-        .expect("original captured campaign readiness before lost-ACK Execute");
-    // The opening/market setup and signed NAV capture are intentionally real
-    // asynchronous phases. They may age the first raw public snapshot under
-    // concurrent Windows witnesses. Publish one separately budgeted finite
-    // venue event immediately before Execute; the two original inventory
-    // events must still arrive and no source, risk or POST rule is bypassed.
-    fixture
-        .market_boundary
-        .market_updates_expected
-        .store(3, Ordering::SeqCst);
-    fixture
-        .market_boundary
-        .publish_market_observation(Instant::now() + Duration::from_secs(3))
-        .await;
     let mut request = execute();
     if let TradeRequest::Execute { expires_in_ms, .. } = &mut request {
         *expires_in_ms = 10_000;

@@ -605,6 +605,92 @@ pub(crate) async fn capture(fixture: &NativeFixture) {
     assert_eq!(stops, 0, "no source or projection stop may be hidden");
 }
 
+/// Publish one finite original instruments-channel frame through the existing
+/// PublicWsCoordinator. The observation revision, not timestamp inequality,
+/// acknowledges parsing; content and generation must remain unchanged.
+pub(super) async fn publish_original_instrument_reference(
+    socket: &RecordedWsConnector,
+    public: &okx_market_runtime::PublicWsHandle,
+) {
+    let before = public
+        .instrument_rules(INSTRUMENT)
+        .await
+        .unwrap();
+    let before_revision = public.reference_revision();
+    socket.send_public_frame(
+        json!({
+            "arg":{"channel":"instruments","instType":"SWAP"},
+            "data":[{"instType":"SWAP","instId":"BTC-USDT-SWAP",
+                "instFamily":"BTC-USDT","uly":"BTC-USDT","state":"live",
+                "ruleType":"normal","settleCcy":"USDT","tickSz":"0.1",
+                "lotSz":"0.01","minSz":"0.01","maxLmtSz":"1000",
+                "maxMktSz":"1000","ctType":"linear","ctVal":"0.01",
+                "ctValCcy":"BTC","groupId":"4","lever":"20"}]
+        })
+        .to_string(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            // The real coordinator increments this existing revision after
+            // parsing each reference publication. Its millisecond wall clock
+            // can legitimately be identical for consecutive frames (the first
+            // interval tick is immediate). A timestamp inequality is not ACK.
+            if public.reference_revision() > before_revision {
+                let current = public
+                    .instrument_rules(INSTRUMENT)
+                    .await
+                    .unwrap();
+                assert_eq!(public.reference_revision(), before_revision + 1);
+                assert_eq!(current.reference_generation, before.reference_generation);
+                let current_at = current
+                    .source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .unwrap();
+                let before_at = before
+                    .source_received_at
+                    .parse::<jiff::Timestamp>()
+                    .unwrap();
+                assert!(current_at >= before_at);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("finite original instruments frame must be parsed");
+}
+
+/// Refresh the original flat account evidence before its first independent
+/// Execute. Every observation passes through the production owners; no
+/// readiness, reference timestamp or book sequence is fabricated.
+pub(super) async fn refresh_flat_entry_evidence(fixture: &NativeFixture) {
+    capture(fixture).await;
+    fixture
+        .trade
+        .install_captured_empty_campaign_opening(
+            &fixture.authority,
+            Instant::now() + Duration::from_secs(4),
+        )
+        .await
+        .expect("original captured campaign readiness before first Execute");
+    let (socket, public) = fixture
+        .market_boundary
+        .market
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("original public market owner is installed");
+    publish_original_instrument_reference(&socket, &public).await;
+    fixture
+        .market_boundary
+        .market_updates_expected
+        .store(3, Ordering::SeqCst);
+    fixture
+        .market_boundary
+        .publish_market_observation(Instant::now() + Duration::from_secs(3))
+        .await;
+}
+
 pub(super) async fn close_market(
     socket: &RecordedWsConnector,
     public: &okx_market_runtime::PublicWsHandle,
