@@ -1006,8 +1006,7 @@ async fn stale_operator_revision_is_rejected_before_current_grid_warmup() {
     let ResearchRequest::GraphGrid { graph_signal, .. } = &mut request else {
         unreachable!("grid fixture");
     };
-    graph_signal.graph.steps[0].op =
-        okx_research_protocol::strategy_contract::SeriesOp::RollingSum;
+    graph_signal.graph.steps[0].op = okx_research_protocol::strategy_contract::SeriesOp::RollingSum;
     let (_, id) = completed(&service, request).await;
     let root: Value = service.artifacts.read_evidence_json(&id).unwrap();
     let leaf_id = root["variant_artifacts"][0].as_str().unwrap();
