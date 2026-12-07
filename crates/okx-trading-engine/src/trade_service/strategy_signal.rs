@@ -81,10 +81,16 @@ pub(super) fn require_closed_window(
 ) -> Result<(), &'static str> {
     let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
     require_fresh_close(last, timeframe_ms, now_ms)?;
-    if bars.iter().any(|&(time, _)| time == 0 || !time.is_multiple_of(timeframe_ms)) {
+    if bars
+        .iter()
+        .any(|&(time, _)| time == 0 || !time.is_multiple_of(timeframe_ms))
+    {
         return Err("STRATEGY_HISTORY_MISALIGNED");
     }
-    if bars.windows(2).any(|pair| pair[0].0.checked_add(timeframe_ms) != Some(pair[1].0)) {
+    if bars
+        .windows(2)
+        .any(|pair| pair[0].0.checked_add(timeframe_ms) != Some(pair[1].0))
+    {
         return Err("STRATEGY_HISTORY_GAP");
     }
     Ok(())
@@ -167,7 +173,12 @@ mod tests {
     #[test]
     fn live_window_rejects_gaps_misalignment_and_missing_latest_close() {
         let now = 240_001;
-        let complete = [(60_000, 10.0), (120_000, 11.0), (180_000, 12.0), (240_000, 13.0)];
+        let complete = [
+            (60_000, 10.0),
+            (120_000, 11.0),
+            (180_000, 12.0),
+            (240_000, 13.0),
+        ];
         assert_eq!(require_closed_window(&complete, 60_000, now), Ok(()));
         assert_eq!(
             require_closed_window(&[complete[0], complete[2], complete[3]], 60_000, now),
