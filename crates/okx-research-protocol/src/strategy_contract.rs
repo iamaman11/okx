@@ -141,6 +141,42 @@ pub struct HypothesisOutcomeSpec {
     pub horizon_bars: u16,
     pub train_end_closed_ms: u64,
     pub outcome: FutureOutcome,
+    /// Optional frozen chronological robustness partition of the holdout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holdout_periods: Option<u8>,
+}
+
+impl HypothesisOutcomeSpec {
+    /// Equal-grid contiguous periods; no boundary depends on outcomes.
+    pub fn holdout_windows(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        timeframe_ms: u64,
+    ) -> Result<Vec<(u64, u64)>, String> {
+        let Some(count) = self.holdout_periods else {
+            return Ok(Vec::new());
+        };
+        let split = self.train_end_closed_ms;
+        if !(2..=4).contains(&count)
+            || timeframe_ms == 0
+            || split <= start_ms
+            || split >= end_ms
+            || !split.is_multiple_of(timeframe_ms)
+            || !end_ms.is_multiple_of(timeframe_ms)
+        {
+            return Err("hypothesis.outcome.holdout_periods:INVALID_GRID_OR_COUNT".into());
+        }
+        let bars = (end_ms - split) / timeframe_ms;
+        let count = u64::from(count);
+        if bars > 10_000 || bars / count <= u64::from(self.horizon_bars) {
+            return Err("hypothesis.outcome.holdout_periods:INSUFFICIENT_COMPLETE_HORIZONS".into());
+        }
+        let boundary = |index| split + (bars * index / count) * timeframe_ms;
+        Ok((0..count)
+            .map(|index| (boundary(index), boundary(index + 1)))
+            .collect())
+    }
 }
 
 pub const GRAPH_SIGNAL_VERSION: &str = "okx.graph-signal/v1";

@@ -117,12 +117,25 @@ pub struct HypothesisSummary {
     pub contrast_unit: OutcomeUnit,
     pub train: PartitionSummary,
     pub holdout: PartitionSummary,
+    pub holdout_inference: MarginalInference,
+    /// Descriptive robustness only; not additional hypothesis tests.
+    pub holdout_periods: Vec<HoldoutPeriodSummary>,
     pub purged_decisions: usize,
     pub unconfirmed_tail_decisions: usize,
     pub disjoint_stride_bars: u16,
     /// Even non-overlapping intervals may be serially dependent.
     pub independent_samples_assumed: bool,
     pub statistical_significance_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldoutPeriodSummary {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub purged_tail_decisions: usize,
+    pub cohorts: ConditionCohorts,
+    pub uncertainty: HacContrastProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,6 +249,7 @@ pub struct CheckedOutcomeStudy {
     range: ClosedRange,
     spec: HypothesisOutcomeSpec,
     split: usize,
+    holdout_windows: Vec<(u64, u64)>,
     work_units: u64,
 }
 
@@ -277,8 +291,17 @@ impl CheckedOutcomeStudy {
         // Three bounded Bartlett windows share one influence-score pass.
         // Each eligible lag is shorter than its partition, hence each window
         // accumulation costs less than twice the decision count.
+        let holdout_windows = spec.holdout_windows(
+            range.start_ms,
+            range.end_ms,
+            range.timeframe_ms,
+        )?;
+        // Adaptive inference is computed once for every study; period
+        // diagnostics cover disjoint subsets of the same holdout clock.
         let work_units = range.expected_bars
             * (16
+                + FAMILY_INFERENCE_WORK_PER_BAR
+                + if holdout_windows.is_empty() { 0 } else { 16 }
                 + match spec.outcome {
                     FutureOutcome::TerminalReturn => 1,
                     _ => u64::from(spec.horizon_bars),
@@ -290,6 +313,7 @@ impl CheckedOutcomeStudy {
             range,
             spec,
             split,
+            holdout_windows,
             work_units,
         })
     }
@@ -402,12 +426,36 @@ impl CheckedOutcomeStudy {
             horizon,
             &mut cancelled,
         )?;
-        let holdout_uncertainty = partition_contrast(
-            &rows[self.split..bars.len() - horizon],
-            crossing,
-            horizon,
-            &mut cancelled,
-        )?;
+        let holdout_rows = &rows[self.split..bars.len() - horizon];
+        let observed = contrast_rows(holdout_rows, crossing, &mut cancelled)?;
+        let holdout_uncertainty = horizon_contrast_profile(&observed, horizon, &mut cancelled)?;
+        let holdout_inference = adaptive_marginal(&observed, horizon, &mut cancelled)?;
+        let mut holdout_periods = Vec::with_capacity(self.holdout_windows.len());
+        for (start_ms, end_ms) in self.holdout_windows {
+            let start = ((start_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms)
+                as usize;
+            let end = ((end_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms)
+                as usize
+                - horizon;
+            let mut cohorts = Cohorts::default();
+            for row in &holdout_rows[start..end] {
+                if cancelled() {
+                    return Err("CANCELLED".into());
+                }
+                cohorts.push(row.condition, row.outcome);
+            }
+            holdout_periods.push(HoldoutPeriodSummary {
+                start_ms,
+                end_ms,
+                purged_tail_decisions: horizon,
+                cohorts: cohorts.finish(crossing),
+                uncertainty: horizon_contrast_profile(
+                    &observed[start..end],
+                    horizon,
+                    &mut cancelled,
+                )?,
+            });
+        }
         let train = train.finish(crossing, train_uncertainty);
         let holdout = holdout.finish(crossing, holdout_uncertainty);
         if cancelled() {
@@ -429,6 +477,8 @@ impl CheckedOutcomeStudy {
                 contrast_unit: OutcomeUnit::Ratio,
                 train,
                 holdout,
+                holdout_inference,
+                holdout_periods,
                 purged_decisions: purged,
                 unconfirmed_tail_decisions: tail,
                 disjoint_stride_bars: self.spec.horizon_bars,
@@ -489,8 +539,7 @@ impl CheckedOutcomeFamily {
         let outcome = CheckedOutcomeStudy::compile(spec.outcome.clone(), range)?;
         let work_units = outcome
             .estimated_work_units()
-            .checked_add(outcome.range.expected_bars * FAMILY_INFERENCE_WORK_PER_BAR)
-            .and_then(|work| work.checked_mul(spec.members.len() as u64))
+            .checked_mul(spec.members.len() as u64)
             .filter(|&work| work <= MAX_COMPOSITION_WORK_UNITS)
             .ok_or("hypothesis_family:WORK_LIMIT")?;
         Ok(Self {
@@ -535,7 +584,7 @@ impl CheckedOutcomeFamily {
                 .outcome
                 .clone()
                 .evaluate(input.conditions, bars, &mut cancelled)?;
-            marginals.push(infer_holdout(&result, &mut cancelled)?);
+            marginals.push(result.summary.holdout_inference);
             members.push(HypothesisFamilyMemberResult {
                 member_id: input.member_id.into(),
                 result,
@@ -588,41 +637,6 @@ fn contrast_rows(
         observed.push(event.zip(value));
     }
     Ok(observed)
-}
-
-/// Use only the already purged holdout decision clock, never train data.
-/// Replay calls the same numerical owner from fully recomputed rows.
-pub fn infer_holdout(
-    result: &HypothesisResult,
-    mut cancelled: impl FnMut() -> bool,
-) -> Result<MarginalInference, String> {
-    let summary = &result.summary;
-    let start = summary
-        .train
-        .all
-        .decisions
-        .checked_add(summary.purged_decisions)
-        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
-    let end = start
-        .checked_add(summary.holdout.all.decisions)
-        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
-    let rows = result
-        .rows
-        .get(start..end)
-        .ok_or("HYPOTHESIS_INFERENCE_GRID_INVALID")?;
-    if rows
-        .iter()
-        .any(|row| row.partition != DecisionPartition::Holdout)
-    {
-        return Err("HYPOTHESIS_INFERENCE_GRID_INVALID".into());
-    }
-    let crossing = summary.contrast_estimand == ContrastEstimand::CrossingProbabilityDifference;
-    let observed = contrast_rows(rows, crossing, &mut cancelled)?;
-    adaptive_marginal(
-        &observed,
-        usize::from(summary.spec.horizon_bars),
-        &mut cancelled,
-    )
 }
 
 /// The start close is an anchor, not an observed future high/low.
@@ -741,6 +755,7 @@ mod tests {
             horizon_bars: 2,
             train_end_closed_ms: 5 * TF,
             outcome: kind,
+            holdout_periods: None,
         }
     }
 
@@ -944,7 +959,7 @@ mod tests {
         };
         assert_eq!(
             checked().estimated_work_units(),
-            2 * (single().estimated_work_units() + 10 * FAMILY_INFERENCE_WORK_PER_BAR)
+            2 * single().estimated_work_units()
         );
         let result = checked().evaluate(&inputs, &bars, || false).unwrap();
         assert_eq!(result.spec, spec);
@@ -971,6 +986,9 @@ mod tests {
                 .valid(usize::from(spec.outcome.horizon_bars))
         );
         assert_eq!(result.inference.marginals.len(), 2);
+        for (member, marginal) in result.members.iter().zip(&result.inference.marginals) {
+            assert_eq!(member.result.summary.holdout_inference, *marginal);
+        }
         assert!(!result.statistical_significance_verified);
         assert_eq!(
             checked()
@@ -997,6 +1015,63 @@ mod tests {
                 .unwrap_err(),
             "CANCELLED"
         );
+    }
+
+    #[test]
+    fn frozen_holdout_periods_purge_each_boundary_and_never_see_later_prices() {
+        let mut spec = recipe(FutureOutcome::TerminalReturn);
+        spec.train_end_closed_ms = 100 * TF;
+        spec.holdout_periods = Some(4);
+        let prices = (0..201)
+            .map(|i| 100.0 + f64::from((i * 17) % 31))
+            .collect::<Vec<_>>();
+        let original = bars(&prices);
+        let conditions = (0..original.len())
+            .map(|i| {
+                if i % 2 == 0 {
+                    EventCondition::Triggered
+                } else {
+                    EventCondition::NotTriggered
+                }
+            })
+            .collect::<Vec<_>>();
+        let range = ClosedRange::strict(0, 201 * TF, TF).unwrap();
+        let run = |input: &[ClosedBar]| {
+            CheckedOutcomeStudy::compile(spec.clone(), range)
+                .unwrap()
+                .evaluate(&conditions, input, || false)
+                .unwrap()
+        };
+        let before = run(&original);
+        let periods = &before.summary.holdout_periods;
+        assert_eq!(periods.len(), 4);
+        assert_eq!(periods[0].start_ms, 100 * TF);
+        assert_eq!(periods[0].end_ms, 125 * TF);
+        assert_eq!(periods[3].end_ms, 201 * TF);
+        assert_eq!(periods.iter().map(|p| p.cohorts.decisions).sum::<usize>(), 93);
+        assert_eq!(before.summary.holdout.all.decisions, 99);
+        for period in periods {
+            assert_eq!(period.purged_tail_decisions, 2);
+            assert_eq!(period.uncertainty.decisions, period.cohorts.decisions);
+            let start = (period.start_ms / TF) as usize;
+            let end = (period.end_ms / TF) as usize - 2;
+            assert_eq!(
+                period.uncertainty,
+                partition_contrast(&before.rows[start..end], false, 2, &mut || false).unwrap()
+            );
+        }
+        let mut changed_prices = prices;
+        changed_prices[125..].fill(200.0);
+        let after = run(&bars(&changed_prices));
+        assert_eq!(before.summary.train, after.summary.train);
+        assert_eq!(periods[0], after.summary.holdout_periods[0]);
+        assert_ne!(before.summary.holdout, after.summary.holdout);
+        let mut invalid = spec.clone();
+        invalid.holdout_periods = Some(5);
+        assert!(CheckedOutcomeStudy::compile(invalid, range).is_err());
+        let mut too_short = spec;
+        too_short.horizon_bars = 26;
+        assert!(CheckedOutcomeStudy::compile(too_short, range).is_err());
     }
 
     #[test]
