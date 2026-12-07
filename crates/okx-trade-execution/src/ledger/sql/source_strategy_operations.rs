@@ -1589,6 +1589,25 @@ mod tests {
         assert_eq!(binding.decision_id, parent);
         assert_eq!(binding.original_intent_id, "original");
         assert!(binding.predecessor_intent_id.is_none());
+        // A terminal local reservation remains financially unresolved.
+        // The narrow reducing-only gate must require the exact proof.
+        tx.execute(
+            "INSERT INTO risk_receipts VALUES('local:close','close','strategy-A',
+               'installation','same-instance','close-plan',1,'receipt','0','fx',
+               'TERMINAL_PENDING_CENTRAL')",
+            [],
+        )
+        .unwrap();
+        let transition = |tx: &rusqlite::Transaction<'_>, reduction| {
+            AccountStore::require_strategy_transition_clear_sql(
+                tx,
+                scope,
+                &a.instance_id,
+                "BTC-USDT-SWAP",
+                "residual",
+                reduction,
+            )
+        };
         // UNKNOWN or an unproven terminal state keeps the same key.
         for state in ["UNKNOWN", "PARTIALLY_FILLED", "CANCELLED"] {
             tx.execute(
@@ -1599,6 +1618,12 @@ mod tests {
             let next =
                 AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
             assert_eq!(next.close_key().unwrap(), close.idempotency_key);
+            assert!(matches!(
+                transition(&tx, true),
+                Err(StoreError::Invalid(
+                    "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
+                ))
+            ));
         }
         // Close and reopen the database at the unresolved boundary.
         // Neither the chain nor its replay key may depend on process memory.
@@ -1626,6 +1651,43 @@ mod tests {
             AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
         assert_eq!(next.predecessor_intent_id.as_deref(), Some("close"));
         assert_ne!(next.close_key().unwrap(), close.idempotency_key);
+        transition(&tx, true).unwrap();
+        assert!(matches!(
+            transition(&tx, false),
+            Err(StoreError::Invalid(
+                "STRATEGY_TRANSITION_RECONCILIATION_PENDING"
+            ))
+        ));
+        // Neither the receipt alone nor a cancelled status with a
+        // different request hash grants a new reducing order.
+        tx.execute(
+            "UPDATE operation_receipts SET request_hash='other'
+             WHERE operation_id='local-close-evidence:close'",
+            [],
+        )
+        .unwrap();
+        assert!(transition(&tx, true).is_err());
+        let replay =
+            AccountStore::next_strategy_close_origin_sql(&tx, scope, origin.clone()).unwrap();
+        assert_eq!(replay.close_key().unwrap(), close.idempotency_key);
+        tx.execute(
+            "UPDATE operation_receipts SET request_hash=?1
+             WHERE operation_id='local-close-evidence:close'",
+            [&close.request_hash],
+        )
+        .unwrap();
+        tx.execute(
+            "UPDATE intents SET state='UNKNOWN' WHERE intent_id='close'",
+            [],
+        )
+        .unwrap();
+        assert!(transition(&tx, true).is_err());
+        tx.execute(
+            "UPDATE intents SET state='CANCELLED' WHERE intent_id='close'",
+            [],
+        )
+        .unwrap();
+        transition(&tx, true).unwrap();
         let mut residual = close;
         residual.idempotency_key = next.close_key().unwrap();
         residual.intent_id = "residual".into();
