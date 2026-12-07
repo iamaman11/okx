@@ -9,6 +9,7 @@ use super::{
     graph_grid_lineage::{reject_incompatible_grid_revisions, verify_graph_grid_variant_lineage},
     pinned_dataset,
     result::{graph_grid_rows, read_bounded_evidence},
+    result_reexecution::ReplayProofBudget,
 };
 use okx_research::{
     ResearchArtifactStore,
@@ -21,8 +22,6 @@ use std::{cmp::Ordering, collections::BTreeSet};
 // synchronous proof must never turn a cheap export into a second full grid
 // computation. An oversized but otherwise valid report remains readable with
 // a truthful `not verified` status, rather than an invented semantic proof.
-const MAX_REPLAY_BARS: u64 = 8_192;
-const MAX_REPLAY_WORK_UNITS: u64 = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TrainSelectionSemanticProof {
@@ -30,12 +29,17 @@ pub(super) enum TrainSelectionSemanticProof {
     NotPerformed(&'static str),
 }
 
-fn inside_replay_budget(bars: u64, variant_count: u64, graph_work: Option<u64>) -> bool {
-    bars <= MAX_REPLAY_BARS
-        && graph_work.is_some_and(|work| work <= MAX_REPLAY_WORK_UNITS)
+fn inside_replay_budget(
+    bars: u64,
+    variant_count: u64,
+    graph_work: Option<u64>,
+    budget: ReplayProofBudget,
+) -> bool {
+    bars <= budget.max_bars
+        && graph_work.is_some_and(|work| work <= budget.max_work_units)
         && bars
             .checked_mul(variant_count)
-            .is_some_and(|work| work <= MAX_REPLAY_WORK_UNITS)
+            .is_some_and(|work| work <= budget.max_work_units)
 }
 
 fn mismatch() -> String {
@@ -240,6 +244,18 @@ pub(super) fn verify_grid_train_selection_semantics(
     store: &ResearchArtifactStore,
     root: &GraphGridManifest,
 ) -> Result<TrainSelectionSemanticProof, String> {
+    verify_grid_train_selection_with_budget(store, root, ReplayProofBudget::SYNCHRONOUS, &|| false)
+}
+
+pub(super) fn verify_grid_train_selection_with_budget(
+    store: &ResearchArtifactStore,
+    root: &GraphGridManifest,
+    budget: ReplayProofBudget,
+    cancelled: &impl Fn() -> bool,
+) -> Result<TrainSelectionSemanticProof, String> {
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     // Structural verification is mandatory even when the source is too large
     // to replay. It proves the identity and strict shape of every score row.
     let report = verify_grid_train_selection(store, root)?;
@@ -274,7 +290,7 @@ pub(super) fn verify_grid_train_selection_semantics(
     // The initial admission already bounds these identities and source sizes,
     // but its 8M-cell batch limit is intentionally NOT an export-time budget.
     let work = Some(admission.declared_work_units());
-    if !inside_replay_budget(bars, admission.candidates().len() as u64, work) {
+    if !inside_replay_budget(bars, admission.candidates().len() as u64, work, budget) {
         return Ok(TrainSelectionSemanticProof::NotPerformed(
             "TRAIN_SELECTION_REEXECUTION_BUDGET_EXCEEDED",
         ));
@@ -284,6 +300,9 @@ pub(super) fn verify_grid_train_selection_semantics(
     // against a newer kernel and call it corrupt merely because the replay
     // implementation has changed since the original job was run.
     for index in 0..admission.candidates().len() {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
         let lineage =
             verify_graph_grid_variant_lineage(store, root, index).map_err(|_| mismatch())?;
         match lineage.experiment.require_graph_revisions() {
@@ -317,8 +336,11 @@ pub(super) fn verify_grid_train_selection_semantics(
     {
         return Err(mismatch());
     }
-    let replayed = select_graph_grid_train(&pinned.bars, execution, &admission, &|| false)
-        .map_err(|_| mismatch())?;
+    let replayed = select_graph_grid_train(&pinned.bars, execution, &admission, cancelled)
+        .map_err(|_| if cancelled() { "CANCELLED".into() } else { mismatch() })?;
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     let train = &report.common_train;
     let first_time = pinned
         .bars
@@ -373,12 +395,12 @@ mod budget_tests {
 
     #[test]
     fn bounds_replay_work_before_any_dataset_page_read() {
-        assert!(inside_replay_budget(240, 2, Some(960)));
-        assert!(inside_replay_budget(8192, 1, Some(8192)));
-        assert!(!inside_replay_budget(8193, 1, Some(8193)));
-        assert!(!inside_replay_budget(8192, 9, Some(8192)));
-        assert!(!inside_replay_budget(4096, 2, Some(65537)));
-        assert!(!inside_replay_budget(1, 1, None));
-        assert!(!inside_replay_budget(u64::MAX, 2, Some(1)));
+        assert!(inside_replay_budget(240, 2, Some(960), ReplayProofBudget::SYNCHRONOUS));
+        assert!(inside_replay_budget(8192, 1, Some(8192), ReplayProofBudget::SYNCHRONOUS));
+        assert!(!inside_replay_budget(8193, 1, Some(8193), ReplayProofBudget::SYNCHRONOUS));
+        assert!(!inside_replay_budget(8192, 9, Some(8192), ReplayProofBudget::SYNCHRONOUS));
+        assert!(!inside_replay_budget(4096, 2, Some(65537), ReplayProofBudget::SYNCHRONOUS));
+        assert!(!inside_replay_budget(1, 1, None, ReplayProofBudget::SYNCHRONOUS));
+        assert!(!inside_replay_budget(u64::MAX, 2, Some(1), ReplayProofBudget::SYNCHRONOUS));
     }
 }

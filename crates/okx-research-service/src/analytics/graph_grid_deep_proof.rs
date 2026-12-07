@@ -8,7 +8,8 @@ use super::{
     contracts::{GraphGridInputs, GraphGridManifest},
     graph_grid_lineage::{reject_incompatible_grid_revisions, verify_graph_grid_variant_lineage},
     graph_grid_selection::TrainSelectionSemanticProof,
-    result::{read_bounded_evidence, verify_replay_with_input},
+    result::{read_bounded_evidence, verify_replay_with_budget},
+    result_reexecution::ReplayProofBudget,
 };
 use okx_research::{
     ResearchArtifactStore,
@@ -16,8 +17,6 @@ use okx_research::{
     strategy_registry,
 };
 
-const MAX_BARS: u64 = 8_192;
-const MAX_WORK_UNITS: u64 = 65_536;
 // Each leaf proof reads and hashes the original dataset as well as performing
 // native train/holdout replay. Keep synchronous MCP export predictable even
 // when a grid was legally admitted with one hundred very short variants.
@@ -51,6 +50,27 @@ pub(super) fn verify_grid_semantics(
     root: &GraphGridManifest,
     train_proof: TrainSelectionSemanticProof,
 ) -> Result<GridSemanticProof, String> {
+    verify_grid_semantics_with_budget(
+        store,
+        root,
+        train_proof,
+        ReplayProofBudget::SYNCHRONOUS,
+        MAX_VARIANTS,
+        &|| false,
+    )
+}
+
+pub(super) fn verify_grid_semantics_with_budget(
+    store: &ResearchArtifactStore,
+    root: &GraphGridManifest,
+    train_proof: TrainSelectionSemanticProof,
+    budget: ReplayProofBudget,
+    max_variants: usize,
+    cancelled: &impl Fn() -> bool,
+) -> Result<GridSemanticProof, String> {
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     root.validate().map_err(|_| mismatch())?;
     let input: GraphGridInputs = read_bounded_evidence(store, &root.experiment_artifact)?;
     let start = input.range.start_ms;
@@ -77,7 +97,10 @@ pub(super) fn verify_grid_semantics(
     // fourth unit reserves work for audits, validation and source-page reads.
     // Checked arithmetic prevents a forged input from evading admission.
     let work = proof_work(&admission, bars);
-    if bars > MAX_BARS || variants.len() > MAX_VARIANTS || work.is_none_or(|n| n > MAX_WORK_UNITS) {
+    if bars > budget.max_bars
+        || variants.len() > max_variants
+        || work.is_none_or(|n| n > budget.max_work_units)
+    {
         return Ok(GridSemanticProof::NotPerformed(
             "GRAPH_GRID_REEXECUTION_BUDGET_EXCEEDED",
         ));
@@ -88,6 +111,9 @@ pub(super) fn verify_grid_semantics(
     // with another kernel is unreadably *unproven*, not necessarily corrupt.
     let mut leaves = Vec::with_capacity(variants.len());
     for index in 0..variants.len() {
+        if cancelled() {
+            return Err("CANCELLED".into());
+        }
         let lineage = verify_graph_grid_variant_lineage(store, root, index)?;
         if lineage.leaf.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
             || lineage.experiment.code_version != strategy_registry::CAUSAL_REPLAY_VERSION
@@ -108,8 +134,14 @@ pub(super) fn verify_grid_semantics(
         // segments, all recorded trades/equity and exact economic cashflows.
         // A SHA-valid but semantically forged leaf is an error, never a
         // successful proof or a budget-related NotPerformed.
-        let proof = verify_replay_with_input(store, &lineage.leaf, Some(&lineage.experiment))
-            .map_err(|_| mismatch())?;
+        let proof = verify_replay_with_budget(
+            store,
+            &lineage.leaf,
+            Some(&lineage.experiment),
+            budget,
+            cancelled,
+        )
+        .map_err(|reason| if reason == "CANCELLED" { reason } else { mismatch() })?;
         if !proof.semantic_reexecution_verified {
             return Ok(GridSemanticProof::NotPerformed(
                 "GRAPH_GRID_LEAF_REEXECUTION_UNAVAILABLE",
@@ -124,6 +156,9 @@ pub(super) fn verify_grid_semantics(
                 "GRAPH_GRID_LEAF_SOURCE_PROOF_UNAVAILABLE",
             ));
         }
+    }
+    if cancelled() {
+        return Err("CANCELLED".into());
     }
     Ok(GridSemanticProof::Verified {
         variants_reexecuted: leaves.len(),
@@ -163,7 +198,7 @@ mod budget_tests {
         let mean = preflight_graph_grid(&graph("rolling_mean", 2, None), &[low_cost], 240).unwrap();
         // rolling_mean=3 and greater_than_series=2 declared CPU units/bar.
         assert_eq!(proof_work(&mean, 240), Some(240 * 5 * 4));
-        assert!(proof_work(&mean, 240).unwrap() <= MAX_WORK_UNITS);
+        assert!(proof_work(&mean, 240).unwrap() <= ReplayProofBudget::SYNCHRONOUS.max_work_units);
 
         let quantile_variant: GraphVariant = serde_json::from_value(json!({
             "id":"q25","overrides":[{"step_id":"window",
@@ -181,7 +216,7 @@ mod budget_tests {
         assert_eq!(quantile.declared_cells(), 8192 * 2);
         // rolling_quantile=period (1000); greater_than_series=2.
         assert_eq!(proof_work(&quantile, 8192), Some(8192 * 1002 * 4));
-        assert!(proof_work(&quantile, 8192).unwrap() > MAX_WORK_UNITS);
+        assert!(proof_work(&quantile, 8192).unwrap() > ReplayProofBudget::SYNCHRONOUS.max_work_units);
         assert_eq!(MAX_VARIANTS, 16);
     }
 }

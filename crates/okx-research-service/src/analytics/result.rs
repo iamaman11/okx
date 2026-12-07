@@ -1983,6 +1983,25 @@ pub(super) fn verify_replay_with_input(
     replay: &ReplayManifest,
     input: Option<&ExperimentInputs>,
 ) -> Result<ExportIntegrity, String> {
+    verify_replay_with_budget(
+        store,
+        replay,
+        input,
+        result_reexecution::ReplayProofBudget::SYNCHRONOUS,
+        &|| false,
+    )
+}
+
+pub(super) fn verify_replay_with_budget(
+    store: &ResearchArtifactStore,
+    replay: &ReplayManifest,
+    input: Option<&ExperimentInputs>,
+    budget: result_reexecution::ReplayProofBudget,
+    cancelled: &impl Fn() -> bool,
+) -> Result<ExportIntegrity, String> {
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     if replay.total_trades != replay.summary.trades {
         return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
     }
@@ -2006,7 +2025,7 @@ pub(super) fn verify_replay_with_input(
                 if replay.total_trades != replay.summary.trades {
                     return Err("EXPORT_REPLAY_COUNT_MISMATCH".into());
                 }
-                let plan = result_reexecution::plan(inputs, replay)?;
+                let plan = result_reexecution::plan(inputs, replay, budget)?;
                 let collect = matches!(&plan, result_reexecution::ReexecutionPlan::Run { .. });
                 let (dataset, bars, pinned) = experiment_sources::verify_experiment_dataset(
                     store,
@@ -2025,6 +2044,7 @@ pub(super) fn verify_replay_with_input(
                             bars.as_deref().ok_or("EXPORT_REEXECUTION_MISMATCH")?,
                             pinned.as_ref(),
                             work,
+                            cancelled,
                         )?
                     }
                 };
@@ -2082,6 +2102,9 @@ pub(super) fn verify_replay_with_input(
             ),
             _ => return Err("EXPERIMENT_PROVENANCE_MISMATCH".into()),
         };
+    if cancelled() {
+        return Err("CANCELLED".into());
+    }
     finish_export_integrity(experiment, reexecution, reconciled, trades, rows, equity)
 }
 

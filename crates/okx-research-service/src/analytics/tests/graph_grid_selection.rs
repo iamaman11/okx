@@ -1104,6 +1104,59 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
         assert!(seen.len() < 100, "pagination did not advance");
     }
     assert_eq!(seen.len(), 100);
+
+    let manifest = super::result::read_graph_grid_manifest(&service.artifacts, &id).unwrap();
+    let budget = super::result_reexecution::ReplayProofBudget {
+        max_bars: 8192,
+        max_work_units: 4 * okx_research::graph_grid::MAX_GRAPH_GRID_DECLARED_WORK_UNITS,
+    };
+    let train = super::graph_grid_selection::verify_grid_train_selection_with_budget(
+        &service.artifacts,
+        &manifest,
+        budget,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(
+        train,
+        super::graph_grid_selection::TrainSelectionSemanticProof::Verified
+    );
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics_with_budget(
+            &service.artifacts,
+            &manifest,
+            train,
+            budget,
+            100,
+            &|| false,
+        )
+        .unwrap(),
+        super::graph_grid_deep_proof::GridSemanticProof::Verified {
+            variants_reexecuted: 100
+        }
+    );
+    assert_eq!(
+        super::graph_grid_selection::verify_grid_train_selection_with_budget(
+            &service.artifacts,
+            &manifest,
+            budget,
+            &|| true,
+        )
+        .unwrap_err(),
+        "CANCELLED"
+    );
+    assert_eq!(
+        super::graph_grid_deep_proof::verify_grid_semantics_with_budget(
+            &service.artifacts,
+            &manifest,
+            train,
+            budget,
+            100,
+            &|| true,
+        )
+        .unwrap_err(),
+        "CANCELLED"
+    );
     assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
