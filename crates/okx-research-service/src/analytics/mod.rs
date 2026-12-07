@@ -1950,6 +1950,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::EventStudy,
         Section::MultivariateStudy,
         Section::HypothesisStudy,
+        Section::HypothesisFamily,
         Section::BasketBacktest,
         Section::LinearBacktest,
         Section::MixedBacktest,
@@ -2033,6 +2034,8 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         linear_backtest::mixed_capabilities()
     } else if section == Section::LinearBacktest {
         linear_backtest::capabilities()
+    } else if section == Section::HypothesisFamily {
+        hypothesis::family_capabilities()
     } else if section == Section::HypothesisStudy {
         hypothesis::capabilities()
     } else if section == Section::JointGatePortfolioBacktest {

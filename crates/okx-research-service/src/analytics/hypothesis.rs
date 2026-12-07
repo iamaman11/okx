@@ -640,6 +640,24 @@ pub(super) fn project(
 pub(super) const FAMILY_SCHEMA: &str = "okx.research.hypothesis-family-result/v1";
 const FAMILY_INVALID: &str = "HYPOTHESIS_FAMILY_RESULT_INVALID";
 
+pub(super) fn family_capabilities() -> Value {
+    json!({
+        "action":"hypothesis_family","mcp_tool":"research.hypothesis_family",
+        "version":HYPOTHESIS_FAMILY_VERSION,"result_schema":FAMILY_SCHEMA,
+        "members":{"min":2,"max":MAX_HYPOTHESIS_FAMILY_MEMBERS},
+        "condition":["native","multivariate"],
+        "outcome":"one_common_pinned_dataset_and_purged_outcome",
+        "products":["spot","linear_swap","linear_futures"],
+        "max_bars":MAX_MULTIVARIATE_BARS,
+        "validation":"complete_frozen_ordered_roster",
+        "summary_order":"all_cohorts_then_observations",
+        "result_views":["summary","export"],
+        "data_mode":"counterfactual","historical_publication_verified":false,
+        "multiple_testing_control":"not_performed",
+        "statistical_significance_verified":false,"trading_authority":false,
+    })
+}
+
 /// Admission checks the aggregate native graph and outcome cost before any
 /// source read. The existing per-member compiler remains authoritative.
 fn compile_family(

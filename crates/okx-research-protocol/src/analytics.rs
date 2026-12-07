@@ -1592,6 +1592,7 @@ pub enum ResearchCapabilitySection {
     EventStudy,
     MultivariateStudy,
     HypothesisStudy,
+    HypothesisFamily,
     BasketBacktest,
     LinearBacktest,
     MixedBacktest,
@@ -4755,6 +4756,7 @@ mod pair_residual_study_contract_tests {
         for action in [
             "hypothesis_study",
             "hypothesis_study_multivariate",
+            "hypothesis_family",
             "basket_backtest",
             "linear_backtest",
             "mixed_backtest",

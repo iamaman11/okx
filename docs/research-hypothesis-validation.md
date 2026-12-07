@@ -111,3 +111,11 @@ paging; export requires semantic replay of every member, with per-member
 recipe/source/operation revisions. Retention follows every member's source
 and row pages. Native request/result integration is still Draft pending CI,
 public Edge descriptors, strict shared fixtures and physical acceptance.
+
+Public family scope uses the existing dedicated Research MCP action registry,
+strict shared source/condition schema, counterfactual mode, existing 60 KiB
+request envelope and five ordered tool-list pages under the unchanged
+24 KiB page budget and 512-byte reserve. Comparative cohorts precede all raw
+observations. Export source and alignment evidence are bounded per port.
+The generated contract snapshots must pass exact generator parity in CI;
+no external installation or statistical significance is claimed here.
