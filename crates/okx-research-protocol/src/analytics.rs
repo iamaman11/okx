@@ -1102,6 +1102,7 @@ impl HypothesisStudySpec {
         }
         self.outcome
             .holdout_windows(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)?;
+        self.outcome.validate_minimum_effect()?;
         if let FutureOutcome::FirstLevelCrossing {
             direction,
             threshold_bps,

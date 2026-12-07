@@ -142,11 +142,42 @@ pub struct HypothesisOutcomeSpec {
     pub train_end_closed_ms: u64,
     pub outcome: FutureOutcome,
     /// Optional frozen chronological robustness partition of the holdout.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_hypothesis_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub holdout_periods: Option<u8>,
+    /// Absolute contrast of interest, in basis points of ratio or probability.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_hypothesis_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub minimum_effect_bps: Option<u32>,
+}
+
+// Absence is allowed; explicit null is not a typed integer.
+fn deserialize_hypothesis_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 impl HypothesisOutcomeSpec {
+    pub fn validate_minimum_effect(&self) -> Result<(), String> {
+        if self.minimum_effect_bps.is_some_and(|bps| {
+            bps == 0
+                || (matches!(self.outcome, FutureOutcome::FirstLevelCrossing { .. })
+                    && bps > 10_000)
+        }) {
+            return Err("hypothesis.outcome.minimum_effect_bps:INVALID_THRESHOLD".into());
+        }
+        Ok(())
+    }
+
     /// Equal-grid contiguous periods; no boundary depends on outcomes.
     pub fn holdout_windows(
         &self,

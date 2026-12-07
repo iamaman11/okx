@@ -3,7 +3,7 @@
 //! price forecasts. The feature graph never receives these future labels.
 pub use crate::statistics::inference::{
     FAMILY_INFERENCE_METHOD, FamilyAdjustment, FamilyInference, HolmAdjustmentError,
-    MARGINAL_INFERENCE_METHOD, MarginalEstimate, MarginalInference, holm_adjust,
+    MARGINAL_INFERENCE_METHOD, MarginalEstimate, MarginalInference, PracticalEffect, holm_adjust,
 };
 pub use crate::statistics::sample::{HacContrastProfile, HorizonContrast, SampleDistribution};
 use crate::{
@@ -293,6 +293,7 @@ impl CheckedOutcomeStudy {
         // accumulation costs less than twice the decision count.
         let holdout_windows =
             spec.holdout_windows(range.start_ms, range.end_ms, range.timeframe_ms)?;
+        spec.validate_minimum_effect()?;
         // Adaptive inference is computed once for every study; period
         // diagnostics cover disjoint subsets of the same holdout clock.
         let work_units = range.expected_bars
@@ -752,6 +753,7 @@ mod tests {
             train_end_closed_ms: 5 * TF,
             outcome: kind,
             holdout_periods: None,
+            minimum_effect_bps: None,
         }
     }
 
