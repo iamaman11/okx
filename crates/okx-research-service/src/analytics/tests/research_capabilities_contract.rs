@@ -162,7 +162,10 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
             assert!(legacy.get("hypothesis_study").is_none());
             assert_eq!(response["descriptor"]["action"], "hypothesis_study");
             assert_eq!(response["descriptor"]["holdout_periods"]["max"], 4);
-            assert_eq!(response["descriptor"]["inference"]["partition"], "pooled_holdout");
+            assert_eq!(
+                response["descriptor"]["inference"]["partition"],
+                "pooled_holdout"
+            );
             assert_eq!(
                 response["descriptor"]["statistical_significance_verified"],
                 false

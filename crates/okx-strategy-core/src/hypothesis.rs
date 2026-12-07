@@ -291,11 +291,8 @@ impl CheckedOutcomeStudy {
         // Three bounded Bartlett windows share one influence-score pass.
         // Each eligible lag is shorter than its partition, hence each window
         // accumulation costs less than twice the decision count.
-        let holdout_windows = spec.holdout_windows(
-            range.start_ms,
-            range.end_ms,
-            range.timeframe_ms,
-        )?;
+        let holdout_windows =
+            spec.holdout_windows(range.start_ms, range.end_ms, range.timeframe_ms)?;
         // Adaptive inference is computed once for every study; period
         // diagnostics cover disjoint subsets of the same holdout clock.
         let work_units = range.expected_bars
@@ -432,10 +429,9 @@ impl CheckedOutcomeStudy {
         let holdout_inference = adaptive_marginal(&observed, horizon, &mut cancelled)?;
         let mut holdout_periods = Vec::with_capacity(self.holdout_windows.len());
         for (start_ms, end_ms) in self.holdout_windows {
-            let start = ((start_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms)
-                as usize;
-            let end = ((end_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms)
-                as usize
+            let start =
+                ((start_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms) as usize;
+            let end = ((end_ms - self.spec.train_end_closed_ms) / self.range.timeframe_ms) as usize
                 - horizon;
             let mut cohorts = Cohorts::default();
             for row in &holdout_rows[start..end] {
@@ -1048,7 +1044,10 @@ mod tests {
         assert_eq!(periods[0].start_ms, 100 * TF);
         assert_eq!(periods[0].end_ms, 125 * TF);
         assert_eq!(periods[3].end_ms, 201 * TF);
-        assert_eq!(periods.iter().map(|p| p.cohorts.decisions).sum::<usize>(), 93);
+        assert_eq!(
+            periods.iter().map(|p| p.cohorts.decisions).sum::<usize>(),
+            93
+        );
         assert_eq!(before.summary.holdout.all.decisions, 99);
         for period in periods {
             assert_eq!(period.purged_tail_decisions, 2);

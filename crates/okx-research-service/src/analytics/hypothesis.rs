@@ -285,11 +285,10 @@ impl HypothesisRoot {
         };
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
-        let windows = self.study.outcome.holdout_windows(
-            range.start_ms,
-            range.end_ms,
-            range.timeframe_ms,
-        )?;
+        let windows =
+            self.study
+                .outcome
+                .holdout_windows(range.start_ms, range.end_ms, range.timeframe_ms)?;
         let profile = self.summary.holdout.uncertainty;
         if !self.summary.holdout_inference.valid(
             horizon,
@@ -303,18 +302,24 @@ impl HypothesisRoot {
         for ((start, end), period) in windows.into_iter().zip(&self.summary.holdout_periods) {
             let decisions = ((end - start) / range.timeframe_ms) as usize - horizon;
             let count = |cohort: &okx_strategy_core::hypothesis::OutcomeDistribution| {
-                cohort.observed.count.checked_add(if crossing { cohort.right_censored } else { 0 })
+                cohort
+                    .observed
+                    .count
+                    .checked_add(if crossing { cohort.right_censored } else { 0 })
             };
-            let (Some(events), Some(non_events)) =
-                (count(&period.cohorts.events), count(&period.cohorts.non_events))
-            else {
+            let (Some(events), Some(non_events)) = (
+                count(&period.cohorts.events),
+                count(&period.cohorts.non_events),
+            ) else {
                 return Err(INVALID.into());
             };
             if period.start_ms != start
                 || period.end_ms != end
                 || period.purged_tail_decisions != horizon
                 || period.cohorts.decisions != decisions
-                || !period.uncertainty.valid(horizon, decisions, events, non_events)
+                || !period
+                    .uncertainty
+                    .valid(horizon, decisions, events, non_events)
             {
                 return Err(INVALID.into());
             }
@@ -610,10 +615,14 @@ pub(super) fn project(
                 .map(|(partition, summary, uncertainty)| json!({"kind":"cohort","partition":partition,"summary":summary,"uncertainty":uncertainty}))
                 .collect::<Vec<_>>();
             if offset + rows.len() < summary_count {
-                rows.extend(root.summary.holdout_periods.iter()
-                    .skip((offset + rows.len()).saturating_sub(COHORT_ROWS))
-                    .take(limit as usize - rows.len())
-                    .map(|period| json!({"kind":"holdout_period","period":period})));
+                rows.extend(
+                    root.summary
+                        .holdout_periods
+                        .iter()
+                        .skip((offset + rows.len()).saturating_sub(COHORT_ROWS))
+                        .take(limit as usize - rows.len())
+                        .map(|period| json!({"kind":"holdout_period","period":period})),
+                );
             }
             let row_offset = (offset + rows.len()).saturating_sub(summary_count);
             let remaining = limit as usize - rows.len();
@@ -638,8 +647,12 @@ pub(super) fn project(
         }
         ResearchResultView::Export => {
             let mut steps = recipe(&root.study)?;
-            steps.extend(root.summary.holdout_periods.iter()
-                .map(|period| json!({"kind":"holdout_period","period":period})));
+            steps.extend(
+                root.summary
+                    .holdout_periods
+                    .iter()
+                    .map(|period| json!({"kind":"holdout_period","period":period})),
+            );
             if offset >= steps.len() {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
@@ -948,7 +961,8 @@ pub(super) fn project_family(
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             header["view"] = json!("summary");
-            let per_member = COHORT_ROWS + usize::from(root.study.outcome.holdout_periods.unwrap_or(0));
+            let per_member =
+                COHORT_ROWS + usize::from(root.study.outcome.holdout_periods.unwrap_or(0));
             let cohort_count = members.len() * per_member;
             let total = cohort_count
                 + members
@@ -966,8 +980,10 @@ pub(super) fn project_family(
                 let member = &members[index];
                 let ordinal = position % per_member;
                 if ordinal >= COHORT_ROWS {
-                    rows.push(json!({"kind":"holdout_period","member_id":root.members[index].member_id,
-                        "period":member.summary.holdout_periods[ordinal - COHORT_ROWS]}));
+                    rows.push(
+                        json!({"kind":"holdout_period","member_id":root.members[index].member_id,
+                        "period":member.summary.holdout_periods[ordinal - COHORT_ROWS]}),
+                    );
                     continue;
                 }
                 let (partition, summary, uncertainty) = match ordinal {
@@ -1368,8 +1384,10 @@ mod tests {
             }
         }
         let stored: FamilyRoot = service.artifacts.read_evidence_json(&artifact).unwrap();
-        let single_root: HypothesisRoot =
-            service.artifacts.read_evidence_json(&single_artifact).unwrap();
+        let single_root: HypothesisRoot = service
+            .artifacts
+            .read_evidence_json(&single_artifact)
+            .unwrap();
         assert_eq!(
             single_root.summary.holdout_inference,
             stored.inference.marginals[0]
@@ -1392,7 +1410,10 @@ mod tests {
             "conditional_asymptotic"
         );
         assert_eq!(single_export["integrity"]["inference_reexecuted"], true);
-        assert_eq!(single_export["integrity"]["holdout_periods_reexecuted"], true);
+        assert_eq!(
+            single_export["integrity"]["holdout_periods_reexecuted"],
+            true
+        );
         for (job_id, expected) in [(job, 8), (single_job, 4)] {
             let mut cursor = None;
             let mut count = 0;

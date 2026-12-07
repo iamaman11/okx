@@ -1100,11 +1100,8 @@ impl HypothesisStudySpec {
         {
             return Err("research.hypothesis_study.outcome:INVALID_SPLIT_OR_HORIZON".into());
         }
-        self.outcome.holdout_windows(
-            dataset.start_ms,
-            dataset.end_ms,
-            dataset.timeframe_ms,
-        )?;
+        self.outcome
+            .holdout_windows(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)?;
         if let FutureOutcome::FirstLevelCrossing {
             direction,
             threshold_bps,
