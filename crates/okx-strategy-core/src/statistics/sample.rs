@@ -335,6 +335,18 @@ mod contrast_tests {
             HorizonContrast::InsufficientClockSpan
         );
         assert!(degenerate.valid(1, 4, 2, 2));
+        let unknown = [None; 6];
+        let missing = horizon_contrast_profile(&unknown, 1, &mut || false).unwrap();
+        assert!(missing.valid(1, 6, 0, 0));
+        assert_eq!(missing.omitted_observations, 6);
+        assert!(missing.lags.iter().all(|entry| {
+            entry.estimate == HorizonContrast::InsufficientSample
+        }));
+        let mut nonfinite = constant;
+        nonfinite[0] = Some((true, f64::INFINITY));
+        let invalid = horizon_contrast_profile(&nonfinite, 1, &mut || false).unwrap();
+        assert_eq!(invalid.lags[0].estimate, HorizonContrast::NonFinite);
+        assert!(invalid.valid(1, 4, 2, 2));
     }
 
     #[test]
@@ -349,9 +361,9 @@ mod contrast_tests {
             difference,
             standard_error,
         } = horizon_contrast_profile(&rows, 1, &mut || false)
-                .unwrap()
-                .lags[0]
-                .estimate
+            .unwrap()
+            .lags[0]
+            .estimate
         else {
             panic!("expected estimate");
         };

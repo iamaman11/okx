@@ -5,8 +5,8 @@ use okx_strategy_core::query_plan::CompositionRevisions;
 use okx_strategy_core::{
     event_study::{CheckedCausalCondition, EventCondition},
     hypothesis::{
-        CheckedOutcomeStudy, DecisionPartition, HypothesisObservation, HypothesisResult,
-        HypothesisSummary, OutcomeValue,
+        CheckedOutcomeStudy, ContrastEstimand, DecisionPartition, HypothesisObservation,
+        HypothesisResult, HypothesisSummary, OutcomeUnit, OutcomeValue,
     },
     joint_series::ClosedJoinCoverage,
     multivariate::CheckedMultivariate,
@@ -212,15 +212,15 @@ fn valid_uncertainty(
     crossing: bool,
 ) -> bool {
     let count = |cohort: &okx_strategy_core::hypothesis::OutcomeDistribution| {
-        cohort.observed.count.checked_add(if crossing {
-            cohort.right_censored
-        } else {
-            0
-        })
+        cohort
+            .observed
+            .count
+            .checked_add(if crossing { cohort.right_censored } else { 0 })
     };
-    let (Some(events), Some(non_events)) =
-        (count(&partition.all.events), count(&partition.all.non_events))
-    else {
+    let (Some(events), Some(non_events)) = (
+        count(&partition.all.events),
+        count(&partition.all.non_events),
+    ) else {
         return false;
     };
     partition
@@ -240,6 +240,11 @@ impl HypothesisRoot {
             self.study.outcome.outcome,
             okx_strategy_core::hypothesis::FutureOutcome::FirstLevelCrossing { .. }
         );
+        let (unit, estimand) = if crossing {
+            (OutcomeUnit::Bars, ContrastEstimand::CrossingProbabilityDifference)
+        } else {
+            (OutcomeUnit::Ratio, ContrastEstimand::MeanOutcomeDifference)
+        };
         let split = ((self.study.outcome.train_end_closed_ms - range.start_ms) / range.timeframe_ms)
             as usize;
         if self.kind != "hypothesis_study"
@@ -248,6 +253,9 @@ impl HypothesisRoot {
             || self.row_pages.len() != self.total_rows.div_ceil(PAGE_CAPACITY)
             || self.summary.range != range
             || self.summary.spec != self.study.outcome
+            || self.summary.unit != unit
+            || self.summary.contrast_unit != OutcomeUnit::Ratio
+            || self.summary.contrast_estimand != estimand
             || self.summary.independent_samples_assumed
             || self.summary.statistical_significance_verified
             || !valid_uncertainty(&self.summary.train, horizon, crossing)
@@ -448,6 +456,7 @@ pub(super) fn project(
         "schema":SCHEMA,"job_id":job_id,"result_id":root_id,"expires_at_ms":expires_at_ms,
         "quality":root.quality,"condition_sources":root.condition_sources,"alignment":root.alignment,
         "outcome_source":root.outcome_source,"outcome":root.study.outcome,"unit":root.summary.unit,
+        "contrast_unit":root.summary.contrast_unit,"contrast_estimand":root.summary.contrast_estimand,
         "decision_range":root.summary.range,"purged_decisions":root.summary.purged_decisions,
         "unconfirmed_tail_decisions":root.summary.unconfirmed_tail_decisions,
         "disjoint_stride_bars":root.summary.disjoint_stride_bars,
@@ -639,6 +648,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(first["total_rows"], 64);
+            assert_eq!(first["contrast_unit"], "ratio");
+            assert_eq!(first["contrast_estimand"], "mean_outcome_difference");
             assert_eq!(first["rows"][0]["summary"]["decisions"], 28);
             let uncertainty = &first["rows"][0]["uncertainty"];
             assert_eq!(uncertainty["decisions"], 28);
@@ -692,6 +703,25 @@ mod tests {
             service.artifact_graph(&artifact, &mut referenced).unwrap();
             assert!(referenced.contains(&source.artifact_id));
             assert!(referenced.contains(&target.artifact_id));
+
+            // Historical evidence must remain SHA-readable for retention,
+            // but must not be reinterpreted as a v2 statistical result.
+            let old = json!({
+                "kind":"hypothesis_study",
+                "schema":"okx.research.hypothesis-result/v1",
+                "row_pages":[artifact],
+            });
+            let old_id = service.artifacts.publish_evidence(&old).unwrap().0;
+            assert_eq!(
+                result::read_result_document(&service.artifacts, &old_id)
+                    .err()
+                    .unwrap(),
+                "HYPOTHESIS_RESULT_VERSION_UNSUPPORTED"
+            );
+            let mut retained = std::collections::BTreeSet::new();
+            service.artifact_graph(&old_id, &mut retained).unwrap();
+            assert!(retained.contains(&artifact));
+            assert!(retained.contains(&source.artifact_id));
             let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
             assert_eq!(artifact, repeated);
         }

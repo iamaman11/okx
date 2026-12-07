@@ -21,6 +21,15 @@ pub enum OutcomeUnit {
     Bars,
 }
 
+/// A crossing-time distribution uses bars, but its event/non-event
+/// contrast compares hit probabilities, not censored durations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContrastEstimand {
+    MeanOutcomeDifference,
+    CrossingProbabilityDifference,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecisionPartition {
@@ -93,6 +102,8 @@ pub struct HypothesisSummary {
     pub range: ClosedRange,
     pub spec: HypothesisOutcomeSpec,
     pub unit: OutcomeUnit,
+    pub contrast_estimand: ContrastEstimand,
+    pub contrast_unit: OutcomeUnit,
     pub train: PartitionSummary,
     pub holdout: PartitionSummary,
     pub purged_decisions: usize,
@@ -256,10 +267,11 @@ impl CheckedOutcomeStudy {
         // Each eligible lag is shorter than its partition, hence each window
         // accumulation costs less than twice the decision count.
         let work_units = range.expected_bars
-            * (16 + match spec.outcome {
-                FutureOutcome::TerminalReturn => 1,
-                _ => u64::from(spec.horizon_bars),
-            });
+            * (16
+                + match spec.outcome {
+                    FutureOutcome::TerminalReturn => 1,
+                    _ => u64::from(spec.horizon_bars),
+                });
         if work_units > MAX_COMPOSITION_WORK_UNITS {
             return Err("hypothesis:WORK_LIMIT".into());
         }
@@ -398,6 +410,12 @@ impl CheckedOutcomeStudy {
                 } else {
                     OutcomeUnit::Ratio
                 },
+                contrast_estimand: if crossing {
+                    ContrastEstimand::CrossingProbabilityDifference
+                } else {
+                    ContrastEstimand::MeanOutcomeDifference
+                },
+                contrast_unit: OutcomeUnit::Ratio,
                 train,
                 holdout,
                 purged_decisions: purged,
@@ -623,6 +641,12 @@ mod tests {
         };
         let result = evaluate(kind, &bars);
         assert_value(&result.rows[0], 1.0);
+        assert_eq!(result.summary.unit, OutcomeUnit::Bars);
+        assert_eq!(result.summary.contrast_unit, OutcomeUnit::Ratio);
+        assert_eq!(
+            result.summary.contrast_estimand,
+            ContrastEstimand::CrossingProbabilityDifference
+        );
         assert_eq!(result.rows[1].outcome, OutcomeValue::RightCensored);
         assert_eq!(result.summary.train.all.baseline.observed.count, 1);
         assert_eq!(result.summary.train.all.baseline.right_censored, 2);

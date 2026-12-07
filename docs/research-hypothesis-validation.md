@@ -74,3 +74,9 @@ v1 result reads explicitly refuse unsupported version. A fresh study is needed
 under the v2 contract. Confirmatory inference must separately predeclare a
 finite complete family and dependence assumptions, not infer a family size
 from selected successful experiments. No new dependencies or compute owner.
+
+The outcome distribution and the contrast have distinct explicit units:
+first-crossing durations are measured in bars, but crossing-probability
+differences remain ratios. This prevents reading a probability contrast as a
+time difference. Retention uses the existing SHA evidence reachability,
+independent of the current numerical result schema.
