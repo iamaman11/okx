@@ -1404,7 +1404,7 @@ if(pinResponse.error||pinResponse.result?.structuredContent?.status!=='accepted'
 const swapPinRequest={...pinRequest,instrument:'BTC-USDT-SWAP'};
 const swapPinResponse=await invokePin(swapPinRequest);
 if(swapPinResponse.error||swapPinResponse.result?.structuredContent?.status!=='accepted'||
- pinNativeCalls.length!==2||pinNativeCalls[1].target_owner!=='research'||
+ Number(pinNativeCalls.length)!==2||pinNativeCalls[1].target_owner!=='research'||
  JSON.stringify(pinNativeCalls[1].operation.request)!==JSON.stringify(swapPinRequest))
  throw Error('Linear SWAP pin must use the existing exact Research route');
 for(const invalid of [
@@ -1419,7 +1419,7 @@ for(const invalid of [
  {...pinRequest,end_ms:8193*60000},
  ]){
  const refused=await invokePin(invalid);
- if(refused.error?.code!==-32602||pinNativeCalls.length!==2)
+ if(refused.error?.code!==-32602||Number(pinNativeCalls.length)!==2)
   throw Error('P1-C3 malformed pin_dataset reached Native or financial execution');
 }
 console.log('mcp_pin_dataset_research_only PASS SPOT and SWAP DTO, nine denials, zero exchange');

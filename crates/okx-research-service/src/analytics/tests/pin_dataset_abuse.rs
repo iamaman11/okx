@@ -472,11 +472,40 @@ async fn direct_linear_pin_is_reusable_without_economic_experiment_or_funding() 
     assert_eq!(closed.len(), BAR_COUNT as usize);
     assert!(evidence.matches(&port));
     assert_eq!(evidence.port(), port);
+    let study: ResearchRequest = serde_json::from_value(json!({
+        "action":"event_study",
+        "idempotency_key":"direct_linear_event_0001",
+        "dataset":port,
+        "data_mode":"counterfactual",
+        "study":{
+            "version":"okx.research.event-study/v1",
+            "graph":{"version":"okx.market.composition/v1","steps":[
+                {"id":"ret","op":"returns_series","input":"close"},
+                {"id":"event","op":"greater_than","input":"ret","threshold":0}
+            ],"result_steps":["event"]},
+            "horizon_bars":2
+        }
+    }))
+    .unwrap();
+    let (study_job, study_artifact) = joint_graph_tests::completed(&service, study).await;
+    let study_export = result_view(&service, &study_job, ResearchResultView::Export, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        study_export["integrity"]["semantic_reexecution_verified"],
+        true
+    );
     let mut reachable = std::collections::BTreeSet::new();
     service
         .artifact_graph(job.artifact.as_deref().unwrap(), &mut reachable)
         .unwrap();
     assert!(reachable.contains(&reference));
+    let mut study_reachable = std::collections::BTreeSet::new();
+    service
+        .artifact_graph(&study_artifact, &mut study_reachable)
+        .unwrap();
+    assert!(study_reachable.contains(&reference));
+    assert!(study_reachable.contains(&dataset));
     let expected = pinned_dataset::PinnedExpected {
         instrument: symbol,
         timeframe_ms: BAR_MS,
