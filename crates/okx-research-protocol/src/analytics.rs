@@ -2948,7 +2948,9 @@ impl ResearchRequest {
             return Err("research.hypothesis_family.idempotency_key:INVALID".into());
         }
         if *data_mode != ResearchDataMode::Counterfactual {
-            return Err("research.hypothesis_family.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into());
+            return Err(
+                "research.hypothesis_family.data_mode:HISTORICAL_PUBLICATION_UNVERIFIED".into(),
+            );
         }
         study.validate()
     }

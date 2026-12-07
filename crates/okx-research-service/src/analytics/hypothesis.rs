@@ -437,9 +437,7 @@ fn publish_member(
         kind: "hypothesis_study".into(),
         schema: SCHEMA.into(),
         code_version: CODE_VERSION.into(),
-        operation_revisions: Some(CompositionRevisions::capture(hypothesis_graphs(
-            &study,
-        ))),
+        operation_revisions: Some(CompositionRevisions::capture(hypothesis_graphs(&study))),
         quality: QUALITY.into(),
         study,
         condition_sources: evaluated.condition_sources,
@@ -671,7 +669,9 @@ pub(super) fn preflight_family(
     compile_family(study)?;
     for member in &study.members {
         match &member.condition {
-            HypothesisConditionSpec::Native { dataset, .. } => graph_sources::verify(store, dataset)?,
+            HypothesisConditionSpec::Native { dataset, .. } => {
+                graph_sources::verify(store, dataset)?
+            }
             HypothesisConditionSpec::Multivariate { study } => {
                 multivariate::verify_sources(store, study)?
             }
@@ -741,7 +741,12 @@ fn execute_family(
     let mut conditions = Vec::with_capacity(checked.len());
     for (index, condition) in checked.into_iter().enumerate() {
         let member = study.member_study(index).ok_or(FAMILY_INVALID)?;
-        conditions.push(evaluate_condition(store, &member, condition, &mut cancelled)?);
+        conditions.push(evaluate_condition(
+            store,
+            &member,
+            condition,
+            &mut cancelled,
+        )?);
     }
     let (outcome_source, bars) = graph_sources::load(store, &study.outcome_dataset)?;
     let inputs = study
@@ -844,7 +849,10 @@ pub(super) fn project_family(
     let (rows, total) = match view {
         ResearchResultView::Summary => {
             header["view"] = json!("summary");
-            let total = members.iter().map(|member| COHORT_ROWS + member.total_rows).sum();
+            let total = members
+                .iter()
+                .map(|member| COHORT_ROWS + member.total_rows)
+                .sum();
             if offset >= total {
                 return Err("RESULT_CURSOR_OUT_OF_RANGE".into());
             }
@@ -858,25 +866,52 @@ pub(super) fn project_family(
                 }
                 let local = (offset + rows.len()).saturating_sub(start);
                 let cohorts = [
-                    ("train", &member.summary.train.all, Some(member.summary.train.uncertainty)),
-                    ("holdout", &member.summary.holdout.all, Some(member.summary.holdout.uncertainty)),
-                    ("train_disjoint_horizons", &member.summary.train.disjoint_horizons, None),
-                    ("holdout_disjoint_horizons", &member.summary.holdout.disjoint_horizons, None),
+                    (
+                        "train",
+                        &member.summary.train.all,
+                        Some(member.summary.train.uncertainty),
+                    ),
+                    (
+                        "holdout",
+                        &member.summary.holdout.all,
+                        Some(member.summary.holdout.uncertainty),
+                    ),
+                    (
+                        "train_disjoint_horizons",
+                        &member.summary.train.disjoint_horizons,
+                        None,
+                    ),
+                    (
+                        "holdout_disjoint_horizons",
+                        &member.summary.holdout.disjoint_horizons,
+                        None,
+                    ),
                 ];
-                rows.extend(cohorts.into_iter().skip(local).take(limit as usize - rows.len()).map(
-                    |(partition, summary, uncertainty)| json!({
-                        "kind":"cohort","member_id":reference.member_id,
-                        "partition":partition,"summary":summary,"uncertainty":uncertainty,
-                        "contrast_unit":member.summary.contrast_unit,
-                        "contrast_estimand":member.summary.contrast_estimand,
-                    }),
-                ));
+                rows.extend(
+                    cohorts
+                        .into_iter()
+                        .skip(local)
+                        .take(limit as usize - rows.len())
+                        .map(|(partition, summary, uncertainty)| {
+                            json!({
+                                "kind":"cohort","member_id":reference.member_id,
+                                "partition":partition,"summary":summary,"uncertainty":uncertainty,
+                                "contrast_unit":member.summary.contrast_unit,
+                                "contrast_estimand":member.summary.contrast_estimand,
+                            })
+                        }),
+                );
                 let remaining = limit as usize - rows.len();
                 let row_offset = (offset + rows.len()).saturating_sub(start + COHORT_ROWS);
                 if remaining > 0 && row_offset < member.total_rows {
                     let observed: Vec<HypothesisObservation> = result::read_page_window(
-                        store, &member.row_pages, member.total_rows, PAGE_CAPACITY,
-                        row_offset, remaining as u16, row_offset > 0,
+                        store,
+                        &member.row_pages,
+                        member.total_rows,
+                        PAGE_CAPACITY,
+                        row_offset,
+                        remaining as u16,
+                        row_offset > 0,
                     )?;
                     for (index, row) in observed.iter().enumerate() {
                         member.validate_row(row_offset + index, row)?;
@@ -913,9 +948,11 @@ pub(super) fn project_family(
                         "joins":study.ports.iter().map(|port| (&port.name, port.join)).collect::<BTreeMap<_,_>>(),
                         "aggregations":multivariate::aggregation_recipe(study)}));
                 }
-                rows.extend(recipe(&member.study)?.into_iter().map(|step| json!({
-                    "kind":"recipe_step","member_id":reference.member_id,"recipe":step
-                })));
+                rows.extend(recipe(&member.study)?.into_iter().map(|step| {
+                    json!({
+                        "kind":"recipe_step","member_id":reference.member_id,"recipe":step
+                    })
+                }));
             }
             let total = rows.len();
             if offset >= total {
@@ -927,17 +964,127 @@ pub(super) fn project_family(
                 "semantic_reexecution_verified":true,"historical_publication_verified":false,
                 "statistical_significance_verified":false,
             });
-            (rows.into_iter().skip(offset).take(limit as usize).collect(), total)
+            (
+                rows.into_iter().skip(offset).take(limit as usize).collect(),
+                total,
+            )
         }
         _ => return Err("HYPOTHESIS_FAMILY_RESULT_VIEW_UNSUPPORTED".into()),
     };
-    multivariate::bounded_page(header, rows, total, offset, job_id, root_id, leaf_id, view, signing_key)
+    multivariate::bounded_page(
+        header,
+        rows,
+        total,
+        offset,
+        job_id,
+        root_id,
+        leaf_id,
+        view,
+        signing_key,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::independent_source::test_support::RecordedGet;
+
+    #[tokio::test]
+    async fn frozen_family_job_paginates_and_replays_every_member() {
+        let transport = RecordedGet::new(vec![]);
+        let (root, service) = artifact_job_fixtures::service_with_source(transport.client());
+        let prices = (0..60)
+            .map(|index| 100.0 + f64::from(index))
+            .collect::<Vec<_>>();
+        let bars = super::super::joint_graph_tests::candles(&prices, 60_000);
+        let source =
+            super::super::joint_graph_tests::publish(&service, "BTC-USDT", 60_000, &bars).0;
+        let target =
+            super::super::joint_graph_tests::publish(&service, "ETH-USDT", 60_000, &bars).0;
+        let graph = |threshold: f64| {
+            json!({
+                "version":"okx.market.composition/v1",
+                "steps":[{"id":"ret","op":"returns_series","input":"close"},
+                    {"id":"event","op":"greater_than","input":"ret","threshold":threshold}],
+                "result_steps":["event"]
+            })
+        };
+        let request = json!({
+            "action":"hypothesis_family","idempotency_key":"hypothesis-family-fixture",
+            "data_mode":"counterfactual",
+            "study":{"version":HYPOTHESIS_FAMILY_VERSION,
+                "members":[
+                    {"id":"up","condition":{"kind":"native","dataset":source,"graph":graph(0.0)}},
+                    {"id":"rare","condition":{"kind":"native","dataset":source,"graph":graph(0.5)}}
+                ],
+                "outcome_dataset":target,
+                "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
+                    "train_end_closed_ms":1800000,"outcome":{"kind":"terminal_return"}}}
+        });
+        let decoded: ResearchRequest = serde_json::from_value(request.clone()).unwrap();
+        assert!(decoded.valid());
+        let (job, artifact) =
+            super::super::joint_graph_tests::completed(&service, decoded.clone()).await;
+        let mut cursor = None;
+        let mut count = 0;
+        let mut members = std::collections::BTreeMap::new();
+        loop {
+            let page = service
+                .research(ResearchRequest::Result {
+                    job_id: job.clone(),
+                    cursor,
+                    limit: 50,
+                    view: ResearchResultView::Summary,
+                })
+                .await
+                .unwrap();
+            assert_eq!(page["member_ids"], json!(["up", "rare"]));
+            assert_eq!(page["total_rows"], 128);
+            for row in page["rows"].as_array().unwrap() {
+                let id = row["member_id"].as_str().unwrap();
+                *members.entry(id.to_owned()).or_insert(0) += 1;
+                count += 1;
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(count, 128);
+        assert_eq!(members["up"], 64);
+        assert_eq!(members["rare"], 64);
+        let export = service
+            .research(ResearchRequest::Result {
+                job_id: job,
+                cursor: None,
+                limit: 1,
+                view: ResearchResultView::Export,
+            })
+            .await
+            .unwrap();
+        assert_eq!(export["integrity"]["all_members_reexecuted"], true);
+        assert_eq!(export["multiple_testing_control"], "not_performed");
+        assert_eq!(export["total_rows"], 6);
+        let mut referenced = std::collections::BTreeSet::new();
+        service.artifact_graph(&artifact, &mut referenced).unwrap();
+        assert!(referenced.contains(&source.artifact_id));
+        assert!(referenced.contains(&target.artifact_id));
+        let manifest: FamilyRoot = service.artifacts.read_evidence_json(&artifact).unwrap();
+        for member in &manifest.members {
+            assert!(referenced.contains(member.result_artifact.as_str()));
+        }
+        let (_, repeated) = super::super::joint_graph_tests::completed(&service, decoded).await;
+        assert_eq!(artifact, repeated);
+        let mut invalid = request;
+        invalid["idempotency_key"] = json!("hypothesis-family-invalid");
+        invalid["study"]["members"][1]["condition"]["graph"]["steps"][1]["input"] =
+            json!("absent");
+        let invalid: ResearchRequest = serde_json::from_value(invalid).unwrap();
+        assert!(service.research(invalid).await.is_err());
+        assert!(transport.routes.lock().unwrap().is_empty());
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn independent_pinned_outcome_and_condition_use_durable_job_and_replay() {

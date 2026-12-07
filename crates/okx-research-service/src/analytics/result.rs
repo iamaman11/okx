@@ -1036,7 +1036,7 @@ impl ResultKind {
             Self::PortfolioAnchorTransfer => 3072,
             Self::PortfolioValidation => 2304,
             Self::MultivariateStudy | Self::HypothesisStudy => 512,
-            Self::HypothesisFamily => budget::MEMORY_TOTAL_MIB,
+            Self::HypothesisFamily => super::budget::MEMORY_TOTAL_MIB,
             Self::BasketBacktest
             | Self::LinearBacktest
             | Self::MixedBacktest
@@ -1234,8 +1234,8 @@ pub(super) fn read_result_document(
             Ok(ResultBody::BasketBacktest(Box::new(root)))
         }
         ResultKind::HypothesisFamily => {
-            let root: hypothesis::FamilyRoot = serde_json::from_slice(&bytes)
-                .map_err(|_| "HYPOTHESIS_FAMILY_RESULT_INVALID")?;
+            let root: hypothesis::FamilyRoot =
+                serde_json::from_slice(&bytes).map_err(|_| "HYPOTHESIS_FAMILY_RESULT_INVALID")?;
             root.validate()?;
             Ok(ResultBody::HypothesisFamily(Box::new(root)))
         }
