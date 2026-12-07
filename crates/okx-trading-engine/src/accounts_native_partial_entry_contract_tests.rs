@@ -11,6 +11,7 @@ async fn risk_book_contract_native_partial_sources_missing_bill_then_terminal_st
     let mut fixture = fixture().await;
     let (market_stop, market_task, _socket, _public) = opened_market(&mut fixture).await;
     let account = fixture._account.clone();
+    refresh_flat_entry_evidence(&fixture).await;
     let now = jiff::Timestamp::now().as_millisecond().to_string();
     // This is a fresh source, not an intentionally expired clock witness.
     // Stamp when HTTP delivers the clock after admission has reached it.
@@ -49,7 +50,7 @@ async fn risk_book_contract_native_partial_sources_missing_bill_then_terminal_st
     );
     let entry = first["intent_id"].as_str().unwrap().to_owned();
     assert_eq!(fixture.feed.outbound_posts.lock().unwrap().len(), 1);
-    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 3);
     // Ordinary periodic capture remains enabled throughout admission. Only
     // after Create do the named capture/Status phases own this finite feed.
     let timer_capture = account.recorded_capture_gate.write().await;
@@ -234,15 +235,6 @@ async fn risk_book_contract_native_partial_sources_missing_bill_then_terminal_st
     capture(&fixture).await;
     let replay = terminal_status(&fixture, &entry, &stop_client, final_at).await;
     assert_entry_settled(&replay);
-    assert_eq!(
-        fixture
-            .owner
-            .campaign_summary(fixture.campaign.clone())
-            .await
-            .unwrap(),
-        all_spend
-    );
-    assert_live_exposure(&fixture, &entry, Decimal::new(1, 1)).await;
     let (risk, stops) = fixture
         .owner
         .financial_readiness(
@@ -252,13 +244,27 @@ async fn risk_book_contract_native_partial_sources_missing_bill_then_terminal_st
         )
         .await
         .unwrap();
-    assert!(risk.nav_complete);
+    assert!(
+        risk.nav_complete,
+        "final replay NAV incomplete: source_as_of={} observed_at={}",
+        risk.source_as_of,
+        jiff::Timestamp::now().as_millisecond()
+    );
     assert_eq!(
         risk.daily_loss_usd,
         Decimal::new(5, 4),
         "two independently billed fees only"
     );
     assert_eq!(stops, 0);
+    assert_eq!(
+        fixture
+            .owner
+            .campaign_summary(fixture.campaign.clone())
+            .await
+            .unwrap(),
+        all_spend
+    );
+    assert_live_exposure(&fixture, &entry, Decimal::new(1, 1)).await;
     assert_eq!(
         fixture.feed.outbound_posts.lock().unwrap().len(),
         1,
