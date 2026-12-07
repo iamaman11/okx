@@ -202,11 +202,11 @@ fn update_existing(
         let strategies=tx.prepare("SELECT strategy_id FROM risk_policy_strategy WHERE installation_id=?1 AND campaign_id=?2 AND account_key=?3 ORDER BY strategy_id")?
             .query_map(params![installation,p.campaign_id,a.account_key],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
         require(
-            strategies
-                == a.strategies
-                    .iter()
-                    .map(|s| s.strategy_id.clone())
-                    .collect::<Vec<_>>(),
+            strategies.iter().all(|saved| {
+                a.strategies
+                    .binary_search_by(|s| s.strategy_id.cmp(saved))
+                    .is_ok()
+            }),
             "NATIVE_CAMPAIGN_STRATEGY_COHORT_MISMATCH",
         )?;
         let occupied:String=tx.query_row("SELECT reserved_usdt FROM risk_account_occupied WHERE installation_id=?1 AND campaign_id=?2 AND account_key=?3",params![installation,p.campaign_id,a.account_key],|r|r.get(0))?;
@@ -215,6 +215,32 @@ fn update_existing(
             "NATIVE_CAMPAIGN_LIMIT_BELOW_OBLIGATIONS",
         )?;
         for st in &a.strategies {
+            if strategies.binary_search(&st.strategy_id).is_err() {
+                // Add only a registered, inactive instance under a new
+                // authorized revision. The existing campaign and its
+                // aggregate limits/obligations are never recreated.
+                let instance = AccountStore::instance_sql(
+                    tx,
+                    Some((installation, &a.account_key)),
+                    &st.strategy_id,
+                )?
+                .ok_or(StoreError::Invalid("NATIVE_CAMPAIGN_STRATEGY_NOT_REGISTERED"))?;
+                require(!instance.enabled, "NATIVE_CAMPAIGN_NEW_STRATEGY_ACTIVE")?;
+                tx.execute(
+                    "INSERT INTO risk_policy_strategy VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        installation,
+                        p.campaign_id,
+                        a.account_key,
+                        st.strategy_id,
+                        st.limit_usdt
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO risk_strategy_occupied VALUES(?1,?2,?3,?4,'0')",
+                    params![installation, p.campaign_id, a.account_key, st.strategy_id],
+                )?;
+            }
             let occupied:String=tx.query_row("SELECT reserved_usdt FROM risk_strategy_occupied WHERE installation_id=?1 AND campaign_id=?2 AND account_key=?3 AND strategy_id=?4",params![installation,p.campaign_id,a.account_key,st.strategy_id],|r|r.get(0))?;
             require(
                 amount(&st.limit_usdt)? >= amount(&occupied)?,
