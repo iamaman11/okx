@@ -25,6 +25,9 @@ pub use okx_research_protocol::strategy_contract::{
 };
 use serde::{Deserialize, Serialize};
 
+mod numeric;
+pub use numeric::*;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutcomeUnit {
@@ -245,6 +248,14 @@ impl Partition {
 /// A checked, immutable outcome recipe. The Research owner separately
 /// compiles the condition graph and verifies the SHA-pinned source(s).
 #[derive(Debug, Clone)]
+struct OutcomeLabel {
+    decision_closed_ms: u64,
+    horizon_closed_ms: Option<u64>,
+    partition: DecisionPartition,
+    disjoint_horizon_sample: bool,
+    outcome: OutcomeValue,
+}
+
 pub struct CheckedOutcomeStudy {
     range: ClosedRange,
     spec: HypothesisOutcomeSpec,
@@ -321,16 +332,12 @@ impl CheckedOutcomeStudy {
         self.work_units
     }
 
-    /// Exact decision-grid condition roster; each value is produced by a
-    /// checked causal graph on the same grid. Outcome bars may come from a
-    /// different verified instrument but must share the exact grid.
-    pub fn evaluate(
-        self,
-        conditions: &[EventCondition],
+    fn validate_outcome_bars(
+        &self,
         bars: &[ClosedBar],
-        mut cancelled: impl FnMut() -> bool,
-    ) -> Result<HypothesisResult, String> {
-        if conditions.len() != bars.len() || bars.len() as u64 != self.range.expected_bars {
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        if bars.len() as u64 != self.range.expected_bars {
             return Err("hypothesis.source:GRID_MISMATCH".into());
         }
         for (index, bar) in bars.iter().enumerate() {
@@ -357,6 +364,71 @@ impl CheckedOutcomeStudy {
                 return Err("hypothesis.source:INVALID_OHLCV".into());
             }
         }
+        Ok(())
+    }
+
+    fn label_at(
+        &self,
+        index: usize,
+        bars: &[ClosedBar],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<OutcomeLabel, String> {
+        let horizon = usize::from(self.spec.horizon_bars);
+        let end = index + horizon;
+        let partition = if index < self.split {
+            if end < self.split {
+                DecisionPartition::Train
+            } else {
+                DecisionPartition::Purged
+            }
+        } else if end < bars.len() {
+            DecisionPartition::Holdout
+        } else {
+            DecisionPartition::UnconfirmedTail
+        };
+        let (outcome, disjoint) = match partition {
+            DecisionPartition::Train | DecisionPartition::Holdout => {
+                let origin = if partition == DecisionPartition::Train {
+                    0
+                } else {
+                    self.split
+                };
+                (
+                    measure(self.spec.outcome, &bars[index..=end], cancelled)?,
+                    (index - origin).is_multiple_of(horizon),
+                )
+            }
+            DecisionPartition::Purged => {
+                (OutcomeValue::Purged, false)
+            }
+            DecisionPartition::UnconfirmedTail => {
+                (OutcomeValue::HorizonUnconfirmed, false)
+            }
+        };
+        Ok(OutcomeLabel {
+            decision_closed_ms: self.range.start_ms
+                + (index as u64 + 1) * self.range.timeframe_ms,
+            horizon_closed_ms: (end < bars.len())
+                .then(|| self.range.start_ms + (end as u64 + 1) * self.range.timeframe_ms),
+            partition,
+            disjoint_horizon_sample: disjoint,
+            outcome,
+        })
+    }
+
+    /// Exact decision-grid condition roster; each value is produced by a
+    /// checked causal graph on the same grid. Outcome bars may come from a
+    /// different verified instrument but must share the exact grid.
+    pub fn evaluate(
+        self,
+        conditions: &[EventCondition],
+        bars: &[ClosedBar],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<HypothesisResult, String> {
+        if conditions.len() != bars.len() || bars.len() as u64 != self.range.expected_bars {
+            return Err("hypothesis.source:GRID_MISMATCH".into());
+        }
+        self.validate_outcome_bars(bars, &mut cancelled)?;
         let horizon = usize::from(self.spec.horizon_bars);
         let crossing = matches!(self.spec.outcome, FutureOutcome::FirstLevelCrossing { .. });
         let mut train = Partition::default();
@@ -368,48 +440,20 @@ impl CheckedOutcomeStudy {
             if cancelled() {
                 return Err("CANCELLED".into());
             }
-            let end = index + horizon;
-            let partition = if index < self.split {
-                if end < self.split {
-                    DecisionPartition::Train
-                } else {
-                    DecisionPartition::Purged
-                }
-            } else if end < bars.len() {
-                DecisionPartition::Holdout
-            } else {
-                DecisionPartition::UnconfirmedTail
-            };
-            let (outcome, disjoint) = match partition {
-                DecisionPartition::Train | DecisionPartition::Holdout => {
-                    let origin = if partition == DecisionPartition::Train {
-                        0
-                    } else {
-                        self.split
-                    };
-                    (
-                        measure(self.spec.outcome, &bars[index..=end], &mut cancelled)?,
-                        (index - origin).is_multiple_of(horizon),
-                    )
-                }
-                DecisionPartition::Purged => {
-                    purged += 1;
-                    (OutcomeValue::Purged, false)
-                }
-                DecisionPartition::UnconfirmedTail => {
-                    tail += 1;
-                    (OutcomeValue::HorizonUnconfirmed, false)
-                }
-            };
+            let label = self.label_at(index, bars, &mut cancelled)?;
+            let partition = label.partition;
+            match partition {
+                DecisionPartition::Purged => purged += 1,
+                DecisionPartition::UnconfirmedTail => tail += 1,
+                _ => {}
+            }
             let row = HypothesisObservation {
-                decision_closed_ms: self.range.start_ms
-                    + (index as u64 + 1) * self.range.timeframe_ms,
-                horizon_closed_ms: (end < bars.len())
-                    .then(|| self.range.start_ms + (end as u64 + 1) * self.range.timeframe_ms),
+                decision_closed_ms: label.decision_closed_ms,
+                horizon_closed_ms: label.horizon_closed_ms,
                 partition,
                 condition,
-                disjoint_horizon_sample: disjoint,
-                outcome,
+                disjoint_horizon_sample: label.disjoint_horizon_sample,
+                outcome: label.outcome,
             };
             match partition {
                 DecisionPartition::Train => train.push(&row),
