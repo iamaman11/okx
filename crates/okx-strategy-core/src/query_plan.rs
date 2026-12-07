@@ -563,9 +563,7 @@ pub fn series_operation_contract(op: SeriesOp) -> SeriesOperationContract {
     };
     let output_unit = match op {
         ReturnsSeries | LogReturnsSeries | DivideSeries | LogSeries | ExpSeries | SqrtSeries
-        | RollingFrequency => {
-            U::Ratio
-        }
+        | RollingFrequency => U::Ratio,
         RollingMean | RollingSum | RollingMax | RollingMin | RollingRange | RollingQuantile
         | RollingStddev | EmaSeries | WilderSeries | ScaleSeries | AddSeries | SubtractSeries
         | MultiplySeries | AbsSeries | Lag => U::SameAsInput,
@@ -884,7 +882,10 @@ mod typed_operation_catalog_tests {
             ("rolling_min", "strict_complete_window_no_forward_fill"),
             ("rolling_range", "strict_complete_window_no_synthetic_zero"),
             ("rolling_quantile", "strict_complete_window_no_forward_fill"),
-            ("rolling_frequency", "strict_complete_window_no_forward_fill"),
+            (
+                "rolling_frequency",
+                "strict_complete_window_no_forward_fill",
+            ),
             ("rolling_pearson", "strict_exact_pairs"),
             ("rolling_beta", "strict_exact_pairs"),
             ("rolling_zscore", "strict_window_or_zero_variance"),
