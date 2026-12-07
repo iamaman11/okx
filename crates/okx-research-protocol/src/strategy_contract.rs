@@ -158,7 +158,7 @@ pub struct HypothesisOutcomeSpec {
 }
 
 // Absence is allowed; explicit null is not a typed integer.
-fn deserialize_hypothesis_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn deserialize_hypothesis_optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

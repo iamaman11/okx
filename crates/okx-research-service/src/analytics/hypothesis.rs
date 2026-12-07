@@ -731,6 +731,8 @@ pub(super) fn family_capabilities() -> Value {
             "purge":"each_period_tail","purpose":"descriptive_robustness_not_additional_tests"},
         "minimum_effect_bps":{"optional":true,"min":1,"unit":"basis_points_of_contrast_ratio",
             "crossing_probability_max":10000,"purpose":"descriptive_nominal_interval_band"},
+        "member_horizon_bars":{"optional":true,"min":1,"max":1000,
+            "default":"common_outcome_horizon","holm_scope":"all_frozen_members_and_horizons"},
         "summary_order":"all_cohorts_and_periods_then_observations",
         "result_views":["summary","export"],
         "data_mode":"counterfactual","historical_publication_verified":false,
@@ -802,13 +804,16 @@ pub(super) struct FamilyRoot {
 impl FamilyRoot {
     pub(super) fn validate(&self) -> Result<(), String> {
         compile_family(&self.study).map_err(String::from)?;
+        let horizons = self.study.members.iter().map(|member| {
+            usize::from(member.horizon_bars.unwrap_or(self.study.outcome.horizon_bars))
+        }).collect::<Vec<_>>();
         if self.kind != "hypothesis_family"
             || self.schema != FAMILY_SCHEMA
             || self.members.len() != self.study.members.len()
             || self.inference.marginals.len() != self.members.len()
             || !self
                 .inference
-                .valid(usize::from(self.study.outcome.horizon_bars))
+                .valid_for_horizons(&horizons)
         {
             return Err(FAMILY_INVALID.into());
         }
@@ -956,6 +961,10 @@ pub(super) fn project_family(
         "expires_at_ms":expires_at_ms,"family_version":root.study.version,
         "member_count":members.len(),"member_ids":root.study.members.iter().map(|member| &member.id).collect::<Vec<_>>(),
         "outcome":root.study.outcome,"outcome_dataset":root.study.outcome_dataset,
+        "member_horizons":root.study.members.iter().map(|member| json!({
+            "member_id":member.id,
+            "horizon_bars":member.horizon_bars.unwrap_or(root.study.outcome.horizon_bars)
+        })).collect::<Vec<_>>(),
         "quality":QUALITY,"statistical_significance_verified":false,
         "multiple_testing_control":if root.inference.performed() {
             "holm_conditional_asymptotic"
@@ -1071,6 +1080,7 @@ pub(super) fn project_family(
                 }
                 rows.push(json!({
                     "kind":"member","member_id":reference.member_id,
+                    "horizon_bars":member.study.outcome.horizon_bars,
                     "result_artifact":reference.result_artifact,
                     "operation_revisions":member.operation_revisions,
                     "train_uncertainty":member.summary.train.uncertainty,

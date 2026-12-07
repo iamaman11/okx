@@ -515,7 +515,8 @@ pub struct HypothesisFamilyResult {
     pub statistical_significance_verified: bool,
 }
 
-/// A checked family shares exactly one outcome contract and closed grid.
+/// A checked family shares an outcome estimand and closed grid, with
+/// individually frozen horizons and identical chronological split.
 /// The caller separately admits the total condition-graph work and verifies
 /// all pinned sources. Every member is evaluated, including all-unknown or
 /// insufficient-cohort conditions. A failed/cancelled family yields no
@@ -523,7 +524,7 @@ pub struct HypothesisFamilyResult {
 #[derive(Debug)]
 pub struct CheckedOutcomeFamily {
     spec: HypothesisFamilySpec,
-    outcome: CheckedOutcomeStudy,
+    outcomes: Vec<CheckedOutcomeStudy>,
     work_units: u64,
 }
 
@@ -533,15 +534,20 @@ impl CheckedOutcomeFamily {
         let dataset = &spec.outcome_dataset;
         let range = ClosedRange::strict(dataset.start_ms, dataset.end_ms, dataset.timeframe_ms)
             .map_err(str::to_owned)?;
-        let outcome = CheckedOutcomeStudy::compile(spec.outcome.clone(), range)?;
-        let work_units = outcome
-            .estimated_work_units()
-            .checked_mul(spec.members.len() as u64)
-            .filter(|&work| work <= MAX_COMPOSITION_WORK_UNITS)
-            .ok_or("hypothesis_family:WORK_LIMIT")?;
+        let mut outcomes = Vec::with_capacity(spec.members.len());
+        let mut work_units = 0_u64;
+        for index in 0..spec.members.len() {
+            let member = spec.member_study(index).ok_or("hypothesis_family.members:INVALID_INDEX")?;
+            let outcome = CheckedOutcomeStudy::compile(member.outcome, range)?;
+            work_units = work_units
+                .checked_add(outcome.estimated_work_units())
+                .filter(|&work| work <= MAX_COMPOSITION_WORK_UNITS)
+                .ok_or("hypothesis_family:WORK_LIMIT")?;
+            outcomes.push(outcome);
+        }
         Ok(Self {
             spec,
-            outcome,
+            outcomes,
             work_units,
         })
     }
@@ -562,7 +568,7 @@ impl CheckedOutcomeFamily {
             return Err("CANCELLED".into());
         }
         if inputs.len() != self.spec.members.len()
-            || bars.len() as u64 != self.outcome.range.expected_bars
+            || self.outcomes.iter().any(|outcome| bars.len() as u64 != outcome.range.expected_bars)
         {
             return Err("hypothesis_family:ROSTER_OR_GRID_MISMATCH".into());
         }
@@ -573,14 +579,11 @@ impl CheckedOutcomeFamily {
         }
         let mut members = Vec::with_capacity(inputs.len());
         let mut marginals = Vec::with_capacity(inputs.len());
-        for input in inputs {
+        for (input, outcome) in inputs.iter().zip(self.outcomes) {
             if cancelled() {
                 return Err("CANCELLED".into());
             }
-            let result = self
-                .outcome
-                .clone()
-                .evaluate(input.conditions, bars, &mut cancelled)?;
+            let result = outcome.evaluate(input.conditions, bars, &mut cancelled)?;
             marginals.push(result.summary.holdout_inference);
             members.push(HypothesisFamilyMemberResult {
                 member_id: input.member_id.into(),

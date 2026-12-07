@@ -1126,6 +1126,13 @@ pub const MAX_HYPOTHESIS_FAMILY_MEMBERS: usize = 8;
 pub struct HypothesisFamilyMemberSpec {
     pub id: String,
     pub condition: HypothesisConditionSpec,
+    /// Override only the common forward horizon, not the split or estimand.
+    #[serde(
+        default,
+        deserialize_with = "crate::strategy_contract::deserialize_hypothesis_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub horizon_bars: Option<u16>,
 }
 
 /// One common future outcome, immutable outcome dataset and chronological
@@ -1144,11 +1151,15 @@ impl HypothesisFamilySpec {
     /// Materialize the existing checked single-hypothesis recipe; no second
     /// condition language, source type, outcome evaluator or split policy.
     pub fn member_study(&self, index: usize) -> Option<HypothesisStudySpec> {
-        self.members.get(index).map(|member| HypothesisStudySpec {
-            version: HYPOTHESIS_STUDY_VERSION.into(),
-            condition: member.condition.clone(),
-            outcome_dataset: self.outcome_dataset.clone(),
-            outcome: self.outcome.clone(),
+        self.members.get(index).map(|member| {
+            let mut outcome = self.outcome.clone();
+            outcome.horizon_bars = member.horizon_bars.unwrap_or(outcome.horizon_bars);
+            HypothesisStudySpec {
+                version: HYPOTHESIS_STUDY_VERSION.into(),
+                condition: member.condition.clone(),
+                outcome_dataset: self.outcome_dataset.clone(),
+                outcome,
+            }
         })
     }
 
@@ -1177,7 +1188,11 @@ impl HypothesisFamilySpec {
             // algebraic graphs or differently named intermediate nodes.
             if self.members[..index]
                 .iter()
-                .any(|previous| previous.condition == member.condition)
+                .any(|previous| {
+                    previous.condition == member.condition
+                        && previous.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+                            == member.horizon_bars.unwrap_or(self.outcome.horizon_bars)
+                })
             {
                 return Err(format!(
                     "hypothesis_family.members[{index}].condition:DUPLICATE_RECIPE"
