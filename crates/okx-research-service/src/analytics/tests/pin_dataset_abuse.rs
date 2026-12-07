@@ -330,7 +330,8 @@ fn pin_request_never_accepts_caller_bars_money_or_trading_authority() {
         ("wrong_timeframe", "BTC-USDT", 12_345, START, END),
         ("unaligned_start", "BTC-USDT", BAR_MS, START + 1, END),
         ("unaligned_end", "BTC-USDT", BAR_MS, START, END + 1),
-        ("derivative", "BTC-USDT-SWAP", BAR_MS, START, END),
+        ("dated", "BTC-USDT-261225", BAR_MS, START, END),
+        ("same_asset", "BTC-BTC-SWAP", BAR_MS, START, END),
     ] {
         let bad = json!({
             "action":"pin_dataset",

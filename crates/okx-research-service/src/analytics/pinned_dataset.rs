@@ -99,6 +99,7 @@ pub(super) struct DatasetPages {
 fn read_dataset_manifest(
     store: &ResearchArtifactStore,
     id: &str,
+    allow_linear: bool,
 ) -> Result<DatasetManifest, String> {
     let id = ArtifactId::try_from(id).map_err(|_| "PINNED_DATASET_INVALID")?;
     let bytes = store
@@ -123,12 +124,12 @@ fn read_dataset_manifest(
         product: Option<String>,
     }
     let header: Header = serde_json::from_slice(&bytes).map_err(|_| "PINNED_DATASET_INVALID")?;
+    let product = header
+        .economic_basis
+        .as_ref()
+        .and_then(|basis| basis.product.as_deref());
     if header.schema.as_deref() != Some(DATASET_SCHEMA)
-        || header
-            .economic_basis
-            .as_ref()
-            .and_then(|basis| basis.product.as_deref())
-            != Some("spot")
+        || !(product == Some("spot") || (allow_linear && product == Some("linear_swap")))
     {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
@@ -268,7 +269,7 @@ pub(super) fn verify_pinned_graph_dataset(
         return Err("PINNED_GRAPH_BARS_LIMIT".into());
     }
     let (metadata, _) =
-        checked_dataset_with_limit(store, artifact_id, expected, false, Some(max_bars))?;
+        checked_dataset_with_limit(store, artifact_id, expected, false, Some(max_bars), false)?;
     Ok(metadata)
 }
 
@@ -285,7 +286,7 @@ pub(super) fn load_pinned_graph_dataset(
         return Err("PINNED_GRAPH_BARS_LIMIT".into());
     }
     let (metadata, bars) =
-        checked_dataset_with_limit(store, artifact_id, expected, true, Some(max_bars))?;
+        checked_dataset_with_limit(store, artifact_id, expected, true, Some(max_bars), false)?;
     Ok(PinnedDataset {
         bars: Arc::new(bars.ok_or("PINNED_DATASET_INVALID")?),
         metadata,
@@ -298,7 +299,22 @@ fn checked_dataset(
     expected: &PinnedExpected<'_>,
     collect: bool,
 ) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
-    checked_dataset_with_limit(store, artifact_id, expected, collect, None)
+    checked_dataset_with_limit(store, artifact_id, expected, collect, None, false)
+}
+
+/// Direct analytical input: the exact same SHA page verifier, but a SWAP
+/// manifest must own a verified reference capture and contain raw OHLCV only.
+pub(super) fn read_direct_dataset(
+    store: &ResearchArtifactStore,
+    artifact_id: &str,
+    expected: &PinnedExpected<'_>,
+    collect: bool,
+    max_bars: usize,
+) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
+    if !(1..=10_000).contains(&max_bars) {
+        return Err("PINNED_GRAPH_BARS_LIMIT".into());
+    }
+    checked_dataset_with_limit(store, artifact_id, expected, collect, Some(max_bars), true)
 }
 
 fn checked_dataset_with_limit(
@@ -307,11 +323,9 @@ fn checked_dataset_with_limit(
     expected: &PinnedExpected<'_>,
     collect: bool,
     max_bars: Option<usize>,
+    allow_linear: bool,
 ) -> Result<(PinnedMetadata, Option<Vec<Bar>>), String> {
-    let typed = read_dataset_manifest(store, artifact_id)?;
-    if !matches!(&typed.economic_basis, EconomicBasis::Spot(_)) {
-        return Err("PINNED_DATASET_UNVERIFIED".into());
-    }
+    let typed = read_dataset_manifest(store, artifact_id, allow_linear)?;
     if typed.schema != DATASET_SCHEMA
         || typed.instrument != expected.instrument
         || typed.timeframe_ms != expected.timeframe_ms
@@ -320,11 +334,6 @@ fn checked_dataset_with_limit(
     {
         return Err("PINNED_DATASET_MISMATCH".into());
     }
-    // Only physical, individually confirmed OKX spot OHLCV bars have a
-    // sufficiently established product/unit basis in this first contract.
-    // A SWAP requires its own immutable reference/multiplier evidence.
-    let pair =
-        SpotPair::from_instrument(expected.instrument).map_err(|_| "PINNED_DATASET_UNVERIFIED")?;
     let source = &typed.source;
     let basis = &typed.economic_basis;
     if source.venue != "okx"
@@ -332,11 +341,35 @@ fn checked_dataset_with_limit(
         || source.version != SOURCE_VERSION
         || source.availability != SOURCE_AVAILABILITY
         || typed.bar_time_basis != "utc_open_ms"
-        || typed.volume_unit != "base_asset"
-        || basis != &EconomicBasis::spot(pair)
     {
         return Err("PINNED_DATASET_UNVERIFIED".into());
     }
+    let mechanics = match basis {
+        EconomicBasis::Spot(_) => {
+            let pair = SpotPair::from_instrument(expected.instrument)
+                .map_err(|_| "PINNED_DATASET_UNVERIFIED")?;
+            if typed.volume_unit != "base_asset" || basis != &EconomicBasis::spot(pair) {
+                return Err("PINNED_DATASET_UNVERIFIED".into());
+            }
+            Mechanics::Spot
+        }
+        EconomicBasis::LinearSwap(_) if allow_linear => {
+            if typed.volume_unit != "contracts" || basis.funding_evidence()?.is_some() {
+                return Err("PINNED_DATASET_UNVERIFIED".into());
+            }
+            basis.validate_experiment(expected.instrument)?;
+            let id = basis
+                .reference_capture_id()
+                .ok_or("PINNED_DATASET_UNVERIFIED")?;
+            let capture: super::economic_basis::ReferenceCapture =
+                super::result::read_bounded_evidence(store, id)?;
+            basis.verify_reference_capture(&capture)?;
+            Mechanics::Linear {
+                contract_multiplier: basis.linear_contract()?.multiplier_f64()?,
+            }
+        }
+        _ => return Err("PINNED_DATASET_UNVERIFIED".into()),
+    };
     let count = typed.bar_count;
     if max_bars.is_some_and(|max| count > max) {
         return Err("PINNED_GRAPH_BARS_LIMIT".into());
@@ -370,7 +403,7 @@ fn checked_dataset_with_limit(
             dataset_hash: pages.dataset_hash,
             bar_count: pages.bar_count,
             economic_basis: basis.clone(),
-            mechanics: Mechanics::Spot,
+            mechanics,
             source: source.clone(),
         },
         pages.bars,

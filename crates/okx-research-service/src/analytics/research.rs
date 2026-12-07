@@ -1545,42 +1545,8 @@ impl AnalyticsService {
                 None,
             )
         } else if instruments[0].ends_with("-SWAP") {
-            let reference = self
-                .sources
-                .bootstrap
-                .research_current_reference(&instruments[0])
-                .await
-                .map_err(|e| e.to_string())?;
-            if reference.instrument.contract_type.as_deref() != Some("linear") {
-                return Err("UNSUPPORTED_INVERSE_CONTRACT".into());
-            }
-            let contract = okx_research::economics::LinearContract::from_reference(
-                &instruments[0],
-                reference.instrument.contract_type.as_deref(),
-                reference.instrument.contract_value.as_deref(),
-                reference.instrument.contract_value_currency.as_deref(),
-                reference.instrument.settle_currency.as_deref(),
-            )?;
-            let multiplier = contract.multiplier_f64()?;
-            let source_hash = okx_research::canonical_sha256(&(
-                "okx.public.reference.raw/v1",
-                &reference.raw_body,
-            ))
-            .map_err(|error| error.to_string())?;
-            // Keep the captured bytes; a detached digest alone cannot be
-            // independently checked after the original venue response expires.
-            let source_evidence = ReferenceCapture {
-                schema: ReferenceCaptureSchema::V1,
-                instrument: instruments[0].clone(),
-                raw_body: reference.raw_body,
-                reference_generation: reference.reference_generation,
-                acquired_at_ms: reference.acquired_at_ms,
-                contract_type: reference.instrument.contract_type,
-                contract_value: reference.instrument.contract_value,
-                contract_value_currency: reference.instrument.contract_value_currency,
-                settle_currency: reference.instrument.settle_currency,
-            };
-            let basis = EconomicBasis::linear(contract, &source_evidence, source_hash);
+            let (basis, source_evidence) = self.capture_linear_basis(&instruments[0]).await?;
+            let multiplier = basis.linear_contract()?.multiplier_f64()?;
             (
                 Mechanics::Linear {
                     contract_multiplier: multiplier,

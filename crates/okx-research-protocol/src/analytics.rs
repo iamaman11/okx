@@ -1703,8 +1703,8 @@ pub enum ResearchRequest {
     Retention {
         operation: ResearchRetentionOperation,
     },
-    /// P1-C3: bounded Research-owned public closed-candle capture into the
-    /// existing immutable SPOT dataset format. Never accepts caller bars.
+    /// Bounded Research-owned public SPOT or Linear SWAP closed-candle capture.
+    /// Never accepts caller bars or a caller-supplied contract reference.
     PinDataset {
         idempotency_key: String,
         instrument: String,
@@ -2301,19 +2301,16 @@ impl ResearchRequest {
         {
             return Err(format!("{SCOPE}.idempotency_key:INVALID"));
         }
-        let mut parts = instrument.split('-');
-        let base = parts.next().unwrap_or_default();
-        let quote = parts.next().unwrap_or_default();
-        if instrument.len() > 64
-            || base.is_empty()
-            || quote.is_empty()
-            || parts.next().is_some()
-            || ![base, quote].iter().all(|part| {
-                part.bytes()
+        let pair = instrument.strip_suffix("-SWAP").unwrap_or(instrument);
+        let parts = pair.split('-').collect::<Vec<_>>();
+        let token = |value: &str| {
+            (1..=32).contains(&value.len())
+                && value
+                    .bytes()
                     .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            })
-        {
-            return Err(format!("{SCOPE}.instrument:SPOT_REQUIRED"));
+        };
+        if !matches!(parts.as_slice(), [base, quote] if token(base) && token(quote) && base != quote) {
+            return Err(format!("{SCOPE}.instrument:SPOT_OR_SWAP_REQUIRED"));
         }
         if !matches!(
             *timeframe_ms,
