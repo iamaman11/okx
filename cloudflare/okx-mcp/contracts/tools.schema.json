@@ -4602,6 +4602,9 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "horizon_bars": {
+                      "$ref": "#/$defs/y"
                     }
                   },
                   "required": [

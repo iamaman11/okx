@@ -1358,7 +1358,8 @@ mod tests {
             "study":{"version":HYPOTHESIS_FAMILY_VERSION,
                 "members":[
                     {"id":"up","condition":{"kind":"native","dataset":source,"graph":graph(0.0)}},
-                    {"id":"larger","condition":{"kind":"native","dataset":source,"graph":graph(0.016)}}
+                    {"id":"larger","condition":{"kind":"native","dataset":source,"graph":graph(0.016)},
+                        "horizon_bars":4}
                 ],
                 "outcome_dataset":target,
                 "outcome":{"version":"okx.research.hypothesis-outcome/v1","horizon_bars":2,
@@ -1388,6 +1389,10 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(page["member_ids"], json!(["up", "larger"]));
+            assert_eq!(
+                page["member_horizons"],
+                json!([{"member_id":"up","horizon_bars":2},{"member_id":"larger","horizon_bars":4}])
+            );
             assert_eq!(
                 page["multiple_testing_control"],
                 "holm_conditional_asymptotic"
@@ -1421,6 +1426,9 @@ mod tests {
         assert_eq!(single_root.summary.holdout_periods.len(), 4);
         let member_roots = stored.load_members(&service.artifacts).unwrap();
         assert_eq!(single_root.summary, member_roots[0].summary);
+        assert_eq!(member_roots[1].summary.spec.horizon_bars, 4);
+        assert_eq!(member_roots[1].summary.purged_decisions, 4);
+        assert_eq!(member_roots[1].summary.holdout_periods[0].purged_tail_decisions, 4);
         let single_export = service
             .research(ResearchRequest::Result {
                 job_id: single_job.clone(),

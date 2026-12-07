@@ -267,7 +267,8 @@ const hypothesisStudy=action(HYPOTHESIS_STUDY_ACTION,{
 const hypothesisFamily=action(HYPOTHESIS_FAMILY_ACTION,{
  idempotency_key:token,study:object({version:choice('okx.research.hypothesis-family/v1'),
   members:{type:'array',minItems:2,maxItems:8,items:object({
-   id:{type:'string',pattern:'^[A-Za-z0-9_-]{1,32}$'},condition:hypothesisCondition})},
+   id:{type:'string',pattern:'^[A-Za-z0-9_-]{1,32}$'},condition:hypothesisCondition,
+   horizon_bars:integer(1,1000)},['id','condition'])},
   outcome_dataset:analyticalPort,outcome:hypothesisOutcome}),
  data_mode:choice('counterfactual')});
 const jointAnalysis=action('joint_analysis',{idempotency_key:token,
@@ -1355,11 +1356,13 @@ function validHypothesisFamily(args:Record<string,unknown>):boolean {
  for(const member of study.members){
   if(!isObject(member)||typeof member.id!=='string'||!/^[A-Za-z0-9_-]{1,32}$/.test(member.id)||
      ids.has(member.id)||!isObject(member.condition))return false;
-  const recipe=JSON.stringify(canonical(member.condition));
+  if(!isObject(study.outcome))return false;
+  const horizon=member.horizon_bars===undefined?study.outcome.horizon_bars:member.horizon_bars;
+  const recipe=JSON.stringify(canonical({condition:member.condition,horizon_bars:horizon}));
   if(recipes.has(recipe)||!validHypothesisStudy({
    action:HYPOTHESIS_STUDY_ACTION,idempotency_key:args.idempotency_key,data_mode:args.data_mode,
    study:{version:'okx.research.hypothesis/v1',condition:member.condition,
-    outcome_dataset:study.outcome_dataset,outcome:study.outcome}
+    outcome_dataset:study.outcome_dataset,outcome:{...study.outcome,horizon_bars:horizon}}
   }))return false;
   ids.add(member.id);recipes.add(recipe);
  }

@@ -585,6 +585,15 @@ for(const [version,tf,start] of [
  invalid.study.ports[0].dataset.start_ms=start;
  fail(!validTool('research',invalid),'unsupported or partial aggregation rejected');
 }
+const horizonFamily=structuredClone(payloadFixtures.find(x=>x.tool==='research'&&x.action===HYPOTHESIS_FAMILY_ACTION)!.positive);
+horizonFamily.study.members[1].condition=structuredClone(horizonFamily.study.members[0].condition);
+horizonFamily.study.members[1].horizon_bars=4;
+fail(validTool('research',horizonFamily),'same causal condition at distinct frozen horizons admitted');
+for(const horizon of [0,2,30,1001,null,2.5]){
+ const invalid=structuredClone(horizonFamily);
+ invalid.study.members[1].horizon_bars=horizon;
+ fail(!validTool('research',invalid),'duplicate or invalid effective horizon refused');
+}
 const capabilitySections=['overview','pin_dataset','dated_source','named_historical','retention','strategy_ids','graph_backtest',
  'graph_grid','graph_grid_cost_stress','graph_grid_oos_cost_stress',
  'graph_grid_oos_temporal_attribution','graph_grid_oos_multi_period_robustness',

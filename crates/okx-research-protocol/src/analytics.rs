@@ -4738,6 +4738,13 @@ mod pair_residual_study_contract_tests {
             invalid.validate().unwrap_err(),
             "hypothesis_family.members[1].condition:DUPLICATE_RECIPE"
         );
+        invalid.members[1].horizon_bars = Some(4);
+        invalid.validate().unwrap();
+        assert_eq!(invalid.member_study(1).unwrap().outcome.horizon_bars, 4);
+        invalid.members[1].horizon_bars = Some(family.outcome.horizon_bars);
+        assert!(invalid.validate().is_err());
+        invalid.members[1].horizon_bars = Some(30);
+        assert!(invalid.validate().is_err());
         let mut invalid = family.clone();
         invalid.members.pop();
         assert_eq!(
