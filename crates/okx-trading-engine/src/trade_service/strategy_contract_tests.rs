@@ -504,7 +504,7 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
             .strategy_turn(&fixture.owner, instance)
             .await
             .unwrap_err(),
-        "ANALYTICS_SOURCE_NOT_READY"
+        StrategyTurnFailure::new(StrategyFailureKind::Error, "ANALYTICS_SOURCE_NOT_READY")
     );
     // Exercise the shipping loop over enabled SQL strategies as well as its
     // private one-strategy error path; failed turns are read-only and observed.
@@ -525,6 +525,7 @@ async fn approved_strategy_without_live_source_never_claims_or_trades_and_can_st
         status["runtime_observation"]["last_failure_reason"],
         "ANALYTICS_SOURCE_NOT_READY"
     );
+    assert_eq!(status["runtime_observation"]["last_failure_kind"], "ERROR");
     assert_eq!(status["runtime_observation"]["policy_revision"], 2);
     assert_eq!(status["runtime_observation"]["durable"], false);
     assert!(

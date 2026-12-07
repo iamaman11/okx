@@ -99,6 +99,7 @@ struct StrategyTurnObservation {
     last_success_ms: Option<i64>,
     last_turn_ok: bool,
     last_failure_reason: Option<String>,
+    last_failure_kind: Option<StrategyFailureKind>,
     last_failure_ms: Option<i64>,
     next_log_at: Instant,
 }
@@ -303,12 +304,79 @@ impl std::fmt::Debug for TradeOutcome {
     }
 }
 
+/// A closed classification at the strategy boundary. A financial rejection
+/// requires a typed owner receipt; an opaque dispatch error is not proof of
+/// no-send. This is diagnostic only and never grants another POST.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(in crate::trade_service) enum StrategyFailureKind {
+    Error,
+    Unknown,
+    RiskRejected,
+    LocalRejected,
+    ExchangeRejected,
+    ReconciliationPending,
+    Cancelled,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::trade_service) struct StrategyTurnFailure {
+    kind: StrategyFailureKind,
+    reason: String,
+}
+
+impl StrategyTurnFailure {
+    fn new(kind: StrategyFailureKind, reason: impl Into<String>) -> Self {
+        Self {
+            kind,
+            reason: reason.into(),
+        }
+    }
+
+    fn unknown_dispatch(reason: String) -> Self {
+        Self::new(StrategyFailureKind::Unknown, reason)
+    }
+}
+
+impl From<String> for StrategyTurnFailure {
+    fn from(reason: String) -> Self {
+        Self::new(StrategyFailureKind::Error, reason)
+    }
+}
+
+impl From<&str> for StrategyTurnFailure {
+    fn from(reason: &str) -> Self {
+        Self::new(StrategyFailureKind::Error, reason)
+    }
+}
+
+/// Shared finite no-send origin for both Execute and replayed Status.
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(in crate::trade_service) enum RejectionOrigin {
+    Central,
+    Local,
+}
+
+impl RejectionOrigin {
+    fn strategy_failure(&self) -> StrategyTurnFailure {
+        let (kind, reason) = match self {
+            Self::Central => (StrategyFailureKind::RiskRejected, "STRATEGY_CENTRAL_REJECTED"),
+            Self::Local => (StrategyFailureKind::LocalRejected, "STRATEGY_LOCAL_REJECTED"),
+        };
+        StrategyTurnFailure::new(kind, reason)
+    }
+}
+
 impl TradeOutcome {
     // A transport-level Ok is not proof of financial completion. This is
     // an observation only: SQL and the recovery lane own all durable effects.
-    fn require_strategy_dispatch_completion(&self) -> Result<(), &'static str> {
+    fn require_strategy_dispatch_completion(&self) -> Result<(), StrategyTurnFailure> {
         match self {
-            Self::Unknown(_) => Err("STRATEGY_DISPATCH_UNKNOWN"),
+            Self::Unknown(_) => Err(StrategyTurnFailure::new(
+                StrategyFailureKind::Unknown,
+                "STRATEGY_DISPATCH_UNKNOWN",
+            )),
             Self::Execute(outcome) => outcome.require_strategy_dispatch_completion(),
             Self::Status(outcome) => outcome.require_strategy_dispatch_completion(),
         }
