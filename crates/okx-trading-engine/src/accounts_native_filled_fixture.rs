@@ -612,10 +612,7 @@ pub(super) async fn publish_original_instrument_reference(
     socket: &RecordedWsConnector,
     public: &okx_market_runtime::PublicWsHandle,
 ) {
-    let before = public
-        .instrument_rules(INSTRUMENT)
-        .await
-        .unwrap();
+    let before = public.instrument_rules(INSTRUMENT).await.unwrap();
     let before_revision = public.reference_revision();
     socket.send_public_frame(
         json!({
@@ -636,10 +633,7 @@ pub(super) async fn publish_original_instrument_reference(
             // can legitimately be identical for consecutive frames (the first
             // interval tick is immediate). A timestamp inequality is not ACK.
             if public.reference_revision() > before_revision {
-                let current = public
-                    .instrument_rules(INSTRUMENT)
-                    .await
-                    .unwrap();
+                let current = public.instrument_rules(INSTRUMENT).await.unwrap();
                 assert_eq!(public.reference_revision(), before_revision + 1);
                 assert_eq!(current.reference_generation, before.reference_generation);
                 let current_at = current
