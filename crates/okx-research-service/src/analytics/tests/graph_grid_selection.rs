@@ -1158,6 +1158,39 @@ async fn deep_grid_export_preserves_readability_when_semantic_budget_is_exceeded
         "CANCELLED"
     );
     assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
+    let request = json!({
+        "action":"graph_grid_proof",
+        "idempotency_key":"wide_grid_proof_01",
+        "source":{"job_id":job_id,"result_id":id}
+    });
+    let mut wrong = request.clone();
+    wrong["source"]["result_id"] = json!(format!("sha256:{}", "a".repeat(64)));
+    assert_eq!(
+        service.research(serde_json::from_value(wrong).unwrap()).await.unwrap_err(),
+        "GRAPH_GRID_PROOF_SOURCE_NOT_COMPLETED_OR_MISMATCH"
+    );
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read);
+    let (proof_job, proof_id) = completed(&service, serde_json::from_value(request.clone()).unwrap()).await;
+    let proof = service.research(ResearchRequest::Result {
+        job_id: proof_job.clone(), cursor: None, limit: 1, view: ResearchResultView::Export
+    }).await.unwrap();
+    assert_eq!(proof["result_id"], proof_id);
+    assert_eq!(proof["source_grid_artifact"], id);
+    assert_eq!(proof["variants_verified"], 100);
+    assert_eq!(proof["train_selection_verified"], true);
+    assert_eq!(proof["semantic_reexecution_verified"], true);
+    assert_eq!(proof["reexecuted_during_read"], false);
+    assert_eq!(proof["trading_authority"], false);
+    let again = service.research(serde_json::from_value(request).unwrap()).await.unwrap();
+    assert_eq!(again["id"], proof_job);
+    assert_eq!(again["artifact"], proof_id);
+    assert_eq!(service.jobs.snapshot().len(), jobs_before_read + 1);
+    // Original immutable grid remains a bounded synchronous read.
+    let original = service.research(ResearchRequest::Result {
+        job_id, cursor: None, limit: 1, view: ResearchResultView::Export
+    }).await.unwrap();
+    assert_eq!(original["result_id"], id);
+    assert_eq!(original["integrity"]["semantic_reexecution_verified"], false);
     assert!(transport.routes.lock().unwrap().is_empty());
     cleanup_fixture(directory, service).await;
 }

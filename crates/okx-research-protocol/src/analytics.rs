@@ -1611,6 +1611,7 @@ pub enum ResearchCapabilitySection {
     StrategyIds,
     GraphBacktest,
     GraphGrid,
+    GraphGridProof,
     GraphGridCostStress,
     GraphGridOosCostStress,
     GraphGridOosTemporalAttribution,
@@ -1820,6 +1821,11 @@ pub enum ResearchRequest {
         idempotency_key: String,
         source: CompareResultRef,
         scenarios: Vec<GraphGridCostScenario>,
+    },
+    /// Independently reproduce a complete immutable Grid, without changing its roster.
+    GraphGridProof {
+        idempotency_key: String,
+        source: CompareResultRef,
     },
     /// Descriptive OOS replay of the *frozen train winner* from a completed
     /// GraphGrid cost-stress v1 job. The source already pins every adverse
@@ -2615,6 +2621,25 @@ impl ResearchRequest {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
             return Err("research.graph_grid_oos_cost_stress.source:INVALID_REFERENCE".into());
+        }
+        Ok(())
+    }
+
+    pub fn validate_graph_grid_proof(&self) -> Result<(), String> {
+        let Self::GraphGridProof { idempotency_key, source } = self else {
+            return Err("INVALID_RESEARCH_REQUEST".into());
+        };
+        if !(8..=128).contains(&idempotency_key.len())
+            || !idempotency_key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err("research.graph_grid_proof.idempotency_key:INVALID".into());
+        }
+        if !valid_job(&source.job_id)
+            || !source.job_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !source.result_id.strip_prefix("sha256:").is_some_and(|digest|
+                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        {
+            return Err("research.graph_grid_proof.source:INVALID_REFERENCE".into());
         }
         Ok(())
     }
@@ -3699,6 +3724,7 @@ impl ResearchRequest {
             | Self::NamedPortfolioBacktest { .. } => self.validate_named_historical().is_ok(),
             Self::GraphBacktest { .. } => self.validate_graph_backtest().is_ok(),
             Self::GraphGrid { .. } => self.validate_graph_grid().is_ok(),
+            Self::GraphGridProof { .. } => self.validate_graph_grid_proof().is_ok(),
             Self::GraphGridCostStress { .. } => self.validate_graph_grid_cost_stress().is_ok(),
             Self::GraphGridOosCostStress { .. } => {
                 self.validate_graph_grid_oos_cost_stress().is_ok()
@@ -7038,5 +7064,31 @@ mod joint_gate_portfolio_backtest_contract_tests {
             .unwrap()
             .remove("primary_bps");
         assert!(serde_json::from_value::<ResearchRequest>(source).is_err());
+    }
+}
+
+#[cfg(test)]
+mod graph_grid_proof_contract_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_source_only_no_reselection_or_financial_authority() {
+        let wire = json!({
+            "action":"graph_grid_proof",
+            "idempotency_key":"grid_proof_test",
+            "source":{"job_id":"a".repeat(64),"result_id":format!("sha256:{}", "b".repeat(64))}
+        });
+        let typed: ResearchRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(typed.valid());
+        assert_eq!(serde_json::to_value(typed).unwrap(), wire);
+        let mut bad = wire.clone();
+        bad["source"]["result_id"] = json!("sha256:wrong");
+        assert!(!serde_json::from_value::<ResearchRequest>(bad).unwrap().valid());
+        for forbidden in ["variants", "costs", "trading_authority", "budget", "selection"] {
+            let mut bad = wire.clone();
+            bad[forbidden] = json!(true);
+            assert!(serde_json::from_value::<ResearchRequest>(bad).is_err());
+        }
     }
 }

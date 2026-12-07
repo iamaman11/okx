@@ -32,6 +32,7 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
     );
     assert!(names.iter().any(|value| value == "economics"));
     for action in [
+        "graph_grid_proof",
         "graph_grid_cost_stress",
         "graph_grid_oos_cost_stress",
         "graph_grid_oos_temporal_attribution",
@@ -183,6 +184,12 @@ fn compact_capabilities_discovery_is_complete_and_bounded() {
                 portfolio_joint_gate::ROOT_SCHEMA
             );
             assert_eq!(response["descriptor"]["gates"], json!(["and", "or"]));
+        } else if section == Section::GraphGridProof {
+            assert!(legacy.get("graph_grid_proof").is_none());
+            assert_eq!(response["descriptor"]["action"], "graph_grid_proof");
+            assert_eq!(response["descriptor"]["available_result_views"], json!(["summary","export"]));
+            assert_eq!(response["descriptor"]["trading_authority"], false);
+            assert_eq!(response["descriptor"]["lifecycle"]["submit"], "graph_grid_proof");
         } else if matches!(
             section,
             Section::GraphGridCostStress

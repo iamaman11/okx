@@ -18,6 +18,7 @@ mod graph_grid;
 mod graph_grid_anchor_transfer;
 mod graph_grid_cost_stress;
 mod graph_grid_deep_proof;
+mod graph_grid_proof;
 mod graph_grid_lineage;
 mod graph_grid_oos_cost_stress;
 mod graph_grid_oos_diagnostics;
@@ -360,6 +361,8 @@ impl AnalyticsService {
             request.validate_graph_backtest()?;
         } else if matches!(&request, ResearchRequest::GraphGrid { .. }) {
             request.validate_graph_grid()?;
+        } else if matches!(&request, ResearchRequest::GraphGridProof { .. }) {
+            request.validate_graph_grid_proof()?;
         } else if matches!(&request, ResearchRequest::GraphGridCostStress { .. }) {
             request.validate_graph_grid_cost_stress()?;
         } else if matches!(&request, ResearchRequest::GraphGridOosCostStress { .. }) {
@@ -1941,6 +1944,7 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
         Section::StrategyIds,
         Section::GraphBacktest,
         Section::GraphGrid,
+        Section::GraphGridProof,
         Section::GraphGridCostStress,
         Section::GraphGridOosCostStress,
         Section::GraphGridOosTemporalAttribution,
@@ -2060,6 +2064,20 @@ fn research_capabilities_section(section: Option<ResearchCapabilitySection>) -> 
             "semantic_export":"full_reexecution_two_money_windows",
             "historical_publication_verified":false,
             "trading_authority":false,
+        })
+    } else if section == Section::GraphGridProof {
+        json!({
+            "action":"graph_grid_proof",
+            "version":graph_grid_proof::ROOT_SCHEMA,
+            "source":{"kind":"graph_grid","schema":GraphGridSchema::V2},
+            "reference_fields":["job_id","result_id"],
+            "verification":"full_original_roster_train_selection_and_all_replay_leaves",
+            "resource_owner":"existing_research_heavy_gate",
+            "available_result_views":["summary","export"],
+            "lifecycle":research_job_lifecycle("graph_grid_proof"),
+            "historical_publication_verified":false,
+            "statistical_significance_verified":false,
+            "trading_authority":false
         })
     } else if section == Section::GraphGridCostStress {
         json!({
