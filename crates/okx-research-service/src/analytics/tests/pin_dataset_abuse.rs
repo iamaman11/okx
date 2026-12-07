@@ -484,23 +484,38 @@ async fn direct_linear_pin_is_reusable_without_economic_experiment_or_funding() 
         end_ms: END,
     };
     // Existing SPOT-only economic consumers must not change their contract.
-    assert!(pinned_dataset::verify_pinned_dataset(&service.artifacts, &dataset, &expected).is_err());
+    assert!(
+        pinned_dataset::verify_pinned_dataset(&service.artifacts, &dataset, &expected).is_err()
+    );
     let mut forged = manifest.clone();
-    forged["economic_basis"].as_object_mut().unwrap().remove("reference_capture_artifact");
+    forged["economic_basis"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reference_capture_artifact");
     let wrong = service.artifacts.publish_evidence(&forged).unwrap().0;
-    assert!(graph_sources::verify(
-        &service.artifacts,
-        &JointPinnedPort { artifact_id: wrong, ..port.clone() },
-    )
-    .is_err());
+    assert!(
+        graph_sources::verify(
+            &service.artifacts,
+            &JointPinnedPort {
+                artifact_id: wrong,
+                ..port.clone()
+            },
+        )
+        .is_err()
+    );
     let mut forged = manifest.clone();
     forged["volume_unit"] = json!("base_asset");
     let wrong = service.artifacts.publish_evidence(&forged).unwrap().0;
-    assert!(graph_sources::verify(
-        &service.artifacts,
-        &JointPinnedPort { artifact_id: wrong, ..port.clone() },
-    )
-    .is_err());
+    assert!(
+        graph_sources::verify(
+            &service.artifacts,
+            &JointPinnedPort {
+                artifact_id: wrong,
+                ..port.clone()
+            },
+        )
+        .is_err()
+    );
     {
         let calls = transport.routes.lock().unwrap();
         assert_eq!(calls.len(), 2);

@@ -29,11 +29,9 @@ impl super::AnalyticsService {
             reference.instrument.contract_value_currency.as_deref(),
             reference.instrument.settle_currency.as_deref(),
         )?;
-        let source_hash = okx_research::canonical_sha256(&(
-            "okx.public.reference.raw/v1",
-            &reference.raw_body,
-        ))
-        .map_err(|error| error.to_string())?;
+        let source_hash =
+            okx_research::canonical_sha256(&("okx.public.reference.raw/v1", &reference.raw_body))
+                .map_err(|error| error.to_string())?;
         // Keep the captured bytes; a detached digest alone cannot be
         // independently checked after the original venue response expires.
         let source_evidence = ReferenceCapture {

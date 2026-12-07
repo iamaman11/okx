@@ -2309,7 +2309,8 @@ impl ResearchRequest {
                     .bytes()
                     .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
         };
-        if !matches!(parts.as_slice(), [base, quote] if token(base) && token(quote) && base != quote) {
+        if !matches!(parts.as_slice(), [base, quote] if token(base) && token(quote) && base != quote)
+        {
             return Err(format!("{SCOPE}.instrument:SPOT_OR_SWAP_REQUIRED"));
         }
         if !matches!(

@@ -267,7 +267,10 @@ impl AnalyticsService {
             };
             (basis, Some(capture))
         } else {
-            (EconomicBasis::spot(SpotPair::from_instrument(&instrument)?), None)
+            (
+                EconomicBasis::spot(SpotPair::from_instrument(&instrument)?),
+                None,
+            )
         };
         let bars = tokio::select! {
             result = self.sources.candles(&instrument, timeframe_ms, start_ms, end_ms, false) => result?,
