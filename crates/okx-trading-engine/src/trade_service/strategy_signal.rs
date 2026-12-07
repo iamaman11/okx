@@ -71,15 +71,35 @@ fn direction(current: f64, previous: f64) -> Position {
     }
 }
 
+/// The latest closed boundary is required, not merely a bar younger than
+/// two intervals. Missing or misaligned history cannot be treated as a
+/// consecutive price movement. This is input admission, not a new strategy.
+pub(super) fn require_closed_window(
+    bars: &[(u64, f64)],
+    timeframe_ms: u64,
+    now_ms: i64,
+) -> Result<(), &'static str> {
+    let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
+    require_fresh_close(last, timeframe_ms, now_ms)?;
+    if bars.iter().any(|&(time, _)| time == 0 || !time.is_multiple_of(timeframe_ms)) {
+        return Err("STRATEGY_HISTORY_MISALIGNED");
+    }
+    if bars.windows(2).any(|pair| pair[0].0.checked_add(timeframe_ms) != Some(pair[1].0)) {
+        return Err("STRATEGY_HISTORY_GAP");
+    }
+    Ok(())
+}
+
 pub(super) fn require_fresh_close(
     last_closed_ms: u64,
     timeframe_ms: u64,
     now_ms: i64,
 ) -> Result<(), &'static str> {
     let now = u64::try_from(now_ms).map_err(|_| "STRATEGY_SIGNAL_TIME_INVALID")?;
-    if last_closed_ms == 0
+    if timeframe_ms == 0
+        || last_closed_ms == 0
         || last_closed_ms >= now
-        || now - last_closed_ms >= timeframe_ms.saturating_mul(2)
+        || last_closed_ms != now / timeframe_ms * timeframe_ms
     {
         return Err("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL");
     }
@@ -145,9 +165,35 @@ mod tests {
     }
 
     #[test]
+    fn live_window_rejects_gaps_misalignment_and_missing_latest_close() {
+        let now = 240_001;
+        let complete = [(60_000, 10.0), (120_000, 11.0), (180_000, 12.0), (240_000, 13.0)];
+        assert_eq!(require_closed_window(&complete, 60_000, now), Ok(()));
+        assert_eq!(
+            require_closed_window(&[complete[0], complete[2], complete[3]], 60_000, now),
+            Err("STRATEGY_HISTORY_GAP")
+        );
+        assert_eq!(
+            require_closed_window(&[(179_999, 12.0), complete[3]], 60_000, now),
+            Err("STRATEGY_HISTORY_MISALIGNED")
+        );
+        assert_eq!(
+            require_closed_window(&complete[..3], 60_000, now),
+            Err("STRATEGY_SIGNAL_EXPIRED_OR_NONCAUSAL")
+        );
+        assert_eq!(
+            require_closed_window(&[], 60_000, now),
+            Err("STRATEGY_HISTORY_UNAVAILABLE")
+        );
+    }
+
+    #[test]
     fn decision_rejects_stale_and_noncausal_closed_bars() {
         assert!(require_fresh_close(60_000, 60_000, 60_001).is_ok());
-        assert!(require_fresh_close(60_000, 60_000, 179_999).is_ok());
+        assert!(require_fresh_close(60_000, 60_000, 119_999).is_ok());
+        assert!(require_fresh_close(60_000, 60_000, 120_001).is_err());
+        assert!(require_fresh_close(60_000, 60_000, 179_999).is_err());
+        assert!(require_fresh_close(60_000, 0, 60_001).is_err());
         assert!(require_fresh_close(60_000, 60_000, 180_000).is_err());
         assert!(require_fresh_close(60_000, 60_000, 60_000).is_err());
         assert!(require_fresh_close(60_000, 60_000, 59_999).is_err());

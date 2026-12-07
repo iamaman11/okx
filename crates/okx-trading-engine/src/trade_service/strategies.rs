@@ -973,12 +973,11 @@ impl TradeService {
             let bars = live_source
                 .load_closed_closes(instrument, timeframe, history_limit)
                 .await?;
+            strategy_signal::require_closed_window(&bars, timeframe, now())?;
             let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
-            let Some(position) =
+            let position =
                 strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?
-            else {
-                continue;
-            };
+                    .ok_or("STRATEGY_HISTORY_WARMUP_INCOMPLETE")?;
             let decision_digest = digest(&(last, &bars))?;
             let (state, control) = self.authority(r, None).await?;
             if !control.access_enabled() {
@@ -1129,8 +1128,8 @@ impl TradeService {
     }
 }
 
-// Each lane owns at most one turn at a time. In particular, a Research
-// response can delay new signals without delaying the next recovery scan.
+// Each lane owns at most one turn at a time. A slow Engine-owned public
+// candle capture must not delay the next independent recovery scan.
 async fn run_periodic_turn<F>(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut start_turn: impl FnMut() -> F,
