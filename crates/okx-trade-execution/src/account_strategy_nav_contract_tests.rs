@@ -232,6 +232,44 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             );
         }
     }
+    // Current source proof authorizes a real per-strategy financial read;
+    // a later assignment must invalidate the old valuation immediately.
+    for account in ["strategy-A", "strategy-B"] {
+        let scope = Some(("installation", account));
+        let risk = AccountStore::financial_risk_sql(&tx, scope, 5, Some("alpha")).unwrap();
+        assert!(risk.nav_complete, "{account}: {risk:?}");
+        assert_eq!(risk.source_as_of, 5);
+        assert_eq!(risk.drawdown_ratio, Decimal::ZERO);
+        assert!(
+            !AccountStore::financial_risk_sql(&tx, scope, 8, Some("alpha"))
+                .unwrap()
+                .nav_complete
+        );
+    }
+    tx.execute_batch("SAVEPOINT risk_gap").unwrap();
+    tx.execute(
+        "UPDATE source_cursors SET coverage_gaps='missing'
+         WHERE account_key='strategy-A' AND source='strategy_valuation'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !AccountStore::financial_risk_sql(&tx, a_scope, 5, Some("alpha"))
+            .unwrap()
+            .nav_complete
+    );
+    assert!(
+        AccountStore::financial_risk_sql(
+            &tx,
+            Some(("installation", "strategy-B")),
+            5,
+            Some("alpha"),
+        )
+        .unwrap()
+        .nav_complete
+    );
+    tx.execute_batch("ROLLBACK TO risk_gap; RELEASE risk_gap")
+        .unwrap();
     let revision = AccountStore::strategy_valuation_revision_sql(&tx, a_scope, 5).unwrap();
     tx.execute_batch("SAVEPOINT foreign_pending").unwrap();
     AccountStore::ingest_unified_source_page_sql(
@@ -320,7 +358,15 @@ fn risk_book_contract_scoped_strategy_nav_historical_capital_and_atomic_witnesse
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(highwaters, 0, "valuation cannot grant risk authority");
+    assert_eq!(highwaters, 0, "report-only scope cannot grant risk authority");
+    let risk_marks: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM nav_watermarks WHERE scope_id='strategy-risk:alpha'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(risk_marks, 2, "independently scoped risk projections");
     for account in ["strategy-A", "strategy-B"] {
         let c = AccountStore::scoped_source_cursor_sql(
             &db,
