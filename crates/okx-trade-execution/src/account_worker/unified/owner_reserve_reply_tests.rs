@@ -472,6 +472,7 @@ async fn post(owner: &UnifiedFinanceHandle, sequence: u64, held_at: Instant) -> 
     nav(owner, at).await;
     let completed = held_at.elapsed().as_millis() as u64;
     NativePostRequest {
+        strategy_finance: None,
         reservation_key: crate::account_worker::AdmissionReservationKey::new(reservation())
             .unwrap(),
         plan_sha256: "e".repeat(64),

@@ -377,17 +377,19 @@ pub(super) fn begin_post_reported_on_connection(
             let scope = (&*installation, &*account);
             let intent = AccountStore::find_intent_sql(&tx, Some(scope), "intent_id", &intent_id)?
                 .ok_or(StoreError::Invalid("POST_FINANCIAL_INTENT_MISSING"))?;
+            let revision = i64::try_from(request.policy_revision)
+                .map_err(|_| StoreError::Invalid("POST_STRATEGY_FINANCE_POLICY_CHANGED"))?;
             let current: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM account_policy p
                  JOIN risk_meta m ON m.installation_id=p.installation_id
                  AND m.campaign_id=p.campaign_id AND m.singleton=1
                  WHERE p.installation_id=?1 AND p.account_key=?2 AND p.singleton=1
                  AND p.campaign_id=?3 AND p.revision=?4 AND m.policy_revision=?4)",
-                rusqlite::params![installation, account, campaign, request.policy_revision],
+                rusqlite::params![installation, account, campaign, revision],
                 |row| row.get(0),
             )?;
             if !current
-                || intent.policy_revision as u64 != request.policy_revision
+                || intent.policy_revision != revision
                 || intent.plan_hash != request.plan_sha256
                 || intent.plan.strategy_instance != strategy
             {
