@@ -959,6 +959,18 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
             .await,
         Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_UNVERIFIED"))
     ));
+    assert!(matches!(
+        owner
+            .futures_basis_candidate(
+                key('a'),
+                "BTC-USDT-261225".into(),
+                crate::finance::FuturesPositionSide::Long,
+                180,
+                deadline(),
+            )
+            .await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_COVERAGE_UNPROVEN"))
+    ));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }

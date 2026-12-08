@@ -128,6 +128,16 @@ impl AccountStore {
         account: &str,
         fill_id: &str,
     ) -> StoreResult<crate::finance::FuturesHistoricalFill> {
+        Self::bind_futures_history_fill_with_value_sql(db, installation, account, fill_id)
+            .map(|(fill, _)| fill)
+    }
+
+    fn bind_futures_history_fill_with_value_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        fill_id: &str,
+    ) -> StoreResult<(crate::finance::FuturesHistoricalFill, Decimal)> {
         Self::verify_source_account_sql(db, installation, account)?;
         let pair = db
             .query_row(
@@ -216,16 +226,121 @@ impl AccountStore {
         {
             return Err(StoreError::Invalid("FUTURES_HISTORY_OWNER_CONFLICT"));
         }
-        Ok(crate::finance::FuturesHistoricalFill {
-            fill_id: fill_id.into(),
-            bill_id: pair.bill,
-            instrument_id: pair.instrument,
+        Ok((
+            crate::finance::FuturesHistoricalFill {
+                fill_id: fill_id.into(),
+                bill_id: pair.bill,
+                instrument_id: pair.instrument,
+                side,
+                instance_id: owner.plan.strategy_instance,
+                at_ms: pair.time,
+                contracts: quantity,
+                price,
+                effect,
+            },
+            owner.plan.contract_value,
+        ))
+    }
+
+
+    /// Assemble a read-only candidate from the flat native account opening.
+    /// A complete local cursor and matching immutable rows are necessary but
+    /// not sufficient for independent venue position/specification evidence.
+    /// In particular, a previously settled contract requires a proven reset
+    /// anchor rather than silently reusing the original opening.
+    pub(crate) fn futures_basis_history_candidate_sql(
+        db: &Connection,
+        installation: &str,
+        account: &str,
+        instrument: &str,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+    ) -> StoreResult<crate::finance::FuturesBasisHistory> {
+        let state = Self::source_capture_state_sql(db, Some((installation, account)))?;
+        let anchor = state.initialized_at;
+        let frontier = futures_history_frontier(&state, event_at_ms)?;
+        let prior_lifecycle: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM futures_bill_sources s
+             JOIN bills b USING(installation_id,account_key,bill_id)
+             WHERE s.installation_id=?1 AND s.account_key=?2 AND s.instrument_id=?3
+             AND b.kind IN ('34:355','3:112','3:113') AND b.time<?4)",
+            params![installation, account, instrument, event_at_ms],
+            |r| r.get(0),
+        )?;
+        if prior_lifecycle {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_RESET_ANCHOR_REQUIRED"));
+        }
+        // Include all stored fills for this instrument, not just rows carrying
+        // the new v10 receipt. Migrated rows without evidence must fail closed.
+        let ids = db
+            .prepare(
+                "SELECT fill_id FROM fills WHERE installation_id=?1 AND account_key=?2
+                 AND instrument_id=?3 AND time BETWEEN ?4 AND ?5 ORDER BY time,fill_id",
+            )?
+            .query_map(
+                params![installation, account, instrument, anchor, event_at_ms],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut fills = Vec::new();
+        let mut value = None;
+        let mut linked_bills = std::collections::BTreeSet::new();
+        for id in ids {
+            let (fill, contract_value) =
+                Self::bind_futures_history_fill_with_value_sql(db, installation, account, &id)?;
+            if fill.at_ms <= anchor || fill.at_ms >= event_at_ms {
+                return Err(StoreError::Invalid("FUTURES_HISTORY_BOUNDARY_AMBIGUOUS"));
+            }
+            if value.is_some_and(|known| known != contract_value) {
+                return Err(StoreError::Invalid(
+                    "FUTURES_HISTORY_CONTRACT_VALUE_CONFLICT",
+                ));
+            }
+            value = Some(contract_value);
+            let posted_at: i64 = db.query_row(
+                "SELECT time FROM bills WHERE installation_id=?1 AND account_key=?2 AND bill_id=?3",
+                params![installation, account, fill.bill_id],
+                |r| r.get(0),
+            )?;
+            if posted_at < anchor || posted_at > frontier {
+                return Err(StoreError::Invalid("FUTURES_HISTORY_BILL_OUTSIDE_COVERAGE"));
+            }
+            if !linked_bills.insert(fill.bill_id.clone()) {
+                return Err(StoreError::Invalid("FUTURES_HISTORY_BILL_AMBIGUOUS"));
+            }
+            if fill.side == side {
+                fills.push(fill);
+            }
+        }
+        // Reverse check: a financial bill in this interval must not disappear
+        // merely because its corresponding fill or original v10 receipt is absent.
+        let bills = db
+            .prepare(
+                "SELECT DISTINCT b.bill_id FROM bills b
+                 LEFT JOIN bill_order_sources o USING(installation_id,account_key,bill_id)
+                 LEFT JOIN futures_bill_sources s USING(installation_id,account_key,bill_id)
+                 WHERE b.installation_id=?1 AND b.account_key=?2
+                 AND (o.instrument_id=?3 OR s.instrument_id=?3)
+                 AND b.time>=?4 AND b.time<?5",
+            )?
+            .query_map(
+                params![installation, account, instrument, anchor, event_at_ms],
+                |r| r.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        if bills.iter().any(|bill| !linked_bills.contains(bill)) {
+            return Err(StoreError::Invalid("FUTURES_HISTORY_UNMATCHED_BILL"));
+        }
+        Ok(crate::finance::FuturesBasisHistory {
+            instrument_id: instrument.into(),
             side,
-            instance_id: owner.plan.strategy_instance,
-            at_ms: pair.time,
-            contracts: quantity,
-            price,
-            effect,
+            contract_value: value.ok_or(StoreError::Invalid(
+                "FUTURES_HISTORY_CONTRACT_VALUE_UNPROVEN",
+            ))?,
+            anchor_at_ms: anchor,
+            anchor_lots: Vec::new(),
+            event_at_ms,
+            fills,
         })
     }
 
@@ -340,6 +455,25 @@ impl AccountStore {
         }
         Ok(page)
     }
+}
+
+fn futures_history_frontier(state: &AccountSourceState, event_at_ms: i64) -> StoreResult<i64> {
+    if state.initialized_at <= 0 || event_at_ms <= state.initialized_at {
+        return Err(StoreError::Invalid("FUTURES_HISTORY_WINDOW_INVALID"));
+    }
+    let complete = |cursor: &SourceCursor| {
+        cursor.generation > 0
+            && cursor.cursor.is_empty()
+            && cursor.coverage_gaps.is_empty()
+            && cursor.watermark >= event_at_ms
+    };
+    let (Some(fills), Some(bills)) = (&state.cursors.futures, &state.cursors.bills) else {
+        return Err(StoreError::Invalid("FUTURES_HISTORY_COVERAGE_UNPROVEN"));
+    };
+    if !complete(fills) || !complete(bills) || fills.generation != bills.generation {
+        return Err(StoreError::Invalid("FUTURES_HISTORY_COVERAGE_UNPROVEN"));
+    }
+    Ok(fills.watermark.min(bills.watermark))
 }
 
 struct FuturesHistoryPair {
@@ -525,5 +659,45 @@ mod futures_history_pair_tests {
             change(&mut fact);
             assert!(fact.verify().is_err());
         }
+    }
+
+    #[test]
+    fn futures_history_frontier_requires_both_gap_free_same_generation_streams() {
+        let cursor = SourceCursor {
+            source: "fills".into(),
+            stream_partition: "FUTURES".into(),
+            cursor: String::new(),
+            watermark: 200,
+            generation: 1,
+            coverage_gaps: String::new(),
+        };
+        let mut state = AccountSourceState {
+            account_key: "account".into(),
+            initialized_at: 100,
+            generation_base: 1,
+            cursors: AccountSourceCursors {
+                futures: Some(cursor.clone()),
+                bills: Some(SourceCursor {
+                    source: "bills".into(),
+                    stream_partition: "account".into(),
+                    watermark: 190,
+                    ..cursor
+                }),
+                ..Default::default()
+            },
+        };
+        assert_eq!(futures_history_frontier(&state, 180).unwrap(), 190);
+        assert!(futures_history_frontier(&state, 191).is_err());
+        assert!(futures_history_frontier(&state, 100).is_err());
+        state.cursors.bills.as_mut().unwrap().generation = 2;
+        assert!(futures_history_frontier(&state, 180).is_err());
+        state.cursors.bills.as_mut().unwrap().generation = 1;
+        state.cursors.bills.as_mut().unwrap().coverage_gaps = "gap".into();
+        assert!(futures_history_frontier(&state, 180).is_err());
+        state.cursors.bills.as_mut().unwrap().coverage_gaps.clear();
+        state.cursors.bills.as_mut().unwrap().cursor = "next".into();
+        assert!(futures_history_frontier(&state, 180).is_err());
+        state.cursors.bills = None;
+        assert!(futures_history_frontier(&state, 180).is_err());
     }
 }

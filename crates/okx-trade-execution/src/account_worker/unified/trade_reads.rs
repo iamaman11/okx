@@ -86,4 +86,32 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Compute the existing E6 arithmetic over the locally covered opening
+    /// history. This candidate is NOT a reconciled position or trading grant.
+    pub async fn futures_basis_candidate(
+        &self,
+        account: String,
+        instrument: String,
+        side: crate::finance::FuturesPositionSide,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::finance::FuturesBasisReplay> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let history = AccountStore::futures_basis_history_candidate_sql(
+                &tx,
+                &installation,
+                &account,
+                &instrument,
+                side,
+                event_at_ms,
+            )?;
+            let result = crate::finance::replay_linear_futures_basis(&history)?;
+            tx.commit()?;
+            Ok(result)
+        })
+        .await
+    }
 }
