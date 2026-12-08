@@ -75,9 +75,12 @@ fn lifecycle_bill(bill: &CapturedBill) -> bool {
 fn dated_trade_bill(bill: &CapturedBill) -> bool {
     bill.bill_type == "2"
         && matches!(bill.bill_sub_type.as_str(), "3" | "4" | "5" | "6")
-        && bill.instrument_id.rsplit_once('-').is_some_and(|(_, expiry)| {
-            expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
-        })
+        && bill
+            .instrument_id
+            .rsplit_once('-')
+            .is_some_and(|(_, expiry)| {
+                expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
+            })
 }
 
 fn futures_bill_owner(bill: &CapturedBill, component: &str, owner: Option<&str>) -> Option<String> {
