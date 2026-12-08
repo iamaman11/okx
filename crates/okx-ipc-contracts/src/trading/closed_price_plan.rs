@@ -9,7 +9,7 @@ pub const MAX_PLAN_HISTORY: usize = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClosedPriceStep {
-    Close,
+    Close {},
     Lag { input: usize, bars: usize },
     RollingMean { input: usize, period: usize },
     Greater { left: usize, right: usize },
@@ -22,7 +22,7 @@ pub enum ClosedPriceStep {
 impl ClosedPriceStep {
     fn inputs(self) -> [Option<usize>; 2] {
         match self {
-            Self::Close => [None, None],
+            Self::Close {} => [None, None],
             Self::Lag { input, .. } | Self::RollingMean { input, .. } | Self::Not { input } => {
                 [Some(input), None]
             }
@@ -84,7 +84,7 @@ impl ClosedPricePlanV1 {
                 Ok(bars)
             };
             let (unit, bars) = match step {
-                Close => (Price, 1),
+                Close {} => (Price, 1),
                 Lag { input, bars } => {
                     if !(1..MAX_PLAN_HISTORY).contains(&bars) {
                         return Err("STRATEGY_PLAN_PERIOD_INVALID");
@@ -176,7 +176,7 @@ mod tests {
         bad.decision.condition = 1;
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_DECISION_UNIT"));
         let mut bad = plan;
-        bad.steps.push(ClosedPriceStep::Close);
+        bad.steps.push(ClosedPriceStep::Close {});
         assert_eq!(bad.required_history(), Err("STRATEGY_PLAN_UNUSED_STEP"));
     }
 

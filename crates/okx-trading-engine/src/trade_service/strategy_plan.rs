@@ -82,7 +82,7 @@ pub(super) fn evaluate(
     let mut series: Vec<Series> = Vec::with_capacity(plan.steps.len());
     for &step in &plan.steps {
         let result = match step {
-            Close => Series::Price(bars.iter().map(|&(_, close)| Some(close)).collect()),
+            Close {} => Series::Price(bars.iter().map(|&(_, close)| Some(close)).collect()),
             Lag { input, bars } => {
                 let values = series[input].price()?;
                 Series::Price(
@@ -151,6 +151,35 @@ pub(super) fn evaluate(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn closed_price_composition_cross_owner_golden() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/closed-price-composition-golden.json"
+        ))
+        .unwrap();
+        let plan: ClosedPricePlanV1 =
+            serde_json::from_value(fixture["engine"].clone()).unwrap();
+        assert_eq!(plan.required_history(), Ok(5));
+        for case in fixture["cases"].as_array().unwrap() {
+            let prices: Vec<f64> = serde_json::from_value(case["close"].clone()).unwrap();
+            let bars = prices
+                .iter()
+                .enumerate()
+                .map(|(index, &price)| ((index as u64 + 1) * 60_000, price))
+                .collect::<Vec<_>>();
+            let values = prices.into_iter().map(Some).collect::<Vec<_>>();
+            let means = mean(&values, 3).unwrap();
+            assert!((means[4].unwrap() - case["mean"].as_f64().unwrap()).abs() < 1e-12);
+            assert!((means[2].unwrap() - case["previous"].as_f64().unwrap()).abs() < 1e-12);
+            let target = if case["signal"].as_bool().unwrap() {
+                PositionTarget::Long
+            } else {
+                PositionTarget::Flat
+            };
+            assert_eq!(evaluate(&plan, &bars), Ok(StrategyDecision::SetTarget(target)));
+        }
+    }
 
     #[test]
     fn composed_price_and_logic_match_independent_numeric_oracles() {

@@ -23,6 +23,39 @@ pub(crate) const MAX_COMPOSITION_STEPS: usize = 32;
 pub(crate) const MAX_COMPOSITION_RESULTS: usize = 14;
 
 #[cfg(test)]
+mod closed_price_composition_parity {
+    use super::*;
+
+    #[test]
+    fn research_closed_price_composition_cross_owner_golden() {
+        // Only neutral test data is shared. Research uses its own checked
+        // graph compiler and evaluator; neither owner imports the other.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/closed-price-composition-golden.json"
+        ))
+        .unwrap();
+        let request: CompositionRequest =
+            serde_json::from_value(fixture["research"].clone()).unwrap();
+        let plan = CheckedComposition::compile(request, 5).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let prices: Vec<f64> = serde_json::from_value(case["close"].clone()).unwrap();
+            let result = plan.evaluate(&prices);
+            assert!((result["mean"].0.unwrap() - case["mean"].as_f64().unwrap()).abs() < 1e-12);
+            assert!((result["previous"].0.unwrap() - case["previous"].as_f64().unwrap()).abs() < 1e-12);
+            let signal = if case["signal"].as_bool().unwrap() {
+                1.0
+            } else {
+                0.0
+            };
+            assert_eq!(result["signal"].0, Some(signal));
+            let mut extended = prices.clone();
+            extended.extend([999.0, 1.0]);
+            assert_eq!(plan.evaluate_at(&extended, prices.len() - 1), result);
+        }
+    }
+}
+
+#[cfg(test)]
 mod typed_admission_tests {
     use super::*;
 

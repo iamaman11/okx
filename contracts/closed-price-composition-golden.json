@@ -1,0 +1,172 @@
+{
+  "engine": {
+    "steps": [
+      {
+        "op": "close"
+      },
+      {
+        "op": "rolling_mean",
+        "input": 0,
+        "period": 3
+      },
+      {
+        "op": "lag",
+        "input": 1,
+        "bars": 2
+      },
+      {
+        "op": "greater",
+        "left": 1,
+        "right": 2
+      },
+      {
+        "op": "less",
+        "left": 0,
+        "right": 1
+      },
+      {
+        "op": "not",
+        "input": 4
+      },
+      {
+        "op": "and",
+        "left": 3,
+        "right": 5
+      },
+      {
+        "op": "greater",
+        "left": 0,
+        "right": 2
+      },
+      {
+        "op": "or",
+        "left": 6,
+        "right": 7
+      }
+    ],
+    "decision": {
+      "condition": 8,
+      "when_true": "long",
+      "when_false": "flat"
+    }
+  },
+  "research": {
+    "version": "okx.market.composition/v1",
+    "steps": [
+      {
+        "id": "mean",
+        "op": "rolling_mean",
+        "input": "close",
+        "period": 3
+      },
+      {
+        "id": "previous",
+        "op": "lag",
+        "input": "mean",
+        "period": 2
+      },
+      {
+        "id": "up",
+        "op": "greater_than_series",
+        "input": "mean",
+        "other": "previous"
+      },
+      {
+        "id": "below",
+        "op": "less_than_series",
+        "input": "close",
+        "other": "mean"
+      },
+      {
+        "id": "not_below",
+        "op": "not",
+        "input": "below"
+      },
+      {
+        "id": "both",
+        "op": "and",
+        "input": "up",
+        "other": "not_below"
+      },
+      {
+        "id": "above_previous",
+        "op": "greater_than_series",
+        "input": "close",
+        "other": "previous"
+      },
+      {
+        "id": "signal",
+        "op": "or",
+        "input": "both",
+        "other": "above_previous"
+      }
+    ],
+    "result_steps": [
+      "mean",
+      "previous",
+      "signal"
+    ]
+  },
+  "cases": [
+    {
+      "close": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "mean": 4,
+      "previous": 2,
+      "signal": true
+    },
+    {
+      "close": [
+        5,
+        4,
+        3,
+        2,
+        1
+      ],
+      "mean": 2,
+      "previous": 4,
+      "signal": false
+    },
+    {
+      "close": [
+        6,
+        6,
+        6,
+        6,
+        6
+      ],
+      "mean": 6,
+      "previous": 6,
+      "signal": false
+    },
+    {
+      "close": [
+        2,
+        8,
+        2,
+        8,
+        2
+      ],
+      "mean": 4,
+      "previous": 4,
+      "signal": false
+    },
+    {
+      "close": [
+        9,
+        9,
+        1,
+        1,
+        8
+      ],
+      "mean": 3.3333333333333335,
+      "previous": 6.333333333333333,
+      "signal": true
+    }
+  ]
+}
