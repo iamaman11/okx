@@ -54,7 +54,9 @@ fn dated_usdt_family(instrument_id: &str) -> Option<&str> {
     let (family, expiry) = instrument_id.rsplit_once('-')?;
     let base = family.strip_suffix("-USDT")?;
     if base.is_empty()
-        || !base.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        || !base
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
         || expiry.len() != 6
         || !expiry.bytes().all(|b| b.is_ascii_digit())
     {

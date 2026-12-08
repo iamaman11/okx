@@ -561,7 +561,9 @@ fn public_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Optio
         "/api/v5/market/index-tickers" => (10, 2_000),
         "/api/v5/public/funding-rate" => (10, 2_000),
         "/api/v5/public/funding-rate-history" => (10, 2_000),
-        "/api/v5/public/settlement-history" | "/api/v5/public/delivery-exercise-history" => (40, 2_000),
+        "/api/v5/public/settlement-history" | "/api/v5/public/delivery-exercise-history" => {
+            (40, 2_000)
+        }
         "/api/v5/public/open-interest" => (10, 2_000),
         "/api/v5/rubik/stat/contracts/open-interest-history" => (10, 2_000),
         "/api/v5/market/history-candles" => (10, 2_000),
@@ -579,7 +581,9 @@ fn public_rest_policy(path: &str, params: &[(&str, String)]) -> (u32, u64, Optio
             .or_else(|| Some("public_ip".to_owned())),
         "/api/v5/public/delivery-exercise-history" => {
             match (param(params, "instType"), param(params, "instFamily")) {
-                (Some(kind), Some(family)) => Some(format!("public_ip+type:{kind}+family:{family}")),
+                (Some(kind), Some(family)) => {
+                    Some(format!("public_ip+type:{kind}+family:{family}"))
+                }
                 _ => Some("public_ip".to_owned()),
             }
         }
