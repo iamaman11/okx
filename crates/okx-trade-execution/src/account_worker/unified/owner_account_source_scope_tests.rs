@@ -1048,3 +1048,280 @@ async fn native_futures_history_pair_requires_original_owned_intent() {
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn native_futures_sequence_replays_daily_resets_then_delivery_without_money_writes() {
+    use crate::finance::FuturesPositionSide;
+    use crate::{
+        AccountStore, Decision, FuturesBillSource, FuturesEventPriceKind, FuturesEventPriceSource,
+        FuturesFillSource, FuturesLifecycleAddress, FuturesSourceRegion, IntentPlan, NewIntent,
+    };
+
+    let root = std::env::temp_dir().join(format!(
+        "okx-futures-sequence-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let owner = UnifiedFinanceHandle::initialize_new(
+        root.clone(),
+        NewFinanceInstallation {
+            installation_id: INSTALLATION.into(),
+            initialize_request_id: "initialize_futures_sequence_001".into(),
+            source_tree: "a".repeat(40),
+        },
+    )
+    .await
+    .unwrap();
+    initialize(&owner, 'a').await;
+    const INSTRUMENT: &str = "BTC-USDT-261225";
+    // Test-only historical venue ACK fixture: use the original prepare
+    // operation and seed its terminal order identity. This is not a test of
+    // live reserve/POST authorization or a real venue observation.
+    owner
+        .submit(|db| {
+            let tx = db.transaction()?;
+            let account = key('a');
+            let scope = Some((INSTALLATION, account.as_str()));
+            let definition = AccountStore::ensure_manual_instance_sql(&tx, scope, 110)?;
+            AccountStore::prepare_sql_transaction(
+                &tx,
+                scope,
+                &Decision {
+                    decision_id: "sequence-decision".into(),
+                    instance_id: Some("manual".into()),
+                    decision_at: 110,
+                    input_digest: "input".into(),
+                    policy_revision: 1,
+                    code_version: "test".into(),
+                },
+                &NewIntent {
+                    plan: IntentPlan {
+                        strategy_definition_id: definition.definition_id,
+                        strategy_definition_version: definition.version,
+                        strategy_parameters_digest: definition.parameters_digest,
+                        contract_value: Decimal::ONE,
+                        inverse: false,
+                        settlement_currency: "USDT".into(),
+                        position_side: "long".into(),
+                        private_source_generation: 1,
+                        operation: "open".into(),
+                        side: "buy".into(),
+                        quantity: Decimal::ONE,
+                        limit_price: Decimal::from(100),
+                        stop_price: None,
+                        strategy_instance: "manual".into(),
+                        planned_loss_usd: Decimal::ONE,
+                        source_generation: 1,
+                    },
+                    intent_id: "sequence-intent".into(),
+                    idempotency_key: "sequence-request".into(),
+                    request_hash: "request".into(),
+                    client_order_id: "same-client".into(),
+                    deadline: 145,
+                    plan_hash: "plan".into(),
+                    policy_revision: 1,
+                    risk_increase: true,
+                    instrument_id: INSTRUMENT.into(),
+                },
+            )?;
+            let changed = tx.execute(
+                "UPDATE intents SET state='FILLED',exchange_order_id='same-order'
+                 WHERE installation_id=?1 AND account_key=?2 AND intent_id='sequence-intent'",
+                rusqlite::params![INSTALLATION, account],
+            )?;
+            assert_eq!(changed, 1);
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut page = fills(Decimal::ZERO);
+    page.partition = "FUTURES".into();
+    page.cursor.stream_partition = "FUTURES".into();
+    page.cursor.cursor.clear();
+    let row = &mut page.rows[0];
+    row.instrument_type = "FUTURES".into();
+    row.fill.instrument_id = INSTRUMENT.into();
+    row.fill.fill_id = format!("{INSTRUMENT}:same-trade:same-order");
+    row.futures_source = Some(FuturesFillSource {
+        reported_fill_pnl: "0".into(),
+        reported_fill_time_ms: "150".into(),
+        reported_timestamp_ms: "151".into(),
+    });
+    owner
+        .ingest_captured_fills(key('a'), page, conversion())
+        .await
+        .unwrap();
+
+    let mut page = bills(Decimal::ZERO);
+    page.cursor.cursor.clear();
+    let row = &mut page.rows[0];
+    row.instrument_id = INSTRUMENT.into();
+    row.futures_source = Some(FuturesBillSource {
+        instrument_type: "FUTURES".into(),
+        margin_mode: "cross".into(),
+        reported_size: "1".into(),
+        reported_price: "100".into(),
+        reported_pnl: "0".into(),
+        reported_fee: "0".into(),
+        reported_balance_change: "0".into(),
+        reported_position_balance_change: String::new(),
+        reported_position_balance: String::new(),
+        reported_balance: String::new(),
+    });
+
+    let mut addresses = Vec::new();
+    for (id, at, price, pnl, kind) in [
+        (
+            "daily-one",
+            160,
+            110,
+            10,
+            FuturesEventPriceKind::DailySettlement,
+        ),
+        (
+            "daily-two",
+            170,
+            120,
+            10,
+            FuturesEventPriceKind::DailySettlement,
+        ),
+        ("delivery", 180, 125, 5, FuturesEventPriceKind::Delivery),
+    ] {
+        let pnl = Decimal::from(pnl);
+        let mut row = page.rows[0].clone();
+        row.bill_id = id.into();
+        row.client_order_id.clear();
+        row.order_id.clear();
+        row.trade_id.clear();
+        row.time = at + 1;
+        row.pnl = Some(pnl);
+        row.balance_change = Some(pnl);
+        let detail = match kind {
+            FuturesEventPriceKind::DailySettlement => {
+                row.bill_type = "34".into();
+                row.bill_sub_type = "355".into();
+                serde_json::json!({"instId":INSTRUMENT,"settlePx":price.to_string()})
+            }
+            FuturesEventPriceKind::Delivery => {
+                row.bill_type = "3".into();
+                row.bill_sub_type = "112".into();
+                serde_json::json!({"insId":INSTRUMENT,"px":price.to_string(),"type":"delivery"})
+            }
+        };
+        let source = row.futures_source.as_mut().unwrap();
+        source.reported_pnl = pnl.to_string();
+        source.reported_balance_change = pnl.to_string();
+        source.reported_price = price.to_string();
+        page.rows.push(row);
+        let raw_response = serde_json::to_vec(&serde_json::json!({
+            "code":"0","data":[{"ts":at.to_string(),"details":[detail]}]
+        }))
+        .unwrap();
+        owner
+            .record_futures_event_price(
+                key('a'),
+                FuturesEventPriceSource {
+                    kind,
+                    region: FuturesSourceRegion::Global,
+                    demo: false,
+                    instrument_id: INSTRUMENT.into(),
+                    event_at_ms: at,
+                    price: Decimal::from(price),
+                    http_status: 200,
+                    transport_send_invocations: 1,
+                    response_body_bytes: raw_response.len() as u64,
+                    raw_response,
+                },
+            )
+            .await
+            .unwrap();
+        addresses.push(FuturesLifecycleAddress {
+            bill_id: id.into(),
+            event_at_ms: at,
+        });
+    }
+    owner
+        .ingest_captured_bills(key('a'), page, conversion())
+        .await
+        .unwrap();
+    let read = || {
+        owner.futures_lifecycle_sequence_candidate(
+            key('a'),
+            FuturesSourceRegion::Global,
+            FuturesPositionSide::Long,
+            addresses.clone(),
+            deadline(),
+        )
+    };
+    let results = read().await.unwrap();
+    assert_eq!(results.len(), 3);
+    for (index, expected) in [10, 10, 5].into_iter().enumerate() {
+        let result = &results[index];
+        assert_eq!(result.projection.venue_pnl, Decimal::from(expected));
+        assert_eq!(result.projection.strategy_pnl, Decimal::from(expected));
+        assert_eq!(result.projection.lots[0].instance_id, "manual");
+        assert_eq!(
+            result.projection.lots[0].remaining_signed_qty,
+            if index == 2 { Decimal::ZERO } else { Decimal::ONE }
+        );
+    }
+    assert_eq!(read().await.unwrap(), results);
+    assert!(matches!(
+        owner
+            .futures_lifecycle_candidate(
+                key('a'),
+                FuturesSourceRegion::Global,
+                "daily-two".into(),
+                FuturesPositionSide::Long,
+                170,
+                deadline(),
+            )
+            .await,
+        Err(StoreError::Invalid("FUTURES_HISTORY_RESET_ANCHOR_REQUIRED"))
+    ));
+    let mut skipped = addresses.clone();
+    skipped.remove(1);
+    assert!(
+        owner
+            .futures_lifecycle_sequence_candidate(
+                key('a'),
+                FuturesSourceRegion::Global,
+                FuturesPositionSide::Long,
+                skipped,
+                deadline(),
+            )
+            .await
+            .is_err()
+    );
+    let counts = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| r.get(0))?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM fill_projection_pending",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<String, _, _>(
+                    "SELECT amount FROM finance_totals WHERE component='REALIZED_PNL' AND currency='USDT'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(counts, (0, 1, 3, "25".into()));
+    close(owner).await;
+    std::fs::remove_dir_all(root).unwrap();
+}
