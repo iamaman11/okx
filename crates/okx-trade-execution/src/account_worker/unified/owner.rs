@@ -102,7 +102,6 @@ impl UnifiedFinanceHandle {
                 // Publish shutdown only AFTER the sole writer, WAL handles
                 // and exclusive cross-process lease have been released.
                 drop(db);
-                let _ = lease.unlock();
                 drop(lease);
                 drop(mode_lease);
                 let _ = terminated_tx.send(true);

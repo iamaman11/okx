@@ -88,21 +88,19 @@ fn directory(path: &Path) -> StoreResult<PathBuf> {
     }
     Ok(path.canonicalize()?)
 }
-fn lock(path: &Path) -> StoreResult<File> {
+fn lock(path: &Path) -> StoreResult<finance_owner_gate::FinanceWriterLease> {
     plain(path, false)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    file.try_lock()
-        .map_err(|_| invalid("UNIFIED_FINANCE_WRITER_BUSY"))?;
-    Ok(file)
+    finance_owner_gate::FinanceWriterLease::acquire(path)
 }
 // Uses the exact same exclusive mode and writer lock as owner_startup. An
 // engine.lock alone cannot exclude a directly opened UnifiedFinanceHandle.
-fn stopped(root: &Path) -> StoreResult<(PathBuf, finance_owner_gate::AuthorityModeLease, File)> {
+fn stopped(
+    root: &Path,
+) -> StoreResult<(
+    PathBuf,
+    finance_owner_gate::AuthorityModeLease,
+    finance_owner_gate::FinanceWriterLease,
+)> {
     let root = directory(root)?;
     for old in ["accounts", "risk", "installation.json", "account-catalog"] {
         if fs::symlink_metadata(root.join(old)).is_ok() {

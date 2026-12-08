@@ -1,5 +1,5 @@
 //! Startup of the SAME bounded SQL owner. No import on the new Native path.
-use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease};
+use crate::finance_owner_gate::{self, AuthorityModeError, AuthorityModeLease, FinanceWriterLease};
 use crate::{
     AccountStore, FinanceInstallationReceipt, NewFinanceInstallation, StoreError, StoreResult,
 };
@@ -48,23 +48,9 @@ fn plain(path: &Path, directory: bool) -> StoreResult<bool> {
     Ok(true)
 }
 
-fn lock(path: &Path) -> StoreResult<File> {
-    if fs::symlink_metadata(path).is_ok() {
-        plain(path, false)?;
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => {
-            Err(StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
-        }
-        Err(fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+fn lock(path: &Path) -> StoreResult<FinanceWriterLease> {
+    plain(path, false)?;
+    FinanceWriterLease::acquire(path)
 }
 
 fn no_old_state(root: &Path) -> StoreResult<()> {
@@ -134,7 +120,7 @@ pub(super) fn open(
     root: &Path,
     installation: &str,
     mode: Startup,
-) -> StoreResult<(Connection, File, AuthorityModeLease)> {
+) -> StoreResult<(Connection, FinanceWriterLease, AuthorityModeLease)> {
     for ancestor in root.ancestors() {
         plain(ancestor, true)?;
     }

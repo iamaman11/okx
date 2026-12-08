@@ -39,6 +39,37 @@ impl Drop for AuthorityModeLease {
     }
 }
 
+/// Exact-path writer lock shared by startup and stopped maintenance.
+/// Explicit unlock also releases a Unix flock when an unrelated fork has
+/// temporarily inherited the same open file description before exec.
+pub(crate) struct FinanceWriterLease {
+    file: File,
+}
+
+impl FinanceWriterLease {
+    pub(crate) fn acquire(path: &Path) -> crate::StoreResult<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file }),
+            Err(fs::TryLockError::WouldBlock) => {
+                Err(crate::StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
+            }
+            Err(fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for FinanceWriterLease {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 /// Recognize the TWO original production layouts; arbitrary standalone
 /// source fixtures remain valid for tests and offline source validation.
 fn installation_for_legacy(path: &Path) -> Option<PathBuf> {
@@ -170,6 +201,31 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(unix)]
+    #[test]
+    fn finance_writer_drop_unlocks_shared_open_file_description() {
+        let root = std::env::temp_dir().join(format!(
+            "okx-native-writer-unlock-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("finance.sqlite.writer.lock");
+        let writer = FinanceWriterLease::acquire(&path).unwrap();
+        // dup models the open file description retained by fork without
+        // scheduling a child, adding sleep, or relying on a race.
+        let inherited = writer.file.try_clone().unwrap();
+        assert!(matches!(
+            FinanceWriterLease::acquire(&path),
+            Err(crate::StoreError::Invalid("UNIFIED_FINANCE_WRITER_BUSY"))
+        ));
+        drop(writer);
+        let reopened = FinanceWriterLease::acquire(&path).unwrap();
+        drop(reopened);
+        drop(inherited);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn legacy_stopped_maintenance_uses_same_cross_process_mode_and_rejects_import() {
