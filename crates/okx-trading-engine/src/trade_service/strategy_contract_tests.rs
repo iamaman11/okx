@@ -183,13 +183,57 @@ async fn money(fixture: &Fixture) -> Value {
 
 #[tokio::test]
 async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() {
+    Box::pin(strategy_lifecycle_witness(false)).await;
+}
+
+#[tokio::test]
+async fn composed_strategy_lifecycle_preserves_immutable_versions_and_explicit_activation() {
+    Box::pin(strategy_lifecycle_witness(true)).await;
+}
+
+fn composed_parameters(period: usize) -> Value {
+    json!({
+        "steps":[
+            {"op":"close"},
+            {"op":"rolling_mean","input":0,"period":period},
+            {"op":"lag","input":0,"bars":99},
+            {"op":"greater","left":0,"right":1},
+            {"op":"greater","left":0,"right":2},
+            {"op":"and","left":3,"right":4}
+        ],
+        "decision":{"condition":5,"when_true":"long","when_false":"hold"}
+    })
+}
+
+async fn strategy_lifecycle_witness(composed: bool) {
+    let create_request = |key| {
+        let mut request = create(key);
+        if composed
+            && let StrategyRequest::Create {
+                definition_id,
+                parameters,
+                ..
+            } = &mut request
+        {
+            *definition_id = "closed_price_plan_v1".into();
+            *parameters = composed_parameters(3);
+        }
+        request
+    };
+    let update_request = |key, revision| {
+        let mut request = update(key, revision);
+        if composed && let StrategyRequest::Update { parameters, .. } = &mut request {
+            *parameters = composed_parameters(5);
+        }
+        request
+    };
     let fixture = Fixture::new().await;
     let capture = fixture.owner.recorded_capture_gate.write().await;
     let baseline = money(&fixture).await;
     let requests = fixture.feed.requests.lock().unwrap().clone();
     let posts = fixture.feed.outbound_posts.lock().unwrap().clone();
     let denied = fixture.feed.denied_routes.lock().unwrap().clone();
-    let initial = completed_data(fixture.request(create("create_contract")).await);
+    let initial = completed_data(fixture.request(create_request("create_contract")).await);
     let created = initial["instance"].clone();
     let mut start = StrategyRequest::Start {
         idempotency_key: "start_contract".into(),
@@ -200,7 +244,7 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
     assert_eq!(created["policy_revision"], 1);
     assert_eq!(created["enabled"], false);
     assert_eq!(
-        completed_data(fixture.request(create("create_contract")).await)["instance"],
+        completed_data(fixture.request(create_request("create_contract")).await)["instance"],
         created
     );
     let old_definition = fixture
@@ -214,21 +258,21 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
         )
         .await
         .unwrap();
-    let mut conflicting = create("create_contract");
+    let mut conflicting = create_request("create_contract");
     if let StrategyRequest::Create { budget_usd, .. } = &mut conflicting {
         *budget_usd = "3".into();
     }
     rejected(fixture.request(conflicting).await, "IDEMPOTENCY_CONFLICT");
-    let updated = completed_data(fixture.request(update("update_contract", 1)).await);
+    let updated = completed_data(fixture.request(update_request("update_contract", 1)).await);
     let changed = updated["instance"].clone();
     assert_eq!(changed["policy_revision"], 2);
     assert_ne!(changed["definition_version"], created["definition_version"]);
     assert_eq!(
-        completed_data(fixture.request(update("update_contract", 1)).await)["instance"],
+        completed_data(fixture.request(update_request("update_contract", 1)).await)["instance"],
         changed
     );
     rejected(
-        fixture.request(update("stale_contract", 1)).await,
+        fixture.request(update_request("stale_contract", 1)).await,
         "INSTANCE_REVISION_CONFLICT",
     );
     let new_definition = fixture
@@ -243,6 +287,16 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
         .await
         .unwrap();
     assert_ne!(old_definition.version, new_definition.version);
+    if composed {
+        let initial_parameters: Value = serde_json::from_str(&old_definition.parameters).unwrap();
+        let updated_parameters: Value = serde_json::from_str(&new_definition.parameters).unwrap();
+        assert_eq!(initial_parameters["parameters"], composed_parameters(3));
+        assert_eq!(updated_parameters["parameters"], composed_parameters(5));
+        assert_ne!(
+            old_definition.parameters_digest,
+            new_definition.parameters_digest
+        );
+    }
     assert!(
         fixture
             .native
@@ -298,7 +352,7 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
     );
     assert_eq!(completed_data(fixture.request(start).await), started_reply);
     rejected(
-        fixture.request(update("while_active", 3)).await,
+        fixture.request(update_request("while_active", 3)).await,
         "STRATEGY_UPDATE_REQUIRES_STOPPED",
     );
     let stop = StrategyRequest::Stop {
@@ -327,7 +381,7 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
         fixture
             .operation(
                 AgentOperation::Strategies {
-                    request: create("no_account"),
+                    request: create_request("no_account"),
                 },
                 None,
             )
@@ -338,7 +392,7 @@ async fn public_strategy_lifecycle_replays_cas_and_read_models_preserve_money() 
         fixture
             .operation(
                 AgentOperation::Strategies {
-                    request: create("wrong_account"),
+                    request: create_request("wrong_account"),
                 },
                 Some("unconnected"),
             )
@@ -602,6 +656,18 @@ async fn explicit_exit_rule_records_zero_owned_exposure_without_post() {
     check_recorded_closed_window("close_momentum_v2", 100, None, None).await;
 }
 
+#[tokio::test]
+async fn composed_strategy_uses_native_closed_window_and_existing_claim_owner() {
+    check_recorded_closed_window("closed_price_plan_v1", 100, None, None).await;
+    check_recorded_closed_window(
+        "closed_price_plan_v1",
+        30,
+        None,
+        Some("STRATEGY_HISTORY_WARMUP_INCOMPLETE"),
+    )
+    .await;
+}
+
 async fn check_recorded_closed_window(
     definition: &str,
     count: u64,
@@ -657,8 +723,20 @@ async fn check_recorded_closed_window(
     let fixture = Fixture::new().await;
     let capture = fixture.owner.recorded_capture_gate.write().await;
     let mut request = create("sparse_window_create");
-    if let StrategyRequest::Create { definition_id, .. } = &mut request {
+    if let StrategyRequest::Create {
+        definition_id,
+        parameters,
+        ..
+    } = &mut request
+    {
         *definition_id = definition.into();
+        if definition == "closed_price_plan_v1" {
+            *parameters = json!({
+                "steps":[{"op":"close"},{"op":"lag","input":0,"bars":99},
+                         {"op":"greater","left":0,"right":1}],
+                "decision":{"condition":2,"when_true":"long","when_false":"flat"}
+            });
+        }
     }
     let created = completed_data(fixture.request(request).await);
     completed_data(
@@ -721,15 +799,20 @@ async fn check_recorded_closed_window(
 /// is seeded. Replaying a closed bar after lost ACK cannot grant another POST.
 #[tokio::test]
 async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readback() {
-    Box::pin(automatic_open_witness(false)).await;
+    Box::pin(automatic_open_witness(false, false)).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_automatic_unbounded_short_is_durable_no_send() {
-    Box::pin(automatic_open_witness(true)).await;
+    Box::pin(automatic_open_witness(true, false)).await;
 }
 
-async fn automatic_open_witness(short: bool) {
+#[tokio::test]
+async fn composed_strategy_opens_long_once_and_cold_owner_recovers_original_intent() {
+    Box::pin(automatic_open_witness(false, true)).await;
+}
+
+async fn automatic_open_witness(short: bool, composed: bool) {
     use crate::accounts::native_trade_contracts::filled_fixture::{
         opened_market, refresh_flat_entry_evidence,
     };
@@ -790,12 +873,18 @@ async fn automatic_open_witness(short: bool) {
     let mut create_request = create("automatic_open_create");
     if let StrategyRequest::Create {
         definition_id,
+        parameters,
         timeframe_ms,
         budget_usd,
         ..
     } = &mut create_request
     {
-        *definition_id = "close_momentum".into();
+        if composed {
+            *definition_id = "closed_price_plan_v1".into();
+            *parameters = composed_parameters(2);
+        } else {
+            *definition_id = "close_momentum".into();
+        }
         *timeframe_ms = TIMEFRAME;
         *budget_usd = "0.008".into();
     }
@@ -993,6 +1082,22 @@ async fn automatic_open_witness(short: bool) {
         .expect("shipping turn's durable opening intent");
     assert_eq!(stored.state, expected_state);
     assert_eq!(stored.plan.strategy_instance, INSTANCE);
+    if composed {
+        let definition = fixture
+            .owner
+            .plan_definition(deadline(), account.clone(), INSTANCE.into(), false)
+            .await
+            .unwrap();
+        assert_eq!(definition.definition_id, "closed_price_plan_v1");
+        assert_eq!(stored.plan.strategy_definition_id, definition.definition_id);
+        assert_eq!(stored.plan.strategy_definition_version, definition.version);
+        assert_eq!(
+            stored.plan.strategy_parameters_digest,
+            definition.parameters_digest
+        );
+        let config: Value = serde_json::from_str(&definition.parameters).unwrap();
+        assert_eq!(config["parameters"], composed_parameters(2));
+    }
     if short {
         assert_eq!(stored.plan.position_side, "short");
         let summary = fixture
@@ -1076,6 +1181,24 @@ async fn automatic_open_witness(short: bool) {
         .unwrap();
     assert_eq!(recovered.intent_id, stored.intent_id);
     assert_eq!(recovered.state, expected_state);
+    assert_eq!(recovered.request_hash, stored.request_hash);
+    assert_eq!(recovered.client_order_id, stored.client_order_id);
+    assert_eq!(
+        recovered.plan.strategy_parameters_digest,
+        stored.plan.strategy_parameters_digest
+    );
+    if composed {
+        let recovered_definition = owner
+            .plan_definition(deadline(), account.clone(), INSTANCE.into(), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered_definition.parameters_digest,
+            stored.plan.strategy_parameters_digest
+        );
+        let config: Value = serde_json::from_str(&recovered_definition.parameters).unwrap();
+        assert_eq!(config["parameters"], composed_parameters(2));
+    }
     let recovered_receipt = owner
         .operation(deadline(), account, operation)
         .await

@@ -73,6 +73,7 @@ mod reconcile;
 mod recovery;
 mod strategies;
 pub(crate) use strategies::StrategyResult;
+mod strategy_plan;
 mod strategy_signal;
 mod submission;
 mod terminal_release;

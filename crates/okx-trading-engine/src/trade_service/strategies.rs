@@ -1,6 +1,8 @@
 use super::strategy_signal::{self, StrategyDecision};
 use super::*;
-use okx_ipc_contracts::trading::{CapitalDirection, StrategyConfigurationV1, StrategyParametersV1};
+use okx_ipc_contracts::trading::{
+    CapitalDirection, StrategyExecutionConfiguration, StrategyExecutionParameters,
+};
 use okx_trade_execution::account_worker::{
     StrategyCloseOrigin, StrategyDecisionClaimCommand, StrategyDecisionCompletion,
     StrategyDecisionCompletionCommand, StrategyOpenOrigin,
@@ -507,14 +509,14 @@ impl TradeService {
                             "STRATEGY_DEFINITION_UNSUPPORTED",
                         ));
                     }
-                    let config = StrategyConfigurationV1 {
-                        parameters: StrategyParametersV1::parse(parameters).ok_or(
+                    let config = StrategyExecutionConfiguration {
+                        parameters: StrategyExecutionParameters::parse(parameters).ok_or(
                             okx_trade_execution::StoreError::Invalid("STRATEGY_PARAMETERS_INVALID"),
                         )?,
                         instruments: instruments.clone(),
                         timeframe_ms: *timeframe_ms,
                     };
-                    if !config.valid() || *version != 1 {
+                    if !config.valid_for(definition_id) || *version != 1 {
                         return Err(okx_trade_execution::StoreError::Invalid(
                             "STRATEGY_CONFIGURATION_INVALID",
                         ));
@@ -552,11 +554,13 @@ impl TradeService {
                         .ok_or(okx_trade_execution::StoreError::Invalid(
                             "STRATEGY_INSTANCE_NOT_FOUND",
                         ))?;
-                    let mut config: StrategyConfigurationV1 = serde_json::from_str(&i.parameters)
-                        .map_err(|_| {
-                        okx_trade_execution::StoreError::Invalid("STRATEGY_CONFIGURATION_CORRUPT")
-                    })?;
-                    config.parameters = StrategyParametersV1::parse(parameters).ok_or(
+                    let mut config: StrategyExecutionConfiguration =
+                        serde_json::from_str(&i.parameters).map_err(|_| {
+                            okx_trade_execution::StoreError::Invalid(
+                                "STRATEGY_CONFIGURATION_CORRUPT",
+                            )
+                        })?;
+                    config.parameters = StrategyExecutionParameters::parse(parameters).ok_or(
                         okx_trade_execution::StoreError::Invalid("STRATEGY_PARAMETERS_INVALID"),
                     )?;
                     if let Some(instruments) = instruments {
@@ -565,7 +569,7 @@ impl TradeService {
                     if let Some(timeframe_ms) = timeframe_ms {
                         config.timeframe_ms = *timeframe_ms;
                     }
-                    if !config.valid() {
+                    if !config.valid_for(&i.definition_id) {
                         return Err(okx_trade_execution::StoreError::Invalid(
                             "STRATEGY_CONFIGURATION_INVALID",
                         ));
@@ -609,10 +613,10 @@ impl TradeService {
                     if !strategy_signal::supports_definition(&archived.definition_id) {
                         return Err(StoreError::Invalid("STRATEGY_DEFINITION_UNSUPPORTED"));
                     }
-                    let config: StrategyConfigurationV1 =
+                    let config: StrategyExecutionConfiguration =
                         serde_json::from_str(&archived.parameters)
                             .map_err(|_| StoreError::Invalid("STRATEGY_CONFIGURATION_CORRUPT"))?;
-                    if !config.valid() {
+                    if !config.valid_for(&archived.definition_id) {
                         return Err(StoreError::Invalid("STRATEGY_CONFIGURATION_INVALID"));
                     }
                     archived.policy_revision = expected
@@ -650,14 +654,15 @@ impl TradeService {
                                     "STRATEGY_DEFINITION_UNSUPPORTED",
                                 ));
                             }
-                            let config =
-                                serde_json::from_str::<StrategyConfigurationV1>(&i.parameters)
-                                    .map_err(|_| {
-                                        okx_trade_execution::StoreError::Invalid(
-                                            "STRATEGY_CONFIGURATION_CORRUPT",
-                                        )
-                                    })?;
-                            if !config.valid() {
+                            let config = serde_json::from_str::<StrategyExecutionConfiguration>(
+                                &i.parameters,
+                            )
+                            .map_err(|_| {
+                                okx_trade_execution::StoreError::Invalid(
+                                    "STRATEGY_CONFIGURATION_CORRUPT",
+                                )
+                            })?;
+                            if !config.valid_for(&i.definition_id) {
                                 return Err(okx_trade_execution::StoreError::Invalid(
                                     "STRATEGY_CONFIGURATION_INVALID",
                                 ));
@@ -978,13 +983,13 @@ impl TradeService {
             .await
             .clone()
             .ok_or("ANALYTICS_SOURCE_NOT_READY")?;
-        let config: StrategyConfigurationV1 = serde_json::from_str(&instance.parameters)
+        let config: StrategyExecutionConfiguration = serde_json::from_str(&instance.parameters)
             .map_err(|_| "STRATEGY_CONFIGURATION_CORRUPT")?;
-        if !config.valid() {
+        if !config.valid_for(&instance.definition_id) {
             return Err("STRATEGY_CONFIGURATION_INVALID".into());
         }
         let timeframe = config.timeframe_ms;
-        let history_limit = strategy_signal::history_limit(&config.parameters);
+        let history_limit = strategy_signal::configuration_history(&config.parameters)?;
         for instrument in &config.instruments {
             let bars = live_source
                 .load_closed_closes(instrument, timeframe, history_limit)
@@ -992,8 +997,11 @@ impl TradeService {
             strategy_signal::require_closed_window(&bars, timeframe, now())?;
             strategy_signal::require_full_history(&bars, history_limit)?;
             let last = bars.last().ok_or("STRATEGY_HISTORY_UNAVAILABLE")?.0;
-            let decision =
-                strategy_signal::evaluate(&instance.definition_id, &config.parameters, &bars)?;
+            let decision = strategy_signal::evaluate_configuration(
+                &instance.definition_id,
+                &config.parameters,
+                &bars,
+            )?;
             let decision_digest = digest(&(last, &bars))?;
             let (state, control) = self.authority(r, None).await?;
             if !control.access_enabled() {

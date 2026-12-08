@@ -462,24 +462,194 @@
             ]
           },
           "h": {
-            "type": "object",
-            "properties": {
-              "fast": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 999
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "fast": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 999
+                  },
+                  "slow": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 1000
+                  }
+                },
+                "required": [
+                  "fast",
+                  "slow"
+                ],
+                "additionalProperties": false
               },
-              "slow": {
-                "type": "integer",
-                "minimum": 2,
-                "maximum": 1000
+              {
+                "type": "object",
+                "properties": {
+                  "steps": {
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "close"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "lag"
+                              ]
+                            },
+                            "input": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "bars": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 999
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "input",
+                            "bars"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "rolling_mean"
+                              ]
+                            },
+                            "input": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "period": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 1000
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "input",
+                            "period"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "greater",
+                                "less",
+                                "and",
+                                "or"
+                              ]
+                            },
+                            "left": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "right": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "left",
+                            "right"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "not"
+                              ]
+                            },
+                            "input": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "input"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 1,
+                    "maxItems": 32
+                  },
+                  "decision": {
+                    "type": "object",
+                    "properties": {
+                      "condition": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 31
+                      },
+                      "when_true": {
+                        "enum": [
+                          "hold",
+                          "flat",
+                          "long",
+                          "short"
+                        ]
+                      },
+                      "when_false": {
+                        "enum": [
+                          "hold",
+                          "flat",
+                          "long",
+                          "short"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "condition",
+                      "when_true",
+                      "when_false"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "steps",
+                  "decision"
+                ],
+                "additionalProperties": false
               }
-            },
-            "required": [
-              "fast",
-              "slow"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       },

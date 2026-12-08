@@ -410,12 +410,58 @@ impl StrategyParametersV1 {
         parsed.valid().then_some(parsed)
     }
 }
+mod closed_price_plan;
+pub use closed_price_plan::{
+    CLOSED_PRICE_PLAN_ID, ClosedPriceDecision, ClosedPricePlanV1, ClosedPriceStep,
+    ClosedPriceTarget,
+};
+
+/// The definition ID selects a disjoint parameter contract. Existing
+/// named rules retain their exact serialized fast/slow settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StrategyExecutionParameters {
+    Legacy(StrategyParametersV1),
+    ClosedPrice(ClosedPricePlanV1),
+}
+
+impl StrategyExecutionParameters {
+    pub fn parse(value: &serde_json::Value) -> Option<Self> {
+        if value.to_string().len() > 4096 {
+            return None;
+        }
+        let parsed: Self = serde_json::from_value(value.clone()).ok()?;
+        match &parsed {
+            Self::Legacy(p) if p.valid() => Some(parsed),
+            Self::ClosedPrice(p) if p.required_history().is_ok() => Some(parsed),
+            _ => None,
+        }
+    }
+
+    pub fn valid_for(&self, definition_id: &str) -> bool {
+        match self {
+            Self::Legacy(p) => definition_id != CLOSED_PRICE_PLAN_ID && p.valid(),
+            Self::ClosedPrice(p) => {
+                definition_id == CLOSED_PRICE_PLAN_ID && p.required_history().is_ok()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StrategyConfigurationV1 {
-    pub parameters: StrategyParametersV1,
+pub struct StrategyConfigurationV1<P = StrategyParametersV1> {
+    pub parameters: P,
     pub instruments: Vec<String>,
     pub timeframe_ms: u64,
+}
+
+pub type StrategyExecutionConfiguration = StrategyConfigurationV1<StrategyExecutionParameters>;
+
+impl StrategyExecutionConfiguration {
+    pub fn valid_for(&self, definition_id: &str) -> bool {
+        self.parameters.valid_for(definition_id) && self.valid_scope()
+    }
 }
 /// The live strategy candle intervals accepted by the native market source.
 /// The wire stays a millisecond integer; only this enum admits supported values.
@@ -447,8 +493,12 @@ impl StrategyTimeframe {
 }
 impl StrategyConfigurationV1 {
     pub fn valid(&self) -> bool {
-        self.parameters.valid()
-            && !self.instruments.is_empty()
+        self.parameters.valid() && self.valid_scope()
+    }
+}
+impl<P> StrategyConfigurationV1<P> {
+    fn valid_scope(&self) -> bool {
+        !self.instruments.is_empty()
             && self.instruments.len() <= 32
             && self.instruments.iter().all(|v| name(v))
             && StrategyTimeframe::from_millis(self.timeframe_ms).is_some()
@@ -525,6 +575,30 @@ mod typed_strategy_parameters_tests {
             }
             _ => panic!("expected execute"),
         }
+    }
+
+    #[test]
+    fn executable_plan_parameters_are_disjoint_from_named_rules() {
+        let value = serde_json::json!({
+            "steps":[{"op":"close"},{"op":"lag","input":0,"bars":1},
+                     {"op":"greater","left":0,"right":1}],
+            "decision":{"condition":2,"when_true":"long","when_false":"hold"}
+        });
+        let plan = StrategyExecutionParameters::parse(&value).unwrap();
+        assert!(plan.valid_for(CLOSED_PRICE_PLAN_ID));
+        assert!(!plan.valid_for("ema_cross_v1"));
+        assert_eq!(serde_json::to_value(&plan).unwrap(), value);
+        let legacy =
+            StrategyExecutionParameters::parse(&serde_json::json!({"fast":10,"slow":20})).unwrap();
+        assert!(legacy.valid_for("ema_cross_v1"));
+        assert!(!legacy.valid_for(CLOSED_PRICE_PLAN_ID));
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            serde_json::json!({"fast":10,"slow":20})
+        );
+        let mut mixed = value;
+        mixed["fast"] = serde_json::json!(10);
+        assert!(StrategyExecutionParameters::parse(&mixed).is_none());
     }
 
     #[test]
@@ -605,8 +679,8 @@ impl StrategyRequest {
                     && name(instance_id)
                     && name(definition_id)
                     && *version == 1
-                    && StrategyParametersV1::parse(parameters).is_some()
-                    && parameters.to_string().len() <= 4096
+                    && StrategyExecutionParameters::parse(parameters)
+                        .is_some_and(|p| p.valid_for(definition_id))
                     && !instruments.is_empty()
                     && instruments.len() <= 32
                     && instruments.iter().all(|v| name(v))
@@ -624,8 +698,7 @@ impl StrategyRequest {
             } => {
                 id(idempotency_key)
                     && name(instance_id)
-                    && StrategyParametersV1::parse(parameters).is_some()
-                    && parameters.to_string().len() <= 4096
+                    && StrategyExecutionParameters::parse(parameters).is_some()
                     && decimal(budget_usd)
                     && instruments.as_ref().is_none_or(|values| {
                         !values.is_empty() && values.len() <= 32 && values.iter().all(|v| name(v))
