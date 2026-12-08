@@ -57,6 +57,8 @@ pub struct FuturesBasisReplay {
     pub basis: FuturesVenueBasis,
     pub lots: Vec<PositionLot>,
     pub reductions: Vec<FuturesHistoricalReduction>,
+    /// Terminal zero-quantity lots, retained for the eventual journal write.
+    pub closed_lots: Vec<PositionLot>,
 }
 
 /// Exact strategy attribution for an original bill, not an extra cash event.
@@ -220,6 +222,7 @@ pub fn replay_linear_futures_basis(
     let mut owned_notional = entry_notional;
     let mut previous = history.anchor_at_ms;
     let mut historical_reductions = Vec::new();
+    let mut closed_lots = Vec::new();
     for fill in &history.fills {
         if fill.fill_id.is_empty()
             || !fill_ids.insert(fill.fill_id.as_str())
@@ -305,7 +308,14 @@ pub fn replay_linear_futures_basis(
                         notional(reduction.quantity, history.contract_value, lot.unit_cost)?,
                     )?;
                 }
-                lots.retain(|lot| lot.signed_qty != Decimal::ZERO);
+                lots.retain(|lot| {
+                    if lot.signed_qty == Decimal::ZERO {
+                        closed_lots.push(lot.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
                 contracts = exact_sub(contracts, fill.contracts)?;
                 entry_notional = exact_sub(entry_notional, released)?;
                 difference = exact_add(difference, exact_sub(strategy_pnl, reported_venue_pnl)?)?;
@@ -354,6 +364,7 @@ pub fn replay_linear_futures_basis(
         ));
     }
     lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
+    closed_lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
     Ok(FuturesBasisReplay {
         contracts,
         basis: FuturesVenueBasis {
@@ -362,6 +373,7 @@ pub fn replay_linear_futures_basis(
         },
         lots,
         reductions: historical_reductions,
+        closed_lots,
     })
 }
 
@@ -429,6 +441,10 @@ mod tests {
                 }]
             );
             assert_eq!(replay.lots.len(), 1);
+            assert_eq!(replay.closed_lots.len(), 1);
+            assert_eq!(replay.closed_lots[0].lot_id, "lot:a");
+            assert_eq!(replay.closed_lots[0].signed_qty, Decimal::ZERO);
+            assert_eq!(replay.closed_lots[0].unit_cost, Decimal::from(100));
             assert_eq!(replay.lots[0].instance_id.as_deref(), Some("strategy-b"));
             let projected = project_linear_futures_lifecycle(
                 &replay.lots,

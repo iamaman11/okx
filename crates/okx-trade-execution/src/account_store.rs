@@ -645,7 +645,7 @@ pub struct Allocation {
     pub currency: String,
     pub time: i64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredLot {
     pub lot_id: String,
     pub instance_id: Option<String>,

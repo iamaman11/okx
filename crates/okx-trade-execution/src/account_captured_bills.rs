@@ -133,6 +133,9 @@ pub struct FuturesLifecycleCandidate {
     pub projection: crate::finance::FuturesLifecycleProjection,
     pub prior_reductions: Vec<crate::finance::FuturesHistoricalReduction>,
     pub strategy_attribution: Vec<crate::finance::FuturesStrategyAttribution>,
+    /// Complete terminal lot changes for this window; not an authorized write.
+    pub projected_lots: Vec<StoredLot>,
+    pub projected_fill_ids: Vec<String>,
 }
 
 /// Address of an original lifecycle bill and its independent public event.
@@ -500,6 +503,65 @@ impl AccountStore {
         }
         let strategy_attribution =
             crate::finance::futures_strategy_attribution(bill_id, &replay.reductions, &projection)?;
+        // Prepare the exact native lot shape from the verified original
+        // opening fills, including lots exhausted before the lifecycle event.
+        // No caller-supplied owner or intent may enter this projection.
+        let mut projected_lots = Vec::new();
+        for lot in replay.closed_lots.iter().chain(&replay.lots) {
+            let (remaining_qty, cost) = if lot.signed_qty == Decimal::ZERO {
+                (Decimal::ZERO, lot.unit_cost)
+            } else {
+                let projected = projection
+                    .lots
+                    .iter()
+                    .find(|row| row.lot_id == lot.lot_id)
+                    .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_MISSING"))?;
+                (projected.remaining_signed_qty.abs(), projected.unit_cost)
+            };
+            let fill_id = lot
+                .lot_id
+                .strip_prefix("lot:")
+                .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_ID_INVALID"))?;
+            let intent_id: String = db
+                .query_row(
+                    "SELECT f.intent_id FROM fills f
+                     JOIN intents i USING(installation_id,account_key,intent_id)
+                     JOIN decisions d USING(installation_id,account_key,decision_id)
+                     WHERE f.installation_id=?1 AND f.account_key=?2 AND f.fill_id=?3
+                     AND f.instrument_id=?4 AND f.time=?5 AND d.instance_id=?6",
+                    params![
+                        installation,
+                        account,
+                        fill_id,
+                        lot.instrument_id,
+                        lot.opened_at,
+                        lot.instance_id
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(StoreError::Invalid("FUTURES_PROJECTION_LOT_SOURCE_MISSING"))?;
+            projected_lots.push(StoredLot {
+                lot_id: lot.lot_id.clone(),
+                instance_id: lot.instance_id.clone(),
+                intent_id: Some(intent_id),
+                fill_id: Some(fill_id.into()),
+                instrument_id: lot.instrument_id.clone(),
+                side: match side {
+                    FuturesPositionSide::Long => "long".into(),
+                    FuturesPositionSide::Short => "short".into(),
+                },
+                remaining_qty,
+                cost,
+                opened_at: lot.opened_at,
+            });
+        }
+        projected_lots.sort_by(|a, b| a.lot_id.cmp(&b.lot_id));
+        let projected_fill_ids = history
+            .fills
+            .iter()
+            .map(|fill| fill.fill_id.clone())
+            .collect();
         // E6 already reconciled the entire side. Preserve original lot IDs,
         // owners and opening times; only the proven daily reset cost changes.
         let lots = if event.kind == FuturesLifecycleKind::DailySettlement {
@@ -529,6 +591,8 @@ impl AccountStore {
                 projection,
                 prior_reductions: replay.reductions,
                 strategy_attribution,
+                projected_lots,
+                projected_fill_ids,
             },
             next,
         ))

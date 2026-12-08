@@ -1361,6 +1361,24 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
         } else {
             assert!(result.prior_reductions.is_empty());
         }
+        assert_eq!(result.projected_lots.len(), 1);
+        let lot = &result.projected_lots[0];
+        assert_eq!(lot.instance_id.as_deref(), Some("manual"));
+        assert_eq!(lot.intent_id.as_deref(), Some("sequence-intent"));
+        assert_eq!(lot.opened_at, 150);
+        assert_eq!(lot.cost, Decimal::from([110, 120, 120][index]));
+        assert_eq!(
+            lot.remaining_qty,
+            if index == 2 {
+                Decimal::ZERO
+            } else {
+                Decimal::ONE
+            }
+        );
+        assert_eq!(
+            result.projected_fill_ids.len(),
+            if index == 0 { 2 } else { 0 }
+        );
         assert_eq!(result.projection.lots[0].instance_id, "manual");
         assert_eq!(
             result.projection.lots[0].remaining_signed_qty,
