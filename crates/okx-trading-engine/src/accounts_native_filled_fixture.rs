@@ -483,7 +483,7 @@ pub(super) fn history_amount(
     size: &str,
     fee: &str,
 ) {
-    history_amount_sources(feed, execution, size, fee, true);
+    history_amount_sources(feed, execution, size, fee, true, "__REQUEST_CL_ORD_ID__");
 }
 
 /// A real fill page whose independent fee bill has not arrived yet.
@@ -493,7 +493,26 @@ pub(super) fn history_unbilled_amount(
     size: &str,
     fee: &str,
 ) {
-    history_amount_sources(feed, Some(execution), size, fee, false);
+    history_amount_sources(
+        feed,
+        Some(execution),
+        size,
+        fee,
+        false,
+        "__REQUEST_CL_ORD_ID__",
+    );
+}
+
+/// Reconnect transcripts must carry the venue's original client identity,
+/// not a placeholder requiring an ACK in the new transport's memory.
+pub(super) fn history_amount_for_client(
+    feed: &RecordedAccountHttp,
+    execution: (&str, &str, &str, i64),
+    size: &str,
+    fee: &str,
+    client: &str,
+) {
+    history_amount_sources(feed, Some(execution), size, fee, true, client);
 }
 
 fn history_amount_sources(
@@ -502,19 +521,20 @@ fn history_amount_sources(
     size: &str,
     fee: &str,
     bill_available: bool,
+    client: &str,
 ) {
     let (fills, bills) = match execution {
         Some((order, event, side, at)) => {
             let subtype = if side == "buy" { "3" } else { "5" };
             (
                 json!([{"instType":"SWAP","instId":INSTRUMENT,
-                "tradeId":format!("{event}-trade"),"ordId":order,"clOrdId":"__REQUEST_CL_ORD_ID__",
+                "tradeId":format!("{event}-trade"),"ordId":order,"clOrdId":client,
                 "billId":format!("{event}-bill"),"subType":subtype,"side":side,"posSide":"long",
                 "fillPx":"1000","fillSz":size,"fillPnl":"0","fee":fee,"feeCcy":"USDT",
                 "ts":at.to_string(),"fillTime":at.to_string()}]),
                 if bill_available {
                     json!([{"billId":format!("{event}-bill"),"instType":"SWAP","instId":INSTRUMENT,
-                "ordId":order,"tradeId":format!("{event}-trade"),"clOrdId":"__REQUEST_CL_ORD_ID__",
+                "ordId":order,"tradeId":format!("{event}-trade"),"clOrdId":client,
                 "ccy":"USDT","type":"2","subType":subtype,"balChg":fee,
                 "fee":fee,"pnl":"0","ts":at.to_string()}])
                 } else {

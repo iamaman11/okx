@@ -186,7 +186,8 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
         .unwrap();
     let connected = registry.resolve(&config.alias).await.unwrap();
     let gate = connected.recorded_capture_gate.write().await;
-    let at = jiff::Timestamp::now().as_millisecond().to_string();
+    let venue_at = jiff::Timestamp::now().as_millisecond();
+    let at = venue_at.to_string();
     feed.expect_get(RecordedGet {
         access_key: "fixture-executor-a".into(),
         path: "/api/v5/trade/order".into(),
@@ -297,12 +298,107 @@ async fn risk_book_contract_native_os_kill_after_automatic_close_recovers_origin
     assert!(next.predecessor_intent_id.is_none());
     assert_eq!(next.close_key().unwrap(), before.idempotency_key);
     let replayed = owner
-        .operation(deadline(), account, operation)
+        .operation(deadline(), account.clone(), operation)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(replayed.result_ref, receipt.result_ref);
     assert_eq!(replayed.request_hash, receipt.request_hash);
+
+    // An authenticated order alone is insufficient. Exercise the original
+    // finance command before and after independently delivered history.
+    assert!(
+        owner
+            .record_local_close_terminal_evidence(
+                deadline(),
+                account.clone(),
+                close.clone(),
+                CLOSE_ORDER.into(),
+                Decimal::new(4, 2),
+                venue_at,
+            )
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !connected.private_ws.status().await.logged_in {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("reconnected private source must log in");
+    snapshot(&feed, "99.9993", "0.06");
+    history_amount_for_client(
+        &feed,
+        (CLOSE_ORDER, "multi-close-recovered", "sell", venue_at),
+        "0.04",
+        "-0.0002",
+        &before.client_order_id,
+    );
+    Box::pin(crate::source_capture::capture_account_sources_measured(
+        &connected.observer,
+        &connected.private_ws,
+        &connected.execution,
+    ))
+    .await
+    .expect("signed partial close and independent fee bill after reconnect");
+    let lots = owner
+        .active_lots(account.clone(), INSTRUMENT.into(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(lots.len(), 1);
+    assert_eq!(
+        lots[0].intent_id.as_deref(),
+        Some(next.original_intent_id.as_str())
+    );
+    assert_eq!(lots[0].remaining_qty, Decimal::new(6, 2));
+    owner
+        .record_local_close_terminal_evidence(
+            deadline(),
+            account.clone(),
+            close.clone(),
+            CLOSE_ORDER.into(),
+            Decimal::new(4, 2),
+            venue_at,
+        )
+        .await
+        .unwrap();
+    let proof = owner
+        .operation(
+            deadline(),
+            account.clone(),
+            format!("local-close-evidence:{close}"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.kind, "LOCAL_CLOSE_TERMINAL_EVIDENCE");
+    assert_eq!(proof.request_hash, before.request_hash);
+    let successor = owner
+        .next_strategy_close_origin(deadline(), account.clone(), next)
+        .await
+        .unwrap();
+    assert_eq!(
+        successor.predecessor_intent_id.as_deref(),
+        Some(close.as_str())
+    );
+    assert_ne!(successor.close_key().unwrap(), before.idempotency_key);
+    assert!(
+        owner
+            .lookup_intent(
+                account.clone(),
+                TradeIntentLookup::IdempotencyKey(successor.close_key().unwrap()),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(feed.unconsumed_reads(), 0);
+    assert!(feed.outbound_posts.lock().unwrap().is_empty());
+    let retained = owner.campaign_summary(campaign).await.unwrap();
+    assert_eq!(retained.consumed_entry_usd, budget.consumed_entry_usd);
+    assert_eq!(retained.reserved_loss_usd, budget.reserved_loss_usd);
     drop(gate);
     drop(connected);
     registry.shutdown().await;
