@@ -800,7 +800,10 @@ mod tests {
     fn futures_strategy_attribution_does_not_inflate_account_cash() {
         let component = okx_trade_execution::finance::FUTURES_STRATEGY_PNL_COMPONENT;
         let scoped = [
-            ((None, "USDT".into(), "REALIZED_PNL".into()), Decimal::from(20)),
+            (
+                (None, "USDT".into(), "REALIZED_PNL".into()),
+                Decimal::from(20),
+            ),
             (
                 (Some("a".into()), "USDT".into(), component.into()),
                 Decimal::from(30),

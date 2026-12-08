@@ -1386,15 +1386,13 @@ async fn native_futures_sequence_replays_daily_resets_then_delivery_without_mone
     assert_eq!(results.projected_fill_ids.len(), 2);
     assert_eq!(results.strategy_attribution.len(), 4);
     assert_eq!(results.strategy_entries.len(), 4);
-    assert!(
-        results.strategy_entries.iter().all(|entry| {
-            entry.component == crate::finance::FUTURES_STRATEGY_PNL_COMPONENT
-                && entry.currency == "USDT"
-                && entry.instance_id.as_deref() == Some("manual")
-                && entry.source_ref == entry.economic_event_key
-                && entry.reverses_entry_id.is_none()
-        })
-    );
+    assert!(results.strategy_entries.iter().all(|entry| {
+        entry.component == crate::finance::FUTURES_STRATEGY_PNL_COMPONENT
+            && entry.currency == "USDT"
+            && entry.instance_id.as_deref() == Some("manual")
+            && entry.source_ref == entry.economic_event_key
+            && entry.reverses_entry_id.is_none()
+    }));
     let mut posting_times = results
         .strategy_entries
         .iter()
