@@ -19,6 +19,18 @@ impl AccountStore {
             }
             original
         };
+        // The ordinary FIFO projector is not a FUTURES lifecycle calculator.
+        // Even old rows lacking the v10 source receipt must not fall through
+        // to an inferred open/reduce or a second realized monetary event.
+        let dated_contract = fill
+            .instrument_id
+            .rsplit_once('-')
+            .is_some_and(|(_, expiry)| {
+                expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit())
+            });
+        if dated_contract {
+            return Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"));
+        }
         let existing:bool=db.query_row(match scope { None => "SELECT EXISTS(SELECT 1 FROM fills WHERE instrument_id=?1 AND trade_id=?2 AND exchange_order_id=?3)", Some(_) => "SELECT EXISTS(SELECT 1 FROM fills WHERE instrument_id=?1 AND trade_id=?2 AND exchange_order_id=?3 AND installation_id=?4 AND account_key=?5)" },params_from_iter(values(vec![fill.instrument_id.clone().into(),fill.trade_id.clone().into(),fill.exchange_order_id.clone().into()])),|r|r.get(0))?;
         let pending: bool = db.query_row(
             match scope { None => "SELECT EXISTS(SELECT 1 FROM fill_projection_pending WHERE fill_id=?1)", Some(_) => "SELECT EXISTS(SELECT 1 FROM fill_projection_pending WHERE fill_id=?1 AND installation_id=?2 AND account_key=?3)" },

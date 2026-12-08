@@ -856,6 +856,12 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
             .await
             .unwrap();
     }
+    // The historical facts are durable, but the generic pending projector
+    // must not synthesize a second fee or lot before lifecycle reconciliation.
+    assert!(matches!(
+        owner.project_pending_fills(key('a'), 100).await,
+        Err(StoreError::Invalid("FUTURES_LIFECYCLE_PROJECTION_REQUIRED"))
+    ));
     let after = owner
         .submit(|db| {
             Ok((
@@ -874,6 +880,27 @@ async fn native_futures_unlinked_fill_fee_waits_for_original_bill() {
         .await
         .unwrap();
     assert_eq!(after, (1, "-0.1".into()));
+    let projection = owner
+        .submit(|db| {
+            Ok((
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM fill_projection_pending",
+                    [],
+                    |r| r.get(0),
+                )?,
+                db.query_row::<i64, _, _>("SELECT COUNT(*) FROM position_lots", [], |r| {
+                    r.get(0)
+                })?,
+                db.query_row::<i64, _, _>(
+                    "SELECT COUNT(*) FROM finance_entries WHERE component='REALIZED_PNL'",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(projection, (1, 0, 0));
     close(owner).await;
     std::fs::remove_dir_all(root).unwrap();
 }
