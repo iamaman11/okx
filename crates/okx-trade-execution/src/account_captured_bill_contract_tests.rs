@@ -18,6 +18,7 @@ fn source_bill(id: &str) -> CapturedBill {
         fee: None,
         pnl: None,
         balance_change: Some(Decimal::ZERO),
+        futures_source: None,
     }
 }
 fn source_page(order: &str) -> CapturedBillPage {

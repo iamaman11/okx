@@ -374,6 +374,21 @@ impl UnifiedFinanceHandle {
         }
     }
 
+    /// Public price evidence only. No account position or monetary mutation.
+    pub async fn record_futures_event_price(
+        &self,
+        account: String,
+        source: crate::FuturesEventPriceSource,
+    ) -> StoreResult<crate::FuturesEventPriceReceipt> {
+        match self
+            .apply_financial_write(UnifiedFinanceWrite::RecordFuturesEventPrice { account, source })
+            .await?
+        {
+            UnifiedFinanceWriteReceipt::FuturesEventPriceRecorded(receipt) => Ok(receipt),
+            _ => Err(StoreError::Invalid("FUTURES_PRICE_RECEIPT_UNEXPECTED")),
+        }
+    }
+
     pub async fn ingest_captured_bills(
         &self,
         account: String,

@@ -719,6 +719,41 @@ impl ExecutionStore {
         let Self { owner, account } = self;
         owner.assign_capital(account.wire.clone(), command).await
     }
+    /// Persist the exact public source receipt produced by the existing API
+    /// client. The event identity must come from an independent source;
+    /// this adapter never uses the account bill posting time as that identity.
+    pub async fn record_futures_event_price(
+        &self,
+        captured: okx_api::CapturedFuturesPrice,
+    ) -> StoreResult<okx_trade_execution::FuturesEventPriceReceipt> {
+        use okx_trade_execution::{FuturesEventPriceKind, FuturesEventPriceSource, FuturesSourceRegion};
+        let Self { owner, account } = self;
+        owner
+            .record_futures_event_price(
+                account.wire.clone(),
+                FuturesEventPriceSource {
+                    kind: match captured.kind {
+                        okx_api::FuturesPriceKind::DailySettlement => FuturesEventPriceKind::DailySettlement,
+                        okx_api::FuturesPriceKind::Delivery => FuturesEventPriceKind::Delivery,
+                    },
+                    region: match captured.environment.region {
+                        okx_api::Region::Global => FuturesSourceRegion::Global,
+                        okx_api::Region::Eea => FuturesSourceRegion::Eea,
+                        okx_api::Region::UsAu => FuturesSourceRegion::UsAu,
+                    },
+                    demo: captured.environment.demo,
+                    instrument_id: captured.instrument_id,
+                    event_at_ms: captured.event_at_ms,
+                    price: captured.price,
+                    raw_response: captured.raw_body,
+                    http_status: captured.http_delivery.response_status,
+                    transport_send_invocations: captured.http_delivery.transport_send_invocations,
+                    response_body_bytes: captured.http_delivery.response_body_bytes,
+                },
+            )
+            .await
+    }
+
     pub async fn ingest_captured_bills(
         &self,
         _deadline: Instant,

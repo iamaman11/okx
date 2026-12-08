@@ -16,7 +16,8 @@ pub(super) fn require_source_account(
     }
     let valid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM finance_installation WHERE singleton=1
-         AND installation_id=?1 AND schema_version=8)",
+         AND installation_id=?1 AND schema_version=8)
+         AND (SELECT user_version FROM pragma_user_version)=9",
         [installation],
         |r| r.get(0),
     )?;
@@ -49,6 +50,7 @@ pub(super) fn require_command_permission(
         ProjectAccountNav { account, .. }
         | ProjectPendingFills { account, .. }
         | AttributePendingFunding { account, .. }
+        | RecordFuturesEventPrice { account, .. }
         | IngestCapturedBills { account, .. }
         | IngestCapturedFills { account, .. }
         | IngestSourcePageUsd { account, .. }

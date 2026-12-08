@@ -14,6 +14,23 @@ pub struct CapturedBill {
     pub fee: Option<Decimal>,
     pub pnl: Option<Decimal>,
     pub balance_change: Option<Decimal>,
+    pub futures_source: Option<FuturesBillSource>,
+}
+
+/// Exact reported wire fields, without interpreting size, price or side as
+/// event-time position evidence. Empty strings retain missing source data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuturesBillSource {
+    pub instrument_type: String,
+    pub margin_mode: String,
+    pub reported_size: String,
+    pub reported_price: String,
+    pub reported_pnl: String,
+    pub reported_fee: String,
+    pub reported_balance_change: String,
+    pub reported_position_balance_change: String,
+    pub reported_position_balance: String,
+    pub reported_balance: String,
 }
 #[derive(Debug, Clone)]
 pub struct CapturedBillPage {
@@ -49,7 +66,106 @@ pub fn captured_bill_residual_component(
         Ok(None)
     }
 }
+fn lifecycle_bill(bill: &CapturedBill) -> bool {
+    matches!(bill.bill_sub_type.as_str(), "355" | "112" | "113")
+}
+
+fn exact_optional_decimal(raw: &str) -> StoreResult<Option<Decimal>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Decimal::from_str_exact(raw)
+        .map(Some)
+        .map_err(|_| StoreError::Invalid("FUTURES_BILL_SOURCE_DECIMAL_INVALID"))
+}
+
+impl FuturesBillSource {
+    fn verify(&self, bill: &CapturedBill) -> StoreResult<()> {
+        if !lifecycle_bill(bill)
+            || self.instrument_type != "FUTURES"
+            || bill.instrument_id.is_empty()
+            || bill.bill_id.is_empty()
+            || (bill.bill_sub_type == "355"
+                && !self.margin_mode.is_empty()
+                && self.margin_mode != "cross")
+        {
+            return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_IDENTITY_INVALID"));
+        }
+        if exact_optional_decimal(&self.reported_pnl)? != bill.pnl
+            || exact_optional_decimal(&self.reported_fee)? != bill.fee
+            || exact_optional_decimal(&self.reported_balance_change)? != bill.balance_change
+        {
+            return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_AMOUNT_CONFLICT"));
+        }
+        Ok(())
+    }
+}
+
 impl AccountStore {
+    /// Native v9 source receipt belongs to the SAME command savepoint as
+    /// its bill, accounting entries and history cursor. No second commit.
+    pub(crate) fn record_futures_bill_sources_sql(
+        tx: &rusqlite::Transaction<'_>,
+        installation: &str,
+        account: &str,
+        input: &CapturedBillPage,
+    ) -> StoreResult<()> {
+        if !input.rows.iter().any(|b| lifecycle_bill(b) || b.futures_source.is_some()) {
+            return Ok(());
+        }
+        let native: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='finance_installation' AND type='table')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !native {
+            // Existing stopped-import fixtures retain their classification
+            // witness; they cannot accept or claim v9 lifecycle evidence.
+            if input.rows.iter().any(|b| b.futures_source.is_some()) {
+                return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_NATIVE_REQUIRED"));
+            }
+            return Ok(());
+        }
+        let initialized_at =
+            Self::source_capture_state_sql(tx, Some((installation, account)))?.initialized_at;
+        for bill in input.rows.iter().filter(|b| b.time >= initialized_at) {
+            let Some(source) = bill.futures_source.as_ref() else {
+                if lifecycle_bill(bill) {
+                    return Err(StoreError::Invalid("FUTURES_BILL_SOURCE_UNAVAILABLE"));
+                }
+                continue;
+            };
+            source.verify(bill)?;
+            tx.execute(
+                "INSERT INTO futures_bill_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                ON CONFLICT(installation_id,account_key,bill_id) DO NOTHING",
+                rusqlite::params![installation, account, bill.bill_id, bill.instrument_id,
+                    source.instrument_type, source.margin_mode, source.reported_size,
+                    source.reported_price, source.reported_pnl, source.reported_fee,
+                    source.reported_balance_change, source.reported_position_balance_change,
+                    source.reported_position_balance, source.reported_balance],
+            )?;
+            let exact: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM futures_bill_sources WHERE
+                installation_id=?1 AND account_key=?2 AND bill_id=?3 AND instrument_id=?4
+                AND instrument_type=?5 AND margin_mode=?6 AND reported_size=?7
+                AND reported_price=?8 AND reported_pnl=?9 AND reported_fee=?10
+                AND reported_balance_change=?11 AND reported_position_balance_change=?12
+                AND reported_position_balance=?13 AND reported_balance=?14)",
+                rusqlite::params![installation, account, bill.bill_id, bill.instrument_id,
+                    source.instrument_type, source.margin_mode, source.reported_size,
+                    source.reported_price, source.reported_pnl, source.reported_fee,
+                    source.reported_balance_change, source.reported_position_balance_change,
+                    source.reported_position_balance, source.reported_balance],
+                |r| r.get(0),
+            )?;
+            if !exact {
+                return Err(StoreError::Invalid("IMMUTABLE_FUTURES_BILL_SOURCE_CONFLICT"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn ingest_captured_bills(
         &mut self,
         input: &CapturedBillPage,

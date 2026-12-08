@@ -41,8 +41,12 @@ PRAGMA user_version=8;
 ";
 // Exact canonical tables, columns, constraints, indexes and triggers. Whitespace
 // is normalized for LF/CRLF portability; changes require an intentional version.
-const EXPECTED_SCHEMA_SHA256: &str =
+const V8_SCHEMA_SHA256: &str =
     "dab72aee8c7d48c7f6372ddcfcde717cf610224f33ee6226ffbb881dd8e8ef06";
+const EXPECTED_SCHEMA_SHA256: &str =
+    "d0f2cfe1387bf8346adb4593d83cc7cfeb1cbb6e9efeb954d3806ce57b119a4d";
+const CURRENT_SCHEMA_VERSION: i64 = 9;
+const V9_SCHEMA: &str = include_str!("../../../schema/finance-native-v9.sql");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewFinanceInstallation {
@@ -92,7 +96,9 @@ pub struct FinanceInstallationReceipt {
     pub request_sha256: String,
     pub source_tree: String,
     pub created_at_ms: i64,
+    /// Immutable original creation receipt version; not current storage format.
     pub schema_version: u32,
+    pub storage_schema_version: u32,
 }
 
 fn schema_digest(db: &Connection) -> StoreResult<String> {
@@ -172,11 +178,13 @@ impl AccountStore {
                 created_at_ms
             ],
         )?;
-        if schema_digest(&tx)? != EXPECTED_SCHEMA_SHA256 {
-            return Err(StoreError::Invalid("FINANCE_INSTALLATION_SCHEMA_MISMATCH"));
-        }
+        let original = Self::inspect_finance_schema(&tx, &request.installation_id, 8)?;
+        tx.execute_batch(V9_SCHEMA)?;
+        let current =
+            Self::inspect_finance_schema(&tx, &request.installation_id, CURRENT_SCHEMA_VERSION)?;
+        Self::verify_migration_receipt(original, &current)?;
         tx.commit()?;
-        Self::inspect_finance_installation(db, &request.installation_id)
+        Ok(current)
     }
 
     /// Current schema and economic invariants, not equality with initial rows.
@@ -187,6 +195,70 @@ impl AccountStore {
     ) -> StoreResult<FinanceInstallationReceipt> {
         durability(db)?;
         let tx = db.unchecked_transaction()?;
+        let receipt = Self::inspect_finance_schema(&tx, installation, CURRENT_SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    /// The previous native schema is recognized ONLY for a forward upgrade
+    /// under the existing exclusive writer lease. Ordinary inspection and
+    /// runtime operations require the current version.
+    pub(crate) fn inspect_finance_upgrade_source(
+        db: &Connection,
+        installation: &str,
+    ) -> StoreResult<FinanceInstallationReceipt> {
+        durability(db)?;
+        let tx = db.unchecked_transaction()?;
+        let version = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let receipt = Self::inspect_finance_schema(&tx, installation, version)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    pub(crate) fn migrate_finance_installation(
+        db: &mut Connection,
+        installation: &str,
+        verified: &FinanceInstallationReceipt,
+    ) -> StoreResult<()> {
+        durability(db)?;
+        if verified.storage_schema_version != 8 {
+            return Err(StoreError::Invalid("FINANCE_MIGRATION_SOURCE_INVALID"));
+        }
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Repeat exact identity/schema/economic validation under the write
+        // transaction; never migrate a changed or unknown source.
+        let original = Self::inspect_finance_schema(&tx, installation, 8)?;
+        if &original != verified {
+            return Err(StoreError::Invalid("FINANCE_MIGRATION_SOURCE_CHANGED"));
+        }
+        tx.execute_batch(V9_SCHEMA)?;
+        let current = Self::inspect_finance_schema(&tx, installation, CURRENT_SCHEMA_VERSION)?;
+        Self::verify_migration_receipt(original, &current)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn verify_migration_receipt(
+        mut original: FinanceInstallationReceipt,
+        current: &FinanceInstallationReceipt,
+    ) -> StoreResult<()> {
+        original.storage_schema_version = CURRENT_SCHEMA_VERSION as u32;
+        if &original != current {
+            return Err(StoreError::Invalid("FINANCE_MIGRATION_IDENTITY_CHANGED"));
+        }
+        Ok(())
+    }
+
+    fn inspect_finance_schema(
+        tx: &rusqlite::Transaction<'_>,
+        installation: &str,
+        expected_version: i64,
+    ) -> StoreResult<FinanceInstallationReceipt> {
+        let (expected_count, expected_digest) = match expected_version {
+            8 => (48, V8_SCHEMA_SHA256),
+            CURRENT_SCHEMA_VERSION => (50, EXPECTED_SCHEMA_SHA256),
+            _ => return Err(StoreError::Invalid("FINANCE_INSTALLATION_SCHEMA_MISMATCH")),
+        };
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let application_id: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
         let count: i64 = tx.query_row(
@@ -196,9 +268,9 @@ impl AccountStore {
             |r| r.get(0),
         )?;
         if application_id != FINANCE_APPLICATION_ID
-            || version != 8
-            || count != 48
-            || schema_digest(&tx)? != EXPECTED_SCHEMA_SHA256
+            || version != expected_version
+            || count != expected_count
+            || schema_digest(tx)? != expected_digest
         {
             return Err(StoreError::Invalid("FINANCE_INSTALLATION_SCHEMA_MISMATCH"));
         }
@@ -215,6 +287,7 @@ impl AccountStore {
                         source_tree: r.get(3)?,
                         created_at_ms: r.get(4)?,
                         schema_version: r.get(5)?,
+                        storage_schema_version: expected_version as u32,
                     })
                 },
             )
@@ -274,10 +347,9 @@ impl AccountStore {
             .query_map([installation], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for campaign in campaigns {
-            crate::risk::verify_unified_import_campaign(&tx, installation, &campaign)
+            crate::risk::verify_unified_import_campaign(tx, installation, &campaign)
                 .map_err(StoreError::Invalid)?;
         }
-        tx.commit()?;
         Ok(receipt)
     }
 }
