@@ -388,7 +388,10 @@ mod tests {
         );
         assert_eq!(
             daily[0].settled_pnl
-                + final_projection.iter().map(|lot| lot.settled_pnl).sum::<Decimal>(),
+                + final_projection
+                    .iter()
+                    .map(|lot| lot.settled_pnl)
+                    .sum::<Decimal>(),
             Decimal::from(6_300)
         );
         let short_delivery = LinearFuturesLifecycle {

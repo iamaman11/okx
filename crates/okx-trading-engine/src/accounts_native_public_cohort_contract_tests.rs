@@ -542,7 +542,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     });
     tokio::time::timeout(Duration::from_secs(8), gate.entered.notified())
         .await
-        .expect("A must reach durable HELD before acquiring post-HELD sources");
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=POST_HELD_GATE");
     assert_eq!(fixture.market_boundary.updates.load(Ordering::SeqCst), 2);
     let deadline = || Instant::now() + Duration::from_secs(3);
     let a = fixture.registry.resolve("fixture-a").await.unwrap();
@@ -706,7 +706,7 @@ async fn risk_book_contract_native_public_cohort_denied_b_does_not_block_held_a_
     gate.release.notify_one();
     let result_a = tokio::time::timeout(Duration::from_secs(8), pending_a)
         .await
-        .unwrap()
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=EXECUTE_COMPLETION")
         .unwrap()
         .expect("A public Execute continues from its original HELD receipt");
     // A known local owner denial must be durable and definitive. Otherwise

@@ -135,8 +135,8 @@ async fn recovery_prepared_account_reopens_catalog_and_original_sql() {
     drop(fixture);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
         .await
-        .unwrap()
-        .unwrap();
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
+        .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
 
     let budget = RateBudget::new();
     let (reopened, owner) =
@@ -212,7 +212,7 @@ async fn recovery_prepared_account_reopens_catalog_and_original_sql() {
     drop(owner);
     tokio::time::timeout(Duration::from_secs(3), closed.wait_for(|v| *v))
         .await
-        .unwrap()
-        .unwrap();
+        .expect("NATIVE_FINANCE_TIMEOUT_PHASE=TEARDOWN")
+        .expect("FINANCE_OWNER_TERMINATION_CHANNEL_CLOSED");
     std::fs::remove_dir_all(root).unwrap();
 }

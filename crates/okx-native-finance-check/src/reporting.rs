@@ -35,12 +35,74 @@ pub(super) fn record_failures(
         .collect();
     for test in failed {
         let cause = failure_cause(text, test);
-        rows.as_array_mut()
-            .unwrap()
-            .push(json!({"package":package,"test":test,
+        let mut row = json!({"package":package,"test":test,
             "cause_code":cause,
-            "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"}));
+            "quality":"OBSERVED_LIBTEST_FAILURE_NOT_SUCCESS_EVIDENCE"});
+        if let Some((file, line, column)) = panic_site(text, test) {
+            row["panic_site"] = json!({"file":file,"line":line,"column":column});
+        }
+        rows.as_array_mut().unwrap().push(row);
     }
+}
+
+// Closed repository-relative allowlist. Never emit arbitrary panic paths,
+// absolute paths, panic text, thread IDs or raw stdout. Extend deliberately
+// when another source file is needed for diagnosing a mandatory witness.
+fn known_panic_file(path: &str) -> Option<&'static str> {
+    const FILES: &[&str] = &[
+        "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_reserve_recovery_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_source_diagnostic_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_trade_fixture.rs",
+        "crates/okx-trading-engine/src/accounts_native_filled_fixture.rs",
+        "crates/okx-trading-engine/src/accounts_native_public_fairness_contract_tests.rs",
+        "crates/okx-trading-engine/src/accounts_native_stale_diagnostic_contract_tests.rs",
+    ];
+    FILES.iter().copied().find(|file| *file == path)
+}
+
+fn valid_panic_coordinates(line: u64, column: u64) -> bool {
+    (1..=100_000).contains(&line) && (1..=1_000).contains(&column)
+}
+
+fn witness_section<'a>(output: &'a str, test: &str) -> Option<&'a str> {
+    let heading = format!("---- {test} stdout ----");
+    let (_, after) = output.split_once(&heading)?;
+    Some(after.split_once("\n---- ").map_or(after, |(part, _)| part))
+}
+
+fn panic_site(output: &str, test: &str) -> Option<(&'static str, u64, u64)> {
+    let mut site = None;
+    for line in witness_section(output, test)?.lines() {
+        let Some((thread, location)) = line
+            .strip_prefix("thread '")
+            .and_then(|line| line.split_once("'"))
+            .and_then(|(thread, rest)| {
+                rest.split_once(" panicked at ")
+                    .map(|(_, location)| (thread, location))
+            })
+        else {
+            continue;
+        };
+        if thread != test {
+            continue;
+        }
+        let location = location.strip_suffix(':')?;
+        let (file_line, column) = location.rsplit_once(':')?;
+        let (file, line) = file_line.rsplit_once(':')?;
+        let file = known_panic_file(&file.replace('\\', "/"))?;
+        let line = line.parse::<u64>().ok()?;
+        let column = column.parse::<u64>().ok()?;
+        if !valid_panic_coordinates(line, column) {
+            return None;
+        }
+        let next = (file, line, column);
+        if site.is_some_and(|previous| previous != next) {
+            return None;
+        }
+        site = Some(next);
+    }
+    site
 }
 
 /// Only an explicit, whole-line phase observation can attribute a timeout to
@@ -94,11 +156,9 @@ fn timeout_phase(section: &str) -> TimeoutPhase {
 /// Classify a libtest panic without copying untrusted test output (which can
 /// contain account data or credentials) into public CI annotations.
 fn failure_cause(output: &str, test: &str) -> &'static str {
-    let heading = format!("---- {test} stdout ----");
-    let Some((_, after)) = output.split_once(&heading) else {
+    let Some(section) = witness_section(output, test) else {
         return "LIBTEST_FAILED";
     };
-    let section = after.split_once("\n---- ").map_or(after, |(part, _)| part);
     if section.contains("unsafe mutation clock evidence") {
         "CLOCK_EVIDENCE_REJECTED"
     } else if section.contains("panicked at") && section.contains("Elapsed(())") {
@@ -159,9 +219,20 @@ pub(super) fn diagnostic_lines(report: &Value) -> Vec<String> {
             continue;
         }
         if seen.insert((package, test)) {
-            rows.push(format!(
+            let mut diagnostic = format!(
                 "NATIVE_FINANCE_WITNESS_FAILED package={package} test={test} cause={cause}"
-            ));
+            );
+            let site = &failed["panic_site"];
+            if let (Some(file), Some(line), Some(column)) = (
+                site["file"].as_str().and_then(known_panic_file),
+                site["line"].as_u64(),
+                site["column"].as_u64(),
+            ) && valid_panic_coordinates(line, column)
+            {
+                use std::fmt::Write as _;
+                let _ = write!(diagnostic, " site={file}:{line}:{column}");
+            }
+            rows.push(diagnostic);
         }
         if rows.len() == MAX_LINES {
             break;
@@ -498,6 +569,52 @@ mod tests {
             ]
         );
         assert!(diagnostic_lines(&json!({"failed_witnesses":{"not":"an array"}})).is_empty());
+    }
+
+    #[test]
+    fn panic_location_is_bounded_to_known_relative_files_and_exact_witness() {
+        let test = "native::witness";
+        let file = "crates/okx-trading-engine/src/accounts_native_public_cohort_contract_tests.rs";
+        let heading = format!("test {test} ... FAILED\n---- {test} stdout ----\n");
+        let output = format!(
+            "{heading}thread '{test}' (1234) panicked at {}:543:10:\nsecret=DO_NOT_EMIT\n",
+            file.replace('/', "\\")
+        );
+        let mut report = json!({"overall":"FAIL"});
+        record_failures(
+            &mut report,
+            "okx-trading-engine",
+            output.as_bytes(),
+            &BTreeSet::from([test.to_owned()]),
+        );
+        let lines = diagnostic_lines(&report);
+        assert_eq!(
+            lines,
+            vec![format!(
+                "NATIVE_FINANCE_WITNESS_FAILED package=okx-trading-engine test={test} cause=TEST_PANIC site={file}:543:10"
+            )]
+        );
+        assert!(!report.to_string().contains("DO_NOT_EMIT"));
+        for location in [
+            format!("C:/secret/{file}:543:10:"),
+            format!("{file}:0:10:"),
+            format!("{file}:543:1001:"),
+            format!("{file}:543:10: secret"),
+            "crates/secret.rs:543:10:".into(),
+        ] {
+            let forged = format!("{heading}thread '{test}' panicked at {location}\n");
+            assert!(panic_site(&forged, test).is_none());
+        }
+        let foreign = format!(
+            "{heading}thread 'another::witness' panicked at {file}:543:10:\n"
+        );
+        assert!(panic_site(&foreign, test).is_none());
+        let conflicting = format!(
+            "{heading}thread '{test}' panicked at {file}:543:10:\nthread '{test}' panicked at {file}:544:10:\n"
+        );
+        assert!(panic_site(&conflicting, test).is_none());
+        report["failed_witnesses"][0]["panic_site"]["file"] = json!("secret=DO_NOT_EMIT");
+        assert!(!diagnostic_lines(&report)[0].contains("site="));
     }
 
     #[test]
