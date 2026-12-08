@@ -797,11 +797,7 @@ impl TradeService {
             captured_cohort.push((account, resource));
         }
         if through <= from
-            || !crate::config::evidence_fresh(
-                through,
-                now(),
-                crate::config::ACCOUNT_MAX_AGE_MS,
-            )
+            || !crate::config::evidence_fresh(through, now(), crate::config::ACCOUNT_MAX_AGE_MS)
         {
             return Err("ENTRY_BASELINE_CAPTURE_PENDING".into());
         }

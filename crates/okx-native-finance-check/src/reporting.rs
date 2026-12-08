@@ -101,11 +101,10 @@ fn known_opening_reason(reason: &str) -> Option<&'static str> {
 
 fn opening_failure_reason(output: &str, test: &str) -> Option<&'static str> {
     let section = witness_section(output, test)?;
-    let mut reasons = section.lines().filter_map(|line| {
-        let reason = line.strip_prefix("production captured-source opening failed: ")?;
-        known_opening_reason(reason)
-    });
-    let reason = reasons.next()?;
+    let mut reasons = section
+        .lines()
+        .filter_map(|line| line.strip_prefix("production captured-source opening failed: "));
+    let reason = known_opening_reason(reasons.next()?)?;
     reasons.all(|other| other == reason).then_some(reason)
 }
 
@@ -688,8 +687,7 @@ mod tests {
             &BTreeSet::from([test.to_owned()]),
         );
         assert!(
-            diagnostic_lines(&report)[0]
-                .ends_with("opening_reason=UNIFIED_OPENING_IDENTITY_INVALID")
+            diagnostic_lines(&report)[0].ends_with("opening_reason=UNIFIED_OPENING_IDENTITY_INVALID")
         );
         report["failed_witnesses"][0]["opening_reason"] = json!("SECRET_PASSWORD");
         assert!(!diagnostic_lines(&report)[0].contains("opening_reason="));
@@ -697,6 +695,10 @@ mod tests {
             let output = format!("{heading}production captured-source opening failed: {unknown}\n");
             assert!(opening_failure_reason(&output, test).is_none());
         }
+        let conflicting = format!(
+            "{output}production captured-source opening failed: COMMAND_EXPIRED\n"
+        );
+        assert!(opening_failure_reason(&conflicting, test).is_none());
     }
 
     #[test]
