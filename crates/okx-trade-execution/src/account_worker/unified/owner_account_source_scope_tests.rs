@@ -521,6 +521,40 @@ async fn native_public_futures_price_receipt_is_exact_immutable_and_not_money_au
         .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.raw_sha256, first.raw_sha256);
+    let read = reopened
+        .futures_event_price(
+            key('b'),
+            FuturesSourceRegion::Global,
+            "BTC-USDT-261225".into(),
+            daily,
+            200,
+            deadline(),
+        )
+        .await
+        .unwrap();
+    // A real account reads the real price even when a distinct demo price
+    // and delivery price exist at exactly the same event time.
+    assert_eq!(read.price, first.price);
+    assert_eq!(read.raw_sha256, first.raw_sha256);
+    for (account, region, at) in [
+        (key('a'), FuturesSourceRegion::Eea, 200),
+        (key('a'), FuturesSourceRegion::Global, 199),
+        (key('f'), FuturesSourceRegion::Global, 200),
+    ] {
+        assert!(
+            reopened
+                .futures_event_price(
+                    account,
+                    region,
+                    "BTC-USDT-261225".into(),
+                    daily,
+                    at,
+                    deadline(),
+                )
+                .await
+                .is_err()
+        );
+    }
     let counts = reopened
         .submit(|db| {
             Ok((

@@ -114,4 +114,32 @@ impl UnifiedFinanceHandle {
         })
         .await
     }
+
+    /// Read one independently retained public event-price fact.
+    pub async fn futures_event_price(
+        &self,
+        account: String,
+        region: crate::FuturesSourceRegion,
+        instrument: String,
+        kind: crate::FuturesEventPriceKind,
+        event_at_ms: i64,
+        deadline: Instant,
+    ) -> StoreResult<crate::FuturesEventPriceReceipt> {
+        let installation = self.installation.clone();
+        self.submit_before(Some(deadline), move |db| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+            let receipt = AccountStore::futures_event_price_sql(
+                &tx,
+                &installation,
+                &account,
+                region,
+                &instrument,
+                kind,
+                event_at_ms,
+            )?;
+            tx.commit()?;
+            Ok(receipt)
+        })
+        .await
+    }
 }

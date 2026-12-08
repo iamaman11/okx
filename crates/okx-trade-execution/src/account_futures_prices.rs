@@ -161,6 +161,67 @@ impl FuturesEventPriceSource {
 }
 
 impl AccountStore {
+    /// Read the original public fact, bound to this account's environment.
+    /// The caller still has to establish the private lifecycle event and
+    /// historical position. Never substitute a current or nearest price.
+    pub(crate) fn futures_event_price_sql(
+        db: &rusqlite::Connection,
+        installation: &str,
+        account: &str,
+        region: FuturesSourceRegion,
+        instrument: &str,
+        kind: FuturesEventPriceKind,
+        event_at_ms: i64,
+    ) -> StoreResult<FuturesEventPriceReceipt> {
+        Self::verify_source_account_sql(db, installation, account)?;
+        let demo = match account.split(':').nth(1) {
+            Some("real") => false,
+            Some("demo") => true,
+            _ => return Err(StoreError::Invalid("ACCOUNT_IDENTITY_MISMATCH")),
+        };
+        let (price, digest, raw, status): (String, String, Vec<u8>, u16) = db
+            .query_row(
+                "SELECT price,raw_sha256,raw_response,http_status
+                 FROM futures_event_prices
+                 WHERE installation_id=?1 AND region=?2 AND demo=?3 AND instrument_id=?4
+                 AND kind=?5 AND event_at_ms=?6",
+                rusqlite::params![
+                    installation,
+                    region.wire(),
+                    i64::from(demo),
+                    instrument,
+                    kind.wire(),
+                    event_at_ms
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::Invalid("FUTURES_PRICE_SOURCE_NOT_FOUND"))?;
+        if format!("{:x}", Sha256::digest(&raw)) != digest {
+            return Err(StoreError::Invalid("FUTURES_PRICE_SOURCE_DIGEST_CONFLICT"));
+        }
+        let price = Decimal::from_str_exact(&price)
+            .map_err(|_| StoreError::Invalid("FUTURES_PRICE_SOURCE_INVALID"))?;
+        let source = FuturesEventPriceSource {
+            kind,
+            region,
+            demo,
+            instrument_id: instrument.into(),
+            event_at_ms,
+            price,
+            http_status: status,
+            transport_send_invocations: 1,
+            response_body_bytes: raw.len() as u64,
+            raw_response: raw,
+        };
+        source.verify()?;
+        Ok(FuturesEventPriceReceipt {
+            price: price.normalize(),
+            raw_sha256: digest,
+            replayed: true,
+        })
+    }
+
     pub(crate) fn record_futures_event_price_sql(
         tx: &rusqlite::Transaction<'_>,
         installation: &str,
