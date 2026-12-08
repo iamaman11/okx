@@ -323,7 +323,9 @@ impl ReferenceRegistry {
     pub fn instrument_rules(&self, instrument_id: &str) -> Option<InstrumentRulesSnapshot> {
         Some(InstrumentRulesSnapshot {
             reference_generation: self.generation.as_str().to_owned(),
-            source_received_at: self.instrument_source_received_at(instrument_id)?.to_owned(),
+            source_received_at: self
+                .instrument_source_received_at(instrument_id)?
+                .to_owned(),
             instrument: self.get(instrument_id)?.clone(),
         })
     }
