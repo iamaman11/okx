@@ -2052,6 +2052,37 @@ fail(!validTool('strategies',{...liveCreate,parameters:enginePlan}),'wrong defin
 fail(!validTool('strategies',{...planCreate,parameters:liveCreate.parameters}),'plan requires its own settings');
 fail(!validTool('strategies',{...planCreate,parameters:{...enginePlan,steps:[{op:'forward_return_label'}]}}),'no future labels in Engine');
 fail(!validTool('strategies',{...planCreate,parameters:{...enginePlan,decision:{...enginePlan.decision,when_true:'execute'}}}),'plan cannot issue a financial action');
+const eventPlan={
+ steps:[{op:'close'},{op:'return',input:0,bars:6},
+  {op:'less_bps',input:1,threshold_bps:-300},{op:'rising_edge',input:2}],
+ decision:{condition:3,when_true:'long',when_false:'hold'},
+};
+const eventCreate={...planCreate,parameters:eventPlan};
+const exclusivePlan={
+ steps:[{op:'close'},{op:'return',input:0,bars:1},
+  {op:'greater_bps',input:1,threshold_bps:300},{op:'less_bps',input:1,threshold_bps:-300},
+  {op:'greater_bps',input:1,threshold_bps:-100},{op:'less_bps',input:1,threshold_bps:100},
+  {op:'and',left:4,right:5}],
+ decision:{long_if:2,short_if:3,flat_if:6},
+};
+const exclusiveCreate={...planCreate,parameters:exclusivePlan};
+fail(validTool('strategies',exclusiveCreate),'native independent target conditions');
+fail(validTool('strategies',{...liveUpdate,parameters:exclusivePlan}),'native independent target update');
+for(const decision of [
+ {long_if:2,short_if:3},
+ {long_if:2,short_if:3,flat_if:32},
+ {...exclusivePlan.decision,priority:'long'},
+ {...exclusivePlan.decision,condition:2,when_true:'long',when_false:'hold'},
+])fail(!validTool('strategies',{...exclusiveCreate,parameters:{...exclusivePlan,decision}}),'strict exclusive decision rejects malformed fields');
+fail(validTool('strategies',eventCreate),'native return event accepts signed integer bps');
+fail(validTool('strategies',{...liveUpdate,parameters:eventPlan}),'native return event update');
+for(const invalid of [
+ {...eventPlan,steps:[{op:'return',input:0,bars:0}]},
+ {...eventPlan,steps:[{op:'less_bps',input:1,threshold_bps:-300.5}]},
+ {...eventPlan,steps:[{op:'greater_bps',input:1,threshold_bps:2147483648}]},
+ {...eventPlan,steps:[{op:'less_bps',input:1,threshold_bps:'-300'}]},
+ {...eventPlan,steps:[{op:'rising_edge',input:2,source:'research'}]},
+])fail(!validTool('strategies',{...eventCreate,parameters:invalid}),'strict return event wire rejects malformed fields');
 const researchResult=payloadFixtures.find(x=>x.tool==='research'&&x.action==='result')!.positive;
 const catalogPage={action:'list',limit:50,cursor:'a'.repeat(64)};
 fail(validTool('research',catalogPage),'research list accepts last-seen job ID cursor');

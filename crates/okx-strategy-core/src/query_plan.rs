@@ -27,6 +27,33 @@ mod closed_price_composition_parity {
     use super::*;
 
     #[test]
+    fn research_return_events_cross_owner_golden() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/closed-price-events-golden.json"
+        ))
+        .unwrap();
+        let request: CompositionRequest =
+            serde_json::from_value(fixture["research"].clone()).unwrap();
+        let plan = CheckedComposition::compile(request, 3).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let prices: Vec<f64> = serde_json::from_value(case["close"].clone()).unwrap();
+            let result = plan.evaluate(&prices);
+            assert!((result["change"].0.unwrap() - case["change"].as_f64().unwrap()).abs() < 1e-12);
+            for name in ["below", "above", "rising", "falling"] {
+                let expected = if case[name].as_bool().unwrap() {
+                    1.0
+                } else {
+                    0.0
+                };
+                assert_eq!(result[name].0, Some(expected), "{name}");
+            }
+            let mut future = prices.clone();
+            future.extend([1.0, 999.0]);
+            assert_eq!(plan.evaluate_at(&future, prices.len() - 1), result);
+        }
+    }
+
+    #[test]
     fn research_closed_price_composition_cross_owner_golden() {
         // Only neutral test data is shared. Research uses its own checked
         // graph compiler and evaluator; neither owner imports the other.

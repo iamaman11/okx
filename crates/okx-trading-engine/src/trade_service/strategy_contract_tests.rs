@@ -668,11 +668,44 @@ async fn composed_strategy_uses_native_closed_window_and_existing_claim_owner() 
     .await;
 }
 
+#[tokio::test]
+async fn conflicting_composed_targets_never_claim_or_post() {
+    let parameters = json!({
+        "steps":[
+            {"op":"close"},
+            {"op":"return","input":0,"bars":99},
+            {"op":"greater_bps","input":1,"threshold_bps":-100},
+            {"op":"less_bps","input":1,"threshold_bps":100},
+            {"op":"greater_bps","input":1,"threshold_bps":300}
+        ],
+        "decision":{"long_if":2,"short_if":3,"flat_if":4}
+    });
+    check_recorded_closed_window_with_plan(
+        "closed_price_plan_v1",
+        100,
+        None,
+        Some("STRATEGY_PLAN_CONFLICTING_TARGETS"),
+        Some(parameters),
+    )
+    .await;
+}
+
 async fn check_recorded_closed_window(
     definition: &str,
     count: u64,
     omitted: Option<u64>,
     expected_failure: Option<&str>,
+) {
+    check_recorded_closed_window_with_plan(definition, count, omitted, expected_failure, None)
+        .await;
+}
+
+async fn check_recorded_closed_window_with_plan(
+    definition: &str,
+    count: u64,
+    omitted: Option<u64>,
+    expected_failure: Option<&str>,
+    composition: Option<Value>,
 ) {
     use okx_api::{
         HttpRequest, HttpSend, HttpTransport, OkxEnvironment, OkxPublicClient, RateBudget,
@@ -730,7 +763,9 @@ async fn check_recorded_closed_window(
     } = &mut request
     {
         *definition_id = definition.into();
-        if definition == "closed_price_plan_v1" {
+        if let Some(plan) = composition {
+            *parameters = plan;
+        } else if definition == "closed_price_plan_v1" {
             *parameters = json!({
                 "steps":[{"op":"close"},{"op":"lag","input":0,"bars":99},
                          {"op":"greater","left":0,"right":1}],
@@ -799,20 +834,34 @@ async fn check_recorded_closed_window(
 /// is seeded. Replaying a closed bar after lost ACK cannot grant another POST.
 #[tokio::test]
 async fn risk_book_contract_native_automatic_open_lost_ack_and_cold_owner_readback() {
-    Box::pin(automatic_open_witness(false, false)).await;
+    Box::pin(automatic_open_witness(false, None)).await;
 }
 
 #[tokio::test]
 async fn risk_book_contract_native_automatic_unbounded_short_is_durable_no_send() {
-    Box::pin(automatic_open_witness(true, false)).await;
+    Box::pin(automatic_open_witness(true, None)).await;
 }
 
 #[tokio::test]
 async fn composed_strategy_opens_long_once_and_cold_owner_recovers_original_intent() {
-    Box::pin(automatic_open_witness(false, true)).await;
+    Box::pin(automatic_open_witness(false, Some(composed_parameters(2)))).await;
 }
 
-async fn automatic_open_witness(short: bool, composed: bool) {
+#[tokio::test]
+async fn composed_return_event_opens_long_once_and_cold_owner_recovers_original_intent() {
+    let parameters = json!({
+        "steps":[
+            {"op":"close"},
+            {"op":"return","input":0,"bars":98},
+            {"op":"greater_bps","input":1,"threshold_bps":5},
+            {"op":"rising_edge","input":2}
+        ],
+        "decision":{"condition":3,"when_true":"long","when_false":"hold"}
+    });
+    Box::pin(automatic_open_witness(false, Some(parameters))).await;
+}
+
+async fn automatic_open_witness(short: bool, composition: Option<Value>) {
     use crate::accounts::native_trade_contracts::filled_fixture::{
         opened_market, refresh_flat_entry_evidence,
     };
@@ -879,9 +928,9 @@ async fn automatic_open_witness(short: bool, composed: bool) {
         ..
     } = &mut create_request
     {
-        if composed {
+        if let Some(plan) = &composition {
             *definition_id = "closed_price_plan_v1".into();
-            *parameters = composed_parameters(2);
+            *parameters = plan.clone();
         } else {
             *definition_id = "close_momentum".into();
         }
@@ -1082,7 +1131,7 @@ async fn automatic_open_witness(short: bool, composed: bool) {
         .expect("shipping turn's durable opening intent");
     assert_eq!(stored.state, expected_state);
     assert_eq!(stored.plan.strategy_instance, INSTANCE);
-    if composed {
+    if let Some(plan) = &composition {
         let definition = fixture
             .owner
             .plan_definition(deadline(), account.clone(), INSTANCE.into(), false)
@@ -1096,7 +1145,7 @@ async fn automatic_open_witness(short: bool, composed: bool) {
             definition.parameters_digest
         );
         let config: Value = serde_json::from_str(&definition.parameters).unwrap();
-        assert_eq!(config["parameters"], composed_parameters(2));
+        assert_eq!(&config["parameters"], plan);
     }
     if short {
         assert_eq!(stored.plan.position_side, "short");
@@ -1187,7 +1236,7 @@ async fn automatic_open_witness(short: bool, composed: bool) {
         recovered.plan.strategy_parameters_digest,
         stored.plan.strategy_parameters_digest
     );
-    if composed {
+    if let Some(plan) = &composition {
         let recovered_definition = owner
             .plan_definition(deadline(), account.clone(), INSTANCE.into(), false)
             .await
@@ -1197,7 +1246,7 @@ async fn automatic_open_witness(short: bool, composed: bool) {
             stored.plan.strategy_parameters_digest
         );
         let config: Value = serde_json::from_str(&recovered_definition.parameters).unwrap();
-        assert_eq!(config["parameters"], composed_parameters(2));
+        assert_eq!(&config["parameters"], plan);
     }
     let recovered_receipt = owner
         .operation(deadline(), account, operation)

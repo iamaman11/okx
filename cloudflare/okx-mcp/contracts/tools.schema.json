@@ -509,7 +509,8 @@
                           "properties": {
                             "op": {
                               "enum": [
-                                "lag"
+                                "lag",
+                                "return"
                               ]
                             },
                             "input": {
@@ -590,7 +591,9 @@
                           "properties": {
                             "op": {
                               "enum": [
-                                "not"
+                                "not",
+                                "rising_edge",
+                                "falling_edge"
                               ]
                             },
                             "input": {
@@ -604,6 +607,33 @@
                             "input"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "op": {
+                              "enum": [
+                                "greater_bps",
+                                "less_bps"
+                              ]
+                            },
+                            "input": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 31
+                            },
+                            "threshold_bps": {
+                              "type": "integer",
+                              "minimum": -2147483648,
+                              "maximum": 2147483647
+                            }
+                          },
+                          "required": [
+                            "op",
+                            "input",
+                            "threshold_bps"
+                          ],
+                          "additionalProperties": false
                         }
                       ]
                     },
@@ -611,36 +641,66 @@
                     "maxItems": 32
                   },
                   "decision": {
-                    "type": "object",
-                    "properties": {
-                      "condition": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 31
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "condition": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 31
+                          },
+                          "when_true": {
+                            "enum": [
+                              "hold",
+                              "flat",
+                              "long",
+                              "short"
+                            ]
+                          },
+                          "when_false": {
+                            "enum": [
+                              "hold",
+                              "flat",
+                              "long",
+                              "short"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "condition",
+                          "when_true",
+                          "when_false"
+                        ],
+                        "additionalProperties": false
                       },
-                      "when_true": {
-                        "enum": [
-                          "hold",
-                          "flat",
-                          "long",
-                          "short"
-                        ]
-                      },
-                      "when_false": {
-                        "enum": [
-                          "hold",
-                          "flat",
-                          "long",
-                          "short"
-                        ]
+                      {
+                        "type": "object",
+                        "properties": {
+                          "long_if": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 31
+                          },
+                          "short_if": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 31
+                          },
+                          "flat_if": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 31
+                          }
+                        },
+                        "required": [
+                          "long_if",
+                          "short_if",
+                          "flat_if"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "condition",
-                      "when_true",
-                      "when_false"
-                    ],
-                    "additionalProperties": false
+                    ]
                   }
                 },
                 "required": [

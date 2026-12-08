@@ -32,22 +32,26 @@ const sizing={oneOf:[object({contracts:money}),object({max_loss_usd:money}),obje
 const constraints=object({type:choice('limit','market','post_only','ioc','fok'),limit_price:money,reference:text(),max_entry_usd:money,max_slippage_bps:integer(0,10000)},['type','max_slippage_bps']);
 const protection={oneOf:[object({stop_price:money}),object({stop_distance_bps:integer(1,10000)})]};
 const trade={operation:choice('open','add','reduce','close','replace'),strategy_instance:text(64),instrument:text(64),side:choice('long','short'),sizing,order:constraints,protection};
-// Native Engine composes only its own closed-price and predicate operations.
+// Native Engine composes only its own closed-price, ratio and predicate operations.
 // Structural admission here is transport-only; the Rust owner verifies the
 // ordered references, units and cumulative history budget.
 const ema=object({fast:integer(1,999),slow:integer(2,1000)});
 const planRef=integer(0,31);
 const pricePlanStep={oneOf:[
  object({op:choice('close')}),
- object({op:choice('lag'),input:planRef,bars:integer(1,999)}),
+ object({op:choice('lag','return'),input:planRef,bars:integer(1,999)}),
  object({op:choice('rolling_mean'),input:planRef,period:integer(1,1000)}),
  object({op:choice('greater','less','and','or'),left:planRef,right:planRef}),
- object({op:choice('not'),input:planRef}),
+ object({op:choice('not','rising_edge','falling_edge'),input:planRef}),
+ object({op:choice('greater_bps','less_bps'),input:planRef,threshold_bps:integer(-2147483648,2147483647)}),
 ]};
 const planTarget=choice('hold','flat','long','short');
 const closedPricePlan=object({
  steps:{type:'array',items:pricePlanStep,minItems:1,maxItems:32},
- decision:object({condition:planRef,when_true:planTarget,when_false:planTarget}),
+ decision:{oneOf:[
+  object({condition:planRef,when_true:planTarget,when_false:planTarget}),
+  object({long_if:planRef,short_if:planRef,flat_if:planRef}),
+ ]},
 });
 const liveStrategyParams={oneOf:[ema,closedPricePlan]};
 const researchParameters={oneOf:[ema,object({lookback:integer(2,1000)})]};

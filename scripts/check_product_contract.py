@@ -166,14 +166,19 @@ def check(root):
         legacy=strict({'fast':integer(1,999),'slow':integer(2,1000)})
         steps=[
             strict({'op':enum('close')}),
-            strict({'op':enum('lag'),'input':ref,'bars':integer(1,999)}),
+            strict({'op':enum('lag','return'),'input':ref,'bars':integer(1,999)}),
             strict({'op':enum('rolling_mean'),'input':ref,'period':integer(1,1000)}),
             strict({'op':enum('greater','less','and','or'),'left':ref,'right':ref}),
-            strict({'op':enum('not'),'input':ref}),
+            strict({'op':enum('not','rising_edge','falling_edge'),'input':ref}),
+            strict({'op':enum('greater_bps','less_bps'),'input':ref,
+                    'threshold_bps':integer(-2147483648,2147483647)}),
         ]
         plan=strict({
             'steps':{'type':'array','items':{'oneOf':steps},'minItems':1,'maxItems':32},
-            'decision':strict({'condition':ref,'when_true':target,'when_false':target}),
+            'decision':{'oneOf':[
+                strict({'condition':ref,'when_true':target,'when_false':target}),
+                strict({'long_if':ref,'short_if':ref,'flat_if':ref}),
+            ]},
         })
         if expand(parameters)!={'oneOf':[legacy,plan]}:
             errors.append('strategies.'+action+' must match both strict native parameter contracts')
